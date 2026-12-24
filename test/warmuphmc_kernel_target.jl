@@ -170,6 +170,9 @@ end
 @kernel only_gradient(position, control) = begin
     return -position
 end
+@kernel only_product(position, control) = begin
+    return -transpose(position) * position / 2
+end
 @testset "a target that returns one number or one array is refused: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
     both = "End its text in `return logdensity, gradient`, or name both in the kernel's `want`"
@@ -180,6 +183,8 @@ end
             (PureKernel(unit_target; have=HAVE, want=:logdensity),
                 "returns `logdensity`, which is one number: the gradient is missing"),
             (only_gradient, "returns one array: the log density is missing"),
+            # The build takes this product for an array of one entry.
+            (only_product, "returns one value: the other part is missing"),
             (PureKernel(unit_target; have=HAVE, want=:gradient),
                 "returns `gradient`, which is one array: the log density is missing"))
         text = refusal(() -> build(target))
@@ -187,15 +192,33 @@ end
         @test occursin(words, text) && occursin(both, text)
     end
 end
-@testset "what the build does not know of a target is left to its run" begin
-    # A chain without centring cells has no controls, so this product has no value. The build reads the text for what
-    # it returns and does not judge it otherwise. The first evaluation raises, as before.
+# The build does not know what a function returns. An array has a first and a second entry, as a pair has, and a chain
+# would go on with them.
+@traceable unit_gradient(position) = -position
+@kernel only_called_gradient(position, control) = begin
+    return unit_gradient(position)
+end
+@kernel only_named_call(position, control) = begin
+    gradient = unit_gradient(position)
+    return gradient
+end
+@kernel only_called_density(position, control) = begin
+    return unit_logdensity(position)
+end
+@testset "one number or one array from a function is refused by the first evaluation: $label" for (label, build) in
+        (("diagonal", diagonal), ("dense", dense))
+    for target in (only_called_gradient, only_named_call, only_called_density)
+        (; method, fresh) = build(target)
+        @test occursin("returned one value in place of the log density and its gradient",
+            refusal(() -> run!(fresh(), method.method)))
+    end
+end
+@testset "a text that does not fit the chain is refused for that" begin
+    # A chain without centring cells has no controls, so this product has no value.
     @kernel other_shapes(position, control) = begin
         return dot(position, control), -position
     end
-    (; method, fresh) = dense(other_shapes)
-    @test method isa QuorumMethod
-    @test_throws DimensionMismatch run!(fresh(), method.method)
+    @test_throws DimensionMismatch dense(other_shapes)
 end
 
 # The names of a kernel are its own, so one of the chain's may stand for another input: here the position is called

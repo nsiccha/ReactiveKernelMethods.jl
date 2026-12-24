@@ -1056,39 +1056,54 @@ end
     logdensity = returned[1]
     gradient = returned[2]
 end
-Base.@nospecializeinfer function _name_returned(@nospecialize(kernel::PureKernel))
-    spec, result, whole = getfield(kernel, :spec), getfield(kernel, :want), :__return__
-    want = (Symbol(whole, 1), Symbol(whole, 2))
-    parts = ReactiveKernels.KernelSpec[spec]
-    # `compose` joins ports of one type, and a text may declare that of its tuple.
-    S = _port_type(getfield(spec, :ports)[result])
-    if S === Any
-        whole = result
-    else
-        push!(parts, ReactiveKernels.rename(_jax_port_bridge(S, Any), :raw => result, :value => whole))
-    end
-    push!(parts, ReactiveKernels.rename(_returned_parts, :returned => whole, :logdensity => want[1],
-        :gradient => want[2]))
-    PureKernel(ReactiveKernels.compose(parts...); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
+# The same where only a run gives the value, as that of a function. An array has a first and a second entry too, and a
+# chain would go on with them.
+@traceable _two_results(returned) = returned
+@traceable _two_results(returned::Union{Number,AbstractArray}) = throw(ArgumentError(
+    "a warm-up's target returned one value in place of the log density and its gradient"))
+@kernel _checked_parts(returned) = begin
+    logdensity = _two_results(returned)[1]
+    gradient = _two_results(returned)[2]
 end
-# Whether the one result of a kernel is `:number` or `:array` and so no pair, as far as the build knows it: by the type
-# that the text declares, or by the layout of its value for `examples` of the inputs, which are read and not computed
-# with. `nothing` stands for a tuple and for a value that only a run gives, such as that of a function. The first
-# evaluation takes the two parts of it, and raises where there are none.
-Base.@nospecializeinfer function _single_result(@nospecialize(kernel::PureKernel), examples::Vector{Any})
+Base.@nospecializeinfer function _name_returned(@nospecialize(kernel::PureKernel), known::Bool)
     spec, result = getfield(kernel, :spec), getfield(kernel, :want)
+    ports = getfield(spec, :ports)
+    free(name) = haskey(ports, name) ? free(Symbol(:_, name)) : name
+    whole, want = result, (free(:_returned_logdensity), free(:_returned_gradient))
+    joined = ReactiveKernels.KernelSpec[spec]
+    # `compose` joins ports of one type, and a text may declare that of its tuple.
+    S = _port_type(ports[result])
+    if S !== Any
+        whole = free(:_returned)
+        push!(joined, ReactiveKernels.rename(_jax_port_bridge(S, Any), :raw => result, :value => whole))
+    end
+    push!(joined, ReactiveKernels.rename(known ? _returned_parts : _checked_parts, :returned => whole,
+        :logdensity => want[1], :gradient => want[2]))
+    PureKernel(ReactiveKernels.compose(joined...); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
+end
+# What the build knows of the one result of a kernel: `:pair`, `:unknown` for a value that only a run gives, or for one
+# number and one array the words that refuse them. It knows this by the type that the text declares, or by the layout
+# of the value for `examples` of the inputs, which are read and not computed with.
+Base.@nospecializeinfer function _known_result(@nospecialize(kernel::PureKernel), examples::Vector{Any})
+    spec, result = getfield(kernel, :spec), getfield(kernel, :want)
+    number, array = "one number: the gradient is missing", "one array: the log density is missing"
     S = _port_type(getfield(spec, :ports)[result])
-    S === Any || return S <: Number ? :number : S <: AbstractArray ? :array : nothing
+    S === Any || return S <: Number ? number : S <: AbstractArray ? array :
+        S <: Union{Tuple,NamedTuple} ? :pair : :unknown
     plan = ReactiveKernels.plan(spec; have=getfield(kernel, :have), want=(result,))
-    length(plan.have) == length(examples) || return nothing
+    length(plan.have) == length(examples) || return :unknown
     value = try
         _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, [result], true)(examples)
     catch err
-        # The text does not fit the examples. That is for its evaluation to say, and no answer here.
+        # The text does not fit the examples. The method's own layout pass reads it for the same shapes and says so.
         err isa Union{ArgumentError,DimensionMismatch,BoundsError} || rethrow()
-        nothing
+        return :unknown
     end
-    value isa Number ? :number : value isa AbstractArray ? :array : nothing
+    value isa Union{Tuple,NamedTuple} && return :pair
+    value isa Number && return number
+    value isa AbstractArray || return :unknown
+    # The layout of `transpose(q) * q` is an array of one entry, and its value a number.
+    length(value) == 1 ? "one value: the other part is missing" : array
 end
 
 # The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`, or
@@ -1099,7 +1114,7 @@ end
 # both vectors and nothing later would tell.
 # A kernel without a `PureKernel` around it has the inputs and the results of its text, as in every method.
 # A kernel that names its results gives them in the order it names them, as every method takes them. One with one result
-# gives the pair as a tuple. Where the build knows that it is one number or one array, the target forgot the other part.
+# gives the pair as a tuple. One number or one array is refused: the target forgot the other part.
 # A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
 # slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
 Base.@nospecializeinfer function _warmup_target(@nospecialize(target), @nospecialize(prototype::NamedTuple);
@@ -1112,13 +1127,12 @@ Base.@nospecializeinfer function _warmup_target(@nospecialize(target), @nospecia
     takes = !isnothing(names) && length(names) == length(chain) && !_chain_order_moved(names, chain)
     returns = string(given)
     if takes && given isa Symbol && getfield(target, :spec) isa ReactiveKernels.KernelSpec
-        single = _single_result(target, Any[getfield(prototype, name) for name in chain])
-        if isnothing(single)
-            target = _name_returned(target)
+        known = _known_result(target, Any[getfield(prototype, name) for name in chain])
+        if known isa Symbol
+            target = _name_returned(target, known === :pair)
         else
-            returns = (given === :__return__ ? "" : "`$given`, which is ") * "one $single: the " *
-                (single === :number ? "gradient" : "log density") * " is missing. End its text in " *
-                "`return logdensity, gradient`, or name both in the kernel's `want`"
+            returns = (given === :__return__ ? "" : "`$given`, which is ") * known *
+                ". End its text in `return logdensity, gradient`, or name both in the kernel's `want`"
         end
     end
     results = given isa NamedTuple ? keys(given) : given
