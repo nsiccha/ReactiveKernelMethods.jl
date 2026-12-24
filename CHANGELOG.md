@@ -531,6 +531,63 @@ this file. An entry that breaks something a dependant relies on says
   set; `test/pathfinder_method.jl`, "a start that is drawn, and what the
   constructor refuses".
 
+### A call of `mclmc_method` and `mclmc_tuning_method` refuses what the constructor refuses
+
+- **Breaking, and a wrong result in 0.1.95: a step built with `cached` took a
+  new position without its target.** A call that gave `position` or `control`
+  and no `logdensity` and `gradient` ran: the step took the value and the
+  gradient it was built with as those of the new position, so its first kick
+  turned by the wrong gradient and its energy error started from the wrong
+  energy, with no error. `run!` and `transition!` now refuse that call in the
+  words of the other samplers, "supply the cached target for the updated
+  position or control", and a call that gives one of `logdensity` and
+  `gradient` without the other. Give both with the position: they are what the
+  last step or the tuning returned.
+- **Breaking, and a wrong result in 0.1.95: a step size below zero ran the flow
+  backwards** where `decoherence_length = Inf`, without a word. With a finite
+  length it raised a `DomainError` that names no input. A call now refuses a
+  step size that is not finite and positive, whatever the decoherence length:
+  "step_size must be finite and positive".
+- **Breaking: every number that the constructor refuses is refused at a call
+  too,** by `run!` and by `transition!`, in the constructor's words. In 0.1.95
+  a call took them: a step size of `NaN` left the direction `NaN` and the
+  position where it was; with `trust = 0` no step's energy error moved the
+  step size; `energy_error_target = 0` counted every step as failed;
+  `n_averaged = 1` averaged nothing; `n_length = -1` ended in a `DomainError`
+  of a logarithm; and a scale or a direction that the constructor refuses was
+  taken. Give a value that the constructor takes.
+- **Breaking: `kicks` and `drifts` of a call are held to what a row is held
+  to.** Weights that are not finite, do not sum to 1 or do not read the same
+  from both ends ran as given; they are refused in the words of the row's
+  check, and so is an `order` of the tuning that is no even number.
+- **Breaking: a `position` of another length than the build's is refused on
+  the interpreter too,** with a `DimensionMismatch` that names it and both
+  axes, as for `lbfgs_method`. A `direction`, a `scale` and a cached
+  `gradient` that do not match the position are refused by name as well.
+  Compiled Julia refused such a call before, in the words "Julia transition
+  array axes". Build one method for each number of coordinates.
+- **What a row with another number of stages meets at a call is as it was,**
+  and the docstrings say it: the interpreter walks the row it is given, and
+  compiled Julia refuses one whose number of stages is not the build's, with
+  a `DimensionMismatch` that names `kicks`. Name the scheme where the method
+  is built, with `splitting`. `control` is not held to the build either.
+- **A number of a call is converted as the constructor converts it,** as for
+  `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
+  size one. Compiled Julia refused it with "expected a scalar of type
+  Float64".
+- The conditions stand in one function, which the two constructors call on
+  their keywords and every call on its entry, and the weights' conditions in
+  one that the row's check calls too. The check runs before a key is taken
+  from a Julia generator, so a refused call leaves the generator as it was.
+- **The JAX module and the C++ function do not ask any of this,** as before:
+  each computes with the numbers it is given, and its caller holds them to
+  these conditions.
+- A Julia generator together with `rng = random_stream(key)` in one call is
+  refused, as for every method of `draws_from` (its own entry, above).
+- Tests: `test/mclmc.jl`, "a call is refused what the constructor refuses, in
+  the same words", "a call with a row of another number of stages" and "a step
+  with a cached target is given the target with the position".
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:

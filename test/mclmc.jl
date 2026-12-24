@@ -290,6 +290,123 @@ end
     @test_throws ArgumentError tuning_method(; energy_error_target=0.0)
 end
 
+# Every number that a caller writes where a method is made is an input of a call too, and so are the weights of
+# the splitting. A call is held to what the constructor asks of them, by the same function, on the interpreter
+# and in compiled Julia. A call that is refused runs no step.
+@testset "a call is refused what the constructor refuses, in the same words" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    for call in (updates -> run!(STEP; updates...), updates -> transition!(PREPARED_STEP; updates...))
+        # Without the refresh, a step size below zero ran the flow backwards and no word said so.
+        @test_throws "step_size must be finite and positive" call((; step_size=-0.1, decoherence_length=Inf))
+        for step_size in (-0.1, 0.0, NaN, Inf)
+            @test_throws "step_size must be finite and positive" call((; step_size))
+        end
+        for decoherence_length in (0.0, -1.0, NaN)
+            @test_throws "decoherence_length must be positive" call((; decoherence_length))
+        end
+        for scale in ([1.0, 1.0, 0.0, 1.0, 1.0], -ones(D), fill(NaN, D), fill(Inf, D))
+            @test_throws "scale must be finite and positive" call((; scale))
+        end
+        for direction in (zeros(D), [NaN; DIRECTION[2:end]], fill(Inf, D))
+            @test_throws "direction must be finite and not zero" call((; direction))
+        end
+        @test_throws "vector of Float64" call((; position=Float32.(START)))
+        @test_throws "`rng` is a stream made with" call((; rng=nothing))
+        @test_throws "`rng` is a stream made with" call((; rng=Xoshiro(1)))
+        # The weights of a call are a row, as those of the build are.
+        @test_throws "sum to 1" call((; kicks=[0.3, 0.5, 0.3]))
+        @test_throws "from both ends" call((; kicks=[0.2, 0.5, 0.3]))
+        @test_throws "the weights of a splitting must be finite" call((; drifts=[NaN, 0.5]))
+        @test_throws "one kick more" call((; kicks=[0.5, 0.5]))
+        @test_throws "each a vector of numbers" call((; kicks=nothing))
+        # A position of another length than the build's is refused by name, and so is a vector that does not
+        # match the position.
+        @test_throws "`position` has the axes (Base.OneTo($(D + 1)),), and the method is built for the axes" call(
+            (; position=zeros(D + 1)))
+        @test_throws "direction must be a vector matching position" call((; direction=ones(D + 1)))
+        @test_throws "scale must be a vector matching position" call((; scale=ones(D - 1)))
+        # After the refusals the method takes the step that it took before.
+        @test alike(names, call((; rng=random_stream(7))), run!(STEP; rng=random_stream(7)))
+        # A number is converted as the constructor converts it: an integer, and a number of single precision.
+        @test alike(names, call((; step_size=1, decoherence_length=2)), run!(step_method(; step_size=1, decoherence_length=2)))
+        @test alike(names, call((; step_size=0.5f0)), run!(STEP; step_size=0.5))
+    end
+    # The tuning. Each call has short stages, so that a call that is not refused costs four steps.
+    brief(updates) = merge(SHORT, updates)
+    for call in (updates -> run!(TUNING; brief(updates)...), updates -> transition!(PREPARED_TUNING; brief(updates)...))
+        for counts in ((; n_step_size=-1), (; n_scale=-1), (; n_length=-1), (; n_scale=2.5))
+            @test_throws "numbers of steps" call(counts)
+        end
+        for energy_error_target in (0.0, -5e-4, NaN, Inf)
+            @test_throws "energy_error_target must be finite and positive" call((; energy_error_target))
+        end
+        for n_averaged in (1.0, 0.0, -3.0, NaN, Inf)
+            @test_throws "n_averaged is the number of steps" call((; n_averaged))
+        end
+        for trust in (0.0, -1.5, NaN, Inf)
+            @test_throws "trust must be finite and positive" call((; trust))
+        end
+        @test_throws "step_size must be finite and positive" call((; step_size=-0.4))
+        @test_throws "decoherence_length must be positive" call((; decoherence_length=0.0))
+        @test_throws "scale must be finite and positive" call((; scale=zeros(D)))
+        @test_throws "`rng` is a stream made with" call((; rng=nothing))
+        # The row's order is an input of the tuning beside its weights.
+        @test_throws "even number" call((; order=3))
+        @test_throws "sum to 1" call((; kicks=[0.3, 0.5, 0.3]))
+        @test_throws "`position` has the axes (Base.OneTo($(D + 1)),)" call((; position=zeros(D + 1)))
+        # After the refusals the tuning runs: a direction, then two normal vectors for each of its four steps. The
+        # step size and the numbers of the rule can be integers, as they can where the method is made.
+        @test call((; rng=random_stream(4), step_size=1, n_averaged=50, trust=2)).rng == random_stream(4, D * (1 + 2 * 4))
+    end
+    # A refused call takes no key from a generator.
+    rng = Xoshiro(5)
+    @test_throws "step_size must be finite and positive" transition!(PREPARED_STEP, rng; step_size=-0.1)
+    @test_throws "step_size must be finite and positive" run!(STEP, rng; step_size=-0.1)
+    @test_throws "numbers of steps" transition!(PREPARED_TUNING, rng; SHORT..., n_scale=-1)
+    @test rng == Xoshiro(5)
+    # A generator and a stream in one call are refused: the generator's key would replace the stream. The words
+    # are those of every method of `draws_from`.
+    together = "a Julia generator and `rng = random_stream(key)` were both given"
+    @test_throws together transition!(PREPARED_STEP, rng; rng=random_stream(2))
+    @test_throws together run!(STEP, rng; rng=random_stream(2))
+    @test_throws together transition!(PREPARED_TUNING, rng; SHORT..., rng=random_stream(2))
+    @test_throws together run!(TUNING, rng; SHORT..., rng=random_stream(2))
+    @test rng == Xoshiro(5)
+end
+
+# The text walks the row it is given, so the interpreter takes one with any number of stages and takes the step of
+# a method that is made with it. Compiled Julia holds the arrays of the build and refuses another number of stages.
+@testset "a call with a row of another number of stages" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    for scheme in (:leapfrog, :omelyan)
+        (; kicks, drifts) = SYMMETRIC_SPLITTINGS[scheme]
+        @test length(drifts) != length(STEP.inputs.drifts)
+        @test alike(names, run!(STEP; kicks, drifts), run!(step_method(; splitting=scheme)))
+        @test_throws DimensionMismatch transition!(PREPARED_STEP; kicks, drifts)
+        @test_throws "`kicks`: an array has the axes" transition!(PREPARED_STEP; kicks, drifts)
+    end
+end
+
+# A step that is built with `cached` never evaluates the target at the position it is given: it takes the entry's
+# `logdensity` and `gradient` as that position's. A call that moved the position and gave neither took its first
+# kick by the build's gradient, and no word said so. On the interpreter: the rule stands in the entry of a call,
+# which compiled Julia shares.
+@testset "a step with a cached target is given the target with the position" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    other = START .+ 0.1
+    value, gradient = joint(other, CURVATURE)
+    cached = step_method(; cached=joint(START, CURVATURE))
+    @test_throws "supply the cached target for the updated position or control" run!(cached; position=other)
+    @test_throws "supply the cached target for the updated position or control" run!(cached; control=CURVATURE ./ 2)
+    @test_throws "supply cached logdensity and gradient together" run!(cached; position=other, logdensity=value)
+    @test_throws "supply cached logdensity and gradient together" run!(cached; gradient)
+    @test_throws DimensionMismatch run!(cached; position=other, logdensity=value, gradient=ones(D + 1))
+    # Given the target with the position, the step is the one that evaluates the target there itself.
+    @test alike(names, run!(cached; position=other, logdensity=value, gradient), run!(STEP; position=other))
+    # A call that gives none of them starts where the method was made, as before.
+    @test alike(names, run!(cached), run!(STEP))
+end
+
 # ---- The tuning ----------------------------------------------------------
 
 @testset "the tuning's rule halves the step size after a step that failed" begin
