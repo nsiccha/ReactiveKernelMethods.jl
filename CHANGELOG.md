@@ -230,7 +230,7 @@ this file. An entry that breaks something a dependant relies on says
   its own, no signature Julia has made of the five builders named there
   holds a target's type.
 
-### The NUTS workload's transition takes a bound target
+### The image holds the NUTS transition of the shipped example
 
 - **The image of an installed package holds the transition that a bound
   target runs.** `bind_julia_oracle(workspace, oracle!)` (0.1.7) gives a handle
@@ -242,26 +242,39 @@ this file. An entry that breaks something a dependant relies on says
   have. The workload now hands it the handle, under both stopping rules.
 - **To get it, bind the target:**
   `bound = bind_julia_oracle(workspace, oracle!)`, then
-  `transition!(workspace, destinations, bound; inputs=args)`. The README's
-  first use of a workspace is now written so. `transition!` handed `oracle!`
-  itself computes the same and is compiled for each new function, as before:
-  1.12 to 1.22 s for NUTS at the candidate of 0.1.94 (one job on one CPU: the
-  first transition of the shipped NUTS example in its second pass, where the
-  target is a function Julia has not seen, in four processes).
-- **The image holds it for the workload's types:** a `Vector{Float64}`
-  position, a `Float64` control, either stopping rule, the diagonal metric and
-  the outputs `position`, `logdensity`, `gradient`, `n_states` and `diverged`.
-  A workspace of other types has its transition compiled at the first call,
-  once for every bound target.
+  `transition!(workspace, destinations, bound; inputs=args)`.
+  `examples/samplers/nuts.jl` and the README's first use of a workspace are
+  now written so. `transition!` handed `oracle!` itself computes the same and
+  is compiled for each new function, as before: 1.12 to 1.22 s for NUTS at
+  0.1.94 (one job on one CPU: the first transition of the NUTS example as
+  0.1.94 ships it, which hands the function, in its second pass, where the
+  target is a function Julia has not seen; four processes of two commits of
+  that version).
+- **The image holds it for the call of `examples/samplers/nuts.jl`.** An
+  image serves a call of exactly its types, and the list of outputs and the
+  control's type are among a transition's. The workload had a `Float64`
+  control and five outputs, which no document and no dependant has; the
+  example has no control (`control=()`) and every output of
+  `nuts_outputs(method)`. The workload now makes the example's call,
+  statement for statement: a `Vector{Float64}` position, a `UInt64` key, no
+  control, the diagonal metric, `gradient=:eval`, every output, either
+  stopping rule. The number of coordinates and `max_depth` are values of a
+  workspace and not types, so the image's transition serves any. A workspace
+  of other types has its transition compiled at the first call, once for
+  every bound target.
+- **A first build with a `Float64` control and the five outputs** (as
+  `benchmark/nuts/startup_native.jl` makes it) no longer has the workload's
+  own shape. What Julia compiles for it beyond 0.1.94 is not measured.
 - **What the handle costs was measured for 0.1.7**
   (`benchmark/precompile/heldout/README.md`, an image a downstream package had
-  trained): one call that is not inlined, about 65 ns for each gradient of an
-  8-coordinate Gaussian (2,046 against 2,363 thousand gradients a second),
-  and nothing that showed beside the host's spread for a 56-coordinate panel
-  model differentiated by Enzyme (51.2 against 49.5). The handle allocates
-  nothing: both forms allocated the same, none for the Gaussian.
-  There a first transition for a new target took 7.6 ms bound and 703 ms
-  handed the function.
+  trained). The handle holds the target as `Any`, so each call of the target
+  is dispatched at run time: about 65 ns for each gradient of an 8-coordinate
+  Gaussian (2,046 against 2,363 thousand gradients a second), and nothing
+  that showed beside the host's spread for a 56-coordinate panel model
+  differentiated by Enzyme (51.2 against 49.5). The handle allocates nothing:
+  both forms allocated the same, none for the Gaussian. There the binding and
+  a first transition for a new target took 7.6 ms together, and a first
+  transition handed the function 703 ms.
 - **Its seconds with this package's own image are not measured yet.** The
   same benchmark saw the transition compiled again where a model's packages
   were loaded after the image had been built, so a session that loads other
@@ -269,9 +282,12 @@ this file. An entry that breaks something a dependant relies on says
 - **A prepared sampler is as it was.** `prepare_julia(sampler; oracle! = f)`
   keeps the type of `f` in the prepared sampler's type, and its transition is
   compiled for each new `f`.
-- `test/precompile_consumer/runtests.jl` holds it: in a fresh process with the
-  workload in the image, a first transition for a bound target compiles no
-  `transition!`, and one handed the function itself compiles one.
+- `test/precompile_consumer/runtests.jl` holds it, in fresh processes with the
+  workload in the image: the shipped example, run as it stands, compiles no
+  `transition!`; a workspace of 50 coordinates and a depth of 10 under the
+  other stopping rule compiles none for a bound target, and one where it is
+  handed the function itself. The file builds the image with the workload and
+  runs in no hosted job (`[local]` in `test/groups.toml`).
 
 ### L-BFGS, a finite start, Pathfinder and importance resampling as methods
 

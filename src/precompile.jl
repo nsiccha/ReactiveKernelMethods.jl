@@ -64,25 +64,42 @@ _precompile_destination(x) = nothing
     if _precompile_nuts()
         # A block of its own: PrecompileTools before 1.3 gives the setup no scope.
         let q = [-0.4, 0.1, 0.3], d = length(q), value = -sum(abs2, q) / 2,
-                outputs = (:position, :logdensity, :gradient, :n_states, :diverged),
                 black_box = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
                     jax=JAXBinding("rkm_nuts", "value_gradient"))
             @compile_workload begin
+                # The call that `examples/samplers/nuts.jl` shows, statement for statement and
+                # with its keywords in its order, under both stopping rules. An image holds
+                # compiled code for the exact types of a call. Those of a transition are the
+                # workspace's type and the tuples of its destinations and inputs, and the
+                # workspace's type takes the stopping rule, the metric, the control's type and
+                # the list of outputs. So this is the example's shape: no control (`()`), a
+                # `UInt64` key, the diagonal metric and every output of `nuts_outputs`. A call
+                # of another shape has its transition compiled in the session. The numbers of
+                # coordinates and of doublings are values of a workspace and not in its type:
+                # the 3 and 3 here stand for any.
                 for rule in (:dynamichmc, :blackjax)
                     method = reactive_nuts_method(; value_and_gradient=black_box, rule)
-                    prototypes = reactive_nuts_prototypes(method; key=UInt64(97), position=q, control=0.0,
-                        step_size=0.25, inverse_mass=ones(d), max_depth=3, logdensity=value, gradient=-q)
-                    inputs = nuts_inputs(method)
+                    prototypes = reactive_nuts_prototypes(method; position=q, logdensity=value,
+                        gradient=-q, inverse_mass=ones(d), step_size=0.25, max_depth=3,
+                        key=UInt64(97), control=())
+                    inputs, outputs = nuts_inputs(method), nuts_outputs(method)
                     program = resolve_method(method; valid=inputs, outputs)
                     workspace = prepare_julia(program, prototypes; gradient=:eval)
-                    arguments = resolved_inputs(NamedTuple{inputs}(prototypes),
-                        (; key=UInt64(98), position=q, logdensity=value, gradient=-q))
+                    destinations = map(outputs) do name
+                        x = prototypes[name]
+                        x isa AbstractArray ? similar(x) : nothing
+                    end
                     # Through the handle of `bind_julia_oracle`, which is of one type for every
                     # target: the transition compiled here is the one a bound target of a user's
                     # runs. Handed `_precompile_filled!` itself, the transition would be compiled
                     # for that function's type, which no call from outside can have.
-                    transition!(workspace, map(n -> _precompile_destination(prototypes[n]), outputs),
-                        bind_julia_oracle(workspace, _precompile_filled!); inputs=arguments)
+                    bound = bind_julia_oracle(workspace, _precompile_filled!)
+                    template = NamedTuple{inputs}(prototypes)
+                    NamedTuple{outputs}(transition!(workspace, destinations, bound; inputs=Tuple(template)))
+                    # A chain's further transitions, as the README writes them: the entry values
+                    # with the moving state replaced. The tuple has the type of the one above.
+                    transition!(workspace, destinations, bound; inputs=resolved_inputs(template,
+                        (; key=UInt64(98), position=q, logdensity=value, gradient=-q)))
                 end
                 for metric in (:diagonal, :dense)
                     jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))

@@ -536,16 +536,21 @@ the result as `transition!(workspace, destinations, bound; inputs=args)`.
 `bound` is of one type for every target, so Julia compiles the transition once
 for a workspace's types, and for a new `oracle!` only the call of `oracle!`
 itself. `transition!` takes `oracle!` in the handle's place too and computes
-the same, compiled again for every new function. The handle costs one call
-that is not inlined: about 65 ns for each gradient of an 8-coordinate
-Gaussian, and nothing that showed beside the host's spread for a 56-coordinate
-panel model differentiated by Enzyme; it allocates nothing
-([measured](benchmark/precompile/heldout/README.md)). From 0.1.95 the NUTS
-workload in the image of an installed package runs its transition through
-such a handle, so the image holds the transition of a bound target for the
-workload's types: a `Vector{Float64}` position, a `Float64` control, either
-stopping rule and the outputs `position`, `logdensity`, `gradient`, `n_states`
-and `diverged`.
+the same, compiled again for every new function. The handle holds the target
+as `Any`, so each call of the target is dispatched at run time: about 65 ns
+for each gradient of an 8-coordinate Gaussian, and nothing that showed beside
+the host's spread for a 56-coordinate panel model differentiated by Enzyme; it
+allocates nothing ([measured](benchmark/precompile/heldout/README.md)).
+
+[`examples/samplers/nuts.jl`](examples/samplers/nuts.jl) is this first use
+from the method to the result. From 0.1.95 the image of an installed package
+holds the transition that the example runs: the NUTS workload makes the
+example's call, under either stopping rule. Its types are a `Vector{Float64}`
+position, a `UInt64` key, no control (`control=()`), the diagonal metric,
+`gradient=:eval` and every output of `nuts_outputs(method)`. The number of
+coordinates and `max_depth` are values of a workspace and not types, so they
+can be any. A call with another control's type or another list of outputs has
+its transition compiled at the first call, once for every bound target.
 
 From 0.1.7, a downstream package can train this Julia sampler once in the same
 way and use it with new callable types. Keep the model out of the control and
