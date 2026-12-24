@@ -166,7 +166,7 @@ Data written into a kernel's text are compiled with it, and another dataset need
 
 ## A model's log density and its data
 
-`warmuphmc_method` also takes the model as it is, a log density in the model's own coordinates, and nobody writes a gradient:
+Either warm-up also takes the model as it is, a log density in the model's own coordinates, and nobody writes a gradient:
 
 ```julia
 using ReactiveKernels: @kernel
@@ -208,7 +208,14 @@ states = fit.run_quorum(states, min_completed, thresholds)
 
 A function of a module that was not given its data raises. To have one compiled function for many datasets of a size, bind inside of it and pass the prepared data as its argument.
 
-Where the prototype has `data`, a `value_and_gradient` is called with them too, as `value_and_gradient(position, control, data)`, whether it is a black box or a kernel. `fixed_dense_method` takes neither `logdensity` nor `data`.
+Where the prototype has `data`, a `value_and_gradient` is called with them too, as `value_and_gradient(position, control, data)`, whether it is a black box or a kernel.
+
+`fixed_dense_method` takes `logdensity`, `ad_backend` and a prototype with `data` in the same way, and `fixed_dense_state` gives a chain the data of its prototype. It has no centring cells, so a chain moves in the model's own coordinates:
+
+```julia
+prototype = fixed_dense_prototype(Float64, 3; data=(; x, y))
+method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
+```
 
 ## The random draws
 

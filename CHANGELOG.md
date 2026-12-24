@@ -201,7 +201,12 @@ this file. An entry that breaks something a dependant relies on says
 - **`QuorumMethod(...; data)` names the source quantities that stay the same
   for a run,** as a tuple or as one name. It refuses one that the method
   writes, and `quorum_state` refuses chains with different data.
-- `fixed_dense_method` and the NUTS methods take no `logdensity`.
+- **`fixed_dense_method` takes `logdensity` and `ad_backend` in the same way,**
+  and `fixed_dense_prototype` the model's `data`. `fixed_dense_state` gives a
+  chain the data of the prototype, without a copy, and refuses data of another
+  kind. `value_and_gradient` was a required keyword here, too. The method has no
+  centring cells, so a chain moves in the model's own coordinates.
+- The NUTS methods take no `logdensity`.
 - `test/warmuphmc_log_density.jl` holds the chain to that of a black box with
   a gradient written by hand: on the interpreter, as compiled Julia and, where
   `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed

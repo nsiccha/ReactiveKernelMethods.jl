@@ -1132,7 +1132,8 @@ Base.@nospecializeinfer function _warmup_target(@nospecialize(target), @nospecia
             target = _name_returned(target, known === :pair)
         else
             returns = (given === :__return__ ? "" : "`$given`, which is ") * known *
-                ". End its text in `return logdensity, gradient`, or name both in the kernel's `want`"
+                ". End its text in `return logdensity, gradient`, or name both in the kernel's `want`. A model's " *
+                "log density without a gradient is given as `logdensity`"
         end
     end
     results = given isa NamedTuple ? keys(given) : given
@@ -1166,6 +1167,27 @@ Base.@nospecializeinfer function _check_chain_types(keyword, @nospecialize(spec)
         types[name] <: P || throw(ArgumentError("a kernel given as `$keyword` declares its input `$name` as $P, " *
             "and a chain of this prototype gives it a $(types[name])"))
     end
+end
+
+# A caller of the warm-up `builder` gives its target by one of two keywords, and with a log density the backend that
+# differentiates it.
+Base.@nospecializeinfer function _check_target_given(builder, @nospecialize(value_and_gradient),
+        @nospecialize(logdensity), @nospecialize(ad_backend))
+    isnothing(value_and_gradient) == isnothing(logdensity) && throw(ArgumentError(
+        "give `$builder` its target as `value_and_gradient` or as `logdensity`, " *
+        (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
+    isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
+        "name the backend that differentiates `logdensity`, as in `ad_backend=AutoEnzyme()` after " *
+        "`using DifferentiationInterface, Enzyme` " *
+        "(a DifferentiationInterface backend)"))
+end
+# The target as a chain of `prototype` calls it, from either keyword. `to_model` is the map of a centring frame.
+Base.@nospecializeinfer function _chain_target(@nospecialize(value_and_gradient), @nospecialize(logdensity),
+        @nospecialize(to_model), @nospecialize(ad_backend), @nospecialize(prototype::NamedTuple))
+    data = haskey(prototype, :data)
+    target = isnothing(logdensity) ? value_and_gradient : _density_target(logdensity, to_model, ad_backend,
+        eltype(prototype.position), data ? typeof(prototype.data) : nothing)
+    _warmup_target(target, prototype; data)
 end
 
 # ---- A model's log density as the target --------------------------------------
@@ -1425,15 +1447,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
-    isnothing(value_and_gradient) == isnothing(logdensity) && throw(ArgumentError(
-        "give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, " *
-        (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
-    isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
-        "name the backend that differentiates `logdensity`, as in `ad_backend=AutoEnzyme()` after " *
-        "`using DifferentiationInterface, Enzyme` " *
-        "(a DifferentiationInterface backend)"))
+    _check_target_given("warmuphmc_method", value_and_gradient, logdensity, ad_backend)
     holds_data = haskey(prototype, :data)
-    data_type = holds_data ? typeof(prototype.data) : nothing
     adapt_centering = warmuphmc_centering(prototype) === :adapt
     adapt_chains = !isnothing(level)
     score_pairs = adapt_centering && !isempty(prototype.centering_indices)
@@ -1458,8 +1473,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
-    target = _warmup_target(isnothing(logdensity) ? value_and_gradient :
-        _density_target(logdensity, to_model, ad_backend, T, data_type), prototype; data=holds_data)
+    target = _chain_target(value_and_gradient, logdensity, to_model, ad_backend, prototype)
     bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
@@ -1574,12 +1588,15 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
     T = eltype(prototype.position)
     inputs = _whmc_inputs(T, length(prototype.position), length(prototype.control),
         position, inverse_mass, control)
-    graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
     _whmc_check_inputs(method, prototype)
-    foreach(name -> _check_data(method, name, prototype[name]), method.data)
-    values = merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
-        (; chain_key=_whmc_root_key(prototype.chain_key, key)))
+    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
+        (; chain_key=_whmc_root_key(prototype.chain_key, key))))
+end
+# The state of one chain from `values`: its own copies, and the data of its fit as they are.
+function _whmc_start(method::QuorumMethod, values::NamedTuple)
+    foreach(name -> _check_data(method, name, values[name]), method.data)
+    graph = method.method.graph
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => n in method.data ? values[n] : deepcopy(values[n]) for n in sources)...)
 end

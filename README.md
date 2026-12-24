@@ -1235,7 +1235,8 @@ rounds while the queue has work. Empty lanes at the end of a batch can
 still cost device time. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
-`value_and_gradient` to `fixed_dense_method` and start each
+`value_and_gradient`, or with a model's `logdensity` and an `ad_backend`,
+to `fixed_dense_method` and start each
 `fixed_dense_state` with separate `key` and `sampling_key`.
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
