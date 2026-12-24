@@ -69,6 +69,12 @@ end
         # of the restart. It keeps the step size it was restarted from, and not `exp(0) = 1`.
         unmoved = run!(again; held(start)...)
         @test values(unmoved)[1:5] === values(dual_averaging_restart(exp(log(T(0.3)))))
+        # Compiled Julia takes `average` as a call of the same function. The prepared method is held to
+        # the two records the interpreter gave, at the iteration of the restart and after it.
+        prepared = prepare_julia(again)
+        @test values(transition!(prepared; held(start)...))[1:5] === values(unmoved)[1:5]
+        @test values(transition!(prepared; held(start)..., da_m=2, da_log_step_bar=log(T(0.7))))[1:5] ===
+            values(restarted)[1:5]
         # Stan's update as DynamicHMC and WarmupHMC run it: the first one is iteration two, and the
         # average takes the step this update proposes.
         ours, theirs = held(start), start

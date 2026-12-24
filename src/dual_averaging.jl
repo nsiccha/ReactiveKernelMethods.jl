@@ -44,6 +44,12 @@ run it: the restart was iteration one, so the first update is iteration two,
 and the average takes the step that this update proposes. The usual settings
 are `gamma = 0.05`, `t0 = 10` and `kappa = 0.75`.
 
+The update at iteration `m` moves `log_step_bar` by the weight `m^-kappa`
+towards the proposed `log_step`. The first weight is `2^-kappa` and not one, so
+`log_step_bar` keeps weight on the zero of the restart:
+[`dual_averaging_averaged_step_size`](@ref) says how much, and what a caller
+with few updates keeps.
+
 Nothing is checked, and the numbers keep the float type of the state (see
 [`dual_averaging_restart`](@ref)).
 """
@@ -74,19 +80,38 @@ end
 """
     dual_averaging_averaged_step_size(state)
 
-The step size to keep when adaptation ends. Once an update has run it is
-`exp(state.log_step_bar)`, the exponential of the average of the logarithms
-of the steps.
+The step size to keep when adaptation ends: `exp(state.log_step)` for a state
+with `state.m == 1`, and `exp(state.log_step_bar)` for every other state.
 
-A state that no update has moved since its restart has averaged no step. Its
-`log_step_bar` is the zero of the restart, and `exp(0) = 1` is a step size
-that has nothing to do with the one the state was started from. For such a
-state this gives the step size of the restart, `exp(state.log_step)`: what a
-caller keeps when it ends adaptation before the first update is the step
-size it began with.
+A state that no update has moved since [`dual_averaging_restart`](@ref) made
+it has averaged no step. Its `log_step_bar` is the zero of the restart, and
+`exp(0) = 1` is a step size that has nothing to do with the one the state was
+started from. For such a state this gives the step size of the restart: what a
+caller keeps when it ends adaptation before the first update is the step size
+it began with.
 
-The restart is iteration one and each update of either kind adds one, so
-`state.m == 1` is what says that no update has run.
+What `exp(state.log_step_bar)` is depends on the update that moved the state.
+
+- After [`dual_averaging_update_used`](@ref) the first update has the weight
+  one. `log_step_bar` is then a weighted average of the logarithms of the
+  steps that the transitions used, and nothing of the restart's zero is in it.
+- After [`dual_averaging_update`](@ref) the first update has the weight
+  `2^-kappa`, and `log_step_bar` keeps weight on the zero it started from:
+  `w = prod(1 - j^-kappa for j in 2:k+1)` after `k` updates. The rest of the
+  weight is on the logarithms of the proposed steps. So the step size kept is
+  pulled towards 1: where every proposed step is `s`, it is `s^(1 - w)`.
+
+With `kappa = 0.75`, `w` is 0.405 after one update, 0.228 after two, 0.103
+after four, 0.031 after nine and 0.0008 after 49. A caller that ends adaptation
+after few updates of [`dual_averaging_update`](@ref) therefore keeps a step
+size nearer to 1 than the steps it adapted. Where those are 0.01, it keeps
+0.065 after one update, 0.016 after four and 0.0100 after 49.
+
+`state.m == 1` says that no update has run for a state that
+[`dual_averaging_restart`](@ref) made: the restart is iteration one and each
+update of either kind adds one. It does not say so for a record written by
+hand with another count: one written with `m == 0` has `m == 1` after its
+first [`dual_averaging_update`](@ref).
 """
 dual_averaging_averaged_step_size(state) =
     exp(ifelse(state.m == 1, state.log_step, state.log_step_bar))

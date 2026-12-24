@@ -27,13 +27,29 @@ this file. An entry that breaks something a dependant relies on says
   is 1.
 - **The rule, said once: a state of dual averaging that no update has moved
   since its restart keeps the step size it was restarted from.**
-  `dual_averaging_averaged_step_size(state)`, new and exported, is
-  `exp(state.log_step)` at `state.m == 1` and `exp(state.log_step_bar)` from
-  the first update on. The state `dual_averaging` gives it as `average`, so
+  `dual_averaging_averaged_step_size(state)`, new and exported, returns
+  `exp(state.log_step)` for a state with `state.m == 1` and
+  `exp(state.log_step_bar)` for every other state. For a state that
+  `dual_averaging_restart` made, `m == 1` says that no update has run; a
+  record written by hand with `m == 0` has `m == 1` after its first
+  `dual_averaging_update`. The state `dual_averaging` gives it as `average`, so
   every chain that holds the state has the rule, and a package that calls
   the function on a record of its own has it too. The record of the NUTS
   segment (`dual_averaging_state`) had it already: its `averaged_step_size`
   starts at the step size.
+- **What a limit of 2 or more keeps is unchanged, and for a small limit it
+  is not the adapted step size.** The warm-up's update is
+  `dual_averaging_update`, with the count of DynamicHMC and WarmupHMC: its
+  first update has the weight `2^-0.75` and not one, so `log_step_bar` keeps
+  weight on the zero it starts from, `prod(1 - j^-0.75 for j in 2:k+1)` after
+  `k` updates. That is 0.405 after one update, 0.228 after two, 0.103 after
+  four, 0.031 after nine and 0.0008 after 49. A limit of `L` gives `L - 1`
+  updates before the step size is kept. So a chain whose adapted steps are
+  0.01 keeps 0.065 with a limit of 2, 0.016 with a limit of 5 and 0.0100
+  with the default of 50: the fewer updates, the nearer to 1. The docstring of
+  `dual_averaging_averaged_step_size` says the same. With
+  `dual_averaging_update_used`, BlackJAX's count, the first update has the
+  weight one and nothing of the start is kept.
 - **Breaking, for a state whose fields are written by hand:** `average` of a
   state at `m == 1` no longer reads `log_step_bar`. A caller that sets
   `m = 1` with an average of its own and then reads `average` got the
@@ -46,7 +62,8 @@ this file. An entry that breaks something a dependant relies on says
   (`src/adaptive_warmup_mcmc.jl`), which is `exp(0)` for a state that no
   update has moved, so at these two limits the two packages now differ.
 - `test/warmuphmc_inputs.jl` holds both limits on a normal target, across
-  the first restart. `test/fixed_dense.jl` holds the state and the function.
+  the first restart. `test/fixed_dense.jl` holds the state and the function,
+  on the interpreter and as compiled Julia.
 
 ### Dual averaging is written once, as four plain functions that a package can take
 
