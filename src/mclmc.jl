@@ -427,7 +427,7 @@ _is_step_count(n) = n isa Integer && n >= 0
 function _mclmc_entry(x::NamedTuple)
     position = x.position
     position isa AbstractVector{Float64} || throw(ArgumentError(
-        "MCLMC draws from a stream, which gives 64-bit numbers: the position is a vector of Float64, got $(typeof(position))"))
+        "MCLMC is written for Float64: the position is a vector of Float64, got $(typeof(position))"))
     d = length(position)
     d >= 2 || throw(ArgumentError("MCLMC needs a position of at least two coordinates: its direction lies on a sphere, got $d"))
     at = findfirst(!isfinite, position)
@@ -548,7 +548,11 @@ chains stepped side by side stay in step.
 - `rng` is a stream, `random_stream(key)`. The step draws two normal vectors
   from it inside its method, so every target computes them from the same key.
   Pass each step its own stream, `transition!(prepared; rng=random_stream(seed, t, 0))`,
-  or a Julia generator, `transition!(prepared, generator)`.
+  or a Julia generator, `transition!(prepared, generator)`. **A call without
+  either draws from the stream that the method was built with, so every such
+  call draws the same numbers:** a loop of `transition!(prepared; position,
+  direction)` turns the direction by the same two vectors at every step, and
+  its chain does not sample the target.
 - `scale` is a diagonal preconditioner, a standard deviation for each
   coordinate (not a variance): the step runs in the coordinates
   `position ./ scale`, and `step_size` and `decoherence_length` are lengths
@@ -622,8 +626,8 @@ where the refresh is off. Hold the numbers of a call of theirs to the same
 conditions. A position with a NaN or an infinity they refuse where the target
 has no finite value there, in the words above.
 
-The position is `Float64`, as a stream draws 64-bit numbers, and has at least
-two coordinates.
+The method is written for `Float64`, so the position is a vector of `Float64`.
+It has at least two coordinates.
 
 The step is Robnik and Seljak's (arXiv:2303.18221), in the discrete form of
 Robnik, De Luca, Silverstein and Seljak (arXiv:2212.08549, eq. 15 and 16) with
@@ -801,7 +805,8 @@ the tuning runs, before its first step and in every form.
 `value_and_gradient`, `rng`, `scale`, `splitting` and `control` are as for
 [`mclmc_method`](@ref), with `scale` and `decoherence_length` the ones the
 tuning starts from. The first direction is drawn from the stream, uniformly
-on the sphere. The outputs are `step_size`, `decoherence_length`, `scale`,
+on the sphere. A call without a stream or a generator repeats the draws of the
+stream that the tuning was built with. The outputs are `step_size`, `decoherence_length`, `scale`,
 `position`, `direction`, `logdensity`, `gradient`, `rng` and the three counts
 `n_step_size_failed`, `n_scale_failed` and `n_length_failed`. A call evaluates
 the target once at its start and then once for each drift of the row in every
