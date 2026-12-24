@@ -981,8 +981,8 @@ per row as `y .~ Normal.(mu, sigma)`.
 
 `brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
 these switches to BRM. Use the same options for `adaptive_centering_problem`.
-`export_brm_method` in `examples/brm_export.jl` applies them to the native
-checkpoint, kernels and exported inventory together.
+`export_brm_method` applies them to the native checkpoint, kernels and
+exported inventory together.
 
 ### Stationary walks in level coordinates
 
@@ -1056,11 +1056,17 @@ The emitted Julia method owns all numerical transitions and admission decisions.
 Add this repository's `python/` directory and Treebars' `python/` directory to
 `PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
 
-Export a BRM model with bounded output using the existing helper. Choose
-`kind`; there is no default:
+Export a BRM model with bounded output using `export_brm_method`. It is a
+function of this package, and its methods are in an extension that Julia loads
+once BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
+LogDensityProblems are loaded. A session that holds an `RKBRMI` model has the
+first two and LogDensityProblems loaded. Before the extension is loaded, the
+error of a call names the packages that are missing. Choose `kind`; there is
+no default:
 
 ```julia
-include("examples/brm_export.jl")
+using ReactiveKernelMethods, BayesianRegressionModels, ReactiveKernelsPPL
+using WarmupHMC, Enzyme, LogDensityProblems
 # WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
 export_brm_method("my-export", rk; kind=:warmuphmc)
 # Adaptive centring, also run by WarmupHMCBundle
@@ -1071,6 +1077,9 @@ export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 # Float32 for the device, with model quantities a consumer predicts from:
 export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32, values=(:mu,))
 ```
+
+`examples/brm_export.jl` held the function before. It now loads these packages
+and defines nothing, for a script that still includes it.
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. Metadata names each unconstrained model-frame coordinate,
