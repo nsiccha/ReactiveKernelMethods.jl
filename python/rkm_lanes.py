@@ -108,6 +108,20 @@ def stack_prepared(trees, shared=None):
                                          for once, column in zip(shared, columns)]), tuple(shared)
 
 
+def lane_axes(tree, shared=None):
+    """The `in_axes` of a map over lanes for an argument that is a tree of `stack_prepared`.
+
+    0 at a leaf with a row for each lane, and `None`, not mapped, at a shared
+    one. Without `shared` every leaf has a row: 0.
+    """
+    if shared is None:
+        return 0
+    leaves, structure = jax.tree.flatten(tree)
+    if len(shared) != len(leaves):
+        raise ValueError(f"{len(shared)} leaves are named as shared or not; the prepared inputs have {len(leaves)}")
+    return jax.tree.unflatten(structure, [None if once else 0 for once in shared])
+
+
 def lane_inputs(shared=None):
     """The function `(stacked, row) -> one fit's prepared inputs`, for a tree of `stack_prepared`.
 

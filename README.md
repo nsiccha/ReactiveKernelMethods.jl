@@ -1429,6 +1429,15 @@ commit follows the sizing of its lanes. A batch that stops before it, as when th
 sizing finds no room on the card for one ladder, leaves no manifest: `resume=True`
 starts it again in the same folder and goes on to the batches after it.
 
+A prepared input that is equal in every fit of a replica batch is passed once
+here too: the warm-up's lanes, the ladders of a sampling segment and the sizing
+of the lanes take it without a lane axis. The sizing counts it once where it
+counted it for every lane, so on a card a batch can be given more physical
+lanes than before, and with them another order of its temperatures. The
+manifest's `lane_plan` has the bytes of a lane's own inputs as
+`prepared_bytes_per_lane` and those of the shared inputs as
+`shared_prepared_bytes`.
+
 ## Development
 
 An installed ReactiveKernelMethods holds the builders of a first NUTS compiled

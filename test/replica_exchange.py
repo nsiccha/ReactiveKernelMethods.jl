@@ -24,7 +24,8 @@ from rkm_bundle import FitJob
 from rkm_fits import admitted_draws, finalize_fit_diagnostics, fit_ledger, run_fits, sample_fits
 from rkm_lanes import LaneExecutables
 import rkm_lanes
-from rkm_replica import ReplicaExchangeBundle, _sample_segments, _warm_cohorts
+import rkm_replica
+from rkm_replica import ReplicaExchangeBundle, _batch_operations, _sample_segments, _warm_cohorts
 from rkm_replica_memory import replica_lane_plan
 from rkm_storage import Store
 
@@ -126,13 +127,19 @@ def check(gaussian, methods, output):
     # Fit just one physical ladder at a time, but keep all three cold chains in
     # the original admission group. Judging after each chunk would omit one.
     data = bundle.prepare(job.inputs)
-    args = (bundle, LaneExecutables(bundle, bundle.segment_length), _sample_segments(bundle),
-            data, bundle.initial_values(job, data), jax.random.key(0))
+    # The plan of the operations that the batch below builds: its one fit
+    # shares every prepared input with itself, so none has a lane axis.
+    shared, warmup, sample = _batch_operations(bundle, [data], bundle.segment_length)
+    assert all(shared), shared
+    args = (bundle, warmup, sample, data, bundle.initial_values(job, data), jax.random.key(0))
     with patch("rkm_replica_memory.allocator_budget", return_value=1):
         with np.testing.assert_raises_regex(MemoryError, "One replica ladder"):
-            replica_lane_plan(*args, 12, 1, bundle.segment_length)
+            replica_lane_plan(*args, 12, 1, bundle.segment_length, shared=shared)
     with patch("rkm_replica_memory.allocator_budget", return_value=2**40):
-        one = replica_lane_plan(*args, bundle.levels, 1, bundle.segment_length)
+        one = replica_lane_plan(*args, bundle.levels, 1, bundle.segment_length, shared=shared)
+    # The plan counts a shared input once, and nothing of it for each lane.
+    assert one["shared_prepared_bytes"] == sum(leaf.nbytes for leaf in jax.tree.leaves(data)) > 0, one
+    assert one["prepared_bytes_per_lane"] == 0, one
     with patch("rkm_replica_memory.allocator_budget", return_value=one["estimated_peak_bytes"]):
         requested = np.int64(12) if dtype == np.float32 else None
         sampled = sample_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length,
@@ -347,6 +354,54 @@ def check_stop_before_checkpoint(gaussian, methods, output):
               "the batch after it, each with the trace blocks and outcomes of a run that never stopped")
 
 
+def check_shared_inputs(gaussian, methods, output):
+    """A batch whose fits share their prepared input, against the same batch with a row for each lane.
+
+    Two fits with the same data in one batch: the warm-up's lanes and the
+    ladders of a segment are given that input once. The same batch with the
+    input stacked over the lanes must write the same trace blocks and
+    outcomes. A batch of two fits with different data has a row for each lane.
+    """
+    fixture = output / "shared-inputs"
+    fixture.mkdir(parents=True)
+    for name in ("export.json", "method.py"):
+        shutil.copyfile(gaussian / name, fixture / name)
+    (fixture / "model.py").write_text(MODEL)
+
+    def bundle():
+        return ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=2,
+            min_completed=1, init="start", steps=4, draws=16)
+
+    def run(name, jobs):
+        fresh = bundle()
+        return run_fits(fresh, jobs, output / name, batch_size=2, segment_draws=fresh.segment_length)
+
+    built, operations = [], rkm_replica._batch_operations
+
+    def recorded(*args):
+        result = operations(*args)
+        built.append(result[0])
+        return result
+
+    same = [FitJob(f"fit{i}", {"separation": 1.}, seed=4300 + i) for i in range(2)]
+    other = [FitJob(f"fit{i}", {"separation": 1. + i}, seed=4300 + i) for i in range(2)]
+    with patch("rkm_replica._batch_operations", recorded):
+        ledger = run("shared", same)
+        with patch("rkm_replica.shared_leaves", lambda trees: (False,) * len(jax.tree.leaves(trees[0]))):
+            stacked = run("shared-stacked", same)
+        differing = run("not-shared", other)
+    assert len(built) == 3 and all(built[0]) and not any(built[1]) and not any(built[2]), built
+    assert all(a["status"] == "complete" for a in differing["attempts"].values()), differing["attempts"]
+    assert all(a["status"] == "complete" for a in ledger["attempts"].values()), ledger["attempts"]
+    assert ledger["attempts"] == stacked["attempts"], (ledger["attempts"], stacked["attempts"])
+    for job in same:
+        group = ledger["attempts"][job.fit_id]["group"]
+        once, each = (Store(output / name / group).manifest() for name in ("shared", "shared-stacked"))
+        assert once["fits"] == each["fits"] and once["rounds"] == each["rounds"], job.fit_id
+    print("two fits with one prepared input: the batch was given it once and wrote the trace blocks and "
+          "outcomes of the same batch with a row for each lane")
+
+
 def check_centering(export, methods, output):
     bundle = ReplicaExchangeBundle(export, methods=methods, temperatures=[0, .2, 1], chains=3,
         min_completed=3, init="start", steps=6, draws=512)
@@ -381,3 +436,4 @@ if __name__ == "__main__":
         check_failure(*paths)
         check_resume(*paths)
         check_stop_before_checkpoint(*paths)
+        check_shared_inputs(*paths)
