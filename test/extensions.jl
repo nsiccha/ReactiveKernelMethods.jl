@@ -14,7 +14,7 @@ using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 # The accumulators of the package, which an extension holds as a state of the method does.
-using ReactiveKernelMethods: welford, dual_averaging, shifted_sums
+using ReactiveKernelMethods: welford, dual_averaging, shifted_sums, leaf_recorder
 const R = ReactiveKernelMethods
 
 # `sampler_example`, `printed_forms`, `julia_program` and where the tracked
@@ -3093,6 +3093,51 @@ end
     end
 end
 
+# The warm-up's leaf recorder, which keeps the leaves that a metric is fitted to, held by an observer. It is
+# told less than `welford` is. `fit!(moments, z.position)` gives the leaf where the update is called, and the
+# recorder reads its `point` and its `rows` as inputs, which are given where it is held. There an observer has
+# no `z`, so it needs a point of its own to give, and copies the leaf into it. `two_arrays` is a kernel whose
+# two inputs have the names that the recorder reads of a point and of its rows. Held, it is a record of the
+# observer's own, one entry for the point and one row for each leaf that is kept.
+@kernel two_arrays(position, gradient) = begin
+    both = position .+ gradient
+end
+@kernel leaf_ring(blank, thin, capacity) = begin
+    seen = two_arrays(seen_q, seen_g)
+    ring = two_arrays(ring_q, ring_g)
+    recorder = leaf_recorder(ring_size, ring_slot, ring_inner, ring_triggered, ring_written, from_q, total_q, squares_q,
+        from_g, total_g, squares_g, ring_above, ring_below; point=seen, rows=ring, thin, capacity, pick=ring_pick,
+        online=ring_online)
+    observe_initial!(; z) = begin
+        seen_q = zero(z.position)
+        seen_g = zero(z.gradient)
+        ring_q = zero(blank)
+        ring_g = zero(blank)
+        ring_size = 0
+        ring_slot = 1
+        ring_inner = 0
+        ring_triggered = false
+        ring_written = false
+        from_q = zero(z.position)
+        total_q = zero(z.position)
+        squares_q = zero(z.position)
+        from_g = zero(z.gradient)
+        total_g = zero(z.gradient)
+        squares_g = zero(z.gradient)
+        ring_above = ifelse.(z.gradient .> 0, 0, 0)
+        ring_below = ifelse.(z.gradient .> 0, 0, 0)
+        ring_pick = true
+        ring_online = false
+    end
+    observe_leaf!(; z, energy_error) = begin
+        seen_q = z.position
+        seen_g = z.gradient
+        ring_good = energy_error > -1000
+        visit!(recorder, ring_good)
+        store!(recorder)
+    end
+end
+
 @testset "a NUTS state refuses an observer's field of a size that the method's example does not have" begin
     message(f) = try
         f()
@@ -3220,6 +3265,60 @@ end
     @test read!(counted, :passes_record) == read!(counted, :passes_plain) == n
     @test read!(counted, :passes_late) == read!(counted, :passes_late_plain) == n - 2
     @test read!(counted, :whole_calls) == n
+end
+
+# Whether an author can hold the warm-up's leaf recorder in an observer, as `welford` above. Two answers.
+@testset "an observer and the warm-up's leaf recorder" begin
+    # Not in the recorder's mode without rows, as the warm-up holds it. The warm-up fixes `online` when it is
+    # built, by a name of its `constants`, so that only one of the recorder's two ways is built. An equation of
+    # an extension gives a state that it holds names, and no literal, and no name of `constants` is open to it.
+    @test_throws "expected a reactive field or method argument, got true" macroexpand(@__MODULE__,
+        :(@kernel holds_recorder(rows, thin, capacity, pick) = begin
+            seen = two_arrays(seen_q, seen_g)
+            recorder = leaf_recorder(; point=seen, rows, thin, capacity, pick, online=true)
+            observe_leaf!(; z) = begin
+                seen_q = z.position
+                seen_g = z.gradient
+                visit!(recorder, pick)
+            end
+        end))
+    # With the mode as a value of the run both ways are built, and the observer has rows to give. No other
+    # observer in this file gives a state that it holds a record of its own, so whether this one is built is
+    # what this set finds out: it prints the answer. A refusal fails nothing here. If it is built, its numbers
+    # must be right.
+    depth, d = R._NUTS_EXAMPLE.max_depth, R._NUTS_EXAMPLE.dimension
+    capacity = EXT_ARGS.max_depth
+    outputs = (:ring_size, :from_q, :total_q, :squares_q, :total_g, :ring_above, :ring_below)
+    found = try
+        method = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(leaf_ring,),
+            inputs=(; blank=zeros(depth, d), thin=1, capacity=depth))
+        state = reactive_nuts_state(method; EXT_ARGS..., inputs=(; blank=zeros(capacity, 2), thin=1, capacity))
+        run!(state, method)
+        n = read!(state, :n_states)
+        (; n, positions=read!(state, :leaf_positions)[2:n + 1, :], kept=NamedTuple{outputs}(map(name -> read!(state, name), outputs)))
+    catch err
+        err isa InterruptException && rethrow()
+        sprint(showerror, err)
+    end
+    if found isa String
+        println("an observer that holds `leaf_recorder` with rows of its own is not built: ", first(found, 600))
+        @test_skip "an observer holds `leaf_recorder` with rows of its own"
+    else
+        println("an observer that holds `leaf_recorder` with rows of its own is built")
+        (; n, positions, kept) = found
+        # Every leaf is good, a block is one leaf, and its one leaf is the pick. So the ring holds the last
+        # `capacity` leaves, or all of them, and the sums are theirs, less the first leaf.
+        last_leaves = positions[max(1, n - capacity + 1):n, :]
+        from = positions[1, :]
+        @test kept.ring_size == size(last_leaves, 1)
+        @test kept.from_q == from
+        @test kept.total_q ≈ vec(sum(last_leaves .- from'; dims=1))
+        @test kept.squares_q ≈ vec(sum(abs2, last_leaves .- from'; dims=1))
+        # The gradient is minus the position.
+        @test kept.total_g ≈ -kept.total_q
+        @test kept.ring_above == vec(sum(last_leaves .< 0; dims=1))
+        @test kept.ring_below == vec(sum(last_leaves .> 0; dims=1))
+    end
 end
 
 @testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
