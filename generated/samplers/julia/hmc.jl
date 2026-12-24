@@ -23,13 +23,7 @@
             if iszero(count)
                 energy_error = energy - z0_energy
             else
-                momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
-                velocity = (velocity_buffer .= inverse_mass .* momentum)
-                position = (position_buffer .= position .+ step_size .* velocity)
-                joint10 = _julia_store!(joint10_buffer, ws.kernels.value_and_gradient(position, control))
-                gradient = _julia_store!(gradient_buffer, joint10[2])
-                momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
-                for iteration = 2:count
+                for iteration = 1:count
                     momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
                     velocity = (velocity_buffer .= inverse_mass .* momentum)
                     position = (position_buffer .= position .+ step_size .* velocity)
