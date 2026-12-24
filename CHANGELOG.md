@@ -30,15 +30,46 @@ this file. An entry that breaks something a dependant relies on says
   whatever was written. It is refused now where the method is built, as the
   same write to the state itself is: the held state is asked what the build
   knows of the field. The refusal names the field as its holder does, as in
-  `inner.centering`. No text of the package or of its tests had the form.
+  `inner.centering`. Two held states that were given the same quantity for
+  each of their names cannot be told apart by the build, and the refusal
+  names the first of the two. No text of the package or of its tests had
+  the form.
   The other point that 0.1.94 leaves open is still open: a field that a
   table of `constants` fixes holds for every call, and a call that gives
   another value there is not refused.
+- **Still open, as in 0.1.94: a read from outside of a field that an
+  equation of a held state fixed.** This is the read beside the write above.
+  Where the equation of a state that is held as `inner` fixed `centering`,
+  as in `centering = isnothing(prior) ? nothing : prior.shift` where `prior`
+  is `nothing`, the held state's own text has `nothing` for the name. Its
+  holder, and a free update that is given the state, read `inner.centering`
+  as the quantity `inner_centering`, and the held state is not asked.
+  - **The held state's `nothing` does not decide the test.** With no value
+    for that quantity, `isnothing(inner.centering)` is left for the run,
+    which reads the quantity.
+  - **Where nothing gives the quantity a value, the method is refused,** in
+    words that name the quantity and not the cause: "cannot infer sampler
+    layout for inner_centering; supply exemplars in hints=(name=value, ...)
+    for opaque results or unresolved shapes".
+  - **Where the call gives the quantity a number, the build decides the
+    test by that number,** as false. With the number in `hints`, an arm
+    that reads the field is refused again, "source inner_centering is read
+    before it is assigned: it has no entry value, and a path to this read
+    does not assign it. Give it an entry value in `valid`, or assign it on
+    every path before the read", and an arm that does not read it is built.
+    With the number as an input, the method is built. Where it is built,
+    the holder takes the arm for a value and the updates of the held state
+    take the arm for `nothing`, without a word.
+
+  With `nothing` given there, the holder has `nothing` too. The repair comes
+  after this version, with the rule that a name has one writer. No text of
+  the package or of its tests has the form.
 - **Not a change, and stated here for the first time: an equation of a state
   under a name that `constants` gives too.** The entry of 0.1.94 says what an
   update meets that assigns a name of `constants`. It does not say what an
   equation of a state meets. This is what 0.1.94 does, and this version does
-  the same.
+  the same. The state is one that the method is built from. A state that
+  another state holds is the third point below.
   - **A value of the run on its right: refused.** `fast = a > 0` among the
     equations of a state that is built with `constants=(; fast=true)` is
     refused where the method is built, in the words for an update: "`fast`
@@ -46,19 +77,30 @@ this file. An entry that breaks something a dependant relies on says
     when the method is built: the build decides by that value, so no update
     assigns the name. Give the value of the run another name".
   - **A value that the build fixes on its right: built, and the equation
-    holds.** `fast = nothing`, and `fast = other` where the build fixed
-    `other`, are built, and the build says nothing of `constants`. From that
-    equation on the name is what the equation says: in the equations after
-    it, and in every update of the state and of the states that are built
-    with it into one method. With `fast = nothing`, `isnothing(fast)` is
-    decided as true, and `if fast` is refused, since `nothing` is no `Bool`.
-    The value that `constants` gives for the name decides only a branch of
-    an equation that stands before this one.
+    holds.** `fast = nothing` is built, and so is `fast = other` where an
+    equation of the state fixed `other`, or where `other` is a field of a
+    table of `constants`. The build says nothing of `constants`. With a
+    plain name of `constants` on its right, the equation is refused as
+    above. Where the equation is built, the name is what it says from there
+    on: in the equations after it, and in every update of the state and of
+    the other states that the method is built from. With `fast = nothing`,
+    `isnothing(fast)` is decided as true, and `if fast` is refused, since
+    `nothing` is no `Bool`. The value that `constants` gives for the name
+    decides only a branch of an equation that stands before this one.
+  - **A state that another state holds has names of its own.** An equation
+    for `fast` in the text of a state that is held as `inner` is that
+    state's own `fast`, whose quantity is `inner_fast`. It is built with a
+    value of the run on its right too, and `constants` is not asked. An
+    equation of the holder does not reach the held state's text either: a
+    `fast` that the held state neither takes nor assigns is there what
+    `constants` gives.
   - 0.1.93 refused neither. It read the equation as any other, with a
     quantity for the name, and a branch on the name was decided by
     `constants`, so the name had two meanings in one text.
 
-  No text of the package or of its tests has either form.
+  No text of the package has either form. Its tests have them in the two
+  texts that hold this point, `constant_named_by_run` and
+  `constant_named_by_build` in `test/update_syntax.jl`.
 - **Fixed: a field named through the receiver is what the name alone is.**
   `self.field` in a method of a state, and `t.field` in a free update that
   is given the state whole (`__self__`), name the state's own value of
