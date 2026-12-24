@@ -733,6 +733,29 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    gives `n` positions at most the size `n log10(n)`, which is below `n` for
    fewer than ten.
 
+**The step size is at its target after a third stage of many steps.** The
+second stage ends with the rule forgetting its estimates, as the unit of
+length changes there, and with the step size divided by the root mean square of
+new scale over old. That size is where the rule starts again, and not a tuned
+one. Where the scales of a few coordinates changed most it is far too small: on
+a Gaussian with the standard deviations 1, 1, 1, 1 and 100, tuned from a unit
+scale, by about 40 times.
+
+- With `n_length=0` the size carried over is the one returned, and no step was
+  taken with it at the new scale. (With `n_scale=0` as well it is the first
+  stage's, whose scale has not changed.)
+- A third stage shorter than `n_averaged` returns the average over its own few
+  estimates. An energy error is a random number and its square one estimate,
+  so after a stage of one step the variance at the returned size can be many
+  times the target, or a small part of it.
+- After `n_averaged` steps of the third stage the size is within about 4% of
+  the one at the target, and after many times as many within about 3%, where
+  the energy errors are close to normal.
+
+To sample with the length `sqrt(d)`, give the third stage its steps all the
+same and pass `decoherence_length = sqrt(d)` to the step in place of the one
+that the tuning returns.
+
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
 (`transition!(prepared; n_scale=5000)`). The third stage stores its positions,

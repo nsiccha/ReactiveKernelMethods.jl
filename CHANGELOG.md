@@ -775,6 +775,14 @@ this file. An entry that breaks something a dependant relies on says
   coordinate hardly moved again. A step that was not taken gives no position.
   The docstring says how long the stage should be; ten is where it begins to
   estimate. A stage of ten positions or more gives the scale it gave.
+- **Documented: what the returned step size is after a short third stage.**
+  The numbers are not changed. With `n_length = 0` it is the size carried over
+  from the second stage, with no step taken at the new scale, and where the
+  scales of a few coordinates changed most it is far too small, by about 40
+  times on a Gaussian with one standard deviation of 100 among ones. After a
+  stage shorter than `n_averaged` it is the average over that stage's few
+  estimates. Give the third stage more steps than `n_averaged`, also where you
+  sample with the length `sqrt(d)`.
 - Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
   counts the steps it did not take, for each stage", "a second stage of fewer
   than ten positions leaves the scale", "a step of the third stage that is not
