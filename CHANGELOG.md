@@ -1007,6 +1007,12 @@ this file. An entry that breaks something a dependant relies on says
   result was given the shape and the type that Base's function has. With
   `cld` a kernel of the module that divides, `cld(k, n)` counted as an
   integer. It now has those that the kernel's own equations give.
+  **Breaking** where Base's shape happened to fit and the kernel's equations
+  give none, as for a kernel `vec` whose text is `sort(x)`: the method was
+  built, and is refused now with `cannot infer sampler layout for`. Start
+  the result from a value of its shape on an earlier line of the update, as
+  in `y = zero(x)` before `y = vec(x)`, or give an example of it in `hints`,
+  where the function that builds the method takes them.
 - **New: three more forms of an equation have a shape.** A method with one of
   them was refused with `cannot infer sampler layout for`, unless another
   equation or an example in `hints` gave the shape. The build asks for them
