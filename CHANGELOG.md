@@ -263,6 +263,24 @@ this file. An entry that breaks something a dependant relies on says
   both mixtures where the method is built and still does;
   `warmuphmc_state` and `fixed_dense_state` now also refuse a key of a
   stream's chain that is no integer.
+- **Breaking, and fixed: a vector of draws written with `Float64` is 64-bit
+  numbers again.** In 0.1.95 `rand(rng, Float64, length(x))` and
+  `randn(rng, Float64, length(x))` with a `Float32` vector `x` gave `Float32`
+  draws: the written type was accepted and dropped, and the vector's type
+  decided. They give the 64-bit numbers of 0.1.94 again, for every `x`.
+  - **What to make anew:** what a method of your own drew with 0.1.95 from a
+    vector draw written with `Float64` as long as a `Float32` vector. No text
+    of the package writes that form, so no sampler of the package and no
+    stored program of it changes.
+  - A draw without a written type is as it was.
+- **A vector of draws is `Float32` where the vector is a `Float32` input of
+  the method.** 0.1.95 said "as long as a `Float32` vector". The build chooses
+  the draw's type where it builds the draw, and by its text it knows no type
+  there for a vector that the method computes, so such a draw would be 64-bit
+  numbers. `docs/src/draws.md` now names the limit and says what to write:
+  the length of an input of that length. `test/random_draws.jl` draws as long
+  as a computed vector, which no test did, and counts the form as broken
+  where the draws are not `Float32`.
 
 ## 0.1.95
 

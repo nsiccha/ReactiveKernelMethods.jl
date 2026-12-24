@@ -68,7 +68,8 @@ _is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller,
 const _DRAW_FUNCTIONS = (:rand, :randn, :randexp)
 const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)"),
     uniforms=Symbol("rand(rng, length(x))"), normal=Symbol("randn(rng)"),
-    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"))
+    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"),
+    uniforms64=Symbol("rand(rng, Float64, length(x))"), normals64=Symbol("randn(rng, Float64, length(x))"))
 const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`, " *
     "`randn(rng, length(x))` or `randexp(rng)`"
 
@@ -104,7 +105,9 @@ function _draw_call(s, x)
         n = only(shape)
         Meta.isexpr(n, :call, 2) && first(n.args) === :length && _is_dotted_name(last(n.args)) || unsupported()
         shape = Any[last(n.args)]
-        f === :rand ? :uniforms : :normals
+        # A written `Float64` is kept: the vector is then 64-bit numbers
+        # whatever the type of the vector whose length it takes.
+        isnothing(type) ? (f === :rand ? :uniforms : :normals) : (f === :rand ? :uniforms64 : :normals64)
     else
         unsupported()
     end

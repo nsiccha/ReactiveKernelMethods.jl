@@ -185,6 +185,61 @@ end
     @test any(went_up) && !all(went_up)
 end
 
+# A written `Float64` is kept. The vector is then 64-bit numbers whatever the
+# type of the vector whose length it takes, as every vector of draws was
+# before a `Float32` vector had draws of its own.
+@kernel vectors64!(s; rng) = begin
+    uniforms = rand(rng, Float64, length(s.x))
+    normals = randn(rng, Float64, length(s.x))
+    return uniforms, normals
+end
+
+@testset "a vector of draws written with Float64 is 64-bit numbers for a Float32 vector" begin
+    step = compile_state_transition(like32, vectors64!, (; x=zeros(Float32, D), rng=random_stream(0));
+        outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    for key in KEYS
+        expected = (; uniforms=random_uniforms(key, 0, D), normals=random_normals(key, D, D),
+            rng=random_stream(key, 2D))
+        for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+            @test actual.uniforms isa Vector{Float64} && actual.normals isa Vector{Float64}
+            @test actual == expected
+        end
+    end
+end
+
+# As long as a vector that the update computes. The build chooses a draw's
+# type where it builds the draw, and by reading it knows no type for a
+# computed vector there, so that the draws would be 64-bit numbers. Nothing
+# has run this form. The test holds the numbers in whichever type they come,
+# and counts the form as broken where they are not `Float32`.
+@kernel computed32!(s; rng) = begin
+    doubled = 2f0 .* s.x
+    normals = randn(rng, length(doubled))
+    return normals
+end
+function computed_draws(key)
+    step = compile_state_transition(like32, computed32!, (; x=ones(Float32, D), rng=random_stream(0));
+        outputs=(:normals, :rng))
+    out = run!(step; rng=random_stream(key))
+    T = eltype(out.normals)
+    (; T, same=out.normals == T.(random_normals(key, 0, D)) && out.rng == random_stream(key, D))
+end
+
+@testset "a vector of draws as long as a Float32 vector that the update computes" begin
+    answer = try
+        computed_draws(first(KEYS))
+    catch error
+        sprint(showerror, error)
+    end
+    println("A vector of draws as long as a computed Float32 vector: ", answer)
+    built = answer isa NamedTuple
+    # The numbers are the stream's, in the type they come in.
+    @test !built || answer.same
+    float32 = built && answer.T === Float32
+    @test float32 broken=!float32
+end
+
 @testset "a stream is given at construction, or the draws are" begin
     stream = random_stream(0)
     # Either a stream or the values its draws would give.

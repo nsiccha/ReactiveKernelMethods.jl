@@ -13,9 +13,10 @@ A method draws its random numbers where a paper writes them: `p ~ N(0, M)` becom
 | `rand(rng)` | a uniform number in the open interval (0, 1) |
 | `rand(rng, Bool)` | a fair coin |
 | `rand(rng, 1:n)` | a uniform index from 1 to `n`; `n` can differ from call to call |
-| `rand(rng, length(x))` | a vector of uniform numbers, as long as `x` and `Float32` where `x` is |
+| `rand(rng, length(x))` | a vector of uniform numbers, as long as `x`, and `Float32` where `x` is a `Float32` input of the method |
 | `randn(rng)` | a standard normal number |
-| `randn(rng, length(x))` | a vector of standard normal numbers, as long as `x` and `Float32` where `x` is |
+| `randn(rng, length(x))` | a vector of standard normal numbers, as long as `x`, and `Float32` where `x` is a `Float32` input of the method |
+| `rand(rng, Float64, length(x))`, `randn(rng, Float64, length(x))` | the same vectors as 64-bit numbers, whatever `x` is |
 | `randexp(rng)` | an exponential number with rate 1 |
 
 ## The stream
@@ -90,7 +91,11 @@ Each draw is one equation of the method, over ReactiveKernels' counter-based dra
 
 ## A `Float32` method
 
-A draw is a 64-bit number. A vector of draws as long as a `Float32` vector is `Float32`, so that `randn(rng, length(x))` can stand where `x` stands: the normal numbers are the 64-bit ones rounded, and the uniform numbers are the 64-bit ones rounded toward zero, which keeps them between 0 and 1. `hamiltonian_monte_carlo` and `metropolis_hastings` with a `Float32` position and a stream draw this way. Their acceptance test compares the logarithm of the 64-bit uniform number.
+A draw is a 64-bit number. A vector of draws as long as a `Float32` vector that is an input of the method is `Float32`, so that `randn(rng, length(x))` can stand where `x` stands: the normal numbers are the 64-bit ones rounded, and the uniform numbers are the 64-bit ones rounded toward zero, which keeps them between 0 and 1. `hamiltonian_monte_carlo` and `metropolis_hastings` with a `Float32` position and a stream draw this way. Their acceptance test compares the logarithm of the 64-bit uniform number.
+
+The vector must be an input of the method. The build chooses the type of a draw where it builds the draw, and there it knows the type of an input, and not yet that of a vector which the method computes. To draw as long as a computed vector, write the length of an input of that length.
+
+A draw written with its type, `rand(rng, Float64, length(x))` or `randn(rng, Float64, length(x))`, is a vector of 64-bit numbers for every `x`.
 
 A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bits. Its coins and indices are Julia's, its uniform numbers are the 64-bit ones rounded toward zero, and its normal numbers agree with Julia's to `Float32` rounding. A transition whose acceptance probability lies within rounding of its uniform number can therefore decide differently in Julia and in JAX. A key beyond 32 bits enters such a module as a typed JAX key.
 
