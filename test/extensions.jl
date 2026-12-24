@@ -3099,12 +3099,13 @@ end
         inputs=(; eye))
     # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
     # the state reads an axis of a value that the method keeps by its number of entries at that example:
-    # 5 as the dimension, 7 as the depth, 128 as the tape. `eye` has 2 here, which is none of them, and
-    # nothing in the method says which size of the state such an axis would follow. So the refusal stands
-    # in this version.
+    # 5 as the dimension, 7 as the depth, 128 as the tape. A segment's state reads two more, 3 as its
+    # transitions and 2 as the directions of a low-rank metric. `eye` has 2 here, which is none of the
+    # three that `reactive_nuts_state` reads, and nothing in the method says which size of the state
+    # such an axis would follow. So the refusal stands in this version.
     # It is no refusal of every field that takes its shape from an added array. An array whose example
-    # has 5, 7 or 128 entries on an axis is taken, and the field follows the dimension, the depth or the
-    # tape, whatever the array was meant to be. Telling such an array's axes from the method's own is a
+    # has one of those numbers of entries on an axis is taken, and the field follows that size of the
+    # state, whatever the array was meant to be. Telling such an array's axes from the method's own is a
     # piece for a later version. `welford` needs `eye` in the shape of its matrix, so the tests hold it
     # on a chain, which is built at its prototype (`run_moments`, in the test set of the chains below).
     refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
