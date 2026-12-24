@@ -631,8 +631,9 @@ source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
 and WebAssembly. The ESS is the rule of MCMCDiagnosticTools 0.3.20, written
 out in this package, with every lag summed. The R-hat is that library's too,
 which is numpyro 0.22's `split_gelman_rubin` of the same scores. PSIS follows
-arviz-stats 1.3's `psislw`. `test/diagnostics.jl` holds them to those
-libraries' recorded outputs: ESS and R-hat within 1e-9 of the larger of the
+arviz-stats 1.3's `psislw`. `test/diagnostics.jl`, and
+`test/diagnostics_wasm.jl` for WebAssembly, hold them to those libraries'
+recorded outputs: ESS and R-hat within 1e-9 of the larger of the
 value and 1, PSIS within 1e-12. The ESS and R-hat are held natively on
 eighteen cases of synthetic draws and on three more for the upper tail at a
 draw, and on each target on the sixteen of them with at most 257 draws a
