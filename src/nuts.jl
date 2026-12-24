@@ -576,10 +576,11 @@ _zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :sta
 # and then the extensions given by keyword. `layers` are states that replace a
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
 function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
-        added=())
+        added=(), ruled::Bool=true)
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
     # The kernels follow the rule's family, and the texts follow the pieces:
-    # the two have to be of one family.
+    # the two have to be of one family. `ruled` says that the builder has a
+    # keyword `rule`, which a chain has not.
     family = nuts_family(rule)
     mine, other = _nuts_states(family), _nuts_states(family === :blackjax ? :dynamichmc : :blackjax)
     is(state) = x -> x === state
@@ -590,7 +591,8 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
         "pieces, so the two are of one rule" * (_rule_of_another_package(rule) ?
             ". A rule type of another package takes DynamicHMC's kernels in this version: build its pieces with " *
             "`nuts_pieces` on `DynamicHMCRule()` or `StanRule()`" :
-            ": build the pieces with `nuts_pieces` on that rule")))
+            ": build the pieces with `nuts_pieces` on that rule" * (ruled && !isnothing(pieces.rule) ?
+                ", or give the builder `rule=$(repr(pieces.rule))`, which is the rule of these pieces" : ""))))
     # The builder's own states come with what their author offers for reading.
     isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))

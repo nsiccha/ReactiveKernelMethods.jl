@@ -1251,7 +1251,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added))
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added), ruled=false)
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.

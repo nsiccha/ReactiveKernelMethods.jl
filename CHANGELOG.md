@@ -342,6 +342,13 @@ this file. An entry that breaks something a dependant relies on says
   that is meant. A rule type of another package names no rule of the
   package, so nothing of it is refused here: its method takes what its
   pieces say.
+- **The refusal of pieces of BlackJAX's rule names the word that is
+  missing.** The kernels of a method are those of the builder's `rule`, so
+  pieces of BlackJAX's rule are given together with `rule=:blackjax`.
+  Without it they were refused with the advice to build the pieces on
+  DynamicHMC's rule. The refusal now adds "or give the builder
+  `rule=:blackjax`, which is the rule of these pieces", and the docstring of
+  `nuts_pieces` says when `rule` is given beside `pieces`.
 
 ## 0.1.95
 

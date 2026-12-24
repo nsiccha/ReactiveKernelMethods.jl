@@ -2073,6 +2073,19 @@ end
     # Under a rule of the package the advice names that rule, and no name that a caller does not have.
     @test occursin("so the two are of one rule: build the pieces with `nuts_pieces` on that rule", text)
     @test !occursin("nuts_family", text)
+    # A chain has no `rule`, so its refusal names no keyword to give.
+    @test !occursin("give the builder", text)
+    # A builder with a `rule` that is given pieces of BlackJAX's rule without it: the refusal names the
+    # word that is missing, after the way out it had. With the word the method is built.
+    blackjax = R.nuts_pieces(R.BlackJAXRule(), :diagonal)
+    for name in (:segment, :leaf)
+        text = refused(() -> builders[name](pieces=blackjax))
+        @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this " *
+            "method's, `:dynamichmc`", text)
+        @test occursin("build the pieces with `nuts_pieces` on that rule, or give the builder `rule=:blackjax`, " *
+            "which is the rule of these pieces", text)
+        @test method_text(builders[name](rule=:blackjax, pieces=blackjax)) == method_text(builders[name](rule=:blackjax))
+    end
 
     # The pieces say which rule they are of: those of `:stan` and of `StanRule()` give one method under
     # every builder, which is not DynamicHMC's. The warm-up has no `rule`, and takes its test of a turn
