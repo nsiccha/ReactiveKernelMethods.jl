@@ -142,13 +142,13 @@ end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement has run by
 # then. So a name that the text gives to a stream of its own, as in `mine = (; r..., counter=0)`, holds none yet, and
 # the draw writes nothing that was there before the call. Whether a stream is there is asked where the draw is built.
-Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
+# `root` is what the first name of the stream stands for, `p` in `rand(p.rng)`. Where the call gives a named tuple as
+# one value under it, the stream was there before, also if nothing has read that field yet: that is refused as it was,
+# and not passed over.
+Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(root), @nospecialize(args::Tuple))
+    told(x) = x isa Symbol && (T = get(s.source.types, x, Any); T <: NamedTuple && isconcretetype(T))
     generator = getfield(args, 1)
-    generator === () && return
-    if generator isa Symbol
-        T = get(s.source.types, generator, Any)
-        T <: NamedTuple && isconcretetype(T) || return
-    end
+    (generator === () || generator isa Symbol) && !told(generator) && !told(root) && return
     _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
 end
 

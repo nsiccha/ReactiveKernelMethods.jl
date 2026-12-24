@@ -1414,7 +1414,7 @@ end
     state.y += coin
 end
 # Methods without `!` that assign the name of an argument, or give the new value a name of its own (`onward`). `mine`,
-# `coin` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
+# `coin`, `other` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
 # where an update draws from it by its name, and as one value elsewhere: `given_stream` has no such draw, and
 # `given_record` has one.
 @kernel given_stream(y, v, rng) = begin
@@ -1440,6 +1440,13 @@ end
         coin = rand(mine)
         return coin
     end
+    # The draw from `mine` leaves `r` where it was.
+    both(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        other = rand(r)
+        return coin + 10 * other
+    end
     halved(x) = begin
         x = x / 2
         return x
@@ -1460,6 +1467,13 @@ end
     end
     onward!() = begin
         y += onward(rng)
+    end
+    onward_twice!() = begin
+        y += onward(rng)
+        y += onward(rng)
+    end
+    both!() = begin
+        y += both(rng)
     end
     halve!() = begin
         y = halved(y) + y
@@ -3147,6 +3161,8 @@ end
     # number and an array are handed over in a copy.
     @testset "$name, held as $held" for (held, name, s, expected) in (
             ("one value", :onward!, one_value(:onward!), 4 + drawn(7)),
+            ("one value", :onward_twice!, one_value(:onward_twice!), 4 + drawn(7) + drawn(7)),
+            ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
             ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))

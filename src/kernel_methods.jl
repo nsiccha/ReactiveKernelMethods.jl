@@ -1743,7 +1743,8 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
     # A draw is the update its generator has for it (random_draws.jl).
     draws = name in values(_DRAW_METHODS)
-    draws && peek && return _kr_call(:_kernel_draw_writes!,writes,env,QuoteNode(name),Expr(:tuple,args...))
+    draws && peek && return _kr_call(:_kernel_draw_writes!,writes,env,QuoteNode(name),
+        _kr_call(:_kernel_ref,env,QuoteNode(_kr_root(receiver))),Expr(:tuple,args...))
     callee = draws ? _kr_call(:_kernel_draw,env,QuoteNode(name),args...) :
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),
             QuoteNode(receiver isa Symbol ? receiver : nothing))
