@@ -804,12 +804,13 @@ of `WarmupHMCBundle`):
   of 0.5 it is 0.3. One fit cannot show it. An average over hundreds of fits
   can.
 - Where the chains disagree, the one that is left out can be the odd one. A
-  single chain in a mode with slower trees ends as `unfinished`, the three that
-  are kept agree, and R-hat over them can be good. The score speaks against them
-  only if the running chain has at least 64 draws and lies in a mode with far
-  more mass, by the limits above.
+  single chain in another mode whose trees are slower ends as `unfinished`. The
+  three that are kept agree, so R-hat over them can be good and the fit's
+  `diagnostics` read `ok`, although the chains found two modes. The score speaks
+  against the three only if the running chain has at least 64 draws and lies in
+  a mode with far more mass, by the limits above.
 
-`run_fits` computes its diagnostics from the kept chains. Look at every chain's
+`run_fits` computes R-hat and the ESS from the kept chains. Look at every chain's
 status in `admitted_draws(...)["outcomes"]`; the draws of an `unfinished` chain
 are in the trace, which `rkm_trace.posterior_blocks(store, fit_manifest,
 include_excluded=True)` reads. `min_completed=chains` waits for every chain and
