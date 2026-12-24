@@ -9,6 +9,40 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### NUTS draws its random numbers from a chain's stream: `nuts_randomness(:stream)`
+
+- `nuts_randomness(:stream)` gives a NUTS method its random draws as kernels
+  of the package, as `warmuphmc_randomness(:stream)` gives them to the
+  warm-ups. The method takes one integer for each chain, `chain_key`, and the
+  number of the transition, and calls no function of the host for its draws.
+  - `reactive_nuts_method` takes `chain_key` and `transition` in place of
+    `key`, and returns `transition` one higher. `transition` is 1 where the
+    caller gives none.
+  - `nuts_segment_method`, `nuts_advance_method`, `nuts_advance_kernel` and
+    `nuts_step_size_search_method` have the new keyword `randomness`. Its
+    default, `nothing`, is the numbers that the caller supplies, as before.
+    With a stream a segment takes `chain_key` and `first_transition` and
+    returns `first_transition` moved on by its `n_transitions`. The one-step
+    entry takes `chain_key` and `transition`. The search takes `chain_key` in
+    place of `normals`.
+  - One integer belongs to one chain. Its transitions count from 1, and its
+    step-size search draws under number 0. A chain is the same transition by
+    transition, in segments and one leapfrog step at a time.
+  - It takes every metric and every rule that the method takes with supplied
+    numbers, for `Float64` and `Float32`.
+- `jax_nuts_source`, `nuts_cpp_source` and `nuts_transition_kernel` take such
+  a method. `rkm_nuts.bind_nuts` then gives
+  `step(chain_key, transition, position, ...)`. The JAX module needs JAX's
+  64-bit mode, for `Float32` too, and refuses to run without it.
+- `stream_key` and `stream_fold` have a Python module of their own,
+  `rkm_stream`. `rkm_warmuphmc` has both names as before. A caller who copies
+  the package's Python files one by one takes `rkm_stream.py` too;
+  `python/rkm_fits.py` lists it.
+- The numbers of `:native`, `:injected` and `:injected_graph` are unchanged,
+  and so are the programs of the methods that read supplied numbers.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

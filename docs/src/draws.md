@@ -79,7 +79,7 @@ With one counter, the place of a draw in the stream depends on the draws before 
 code("examples/random_draws.jl"; from=r"^@kernel tree_draws!", to=r"^end$")
 ```
 
-"Leaf choice, doubling 3, leaf 5" is draw 5 of the stream that the purpose 2 and the doubling 3 give. The stream's counter plays no part in these draws.
+"Leaf choice, doubling 3, leaf 5" is draw 5 of the stream that the purpose 2 and the doubling 3 give. The stream's counter plays no part in these draws. NUTS draws this way from one integer for each chain: see [No-U-Turn sampler](samplers/nuts.md).
 
 ## What is the same on every target
 

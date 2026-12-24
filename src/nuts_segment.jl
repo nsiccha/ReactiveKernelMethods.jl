@@ -243,7 +243,9 @@ numbers. It then takes the chain's key and the number of the call's first
 transition, `chain_key` and `first_transition`, in place of `variates`. A
 chain counts its transitions from 1, and the returned state has
 `first_transition` moved on by `n_transitions`, so a run split into calls
-makes the same transitions as one call. Every other mode of
+makes the same transitions as one call. A warm-up that drew from the same
+integer has used the numbers of its own transitions: go on from its
+`transitions + 1`. Every other mode of
 [`nuts_randomness`](@ref) reads the key of one transition and is refused.
 
 `keep_velocities=true` is for `metric=:lowrank` under `:dynamichmc` and

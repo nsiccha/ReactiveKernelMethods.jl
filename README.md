@@ -595,8 +595,8 @@ From 0.1.37 (with ReactiveKernels 0.1.533 or later), the same transition is
 emitted as one portable C++17 function through ReactiveKernels' record ABI.
 The target must be a `PureKernel` (or a black box closed with
 `bindings=(; name=PureKernel(...))`) and the randomness
-`nuts_randomness(:injected_graph)`, so emission evaluates no target and draws
-nothing:
+`nuts_randomness(:injected_graph)` or `nuts_randomness(:stream)`, so emission
+evaluates no target and draws nothing:
 
 ```julia
 target = PureKernel(my_target; have=(:position, :control), want=(:logdensity, :gradient))
@@ -607,10 +607,13 @@ header = nuts_cpp_header(m; exemplar...)   # C declarations for the entry
 ```
 
 The entry is `int nuts_transition(const nuts_transition_inputs*,
-nuts_transition_outputs*)`. The caller supplies every variate in the key
-record and owns every output buffer. The call checks shapes first: status 1
-is a shape error and status 6 a short output buffer, and a failed call writes
-no output. `resolved_kernel(program, prototypes)` re-expresses any
+nuts_transition_outputs*)`. The caller supplies every variate in the key record
+and owns every output buffer. With `nuts_randomness(:stream)` the entry draws
+its random numbers itself, and the caller supplies two integers, the chain's
+key and the number of the transition. The call checks shapes first: status 1 is
+a shape error and status 6 a short output buffer, and a failed call writes no
+output.
+`resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
 emit it the same way. `resolved_procedure(program, prototypes)` gives the same
 method as ReactiveKernels' structured method form, with every unbound black
