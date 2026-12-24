@@ -579,7 +579,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     allocation = None if memory is None else dict(argument_bytes=memory.argument_size_in_bytes,
         output_bytes=memory.output_size_in_bytes, temporary_bytes=memory.temp_size_in_bytes,
         alias_bytes=memory.alias_size_in_bytes)
-    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L,
+    # `lanes` counts the lanes that chains ran on, not the rows of the round.
+    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=used,
                 allocation=allocation, reused=reused, compilations=compilations)
 
 
