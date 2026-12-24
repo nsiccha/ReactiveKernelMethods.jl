@@ -563,12 +563,13 @@ the low-rank segment and the control.
 2. In one fresh process, run `test/resolved_kernel.jl`,
    `benchmark/c_emission/nuts_cbe.jl` (which includes `test/nuts_cpp.jl` and
    `test/nuts_cpp_enzyme.jl`) and `benchmark/c_emission/segment_cbe.jl` (which
-   includes `test/nuts_segment.jl`). `test/runtests.jl` includes the four test
-   files; only the two scripts need the LLVM/Enzyme/CBE toolchain, whose
-   variables `cbe_bundle.jl` documents. llvm-cbe needs the LLVM it was built against:
+   includes `test/nuts_segment.jl` and `test/nuts_segment_enzyme.jl`).
+   `test/runtests.jl` includes the five test files; only the two scripts need
+   the LLVM/Enzyme/CBE toolchain, whose variables `cbe_bundle.jl` documents.
+   llvm-cbe needs the LLVM it was built against:
    the 6 December build used LLVM 22 on its build host.
-3. `benchmark/c_emission/segment_wasm.jl` (which includes
-   `test/nuts_segment.jl`) builds the wasm32 entries and a browser module
+3. `benchmark/c_emission/segment_wasm.jl` (which includes the same two segment
+   test files) builds the wasm32 entries and a browser module
    of a synthetic resumable entry, and runs them in Node; `wasm_bundle.jl` documents its
    toolchain variables (wasi-sdk 34, LLVM 21, an Enzyme plugin at
    `bd648461` or later, Node, and Eigen's headers on `RKM_ISYSTEM`). It needs

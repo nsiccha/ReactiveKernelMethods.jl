@@ -1,10 +1,10 @@
 # A generated C11 host for an entry emitted through RK's portable C++ record
 # ABI: inputs as static storage at record paths, outputs into patterned
 # buffers, every value printed as one line, and the C++ built and run. The
-# portable-entry tests (`nuts_cpp_fixtures.jl`, `nuts_segment.jl`) include this
-# file in their own modules; the plain-C scripts in `benchmark/c_emission` reuse
-# it through them. The host includes the emitted header as "kernel.h", the name
-# RK's `export.py` gives it.
+# portable-entry tests include this file in their own modules, through
+# `nuts_cpp_fixtures.jl` and `nuts_segment_fixtures.jl`; the plain-C scripts in
+# `benchmark/c_emission` reuse it through them. The host includes the emitted
+# header as "kernel.h", the name RK's `export.py` gives it.
 using Printf
 
 ctype(::Type{Float64}) = "double"
