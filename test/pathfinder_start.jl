@@ -217,6 +217,45 @@ nowhere(x, control) = NaN, -x
     @test all(key -> run!(method; rng=random_stream(key)).position[1] > -1, 1:30)
 end
 
+@testset "a narrow scale beside a wide one: a second path in the units that the first one measured" begin
+    # The standard deviations 1e-12 and 0.5. The first step of a path measures a curvature of 1e24, whose pair is
+    # dropped, and its Gaussian keeps the unit variance along that step: no draw from it is near the mass. In the
+    # units of that path's iterates both scales are of order one.
+    scales = [1e-12, 0.5]
+    for mode in ([0.0, 0.0], [1.0, -1.0])
+        method = chain_start(gaussian; position=zeros(2), control=model(diagm(1 ./ scales .^ 2), mode),
+            rng=random_stream(0))
+        for key in 1:5
+            out = run!(method; rng=random_stream(key))
+            @test out.usable && out.batches == 1 && isfinite(out.elbo)
+            @test maximum(abs, (out.position .- mode) ./ scales) < 8
+            @test all(ratio -> 0.2 < ratio < 5, sqrt.(out.inverse_mass) ./ scales)
+        end
+    end
+    # The narrow core with the slow fall: the second path finds its scale in three coordinates as well.
+    method = chain_start(narrow_core; position=fill(3 * CORE, 3), init_radius=nothing, rng=random_stream(0))
+    for key in 1:10
+        out = run!(method; rng=random_stream(key))
+        @test out.usable && out.batches == 1
+        @test maximum(abs, out.position) < 100 * CORE
+        @test maximum(sqrt, out.inverse_mass) < 30 * CORE
+    end
+end
+
+@testset "a second path that gives no start leaves the iterate, with the measured units as its metric" begin
+    # The narrow coordinate stands at its mode, where its gradient is zero, so no path moves it and none measures it.
+    # Every draw lies far below the iterate, in either unit. The other coordinate is measured exactly: its unit is its
+    # standard deviation, and the start is the iterate at which the search left it.
+    method = chain_start(gaussian; position=[0.0, 1.5], init_radius=nothing, rng=random_stream(0),
+        control=model(diagm([1e24, 4.0]), zeros(2)))
+    for key in 1:5
+        out = run!(method; rng=random_stream(key))
+        @test out.usable && out.batches == 1
+        @test out.position[1] == 0 && abs(out.position[2]) <= 1.5
+        @test out.inverse_mass ≈ [1.0, 0.25] rtol = 1e-10
+    end
+end
+
 @testset "what the constructor and a call refuse" begin
     build(; settings...) = chain_start(gaussian; position=zeros(N), control=spherical(1.0, MODE), settings...)
     @test_throws "n_paths must be at least one" build(; rng=random_stream(0), n_paths=0)

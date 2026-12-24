@@ -49,8 +49,8 @@ end
 # rows of the build, and a larger number at a call would index past them.
 @kernel _lbfgs_path(position, control, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) = begin
-    # ℓ and g at the first point, H = I, and no pair.
-    start!() = begin
+    # ℓ and g at the first point.
+    first_point!() = begin
         if random_start
             finite_start!()
             evaluations = tries
@@ -59,6 +59,10 @@ end
             finite = isfinite(logdensity) & all(isfinite.(gradient))
             evaluations = 1
         end
+    end
+
+    # H = I, no pair, and the gradient test at the first point.
+    open_path!() = begin
         scale = zero(position) .+ 1
         if scalar_path
             gauge = one(logdensity)
@@ -73,9 +77,27 @@ end
         newest = 0
         iterations = 0
         found = finite
-        steep = sqrt(dot(gradient, gradient))
-        converged = finite & (steep <= gradient_tolerance * max(1, sqrt(dot(position, position))))
+        flat!()
+        converged = finite & flat
         running = finite & !converged & (iterations < max_iterations)
+    end
+
+    start!() = begin
+        first_point!()
+        open_path!()
+    end
+
+    # The gradient test ‖g‖ ≤ `gradient_tolerance` max(1, ‖θ‖). With `chain_start` the path runs in the coordinates
+    # θ = u / `unit` of the target's point u, and the test takes the size of u: that of θ is huge where a coordinate
+    # is narrow and its mode is not zero, and the test would then end the path far from the maximum.
+    flat!() = begin
+        steep = sqrt(dot(gradient, gradient))
+        if chain_start
+            at_target = unit .* position
+            flat = steep <= gradient_tolerance * max(1, sqrt(dot(at_target, at_target)))
+        else
+            flat = steep <= gradient_tolerance * max(1, sqrt(dot(position, position)))
+        end
     end
 
     # The direction p = H g by the two-loop recursion. With ρᵢ = 1 / sᵢᵀyᵢ and q = g at first: from the newest pair
@@ -121,7 +143,12 @@ end
         while !found & (trials < max_trials) & (slope > 0)
             trials += 1
             trial_position = position .+ trial .* direction
-            trial_logdensity, trial_gradient = target(trial_position, control)
+            if chain_start
+                trial_logdensity, trial_gradient = target(unit .* trial_position, control)
+                trial_gradient = unit .* trial_gradient
+            else
+                trial_logdensity, trial_gradient = target(trial_position, control)
+            end
             rises = isfinite(trial_logdensity) & all(isfinite.(trial_gradient)) &
                 (trial_logdensity >= logdensity + sufficient_increase * trial * slope)
             found = rises & (dot(trial_gradient, direction) <= curvature * slope)
@@ -182,9 +209,8 @@ end
             gradient = trial_gradient
             remember!()
             iterations += 1
-            steep = sqrt(dot(gradient, gradient))
-            converged = (steep <= gradient_tolerance * max(1, sqrt(dot(position, position)))) |
-                (rise <= relative_tolerance * max(1, abs(logdensity)))
+            flat!()
+            converged = flat | (rise <= relative_tolerance * max(1, abs(logdensity)))
         end
         running = found & !converged & (iterations < max_iterations)
     end

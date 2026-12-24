@@ -86,7 +86,7 @@
         for _ in 1:n_draws_elbo
             draw!()
             if chain_start
-                value, slopes = target(sample, control)
+                value, slopes = target(unit .* sample, control)
             else
                 value, _ = target(sample, control)
             end
@@ -108,7 +108,7 @@
             best_factors[i] = turn
         end
         if chain_start
-            keep_draw!()
+            keep_start!()
         end
     end
     restore!() = begin
@@ -127,7 +127,6 @@
     # the end. Before any iterate the best Gaussian is the one at the first point, N(θ + g, I), with the ELBO -∞, so
     # a path with no iterate after its first point still has one, and says so with `best_iteration = 0`.
     fit_path!() = begin
-        start!()
         direction!()
         along = zero(position)
         across = zero(position)
@@ -137,10 +136,7 @@
         best_factors = Vector{typeof(factor)}(undef, history_length)
         elbo = oftype(logdensity, -Inf)
         if chain_start
-            sample = position
-            value = logdensity
-            slopes = gradient
-            no_dropped!()
+            open_start!()
         end
         gaussian!()
         keep!()
@@ -148,6 +144,9 @@
             advance!()
             direction!()
             if found
+                if chain_start
+                    visit!()
+                end
                 gaussian!()
                 elbo!()
                 if (elbo > best_elbo) | (best_iteration == 0)
@@ -171,6 +170,7 @@ end
         end
     end
     approximate!() = begin
+        start!()
         fit_path!()
         take_draws!()
         resample!()
@@ -181,16 +181,42 @@ end
 # Gaussian, and the first metric is the diagonal of that Gaussian's covariance. Every outcome is a result, and none
 # is a raise: the start computes no importance weights, and a path that gives no start leaves the choice to the
 # others. The constant `chain_start` of a build says that the texts of the path and of the Gaussians call this one.
+#
+# A path runs in the coordinates θ = u / `unit` of the target's point u, with the gradient `unit` ∘ ∇ℓ(u). The unit
+# is one, and a second path from the same point takes another where the first one gave a Gaussian of no use. ℓ, the
+# ratios of the checks below and the comparison of densities are the same in both coordinates.
 @kernel _chain_start(rng) = begin
+    # What is held along a path beside the Gaussians: the draw of the ELBO, the pair that was dropped, and the last
+    # `span_length` = `history_length` + 1 iterates with their gradients, a ring as that of the pairs.
+    open_start!() = begin
+        sample = position
+        value = logdensity
+        slopes = gradient
+        dropped = zero(position)
+        dropped_curve = one(logdensity)
+        since_dropped = history_length
+        visit = (; position, gradient)
+        visited = Vector{typeof(visit)}(undef, span_length)
+        latest = 0
+        visits = 0
+        visit!()
+    end
+    visit!() = begin
+        latest = ifelse(latest == span_length, 1, latest + 1)
+        visits = min(visits + 1, span_length)
+        visited[latest] = (; position, gradient)
+    end
+
     # What the start reads of the best iterate, beside its Gaussian: the point with its ℓ, and the draw that the
     # ELBO was taken from, the last one where there are several. A chain needs a finite gradient too, so a draw
     # without one counts as a draw outside of the support.
-    keep_draw!() = begin
+    keep_start!() = begin
         best_point = position
         best_logdensity = logdensity
         best_draw = sample
         best_value = ifelse(all(isfinite.(slopes)), value, oftype(value, -Inf))
         measure_width!()
+        measure_unit!()
     end
 
     # Whether the Gaussian is far wider than a curvature that the path has measured. For a target that is a Gaussian
@@ -226,11 +252,6 @@ end
     # yᵀdiag(α)y / sᵀy, where diag(α) is the first inverse Hessian at the time of the comparison. The history spans
     # a dropped pair while fewer than `history_length` pairs have been kept since. One pair is held and not each,
     # whose number has no bound: where it leaves the span, a dropped pair that it had won against is not asked again.
-    no_dropped!() = begin
-        dropped = zero(position)
-        dropped_curve = one(logdensity)
-        since_dropped = history_length
-    end
     note_dropped!() = begin
         if curve > 0
             if (since_dropped >= history_length) |
@@ -240,6 +261,37 @@ end
                 since_dropped = 0
             end
         end
+    end
+
+    # The unit of each coordinate that the last iterates of the path measured: (var θₙ / var gₙ)^(1/4) over them,
+    # which is the standard deviation of a Gaussian target of independent coordinates. A coordinate that did not
+    # move has none, and takes 1 / √|gₙ| at the first of these iterates, or 1 where gₙ is zero. Differences are taken
+    # from the newest iterate, which keeps the digits of a narrow coordinate far from zero.
+    measure_unit!() = begin
+        shift_mean = zero(position)
+        slope_mean = zero(position)
+        for j in 1:visits
+            at = _ring_place(latest, j, span_length)
+            seen = visited[at]
+            shift_mean = shift_mean .+ (seen.position .- position) ./ visits
+            slope_mean = slope_mean .+ (seen.gradient .- gradient) ./ visits
+        end
+        moved = zero(position)
+        turned = zero(position)
+        for j in 1:visits
+            at = _ring_place(latest, j, span_length)
+            seen = visited[at]
+            from_mean = seen.position .- position .- shift_mean
+            moved = moved .+ from_mean .* from_mean
+            from_mean = seen.gradient .- gradient .- slope_mean
+            turned = turned .+ from_mean .* from_mean
+        end
+        at = _ring_place(latest, visits, span_length)
+        seen = visited[at]
+        fallback = 1 ./ sqrt.(abs.(seen.gradient))
+        fallback = ifelse.(isfinite.(fallback), fallback, zero(fallback) .+ 1)
+        measured = sqrt.(sqrt.(moved ./ turned))
+        best_unit = ifelse.(isfinite.(measured) .& (measured .> 0), measured, fallback)
     end
 
     # The diagonal of Σ = C Cᵀ, C = F_J ⋯ F₁ diag(√α). With H₀ = diag(α) and Hᵢ = Fᵢ Hᵢ₋₁ Fᵢᵀ for F = I + s vᵀ,
@@ -260,20 +312,21 @@ end
             end
             variance = variance .+ 2 .* turn.along .* image .+ dot(turn.across, image) .* turn.along .* turn.along
         end
+        variance = unit .* unit .* variance
     end
 
-    # One path, and the point at which a chain would start after it. The draw is the one that was scored; where the
-    # density is not finite there, up to ten new draws are taken from the same Gaussian, and where it is finite at
-    # none, the iterate of the Gaussian stands in. A draw whose log density is more than 10 (N + 10) below the one
-    # at the iterate comes from a Gaussian that is far too wide, so that path gives no start. Neither does one whose
-    # Gaussian the path's own curvature refutes (`measure_width!`), nor one without an iterate after its first point.
-    propose!() = begin
-        fit_path!()
+    # The point at which a chain would start after a path, its metric, and whether they are accepted. The point is the
+    # draw that was scored; where the density is not finite there, up to ten new draws are taken from the same
+    # Gaussian, and where it is finite at none, the iterate of the Gaussian stands in. A draw whose log density is
+    # more than 10 (N + 10) below the one at the iterate comes from a Gaussian that is far too wide, so that Gaussian
+    # is refused. So is one that the path's own curvature refutes (`measure_width!`). The ELBO of a path is that of
+    # its Gaussian in the target's coordinates, whose log density is lower by Σ log `unit`.
+    judge!() = begin
         redraws = 0
-        while (best_iteration > 0) & !isfinite(best_value) & (redraws < 10)
+        while (best_iteration > 0) & !too_wide & !isfinite(best_value) & (redraws < 10)
             redraws += 1
             draw!()
-            value, slopes = target(sample, control)
+            value, slopes = target(unit .* sample, control)
             best_draw = sample
             best_value = ifelse(all(isfinite.(slopes)), value, oftype(value, -Inf))
         end
@@ -281,10 +334,51 @@ end
         variances!()
         accepted = (best_iteration > 0) & !too_wide & all(isfinite.(variance)) & all(variance .> 0)
         if isfinite(best_value)
-            candidate = best_draw
+            candidate = unit .* best_draw
             accepted = accepted & (best_value >= best_logdensity - 10 * (length(position) + 10))
         else
-            candidate = best_point
+            candidate = unit .* best_point
+        end
+        score = elbo + sum(log.(unit))
+    end
+
+    # One path and what it proposes. Where its Gaussian is refused, a second path runs from the same first point in
+    # the unit that the first one measured. Where that one gives no start either, the proposal is the iterate of the
+    # first path's Gaussian with the squares of that unit as its metric. A path without an iterate after its first
+    # point proposes nothing. The two paths are one text in a loop, which a program for many chains runs a second
+    # time only if one of them needs it.
+    propose!() = begin
+        first_point!()
+        calls += evaluations
+        first_position = position
+        first_logdensity = logdensity
+        first_gradient = gradient
+        refused_point = position
+        refused_score = oftype(logdensity, -Inf)
+        unit = zero(position) .+ 1
+        again = false
+        trying = true
+        while trying
+            position = first_position ./ unit
+            logdensity = first_logdensity
+            gradient = unit .* first_gradient
+            evaluations = 0
+            open_path!()
+            fit_path!()
+            judge!()
+            trying = (best_iteration > 0) & !accepted & !again
+            if again & !accepted
+                candidate = refused_point
+                variance = unit .* unit
+                score = refused_score
+                accepted = all(isfinite.(variance)) & all(variance .> 0)
+            end
+            if trying
+                refused_point = best_point
+                refused_score = elbo
+                unit = best_unit
+                again = true
+            end
         end
     end
 
@@ -300,10 +394,10 @@ end
 
     # The start with the largest ELBO, and of equal ones the first.
     choose!() = begin
-        if accepted & (!chosen | (elbo > start_elbo))
+        if accepted & (!chosen | (score > start_elbo))
             start_position = candidate
             start_variance = variance
-            start_elbo = elbo
+            start_elbo = score
             chosen = true
         end
     end
@@ -557,17 +651,23 @@ proposes a start:
   is not finite there, up to ten new draws are taken from the same Gaussian, and where all of them fail the point is
   the iterate of that Gaussian.
 - **The metric** is the diagonal of that Gaussian's covariance.
-- **A path gives no start** where it has no iterate after its first point, and where its Gaussian is far too wide.
-  The draw shows that where the log density at it is more than `10 * (length(position) + 10)` below the one at the
-  iterate. The path shows it where the Gaussian's variance along a change of the gradient is more than `1e8` times
-  the one that a step of the path measured there, among the steps that its `history_length` pairs span.
+- **A Gaussian that is far too wide is refused.** The draw shows it where the log density there is more than
+  `10 * (length(position) + 10)` below the one at the iterate. The path shows it where the Gaussian's variance along
+  a change of the gradient is more than `1e8` times the one that a step of the path measured there, among the steps
+  that its `history_length` pairs span. This is what a path gives for scales such as `1e-12` beside `0.5`.
+- **A second path then runs** from the same point, in the units that the first one measured: for each coordinate
+  `(var(position) / var(gradient))^(1/4)` over the last `history_length + 1` iterates, which is the standard deviation
+  of a Gaussian target of independent coordinates. Its draw and its metric are taken back to the target's
+  coordinates. Where its Gaussian is refused as well, the start is the iterate of the first one, with the squares of
+  the units as the metric.
+- **A path gives no start** where it has no iterate after its first point.
 
 The chain gets the start of the path with the largest ELBO. Where no path gives one, `n_paths` new ones run, and at
 most `max_batches` such batches do.
 
 With `init_radius = nothing` the start is made from the `position` of the call, by one path. Where that path gives
-no start, as from a maximum of the log density, a second one runs from `position .+ 0.05 .* z` and then a third
-from `position .+ z`, with standard normal numbers `z`; where these give none either, the chain starts at `position`
+no start, as from a maximum of the log density, another one runs from `position .+ 0.05 .* z` and then one from
+`position .+ z`, with standard normal numbers `z`; where these give none either, the chain starts at `position`
 itself with a unit metric. `n_paths`, `max_batches` and `max_tries` belong to the uniform points and are no inputs
 of such a method.
 
@@ -579,7 +679,7 @@ The results are
   every coordinate. **Nothing is raised for it:** ask for it before you use the start;
 - `elbo` of the path that gave the start, `-Inf` where its ELBO was not finite and where a given `position` is
   itself the start;
-- `batches`, how many ran, and with a given `position` how many paths did;
+- `batches`, how many ran, and with a given `position` how many points a path ran from;
 - `evaluations`, how often `value_and_gradient` was called in all;
 - `rng`, the stream after the draws.
 
@@ -622,7 +722,7 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
         drawn ? :start_anywhere! : :start_at_point!, (; position=q, control, numbers..., rng);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
-            chain_start=true, random_start=drawn),
+            span_length=Int(history_length) + 1, chain_start=true, random_start=drawn),
         hints=(; target=(zero(T), q)),
         outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :evaluations, :rng))
     draws_from(_checks_entry(chain, _check_settings; sized=(:position,), numbers=keys(numbers)), :rng)

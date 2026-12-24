@@ -27,14 +27,19 @@ this file. An entry that breaks something a dependant relies on says
   draw may lie at most `10 * (length(position) + 10)` below the one at the
   path's iterate, and the Gaussian's variance along a change of the gradient
   may be at most `1e8` times the one that a step of the path measured there.
+- **Where a Gaussian is refused, a second path runs** from the same point in the
+  units that the first one measured, as in WarmupHMC. A target with the scales
+  1e-12 and 0.5 gets a start with both scales in its metric that way.
 - **From a given point** (`init_radius = nothing`) one path runs. A maximum gives
   no path, so the next ones start from the point moved by 0.05 and then by 1 in
   each coordinate, times a standard normal number; the last resort is the point
   itself with a unit metric.
 - Differences from WarmupHMC: a first point is drawn again up to 100 times until
   the density is finite there (`max_tries`), where WarmupHMC gives the path up
-  after one. And of the pairs that a path dropped for their curvature, the check
-  asks one: the one with the largest `yᵀdiag(α)y / sᵀy`.
+  after one. Of the pairs that a path dropped for their curvature, the check
+  asks one: the one with the largest `yᵀdiag(α)y / sᵀy`. And the units of the
+  second path come from the last seven iterates of the first one, where
+  WarmupHMC goes back to its sixth pair from the end that was not dropped.
 
 ### The L-BFGS methods take no root and no logarithm of a negative number
 
