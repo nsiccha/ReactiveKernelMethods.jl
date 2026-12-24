@@ -147,16 +147,33 @@ end
 
 # The layouts of an equation's values. Its fields have the same types for every
 # equation, where a closure would carry the types of its ports and expressions.
-struct _MathLayout <: Function
+struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
 end
-function (m::_MathLayout)(args)
+function (m::_MathLayout)(args; again::Bool=false)
     env = _kernel_arguments(m.ports,args)
+    again && (env[_SECOND_PASS] = true)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
+function _equation_text(m::_MathLayout, inputs, outputs)
+    # The package writes some equations itself, as `x[i]` for a read at a vector of indices. The quantities
+    # stand in the place of its names, so that the text is the author's `A[rows]`.
+    ours = m.author === @__MODULE__
+    ours && !all(_plain_name, inputs) && return nothing
+    names = Dict{Symbol,Symbol}(ours ? zip(m.ports, inputs) : ())
+    written = String[]
+    for x in m.expressions
+        x = _with_names(x, names)
+        # A name or a number alone has a shape.
+        push!(written, x isa Expr ? string(x) : x isa Symbol ? String(x) : "...")
+    end
+    _equation_text(outputs, join(written, ", "))
+end
+_with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
+    x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)

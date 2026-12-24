@@ -138,7 +138,8 @@ function _entry_end(s, n::Symbol, path::Tuple)
     (n, places...)
 end
 
-# The end of the value at `path` in what an equation gives.
+# The end of the value at `path` in what an equation gives. Its ports and its
+# results are told by their places, so there is none where the counts differ.
 function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::Dict{Symbol,Tuple})
     kernel, place = x.kernel, x.place
     kernel isa PureKernel || return nothing
@@ -151,6 +152,8 @@ function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::D
         if x.results == 1
             length(want) > 1 && !isempty(path) && first(path) isa Int || return nothing
             place, path = first(path), Base.tail(path)
+        elseif x.results != length(want)
+            return nothing
         end
         1 <= place <= length(want) || return nothing
         want = want[place]
@@ -158,10 +161,10 @@ function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::D
         # The quantities take the parts of one result.
         path = (place, path...)
     end
-    want isa Symbol || return nothing
-    ports = getfield(spec, :ports)
+    ports, have = getfield(spec, :ports), _julia_names(getfield(kernel, :have))
+    want isa Symbol && length(have) == length(x.inputs) || return nothing
     given = Dict{ReactiveKernels.ValueId,Symbol}(
-        _field_id(spec, ports[h]) => n for (h, n) in zip(_julia_names(getfield(kernel, :have)), x.inputs))
+        _field_id(spec, ports[h]) => n for (h, n) in zip(have, x.inputs))
     _value_end(t, spec, given, _field_id(spec, ports[want]), path, open)
 end
 

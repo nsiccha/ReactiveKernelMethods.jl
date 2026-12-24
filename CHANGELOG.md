@@ -935,6 +935,34 @@ this file. An entry that breaks something a dependant relies on says
   number the run then computed. What to write: a state of one's own and a
   chain take the computed length as an input; a NUTS state follows the depth
   and `2^depth` alone.
+- **The refusal of a name without a shape shows the equation.** It said
+  `supply exemplars in hints=(name=value, ...)`, also from a builder that
+  has no `hints`. It still begins with `cannot infer sampler layout for`
+  and the names, and then shows an equation whose result the build has no
+  shape for, as in `half = sorted_of(x)`. It names two ways out: in an
+  update, an earlier line that starts the name from a value whose shape is
+  known, as `half = zero(x)` does; or an example in `hints`, where the
+  function that builds the method takes them.
+- **Fixed: a kernel of the module with the name of a function of Base.** Its
+  result was given the shape and the type that Base's function has. With
+  `cld` a kernel of the module that divides, `cld(k, n)` counted as an
+  integer. It now has those that the kernel's own equations give.
+- **New: three more forms of an equation have a shape.** A method with one of
+  them was refused with `cannot infer sampler layout for`, unless another
+  equation or an example in `hints` gave the shape. The build asks for them
+  only where a value would be left without one, so a method that was built
+  before keeps its shapes. One read changes: an index `i` that is such a
+  product, as in `x[i]`, was taken for one index and is a vector of them.
+  - A vector times a matrix of one row, as in `zero(x * transpose(x))`.
+    `x * x'` and a product of three factors with an array among them still
+    have none: write `2 * (x * transpose(x))`.
+  - Several numbers that a function of Julia returns together, as in
+    `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
+    `minmax` and `sincos` are.
+  - A kernel of the module with one result, as in `y = mine(x)`. Its
+    arguments are names, as before: `mine(2 .* x)` is refused where the text
+    is defined. So a layer can hand `next` a value that takes several steps
+    to compute, as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also
