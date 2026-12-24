@@ -147,6 +147,9 @@ end
     case = diagonal()
     state = warmuphmc_state(case.method, case.prototype; key=typemax(UInt64), position=zeros(3), inverse_mass=ones(3))
     @test read!(state, :chain_key) === Int64(-1)
+    # A key from 2^63 and the `Int64` with its bits are one key, and so are their folds.
+    @test random_fold(typemax(UInt64), 0) === random_fold(-1, 0)
+    @test random_fold(UInt64(2)^63, 7) === random_fold(typemin(Int64), 7)
     # The exported state names the keys, which are integers like the counts.
     spec = warmuphmc_state_spec(case.method, case.prototype)
     kinds = Dict(entry.name => entry.kind for entry in spec)
@@ -261,10 +264,15 @@ loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case
 # The dense chain's first state has two keys, as `fixed_dense_state` takes
 # them, a metric that is a matrix, and a step size, which the builder leaves
 # at the prototype's. `folds` are keys that Python's `stream_fold` must give.
-const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17, -1)]
+# A key from 2^63 is the key with its bits on both sides, so `bits` is what
+# Python's `stream_key` must give for it. Such a key is written in decimal
+# digits as a string, which every JSON reader takes as it stands.
+const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17, -1),
+    (typemax(UInt64), 0), (UInt64(2)^63, 7), (UInt64(2)^63 + 17, 1), (17, typemax(UInt64))]
 dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => random_fold(17, 0),
     "inverse_mass" => [METRIC[i, :] for i in axes(METRIC, 1)], "step_size" => 0.4,
-    "folds" => [Dict("key" => key, "data" => data, "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
+    "folds" => [Dict{String,Any}("key" => string(key), "data" => string(data), "bits" => key % Int64,
+                    "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
 
 @testset "a round in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")

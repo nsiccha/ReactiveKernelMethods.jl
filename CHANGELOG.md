@@ -248,6 +248,13 @@ this file. An entry that breaks something a dependant relies on says
   - `test/warmup_draws.py` builds the dense chain through the builder and
     holds its two keys to those of Julia's state, `stream_fold` to
     `random_fold`, and the refusal of a chain from one key.
+- **Fixed: Python takes a stream's key by its bits, as Julia does.**
+  `rkm_warmuphmc.stream_key`, and with it `warmuphmc_state` and
+  `stream_fold`, takes any integer by its low 64 bits: `2**64 - 1` is the
+  key -1, as `typemax(UInt64)` is in `warmuphmc_state` and
+  `fixed_dense_state`. A key from `2**63`, an unsigned 64-bit hash for one,
+  was an overflow error in Python. One integer now gives one chain on both
+  sides.
 
 ## 0.1.95
 

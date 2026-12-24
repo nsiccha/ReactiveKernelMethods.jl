@@ -27,7 +27,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_warmuphmc import stream_fold, warmuphmc_state
+from rkm_warmuphmc import stream_fold, stream_key, warmuphmc_state
 
 DTYPES = {"Float64": jnp.float64, "Float32": jnp.float32, "Int64": jnp.int64, "Bool": jnp.bool_}
 
@@ -69,9 +69,17 @@ def check_keys(case, method, built, build):
     # its part's key with t folded in: the two parts share no transition's key.
     for t in range(1, 9):
         assert int(stream_fold(chain, t)) != int(stream_fold(sampling, t)), t
-    # The fold is ReactiveKernels' `random_fold`, number for number.
+    # The fold is ReactiveKernels' `random_fold`, number for number, and a key
+    # from 2**63 is the key with its bits, as in Julia.
     for row in case["folds"]:
-        assert int(stream_fold(row["key"], row["data"])) == row["fold"], row
+        key, data = int(row["key"]), int(row["data"])
+        assert int(stream_key(key)) == row["bits"], row
+        assert int(stream_fold(key, data)) == row["fold"], row
+    assert int(stream_key(2**64 - 1)) == -1 and int(stream_key(2**63)) == -2**63
+    assert int(stream_key(np.uint64(2**64 - 1))) == -1
+    late = build(key=2**64 - 1 - 16, sampling_key=2**63)
+    assert int(late[0][method.QUANTITIES.index("chain_key")]) == -17
+    assert int(late[0][method.QUANTITIES.index("sampling_key")]) == -2**63
     # From one key the builder builds no dense chain, and its words give the advice.
     refused(build, "sampling_key=rkm_warmuphmc.stream_fold(key, 0)")
 
@@ -92,7 +100,8 @@ def check(case, directory):
     if "spec" in case:
         # The package's loader builds the same first state from the exported spec and an integer key.
         def build(**keys):
-            return warmuphmc_state(method, case["spec"], key=case["key"], **keys, position=case["position"],
+            keys = {"key": case["key"], **keys}
+            return warmuphmc_state(method, case["spec"], **keys, position=case["position"],
                                    inverse_mass=case["inverse_mass"], dtype=jnp.float64)
 
         built = build(sampling_key=case["sampling_key"]) if "sampling_key" in case else build()

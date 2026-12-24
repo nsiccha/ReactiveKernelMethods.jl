@@ -4,6 +4,8 @@ The warm-up's numerical method is emitted from Julia (``warmuphmc_method``).
 This module supplies the per-transition keys, the halo recorder's reservoir
 uniforms and the BlackJAX Pathfinder start from uniform or supplied points.
 """
+import numbers
+
 import jax
 import jax.numpy as jnp
 
@@ -137,12 +139,16 @@ def stream_key(seed):
     """A chain's stream key as an emitted module reads it: the 64-bit integer.
 
     ``warmuphmc_randomness(:stream)`` draws from an integer key with
-    ReactiveKernels' counter-based draws. A module without JAX's 64-bit mode
-    holds such a key as one of JAX's typed keys, which this does not build yet.
+    ReactiveKernels' counter-based draws. An integer is taken by its low 64
+    bits, as Julia takes it (``key % Int64``): ``2**64 - 1`` is the key -1. A
+    module without JAX's 64-bit mode holds such a key as one of JAX's typed
+    keys, which this does not build yet.
     """
     if not jax.config.jax_enable_x64:
         raise ValueError("a chain that draws from a stream needs JAX's 64-bit mode: "
                          "its key is a 64-bit integer, and a 32-bit module holds a typed JAX key instead")
+    if isinstance(seed, numbers.Integral):
+        seed = (int(seed) + 2**63) % 2**64 - 2**63
     return jnp.asarray(seed, dtype=jnp.int64)
 
 
