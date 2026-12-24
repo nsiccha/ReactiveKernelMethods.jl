@@ -10,6 +10,7 @@
 # compiled with the system's compiler and run, as test/nuts_cpp.jl does.
 module KernelExtensions
 using LinearAlgebra: I, dot
+using Random: Xoshiro
 using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
@@ -1201,6 +1202,39 @@ end
     @test asked_again(() -> R._layout_so_far(source, :j)) == 1
 end
 
+# Expressions drawn at random over vectors, matrices and numbers, with the value that Julia gives each.
+const DRAWN_FUNCTIONS = Dict{Symbol,Any}(:+ => +, :- => -, :* => *, :/ => /, :transpose => transpose, :adjoint => adjoint,
+    :sum => sum, :maximum => maximum, :length => length, :zero => zero, :copy => copy, :vec => vec, :abs => abs, :exp => exp,
+    :dot => dot, :norm => R.LinearAlgebra.norm)
+function drawn_text(rng, names, depth)
+    depth == 0 && return rand(rng, names)
+    part() = drawn_text(rng, names, rand(rng, 0:(depth - 1)))
+    place() = rand(rng, (1, Symbol(":")))
+    n = rand(rng, 1:15)
+    n <= 4 ? Expr(:call, :*, part(), part()) : n == 5 ? Expr(:call, rand(rng, (:+, :-)), part(), part()) :
+        n == 6 ? Expr(:call, :/, part(), 2) : n <= 9 ? Expr(:call, rand(rng, (:transpose, :adjoint)), part()) :
+        n == 10 ? Expr(:., rand(rng, (:*, :+)), Expr(:tuple, part(), part())) : n == 11 ? Expr(:., :exp, Expr(:tuple, part())) :
+        n == 12 ? Expr(:call, rand(rng, (:sum, :maximum, :length, :norm, :zero, :copy, :vec, :-, :abs)), part()) :
+        n == 13 ? Expr(:ref, part(), place()) : n == 14 ? Expr(:ref, part(), place(), place()) : Expr(:call, :dot, part(), part())
+end
+function drawn_value(x, values)
+    x isa Expr || return x isa Symbol ? values[x] : x
+    f, rest = x.args[1], x.args[2:end]
+    x.head === :ref && return drawn_value(f, values)[(i isa Int ? i : Colon() for i in rest)...]
+    x.head === :. && return broadcast(DRAWN_FUNCTIONS[f], (collect_row(drawn_value(a, values)) for a in rest[1].args)...)
+    DRAWN_FUNCTIONS[f]((drawn_value(a, values) for a in rest)...)
+end
+# A dotted call gives a matrix for a transposed vector. The function `broadcast` keeps the row.
+collect_row(x) = x isa AbstractMatrix ? Matrix(x) : x
+drawn_shape(x) = x isa AbstractArray ? (eltype(x), size(x)) : typeof(x)
+# What `f` gives, or nothing where the build refuses the expression, and where Julia fails on it.
+drawn_or_nothing(f, errors=Union{ArgumentError,DimensionMismatch}) = try
+    f()
+catch err
+    err isa errors ? nothing : rethrow()
+end
+drawn_julia(x, values) = drawn_or_nothing(() -> drawn_value(x, values), Union{ArgumentError,DimensionMismatch,MethodError,BoundsError})
+
 # `r` is given a transposed vector, and the kernel's own equations go on with it as Julia's row.
 @kernel weight_of(x, y) = begin
     r = 2 * transpose(x)
@@ -1226,7 +1260,8 @@ end
     values_of = Dict{Symbol,Any}(:x => x, :y => y, :A => A, :flat => flat, :c => c)
     # The example that the build gives an equation, in the pass that is asked, beside the value that Julia gives.
     # A name keeps a row as a plain matrix.
-    example(text, again) = R._MathLayout(collect(keys(values_of)), Any[text], @__MODULE__)(collect(Any, values(values_of)); again)
+    example(text, again) = R._kept_example(
+        R._MathLayout(collect(keys(values_of)), Any[text], @__MODULE__)(collect(Any, values(values_of)); again))
     alike(a, b) = b isa AbstractArray ? a isa Array && eltype(a) === eltype(b) && size(a) == size(b) : typeof(a) === typeof(b)
     first_pass = [
         :(transpose(x) * y) => transpose(x) * y, :(adjoint(x) * y) => adjoint(x) * y,
@@ -1248,6 +1283,104 @@ end
     end
     built = compile_state_transition(reads_product, :go!, (; x, y); outputs=(:weight, :inner, :whole, :kind))
     @test collect(values(run!(built))) == [17.0, 8.5, 17.0, 1.0]
+end
+
+@testset "every shape that the build gives an equation is the shape of Julia's value" begin
+    values_of = Dict{Symbol,Any}(:x => [1.0, 2.0, 3.0], :y => [2.0, 0.5, 1.5], :A => reshape(collect(1.0:9.0), 3, 3),
+        :flat => [1.0 2.0 3.0], :one => [0.5], :c => 1.5, :k => 2)
+    names = collect(keys(values_of))
+    rng = Xoshiro(20261224)
+    given, wrong = 0, String[]
+    for _ in 1:1200
+        text = drawn_text(rng, (:x, :y, :x, :y, :A, :flat, :one, :c, :k, 2), 3)
+        text isa Expr || continue
+        for again in (false, true)
+            shape = drawn_or_nothing(() -> R._MathLayout(names, Any[text], @__MODULE__)(collect(Any, values(values_of)); again))
+            (isnothing(shape) || shape === R._unknown_layout) && continue
+            value = drawn_julia(text, values_of)
+            given += 1
+            !isnothing(value) && drawn_shape(shape) == drawn_shape(value) || push!(wrong, string(text))
+        end
+    end
+    @test isempty(wrong)
+    @test given > 500
+end
+
+# A transposed vector with a name. The name keeps a matrix of one row in compiled Julia and Julia's row in the
+# interpreter.
+@kernel names_row(x, y) = begin
+    go!() = begin
+        r = transpose(x)
+        inner = r * y
+    end
+end
+@kernel names_row_twice(x, y) = begin
+    go!() = begin
+        r = 2 * transpose(x)
+        s = r
+        back = transpose(s)
+    end
+end
+@kernel holds_row(x, y) = begin
+    r = transpose(x)
+    inner = r * y
+    go!() = begin
+        x = x .+ inner
+    end
+end
+@kernel uses_named_row(x, y, A) = begin
+    go!() = begin
+        r = transpose(x)
+        scaled = r .* 2
+        through = r * A
+        total = sum(r)
+        inner = dot(x, y)
+    end
+end
+
+@testset "an equation is refused where a transposed vector with a name has another shape than its matrix" begin
+    x, y = [1.0, 2.0, 3.0], [0.5, 1.0, 2.0]
+    refused(state, outputs) = try
+        compile_state_transition(state, :go!, (; x, y); outputs)
+        "a method was built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    said(name, text) = "`$name` is given a transposed vector. A name keeps one as a matrix of one row, and Julia gives " *
+        "`$text` another shape for the transposed vector than for that matrix, so the targets of this method would " *
+        "disagree. Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, " *
+        "as in `transpose(x) * y`"
+    @test refused(names_row, (:inner,)) == said("r", "inner = r * y")
+    # Through a scaled row and a second name.
+    turned = refused(names_row_twice, (:back,))
+    @test occursin("is given a transposed vector", turned) && occursin("`back = transpose(", turned)
+    # A row that an equation of the state gives.
+    @test refused(holds_row, (:x,)) == said("r", "inner = r * y")
+    # What has one shape for both is built, and so is `dot`.
+    A = [2.0 1 0; 1 3 0; 0 0 1]
+    built = compile_state_transition(uses_named_row, :go!, (; x, y, A); outputs=(:scaled, :through, :total, :inner))
+    scaled, through, total, inner = values(run!(built))
+    @test scaled == [2.0 4.0 6.0] && through == [4.0 7.0 3.0] && (total, inner) == (6.0, 8.5)
+
+    # At random: every equation that is built has one shape, for the row and for the matrix, and it is Julia's.
+    row = Dict{Symbol,Any}(:x => x, :y => y, :A => A, :c => 1.5, :r => transpose(x))
+    flat = merge(row, Dict{Symbol,Any}(:r => Matrix(transpose(x))))
+    rng = Xoshiro(20261224)
+    kept, turned_down, wrong = 0, 0, String[]
+    for _ in 1:1200
+        text = drawn_text(rng, (:r, :r, :r, :x, :y, :A, :c, 2), 2)
+        text isa Expr || continue
+        source = R.MethodSource(; inputs=(; x, y, A, c=1.5))
+        R._layout_rule!(R._MathLayout([:x], Any[:(transpose(x))], @__MODULE__), source, (:r,), (:x,))
+        R._layout_rule!(R._MathLayout([:x, :y, :A, :c, :r], Any[text], @__MODULE__), source, (:out,), (:x, :y, :A, :c, :r))
+        drawn_or_nothing(() -> (R._resolve_layouts!(source); true)) === nothing && (turned_down += 1; continue)
+        haskey(source.layouts.values, :out) || continue
+        kept += 1
+        shapes = map(v -> (value = drawn_julia(text, v); isnothing(value) ? nothing : drawn_shape(value)), (row, flat))
+        all(==(drawn_shape(source.layouts.values[:out])), shapes) || push!(wrong, string(text))
+    end
+    @test isempty(wrong)
+    @test kept > 200 && turned_down > 50
 end
 
 @testset "several numbers that a function of Julia returns together have a shape" begin

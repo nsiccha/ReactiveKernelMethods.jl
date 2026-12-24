@@ -25,9 +25,18 @@ this file. An entry that breaks something a dependant relies on says
     such a product that starts as an array of one entry, as in
     `e = zeros(1)`, or has one for its example in `hints`. Give it a number
     there, as `zero(c)` is.
-  - A row that has a name of its own is a matrix of one row to the build, as
-    before: after `r = transpose(x)`, the product `r * y` counts as a vector
-    of one entry. Write `dot(x, y)`, or the product in one equation.
+- **Breaking: `r * y` is refused where the name `r` was given a transposed
+  vector**, as `r = transpose(x)` gives it one, and so is every other equation
+  for which Julia's transposed vector and a matrix of one row differ in
+  shape, as `transpose(r)`. The targets of one text did not agree there. For
+  `r * y` the interpreter gave a number. Compiled Julia and JAX gave a vector
+  of one entry, since they keep `r` as a matrix. C++ was refused where an
+  update assigns `r`, and gave the number where an equation of the state
+  does. A branch `if e isa Number` on the product took the other arm in the
+  interpreter.
+  - Write `dot(x, y)`, or the product in one equation, `transpose(x) * y`.
+  - What has one shape for both is built as before: `r .* c`, `r * A`,
+    `sum(r)`.
 
 ## 0.1.96
 

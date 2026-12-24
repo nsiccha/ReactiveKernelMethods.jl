@@ -39,7 +39,7 @@ Use physical input values as shape and type exemplars. Supply an exemplar in
 """
 function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Quantity[], groups=(;))
     s = MethodSource((;); quantities,groups)
-    s.layouts = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[])
+    s.layouts = _SourceLayouts()
     for (n,value) in pairs(inputs)
         push!(s.entries, _source_slot(s,n))
         _record_layout!(s,n,value)
@@ -155,7 +155,7 @@ end
 function (m::_MathLayout)(args; again::Bool=false)
     env = _kernel_arguments(m.ports,args)
     again && (env[_SECOND_PASS] = true)
-    results = Any[_kept_example(_layout_expr(x,env,m.author)) for x in m.expressions]
+    results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
 function _equation_text(m::_MathLayout, inputs, outputs)
@@ -196,7 +196,7 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
     if !isnothing(s.layouts)
         for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))
-            _layout_rule!(only,s,(input,),(out,))
+            _layout_rule!(_layout_back,s,(input,),(out,))
         end
     end
     length(lhs)==1 ? Assign(only(lhs),only(rhs)) : Publish(lhs,rhs)

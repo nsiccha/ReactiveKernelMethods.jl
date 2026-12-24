@@ -35,7 +35,7 @@ end
 struct _RecipeLayout <: _EquationLayout
     recipe::ReactiveKernels.Recipe
 end
-(r::_RecipeLayout)(args; again::Bool=false) = _kept_example(_field_layout(r.recipe, args, again))
+(r::_RecipeLayout)(args; again::Bool=false) = _field_layout(r.recipe, args, again)
 function _equation_text(r::_RecipeLayout, inputs, outputs)
     x = r.recipe.source
     x isa Expr ? _equation_text(Symbol[v.name for v in r.recipe.outputs], string(x)) : nothing
@@ -49,9 +49,7 @@ struct _CutLayout <: _EquationLayout
     wants::Vector{Symbol}
     single::Bool
 end
-(c::_CutLayout)(args; again::Bool=false) = _kept_example(_cut_layout(c, args, again))
-# The same with a row as Julia's own, for a call of the kernel inside an equation.
-function _cut_layout(c::_CutLayout, args, again::Bool)
+function (c::_CutLayout)(args; again::Bool=false)
     id(v) = ReactiveKernels.canon_id(c.graph, v.id)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
     for r in c.plan.recipes

@@ -23,7 +23,9 @@ abstract type _EquationLayout <: Function end
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
+    rows::Dict{Symbol,Any}      # the names that an equation gives a transposed vector, with Julia's own row (`_Row`)
 end
+_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Any}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -133,6 +135,7 @@ function _resolve_layouts!(s)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
     isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
+    isempty(layouts.rows) || _check_rows(layouts)
     empty!(layouts.rules)
     nothing
 end
@@ -173,7 +176,8 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
         throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
-        _record_layout!(s,n,value) || continue
+        _has_row(value) && (s.layouts.rows[n] = value)
+        _record_layout!(s,n,_kept_example(value)) || continue
         for i in get(waiting,n,())
             missing[i] -= 1
             iszero(missing[i]) && push!(ready,i)
@@ -207,6 +211,58 @@ function _more_layouts!(s, waiting, missing, ready)
         _follow_layouts!(s, waiting, missing, ready)
     end
 end
+
+# A name keeps a transposed vector as a matrix of one row: that is what compiled
+# Julia stores, while the interpreter holds Julia's own row. The two agree where
+# Julia gives an equation the same shape for both. It does for `r .* c` and for
+# `r * A`. It does not for `r * y`, a number for the row and a vector of one
+# entry for the matrix, nor for `transpose(r)`. Such an equation is refused, and
+# so is one that has a shape for the matrix alone.
+function _check_rows(layouts::_SourceLayouts)
+    rules, values, rows = layouts.rules, layouts.values, layouts.rows
+    asked = falses(length(rules))
+    while true
+        k = findfirst(i -> !asked[i] && rules[i].infer !== _layout_back && any(n -> haskey(rows, n), rules[i].inputs) &&
+            all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
+        isnothing(k) && return
+        asked[k] = true
+        rule = rules[k]
+        flat = _shapes_asked(rule, Any[values[n] for n in rule.inputs])
+        row = try
+            _shapes_asked(rule, Any[get(rows, n, values[n]) for n in rule.inputs])
+        catch err
+            err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+            map(_ -> _unknown_layout, rule.outputs)
+        end
+        for (n, value, other) in zip(rule.outputs, row, flat)
+            _layout_known(other) || continue
+            _layout_known(value) && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(rule, rows)
+            _has_row(value) && !haskey(rows, n) || continue
+            rows[n] = value
+            # What reads this name too is asked with both.
+            foreach(i -> n in rules[i].inputs && (asked[i] = false), eachindex(rules))
+        end
+    end
+end
+# One example for each result of the rule, by the rules of both passes.
+function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
+    result = rule.infer(args)
+    _layout_known(result) || !(rule.infer isa _EquationLayout) || (result = rule.infer(args; again=true))
+    length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
+end
+function _refuse_row(rule::_LayoutRule, rows)
+    name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
+    text = _equation_text(rule.infer, rule.inputs, rule.outputs)
+    said = text isa String ? "`$text`" : "an equation that reads it"
+    throw(ArgumentError(
+        "$(_plain_name(name) ? "`$name`" : "a value of this method") is given a transposed vector. A name keeps one as a " *
+        "matrix of one row, and Julia gives $said another shape for the transposed vector than for that matrix, so the " *
+        "targets of this method would disagree. Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in " *
+        "the equation that uses it, as in `transpose(x) * y`"))
+end
+# The rule from the result of a copy back to what is copied. What is copied is
+# no transposed vector for that.
+_layout_back(args) = only(args)
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
@@ -254,7 +310,7 @@ function _layout_found(s, name::Symbol; again::Bool=false)
         values = length(rule.outputs) == 1 ? (result,) : result
         values isa Tuple && length(values) == length(rule.outputs) || continue
         for (n, value) in zip(rule.outputs, values)
-            _layout_known(value) && get!(found, n, value)
+            _layout_known(value) && get!(found, n, _kept_example(value))
         end
     end
     Some(found[name])
@@ -292,7 +348,8 @@ end
 # Julia's own row, for as long as the equation that has it is read. A row is no
 # matrix of one row to Julia: `transpose(x) * y` is a number, and
 # `A[1:1, :] * y` a vector of one entry. A name of the method keeps the example
-# of a row as the plain matrix (`_kept_example`).
+# of a row as the plain matrix (`_kept_example`), and `_check_rows` refuses an
+# equation for which that makes a difference.
 const _Row = Union{LinearAlgebra.Transpose{T,Vector{T}},LinearAlgebra.Adjoint{T,Vector{T}}} where {T}
 _row_example(flipped::Bool, T, n::Int) =
     flipped ? LinearAlgebra.Adjoint(Vector{T}(undef, n)) : LinearAlgebra.Transpose(Vector{T}(undef, n))
@@ -487,7 +544,7 @@ Base.@nospecializeinfer function _kernel_example(@nospecialize(spec::ReactiveKer
     length(want) == 1 && length(have) == length(args) || return _unknown_layout
     plan = ReactiveKernels.plan(spec; have, want)
     length(plan.have) == length(args) || return _unknown_layout
-    _cut_layout(_CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true), args, true)
+    _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true)(args; again=true)
 end
 
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
