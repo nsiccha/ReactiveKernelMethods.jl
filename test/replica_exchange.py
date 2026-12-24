@@ -20,6 +20,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
+from changed_runner import REPLICA_FILES, RUNNER_FILES, check_changed_files
 from rkm_bundle import FitJob
 from rkm_fits import admitted_draws, finalize_fit_diagnostics, fit_ledger, run_fits, sample_fits
 from rkm_lanes import LaneExecutables
@@ -154,6 +155,16 @@ def check(gaussian, methods, output):
     resumed = run_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length,
                        lanes=12, resume=True)
     assert resumed["attempts"] == ledger["attempts"]
+    # A resume goes on only with the runner files the run began with: the
+    # bundle, made anew as a new process makes it, holds the digests of the
+    # scheduler's own files, and the environment holds those of the others.
+    assert {n for n in bundle.sources if n.startswith("rkm_")} == set(REPLICA_FILES)
+    def resume():
+        again = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .25, .65, 1],
+            chains=3, min_completed=2, init="start", steps=5, draws=1200)
+        return run_fits(again, [job], run, batch_size=1, segment_draws=bundle.segment_length,
+                        lanes=12, resume=True)
+    assert check_changed_files(resume, sorted({*REPLICA_FILES, *RUNNER_FILES}))["attempts"] == ledger["attempts"]
     changed = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .2, .65, 1],
         chains=3, min_completed=2, init="start", steps=5, draws=1200)
     with np.testing.assert_raises_regex(ValueError, "identity mismatch"):

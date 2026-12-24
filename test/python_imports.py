@@ -52,7 +52,8 @@ class SourceImports(unittest.TestCase):
         # Stop at the first numerical import using real source modules that
         # raise a sentinel. This checks import-time writes without running fits.
         helpers = {"python_imports.py", "rkm_blackjax.py", "reactive_nuts_candidate.py",
-                   "blackjax_gradient_work.py", "emitted.py", "summary.py", "inference_summary.py"}
+                   "blackjax_gradient_work.py", "emitted.py", "summary.py", "inference_summary.py",
+                   "changed_runner.py"}
         drivers = [p for area in ("test", "examples", "benchmark")
                    for p in (ROOT / area).rglob("*.py")
                    if "generated" not in p.parts and p.name not in helpers]

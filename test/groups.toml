@@ -61,8 +61,13 @@ optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
 # No seconds yet: the commit that names the two files ran neither of them.
 mclmc = ["splitting.jl", "mclmc.jl"]
 
-# 443 s
-programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
+# 443 s without orchestration_stored.jl, which was added after the seconds were
+# taken: writing its two bundles took 143 s as the first work of a process
+# (24 December, 0.1.95, one CPU of another host).
+programs = [
+    "prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "orchestration_stored.jl",
+    "resolved_kernel.jl",
+]
 
 # 889 s with nuts_cpp.jl and without extensions.jl, which has no seconds yet.
 # extensions.jl skips three tests without RK_JAX_PYTHON and none with it.
@@ -117,7 +122,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "warmuphmc_bundle.jl" = "writes the bundles that test/warmuphmc_lanes.py reads"
 "warmuphmc_ode_bundle.jl" = "writes the exports that test/warmuphmc_ode_bundle.py reads"
 "warmuphmc_pathfinder.jl" = "the comparison for test/warmuphmc_pathfinder.py, with its targets"
-"orchestration_export.jl" = "writes bundles for the public runner"
+"orchestration_export.jl" = "writes the bundles that orchestration_stored.jl compares and the Python fit checks run"
 
 # The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test
 # files have not run as a whole on any machine.
