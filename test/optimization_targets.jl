@@ -25,6 +25,18 @@ end
     return value, score
 end
 
+# The same, finite only where θ₁ > -1. A start drawn from [-2, 2] is drawn again for one stream in four.
+@kernel cut_quadratic(x, control) = begin
+    inside = -dot(x, control * x) / 2
+    value = ifelse(x[1] > -1, inside, oftype(inside, -Inf))
+    score = .-(control * x)
+    return value, score
+end
+
+# What a start that is drawn must be: the `n` uniform numbers of the stream from `counter` on, on [-radius, radius].
+uniform_start(key, counter; radius=2.0, n=N) =
+    radius .* (2 .* ReactiveKernels.random_uniforms(key, counter, n) .- 1)
+
 # The constructors on a target, which they take in the keyword `value_and_gradient`.
 lbfgs(target; settings...) = lbfgs_method(; value_and_gradient=target, settings...)
 finite_start(target; settings...) = finite_start_method(; value_and_gradient=target, settings...)

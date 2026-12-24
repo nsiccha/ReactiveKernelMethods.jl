@@ -276,7 +276,7 @@ meets the gradient test already, as the maximum does (`converged` is true), or `
 search found no step, or the first point is not finite (`finite` is false). The draws are then from the Gaussian
 with the mean `position .+ gradient` and the unit covariance, whatever the scale of the target: start Pathfinder
 away from the maximum, not where an optimizer ended. Where the first gradient is not finite, neither is any draw,
-and the call is refused as below.
+and the call is refused as below, unless the target has a finite value at such a draw.
 
 A draw at which the log density is not finite has the log ratio `-Inf` and the weight zero. Where no draw has a
 finite log density there are no weights, and the call is refused after the path and the draws, with the
@@ -287,11 +287,11 @@ the status 1 and no message ([`cpp_source`](@ref)).
 
 `pareto_shape` is a number only where the largest ratios were fitted and smoothed ([`psis_log_weights`](@ref)).
 It is `Inf` with fewer than 25 draws, where the largest ratios are all equal, and where fewer draws have a finite
-log density than the smoothed tail is long; it is `NaN` with 25 to 29 draws and where the fit gives no shape. The
-weights are then the plain normalized ratios. Neither says how good the sample is; `effective_size` says what the
-weights are worth. Hold the shape to a threshold as `pareto_shape <= 0.7`, which is false for both, and not as
-`pareto_shape > 0.7`, which is false for a `NaN` too. Pathfinder comes to `Inf` by itself on a target with a
-bounded support in which few of its draws fall.
+log density than the smoothed tail is long; otherwise it is `NaN` with 25 to 29 draws, and with more where the fit
+gives no shape. Both say that no shape was estimated and that the weights are the plain normalized ratios, and
+neither says how good the sample is; `effective_size` says what the weights are worth. Hold the shape to a
+threshold as `pareto_shape <= 0.7`, which is false for both, and not as `pareto_shape > 0.7`, which is false for a
+`NaN` too. Pathfinder comes to `Inf` by itself on a target with a bounded support in which few of its draws fall.
 
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
@@ -358,9 +358,10 @@ from `resampled`.
 
 `pareto_shape` is a number only where the largest ratios were fitted and smoothed ([`psis_log_weights`](@ref)).
 It is `Inf` with fewer than 25 draws, where the largest ratios are all equal, and where fewer ratios are finite
-than the smoothed tail is long; it is `NaN` with 25 to 29 draws and where the fit gives no shape. The weights are
-then the plain normalized ratios. Neither says how good the sample is; `effective_size` says what the weights are
-worth. Hold the shape to a threshold as `pareto_shape <= 0.7`, which is false for both.
+than the smoothed tail is long; otherwise it is `NaN` with 25 to 29 draws, and with more where the fit gives no
+shape. Both say that no shape was estimated and that the weights are the plain normalized ratios, and neither says
+how good the sample is; `effective_size` says what the weights are worth. Hold the shape to a threshold as
+`pareto_shape <= 0.7`, which is false for both, and not as `pareto_shape > 0.7`, which is false for a `NaN` too.
 
 A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken: where the
 smoothed tail would reach such a draw, nothing is smoothed. Ratios with a `NaN` or `+Inf` among them, and ratios
