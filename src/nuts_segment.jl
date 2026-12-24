@@ -185,7 +185,8 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
 
 """
     nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                        step_size_rule=dual_averaging_rule(float_type), keep_velocities=false)
+                        step_size_rule=dual_averaging_rule(float_type), keep_velocities=false,
+                        observers=(), inputs=(;))
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`,
@@ -231,6 +232,8 @@ only the method's workspace has eight arrays more, the velocities at the two
 ends of the runs `path`, `pending`, `half` and `waiting`, which
 [`nuts_segment_prototypes`](@ref) makes. With a diagonal metric and under
 `:blackjax` the keyword is refused.
+
+`observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule::PureKernel=dual_averaging_rule(float_type),
@@ -239,10 +242,10 @@ function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:dia
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
+        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
         # An example for an input of an extension takes `float_type` (`_examples`).
-        (; adaptation=nothing, n_transitions=n, trace..., _examples(T, inputs)...), (; adaptation=step_size_rule.types.adaptation);
         keep_velocities=_segment_keeps_velocities(rule, metric, keep_velocities), pieces, layers, observers,
-        adapt_step_size=step_size_rule)
+        added=_examples(T, inputs), adapt_step_size=step_size_rule)
 end
 
 # The form of a waiting run in a segment. Its tree lives inside one call, so
@@ -267,9 +270,11 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # `inputs` are the driver's entry values at the example, and `types` the types
 # of those that only bound functions read. `pieces`, `layers` and `observers`
 # are those of `_nuts_method_pieces`; the driver is a state of the method.
+# `added` are the examples of the inputs that the builder's caller adds for an
+# extension, apart from the driver's own inputs (`_add_inputs!`).
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
         keep_velocities::Bool=_nuts_keeps_velocities(metric), pieces=nothing, layers=(), observers=(), kept=(),
-        extra_bindings...) where {T}
+        added=(;), extra_bindings...) where {T}
     family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
@@ -278,13 +283,17 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         doubling=PureKernel(_segment_doubling; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key)),
         choose_leaf=PureKernel(_segment_leaf; have=(:key, :leaf, :probability), want=:take),
         choose_doubling=nuts_randomness(:injected_graph).choose_doubling)
-    bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)...,
+    # `_nuts_bindings` keeps its result's type from its callers. With the type stated, no `merge` of
+    # this record has a first value of unknown type. Such a call is one that a method of another package
+    # for a type of its own could take, and loading that package would drop this function's compiled
+    # code from the image.
+    bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)::NamedTuple...,
         segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key), extra_bindings...)
-    source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...))
+    source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...), added)
     for (name, type) in pairs((; variates=Any, types...))
         source.types[name] = type
     end
-    pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers)
+    pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers, added=keys(added))
     kernel_method(source, pieces, entry; bindings,
         constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities),
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT, _metric_groups(metric)...), kept)

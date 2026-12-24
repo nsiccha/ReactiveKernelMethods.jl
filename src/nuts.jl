@@ -440,6 +440,10 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 # them, `logdensity`, `gradient`, `velocity` and `energy`. The phase point's
 # other inputs are the method's, the metric and the control; a point does not
 # pass them, and a chain that keeps its metric does not offer it.
+# `energy_error` is the energy of the transition's first state less the energy
+# of this one, and `-Inf` where that difference is NaN (`_nuts_error`). The
+# transition's `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over
+# these states: NUTS accepts no single state.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 # What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
@@ -465,11 +469,41 @@ const _NUTS_CHAIN_OFFERED = (:step_size, :max_depth)
 # rule with its own type and one method, `nuts_pieces(::ItsRule, metric::Val)`,
 # and can choose by the metric too, as in `nuts_pieces(::ItsRule, ::Val{:dense})`.
 # Every builder of a NUTS method takes its texts from here.
+"""
+    NUTSRule
+
+The supertype of a value that describes the stopping rule of a NUTS method. A builder of a NUTS method
+takes such a value as `rule`, beside the Symbols: `DynamicHMCRule()`, `StanRule()` and `BlackJAXRule()`
+give the methods of `:dynamichmc`, `:stan` and `:blackjax`.
+
+Another package describes a method of its own with a subtype and one method of [`nuts_pieces`](@ref),
+which returns the texts the method is built from:
+
+    struct CountedRule <: NUTSRule end
+    ReactiveKernelMethods.nuts_pieces(::CountedRule, metric::Val) =
+        merge(nuts_pieces(DynamicHMCRule(), metric), leaf_count)
+
+`reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that
+`observers=(leaf_count,)` gives. The texts of a subtype are DynamicHMC's, with what it merges into them.
+"""
 abstract type NUTSRule end
+"""`DynamicHMCRule()`: the stopping rule of `rule=:dynamichmc`, as a [`NUTSRule`](@ref)."""
 struct DynamicHMCRule <: NUTSRule end
+"""`StanRule()`: the stopping rule of `rule=:stan`, as a [`NUTSRule`](@ref)."""
 struct StanRule <: NUTSRule end
+"""`BlackJAXRule()`: the stopping rule of `rule=:blackjax`, as a [`NUTSRule`](@ref)."""
 struct BlackJAXRule <: NUTSRule end
 
+"""
+    nuts_pieces(rule, metric)
+
+The texts that a NUTS method is built from, for a stopping rule and a metric. `rule` is a Symbol or a
+[`NUTSRule`](@ref); `metric` is the builder's Symbol, or a `Val` of it where a method chooses by the metric,
+as in `nuts_pieces(::MyRule, ::Val{:dense})`.
+
+`merge(pieces, observer)` returns the pieces with one more observer behind those they have, and leaves
+`pieces` as it was. A builder takes pieces as `pieces=`, in place of those of its `rule`.
+"""
 nuts_pieces(rule, metric::Symbol) = nuts_pieces(rule, Val(metric))
 nuts_pieces(rule::Symbol, ::Val) = _KernelPieces(_nuts_states(_nuts_rule(rule));
     points=_NUTS_POINTS, open=_NUTS_OPEN, offered=_NUTS_OFFERED)
@@ -493,7 +527,8 @@ nuts_family(::BlackJAXRule) = :blackjax
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
-function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=())
+function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
+        added=())
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
     # The kernels and what is fixed follow the rule's family, and the texts
     # follow the pieces: the two have to be of one family.
@@ -509,12 +544,14 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
     # The builder's own states come with what their author offers for reading.
     isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
-    _with_extensions(pieces; layers, observers)
+    # The inputs that the builder's caller added for the extensions (`_check_added`).
+    _with_extensions(_pieces(pieces; added); layers, observers)
 end
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-                         float_type=Float64, randomness=nuts_randomness(), record_leaves=false)
+                         float_type=Float64, randomness=nuts_randomness(), record_leaves=false,
+                         observers=(), inputs=(;))
 
 Construct one fixed-metric NUTS transition. The target binding takes
 `(position, control)` and returns `(logdensity, gradient)`. With cached
@@ -528,10 +565,29 @@ leaves. Under `:dynamichmc` and `:stan` it is at most 1, as in DynamicHMC. Under
 last place.
 With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
+
+`observers` are states that listen at the points `observe_initial!` and `observe_leaf!` of the transition
+(manual: "Adding code to a sampler"). They run in the order given, write only their own fields, and leave
+the draws as they are. `inputs` gives an example of every input that an observer names in its header and
+the method does not have, by name, as in `inputs=(; limit=0.5)`. A floating-point example takes
+`float_type`. A value given later, as `reactive_nuts_state(method; ..., inputs=(; limit=0.25))`, takes the
+example's type: a real number for a floating-point input, an integer for an integer, a flag for a flag,
+an array of as many dimensions for an array. Any other value is refused, and a whole floating-point
+number such as `2.0` is no integer. `rule` is also a [`NUTSRule`](@ref).
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
         pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+    _nuts_method(T, value_and_gradient, rule, metric, randomness, record_leaves, pieces, layers, observers, inputs)
+end
+# `value_and_gradient` holds the type of the user's function, and so do the
+# bindings made of it. Here they stand before a `;` and are taken as
+# `@nospecialize` (`_standard_transition`, `test/builder_new_target.jl`). Of the
+# code that builds a NUTS method, Julia compiles for a new target the two
+# methods of `reactive_nuts_method` above, which only hand the keywords on.
+Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and_gradient), rule, metric,
+        @nospecialize(randomness), record_leaves, @nospecialize(pieces), @nospecialize(layers),
+        @nospecialize(observers), @nospecialize(inputs)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
@@ -539,9 +595,11 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     # every input they add, as in `inputs=(; limit=0.5)`. A floating-point
     # example takes `float_type`, on every target (`_examples`); an integer
     # stays an integer. `pieces` takes the texts with what `merge` added to them.
-    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers)
-    kernel_method(_nuts_source(T, metric, record_leaves; inputs=_examples(T, inputs)), pieces, :step!;
-        bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
+    # No example has a name that the method has (`_add_inputs!`, `_check_added`).
+    added = _examples(T, inputs)
+    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
+    only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),
+        _nuts_bindings(T, family, metric, value_and_gradient, randomness);
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
-        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT))
+        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT)))
 end

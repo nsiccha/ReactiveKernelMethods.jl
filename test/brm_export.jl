@@ -144,6 +144,69 @@ end
     end
 end
 
+@testset "BRM fixed-dense export emits a model without centring cells" begin
+    # The model of the set above, emitted. The method is built without the
+    # cells, and the emission takes the method, the model and its bound data,
+    # so the bundle is the three files of a dense export: no centring module.
+    # `export.json` carries the native checkpoint, and the emitted model gives
+    # that checkpoint's density and gradient when Python loads the bundle as a
+    # fit does (test/brm_export.py, which states the tolerances).
+    #
+    # The same script then runs one round of the emitted method, started as a
+    # fit starts a lane, and writes the states that the round left: the chain's
+    # point, both ends of its tree and its proposal, each with the log density
+    # and gradient that the emitted method carries for it. The native target
+    # is held to each of them here. This does not hold that compiled Julia
+    # makes the same transition: an export draws with the host's generator, so
+    # the two targets have no draws in common. The dense transition is held
+    # between the interpreter, compiled Julia and JAX in test/warmup_draws.jl,
+    # for the same method with its draws as kernels of the package.
+    data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
+    rk = RKBRMI(@brm data begin
+        mu ~ 1 + x
+        y .~ Normal.(mu, 0.2)
+    end)
+    mktempdir() do dir
+        exported = export_brm_method(dir, rk; kind=:fixed_dense)
+        saved = JSON.parsefile(joinpath(dir, "export.json"))
+        @test saved["kind"] == "fixed_dense" && saved["dtype"] == "float64"
+        @test isempty(saved["indices"]) && isempty(saved["cells"]) && isempty(saved["values"])
+        @test isnothing(exported.native_kernels) && isempty(exported.kernels.indices)
+        @test saved["check"] == JSON.parsefile(joinpath(dir, "native-check.json"))["check"]
+        @test isempty(saved["check"]["control"])
+        @test length(saved["names"]) == length(saved["start"]) == length(saved["check"]["gradient"])
+        @test any(x -> x["name"] == "metric_changed", saved["state_spec"])
+        @test haskey(saved, "inputs")
+        @test isfile(joinpath(dir, "model.py")) && !isfile(joinpath(dir, "centering.py"))
+        # The Python loader asks a dense method for its shared tuning.
+        method = read(joinpath(dir, "method.py"), String)
+        @test occursin(r"SYNC_WHEN = \d+", method) && occursin("BETWEEN_WHEN = None", method)
+        python = get(ENV, "RK_JAX_PYTHON", "")
+        if isempty(python)
+            @test_skip "set RK_JAX_PYTHON to evaluate the emitted model at the native checkpoint"
+        else
+            script = joinpath(@__DIR__, "brm_export.py")
+            command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu")
+            passed = success(pipeline(command; stdout, stderr))
+            @test passed
+            if passed
+                stepped = JSON.parsefile(joinpath(dir, "round.json"))
+                @test stepped["evaluations"] > 0 && length(stepped["points"]) == 4
+                @test stepped["start"] == saved["start"]
+                for point in stepped["points"]
+                    value, gradient = LogDensityProblems.logdensity_and_gradient(exported.problem,
+                        Float64.(point["position"]))
+                    # A state that is too far apart is shown with its name.
+                    @test (point["name"], isapprox(point["logdensity"], value; rtol=1e-9, atol=1e-9)) ==
+                        (point["name"], true)
+                    @test (point["name"], isapprox(Float64.(point["gradient"]), gradient; rtol=1e-8, atol=1e-8)) ==
+                        (point["name"], true)
+                end
+            end
+        end
+    end
+end
+
 @testset "BRM warmuphmc export adapts centring cells on request" begin
     data = (; y=[1.0, 1.2, 2.0, 2.2], g=categorical(["a", "a", "b", "b"]))
     rk = RKBRMI(@brm data begin

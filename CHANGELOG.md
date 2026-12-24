@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.95
+## 0.1.96
 
 ### Compiled Julia: a method keeps the arrays of an input that it only reads
 
@@ -71,6 +71,956 @@ this file. An entry that breaks something a dependant relies on says
   record of it) now shows what was written, where it held an earlier copy. A
   method whose bindings keep the rule computes what it computed.
 
+## 0.1.95
+
+### What changes for a text that built before
+
+- **Fixed, and a text can meet the refusal: a call or a loop among the
+  equations of a state.** Among the equations of a state nothing runs: each
+  equation gives a name its value. A call that no name takes, such as
+  `clear!(inner)`, and a `for` or `while` loop were built there and never
+  ran, up to 0.1.94, with no word from the build. Both are refused now where
+  the text is read, also inside a branch. Write the call or the loop inside
+  an update of the state.
+- **Fixed, and a text can meet the refusal: a write through a state that
+  another state holds, to a field that the build knows.** The entry of
+  0.1.94 says of it "One such write is still taken in this version". A free
+  update that is given a state which another state holds assigned a field
+  that an equation of the held state fixed, or a field that stands for a
+  name of `constants` which the held state was given. The write was taken,
+  and the updates of the held state kept the arm that the build had chosen,
+  whatever was written. It is refused now where the method is built, as the
+  same write to the state itself is: the held state is asked what the build
+  knows of the field. The refusal names the field as its holder does, as in
+  `inner.centering`. Two held states that were given the same quantity for
+  each of their names cannot be told apart by the build, and the refusal
+  names the first of the two. No text of the package or of its tests had
+  the form.
+  The other point that 0.1.94 leaves open is still open: a field that a
+  table of `constants` fixes holds for every call, and a call that gives
+  another value there is not refused.
+- **Still open, as in 0.1.94: a read from outside of a field that an
+  equation of a held state fixed.** This is the read beside the write above.
+  Where the equation of a state that is held as `inner` fixed `centering`,
+  as in `centering = isnothing(prior) ? nothing : prior.shift` where `prior`
+  is `nothing`, the held state's own text has `nothing` for the name. Its
+  holder, and a free update that is given the state, read `inner.centering`
+  as the quantity `inner_centering`, and the held state is not asked.
+  - **The held state's `nothing` does not decide the test.** With no value
+    for that quantity, `isnothing(inner.centering)` is left for the run,
+    which reads the quantity.
+  - **Where nothing gives the quantity a value, the method is refused,** in
+    words that name the quantity and not the cause: "cannot infer sampler
+    layout for inner_centering; supply exemplars in hints=(name=value, ...)
+    for opaque results or unresolved shapes".
+  - **Where the call gives the quantity a number, the build decides the
+    test by that number,** as false. With the number in `hints`, an arm
+    that reads the field is refused again, "source inner_centering is read
+    before it is assigned: it has no entry value, and a path to this read
+    does not assign it. Give it an entry value in `valid`, or assign it on
+    every path before the read", and an arm that does not read it is built.
+    With the number as an input, the method is built. Where it is built,
+    the holder takes the arm for a value and the updates of the held state
+    take the arm for `nothing`, without a word.
+
+  With `nothing` given there, the holder has `nothing` too. The repair comes
+  after this version, with the rule that a name has one writer. No text of
+  the package or of its tests has the form.
+- **Not a change, and stated here for the first time: an equation of a state
+  under a name that `constants` gives too.** The entry of 0.1.94 says what an
+  update meets that assigns a name of `constants`. It does not say what an
+  equation of a state meets. This is what 0.1.94 does, and this version does
+  the same. The state is one that the method is built from. A state that
+  another state holds is the third point below.
+  - **A value of the run on its right: refused.** `fast = a > 0` among the
+    equations of a state that is built with `constants=(; fast=true)` is
+    refused where the method is built, in the words for an update: "`fast`
+    takes a value of the run here, and `constants` gives it as true, fixed
+    when the method is built: the build decides by that value, so no update
+    assigns the name. Give the value of the run another name".
+  - **A value that the build fixes on its right: built, and the equation
+    holds.** `fast = nothing` is built, and so is `fast = other` where an
+    equation of the state fixed `other`, or where `other` is a field of a
+    table of `constants`. The build says nothing of `constants`. With a
+    plain name of `constants` on its right, the equation is refused as
+    above. Where the equation is built, the name is what it says from there
+    on: in the equations after it, and in every update of the state and of
+    the other states that the method is built from. With `fast = nothing`,
+    `isnothing(fast)` is decided as true, and `if fast` is refused, since
+    `nothing` is no `Bool`. The value that `constants` gives for the name
+    decides only a branch of an equation that stands before this one.
+  - **A state that another state holds has names of its own.** An equation
+    for `fast` in the text of a state that is held as `inner` is that
+    state's own `fast`, whose quantity is `inner_fast`. It is built with a
+    value of the run on its right too, and `constants` is not asked. An
+    equation of the holder does not reach the held state's text either: a
+    `fast` that the held state neither takes nor assigns is there what
+    `constants` gives.
+  - 0.1.93 refused neither. It read the equation as any other, with a
+    quantity for the name, and a branch on the name was decided by
+    `constants`, so the name had two meanings in one text.
+
+  No text of the package has either form. Its tests have them in the two
+  texts that hold this point, `constant_named_by_run` and
+  `constant_named_by_build` in `test/update_syntax.jl`.
+- **Fixed: a field named through the receiver is what the name alone is.**
+  `self.field` in a method of a state, and `t.field` in a free update that
+  is given the state whole (`__self__`), name the state's own value of
+  `field`, past the arguments of the update. Up to 0.1.94 they named a
+  quantity by the bare spelling of the field. Two things follow.
+  - In a state that another state holds, `self.seen += 1` read and wrote
+    the holder's `seen`, or a quantity that nothing else read, where
+    `seen += 1` wrote the held state's own. Both write the held state's own
+    now.
+  - `isnothing(self.mode)` was not decided where an equation of the state
+    had fixed `mode`, as in `mode = isnothing(prior) ? nothing : prior.shift`
+    where `prior` is `nothing`, though the build decides `isnothing(mode)`.
+    It is decided now, and a record or a held state of that name is read
+    through the receiver as by its name.
+
+  No text of the package had either form, and none of its tests outside
+  those of extensions.
+- **Fixed: a state that another state holds is not refused a write for the
+  spelling of a quantity.** A held state that fixed a name by its equation,
+  `mode` say, and was given its holder's quantity `mode` as another of its
+  inputs, was refused where its update assigned that input, in the words
+  for a write to what the build fixed. What an equation fixed is now asked
+  by the state's name, and no longer by the spelling of the quantity.
+
+### The random draws of the warm-ups as kernels, `warmuphmc_randomness(:stream)`, and a stream with a `Float32` position in two steps
+
+- `warmuphmc_randomness(:stream)` gives `warmuphmc_method` and
+  `fixed_dense_method` their random draws as kernels of the package: the key
+  of a transition, the momentum, the direction of each doubling, the choices
+  of the tree and the halo's leaves are equations over ReactiveKernels'
+  counter-based draws, each named by its transition, its purpose and its
+  position under the chain's key. The dense warm-up's factor of its metric is
+  then a kernel too. The target is the only function of the host that a round
+  calls (`resolved_kernel_sites` lists it alone), so the round of
+  `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+  Build the prototype with an `Int64` key,
+  `warmuphmc_prototype(T, d; key=0)` or `fixed_dense_prototype(T, d; key=0)`,
+  and give each chain its own key. A draw has one definition for the
+  interpreter, compiled Julia and an emitted JAX module, so one key gives the
+  same chain on each, up to the rounding of each target's arithmetic. The
+  dense warm-up takes a second key for a chain's draws: give it
+  `sampling_key = random_fold(key, 0)`, under which the warm-up never draws.
+  The modes `:native` and `:replay` and their numbers are unchanged. The draws
+  of `:stream` are other numbers.
+- `warmuphmc_state_spec` names the keys of such a method `stream_key`, and
+  `rkm_warmuphmc.warmuphmc_state` takes an integer `key` for them. The JAX
+  state needs JAX's 64-bit mode.
+- Limits of `:stream`, stated with their measurements in
+  `docs/src/samplers/warmup.md`. Under `jax.vmap` a batch of
+  `fixed_dense_method` factors every chain's metric at every evaluation, where
+  a chain needs a new factor seven times in a fit with 1,000 warm-up
+  transitions: with four chains on a CPU, 1.15 times the time of `:native` at
+  dimension 20 and 3.9 times at 100; one chain alone takes about the time of
+  `:native`. In compiled Julia a round of either warm-up takes the time of
+  `:native`. Neither round is emitted as C++ source with ReactiveKernels
+  0.2.267: it has no C++ translation of a minimum over one dimension of a
+  matrix, which `warmuphmc_method` takes of each block of draws, nor of the
+  identity matrix in `fixed_dense_method`'s factor, which 0.2.268 adds.
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take a stream,
+  `rng = random_stream(key)`, with a `Float32` position. A vector of draws as
+  long as a `Float32` vector is `Float32`: `randn(rng, length(x))` gives the
+  64-bit normal numbers rounded, and `rand(rng, length(x))` the 64-bit uniform
+  numbers rounded toward zero. A single draw stays a 64-bit number. An emitted
+  JAX module of such a step runs without JAX's 64-bit mode and agrees with
+  compiled Julia to `Float32` rounding. `Float64` steps are unchanged.
+- A step of `hamiltonian_monte_carlo` with a stream and a matrix as inverse
+  mass allocates nothing in compiled Julia.
+
+### The Julia driver writes the `length` of an array and an entry at a place written as an integer
+
+- The Julia driver of a prepared method writes two more texts as their author
+  wrote them: the `length` of an array, and an entry of an array at a place
+  written as an integer (`verdict[1]`). A kernel that has one of them was
+  handed to ReactiveKernels whole. In a round of the warm-up these were the
+  rise of the log density and the test of the quorum's verdict. An entry at
+  a place that is a value of the run (`x[i]`) is handed on as before.
+
+### A copy of fields reads a field that has no equation
+
+- `resolve_method` refuses a method that copies a source without a value into
+  a field that has an equation, by the name of the source and in the words of
+  any other such read (`source x is read before it is assigned`). Before, the
+  scheduler left the field out of the copy, and the program computed the
+  destination from its equation where the method copies a value. Since 0.1.94
+  a caller no longer lists a method's scratch, so a source forgotten in `valid`
+  could pass that way unseen.
+- A record copy in the text of an update asks for a field before it copies it
+  where the field's equation is not its destination's, a field without an
+  equation among them, so such a copy was refused already. A `CopyFields`
+  built by hand, which is not exported, was not. A method that copies a source
+  left out of `valid` into a field with an equation resolved before and is
+  refused now; with a value for the source it copies as before.
+
+### `resolve_method` does not make the same schedule twice
+
+- The scheduler first schedules a method with the rules that avoid copies, and
+  where that pass is refused it schedules with copies alone, as 0.1.91 does.
+  A first pass that had answered no read without a copy when it was refused
+  had made, step for step, the first schedule of the second pass. The second
+  pass now goes on from the read that ended the first: it marks the field
+  there and schedules once more, or is refused at once. Before, it made that
+  schedule again. The program and the refusal are the ones of before; what
+  changes is the time `resolve_method` takes.
+- A first pass that had avoided a copy before it was refused is followed by a
+  second pass from the start, as before.
+- Counted in the blocks that one resolve schedules: the Riemannian sampler of
+  `examples/samplers/riemannian.jl` takes 6394 where it took 6604. NUTS takes
+  what it took, 52 under BlackJAX's rule and 778 under DynamicHMC's: under
+  DynamicHMC's rule its first pass has avoided a copy when it is refused.
+
+### A build for a new target
+
+- **A sampler for a new target function is built by the code Julia already
+  has.** Every target function is a type of its own.
+  `hamiltonian_monte_carlo` and `metropolis_hastings` held that type in the
+  signatures of the functions that build the method, and Julia compiled those
+  again for each new target. The builders now take the target, and the
+  bindings made of it, as values whose type Julia does not compile for
+  (`@nospecialize`, the rule at the head of `src/bindings.jl`).
+  - **Measured** in one job on one CPU, this change against the commit it
+    stands on, the least and the median of 15 builds in one process of each.
+    The HMC example for a new target: 33 and 44 ms, where it took 496 and
+    566 ms. The Metropolis example: 32 and 36 ms, where it took 515 and
+    547 ms. A further build for the same target: HMC 10 and 13 ms, where it
+    took 11 and 13 ms; Metropolis 7.4 and 8.4 ms, where it took 6.5 and
+    7.5 ms, a difference one process of each cannot tell from the host's.
+    At 0.1.93 an earlier job had measured 0.39 to 0.45 s for a new target
+    and 10 to 13 ms for the same one.
+  - About 25 ms of what is left for a new target is compilation. The compile
+    trace names, for each new target, the target function for its first call
+    and four constructors that hold its type: `NativeBinding`,
+    `BlackBoxKernel`, `Quantity` and `ResolvedCall`. A trace can miss what
+    Julia infers into a caller, so this is what was measured, not a full
+    list.
+  - A `proposal` or an `in_support` given to `metropolis_hastings` is a
+    keyword, and Julia compiles the method that sorts a call's keywords for
+    their types. That one method is still made for a new proposal.
+  - `riemannian_hmc` and `compile_state_transition` still hold the types of
+    the functions they are given in their own signatures. The builders that
+    `compile_state_transition` calls for a phase point and an update are the
+    ones above, and `riemannian_hmc` calls them too: the build of the
+    Riemannian example for a new target took 0.40 and 0.48 s, where it took
+    0.97 and 1.15 s (one build in each of two processes, not the least of
+    15 as above).
+  - `test/builder_new_target.jl` holds it: after builds for targets of its
+    own, no signature Julia has made of the six builders holds a target's
+    type.
+- **What `bindings` takes is as before.** `compile_state_transition` with a
+  phase point and an update takes a named tuple, and whatever else gives names
+  and functions by `pairs`: a `Dict` with `Symbol` keys built before, though
+  nothing said so, and it still does. `kernel_method(ctx, update; bindings)`
+  takes a named tuple, as it always did: another value was refused where the
+  build's scope was made, and is now refused at the call.
+
+### One compiled copy of a builder for every kernel of a method
+
+- **The builders take a kernel, a routine and a tuple of names without its
+  type, in the places a compile trace named.** A method has a kernel for nearly
+  every equation and a routine for every update, and each is of a type of its
+  own. Where a builder function held such a type in its signature or in a
+  closure, Julia compiled it once for each. A trace of a first NUTS build at
+  0.1.94 counted 687 methods compiled in `reactive_nuts_method`,
+  `reactive_nuts_prototypes` and `resolve_method`, of 212 functions. These
+  places made 136 of them, and 82 of the 250 that the other stopping rule then
+  compiled for the same target. The traced process had no NUTS workload in its
+  image, as a git checkout has none: the counts are a checkout's, not those of
+  an installed package, whose image has compiled these builders when it was
+  built (0.1.93). The places:
+  - The scheduler asked each pure kernel whether an output is a literal `true`
+    or `false` in a function compiled for that kernel, with a closure over its
+    specification.
+  - Where a routine is inlined, two closures held the routine and a third
+    asked which arguments a caller can omit. `getproperty` was compiled for
+    each routine.
+  - `Quantity`, `ResolvedCall` and the sets of names that a call reads and
+    writes were constructed by code compiled for each kernel and each count
+    of names.
+  - Four walks over a record went through `any`, `foreach` or `filter` with a
+    closure over the record.
+- **Its seconds are not measured yet, and they are not a session's with an
+  installed package.** A trace counts methods and has no seconds for one. What
+  the 136 methods take is taken from a first NUTS build where the image holds
+  no workload (a checkout, and so the test suite), from the build of the image
+  that holds it, and from the first build of a method a user writes, whose
+  kernels and routines no workload holds. With the workload in the image, a
+  session's first NUTS build is not expected to change:
+  `test/precompile_consumer/runtests.jl` counted, when it was written, 18
+  lines of a compile trace that name this package in a first NUTS build with
+  the workload, and 1022 with a checkout's image. Of the 687 methods, 345
+  remain a function compiled again for another type, most of them functions
+  of Base for a tuple or a record of one count of names. All but one of the
+  345 hold only types of the packages and of Base and none of the target. No
+  process with the workload in its image has been traced by this count yet,
+  so which of them that image holds is not shown.
+- **Nothing a builder returns changes.** Each place computes what it computed:
+  with `getfield`, with a loop, or in a function that takes the value as
+  `@nospecialize`.
+- `test/builder_new_target.jl` holds it: after a NUTS build under each
+  stopping rule, no signature Julia has made of the functions named there
+  holds the type of one kernel, of one routine, or of names of one count.
+
+### A NUTS method for a new target
+
+- **`reactive_nuts_method` builds for a new target function by the code Julia
+  already has, in the places a compile trace named.** The target comes by
+  keyword, so Julia still makes two methods for each target: the one that
+  sorts the keywords and the one that holds the function's text. That text is
+  now one call. What it calls takes the target, and the bindings made of it,
+  as values whose type Julia does not compile for (`@nospecialize`, the rule
+  at the head of `src/bindings.jl`), as the samplers of the entry on a build
+  for a new target do.
+  - A trace of a NUTS build for a new target at 0.1.94 named six methods in
+    `reactive_nuts_method`. Four are no longer made for the target: the method
+    that sorts the keywords of `kernel_method`, which took the bindings by
+    keyword; a `merge` that put the target among the bindings; the
+    constructor of the scope a method is built in; and the constructor of
+    `Quantity`, by the entry above. The two lines that stay are the named
+    tuple of the caller's keywords and the method that sorts them. The method
+    that holds the function's text, the second of the two above, has no line
+    of its own in a trace: the method that sorts calls it, and Julia compiles
+    it with that one.
+  - **Its seconds are not measured yet.** Under that trace the build for a new
+    target took 0.25 s, where a further build for the same target took 0.05 s
+    (one build of each, beside another job on the host).
+  - `nuts_segment_method` and `nuts_advance_method` take their target
+    through a builder of their own (`_replay_method`), which is as it was.
+- **The method that is built is the same.** The bindings have the names, the
+  order and the values they had, also where `randomness` names one of them.
+  `kernel_method` with pieces takes what it took and hands it on.
+- `test/builder_new_target.jl` holds it: after NUTS builds for two targets of
+  its own, no signature Julia has made of the five builders named there
+  holds a target's type.
+
+### The image holds the NUTS transition of the shipped example
+
+- **The image of an installed package holds the transition that a bound
+  target runs.** `bind_julia_oracle(workspace, oracle!)` (0.1.7) gives a handle
+  of one type for every target. `transition!` handed the handle is compiled
+  once for a workspace's types, and for a new target Julia compiles only the
+  call of the target itself. The NUTS workload (0.1.93) handed its transition
+  a function of this package in the target's place, so the image held a
+  transition compiled for that function's type, which no call of a user's can
+  have. The workload now hands it the handle, under both stopping rules.
+- **To get it, bind the target:**
+  `bound = bind_julia_oracle(workspace, oracle!)`, then
+  `transition!(workspace, destinations, bound; inputs=args)`.
+  `examples/samplers/nuts.jl` and the README's first use of a workspace are
+  now written so. `transition!` handed `oracle!` itself computes the same and
+  is compiled for each new function, as before: 1.12 to 1.22 s for NUTS at
+  0.1.94 (one job on one CPU: the first transition of the NUTS example as
+  0.1.94 ships it, which hands the function, in its second pass, where the
+  target is a function Julia has not seen; four processes of two commits of
+  that version).
+- **The image holds it for the call of `examples/samplers/nuts.jl`.** An
+  image serves a call of exactly its types, and the list of outputs and the
+  control's type are among a transition's. The workload had a `Float64`
+  control and five outputs, which no document and no dependant has; the
+  example has no control (`control=()`) and every output of
+  `nuts_outputs(method)`. The workload now makes the example's call,
+  statement for statement: a `Vector{Float64}` position, a `UInt64` key, no
+  control, the diagonal metric, `gradient=:eval`, every output, either
+  stopping rule. The number of coordinates and `max_depth` are values of a
+  workspace and not types, so the image's transition serves any. A workspace
+  of other types has its transition compiled at the first call, once for
+  every bound target.
+- **A first build with a `Float64` control and the five outputs** (as
+  `benchmark/nuts/startup_native.jl` makes it) no longer has the workload's
+  own shape. What Julia compiles for it beyond 0.1.94 is not measured.
+- **What the handle costs was measured for 0.1.7**
+  (`benchmark/precompile/heldout/README.md`, an image a downstream package had
+  trained). The handle holds the target as `Any`, so each call of the target
+  is dispatched at run time: about 65 ns for each gradient of an 8-coordinate
+  Gaussian (2,046 against 2,363 thousand gradients a second), and nothing
+  that showed beside the host's spread for a 56-coordinate panel model
+  differentiated by Enzyme (51.2 against 49.5). The handle allocates nothing:
+  both forms allocated the same, none for the Gaussian. There the binding and
+  a first transition for a new target took 7.6 ms together, and a first
+  transition handed the function 703 ms.
+- **Its seconds with this package's own image are not measured yet.** The
+  same benchmark saw the transition compiled again where a model's packages
+  were loaded after the image had been built, so a session that loads other
+  packages can still compile it once.
+- **A prepared sampler is as it was.** `prepare_julia(sampler; oracle! = f)`
+  keeps the type of `f` in the prepared sampler's type, and its transition is
+  compiled for each new `f`.
+- `test/precompile_consumer/runtests.jl` holds it, in fresh processes with the
+  workload in the image: the shipped example, run as it stands, compiles no
+  `transition!`; a workspace of 50 coordinates and a depth of 10 under the
+  other stopping rule compiles none for a bound target, and one where it is
+  handed the function itself. The file builds the image with the workload and
+  runs in no hosted job (`[local]` in `test/groups.toml`).
+
+### L-BFGS, a finite start, Pathfinder and importance resampling as methods
+
+Four methods, each one text of this package's `@kernel` and a
+`SamplerTransition` like the samplers. The model is the keyword
+`value_and_gradient`, as for `reactive_nuts_method`, and it is called as
+`hamiltonian_monte_carlo` calls it, `value_and_gradient(position, control)`.
+None builds a matrix of the size of the model squared, and none asks the
+model for more than its value and gradient.
+
+- `lbfgs_method(; value_and_gradient, position, ...)` finds the maximum of a
+  log density: the two-loop recursion over `history_length` stored pairs, a
+  diagonal or a scalar first inverse Hessian (`first_inverse_hessian`), and a
+  step length that meets the sufficient-increase and the curvature condition
+  by doubling and bisection. A search starts at the quasi-Newton step itself;
+  before the first pair it starts at the step that moves the position by the
+  distance `first_step`. It returns `position`, `logdensity`, `gradient`,
+  `direction`, `converged`, `iterations` and `evaluations`.
+- `finite_start_method(; value_and_gradient, position, rng, init_radius = 2,
+  max_tries = 100)` draws a start uniformly from `[-init_radius, init_radius]`
+  in every coordinate, again until value and gradient are finite. The two
+  methods with a path take the same start with `init_radius` and `rng`.
+- `pathfinder_method(; value_and_gradient, position, rng, n_draws = 100,
+  n_draws_elbo = 5, ...)` is one path of Pathfinder (Zhang, Carpenter, Gelman
+  and Vehtari 2022): a Gaussian at every iterate of the L-BFGS path, its ELBO
+  from `n_draws_elbo` draws, and `n_draws` draws from the Gaussian of the best
+  iterate with their log ratios, smoothed weights and resampled columns. The
+  covariance is held as a diagonal and one rank-one factor per stored pair.
+  By default the path takes the scalar first inverse Hessian and the Gaussians
+  the diagonal one, as in the paper; `scalar_path = false` gives the path the
+  Gaussians', and `first_inverse_hessian = :scalar` gives both the scalar.
+- `importance_resampling_method(; log_ratios, rng)` returns the weights of
+  `psis_log_weights`, their Pareto shape, `kish_effective_size`, and the draws
+  that systematic resampling with one uniform number takes.
+
+The Pareto smoothing runs twice in a call of `pathfinder_method` and of
+`importance_resampling_method`, once for the weights and once for their
+Pareto shape, and each time gives what one run gives: ReactiveKernels 0.2.267
+prepares no kernel for compiled Julia that takes two results from one call,
+so each of the two comes from a function of its own.
+
+A count is spelled as the package spells it, `n_draws` and `n_draws_elbo`
+(the bundle's Pathfinder start writes `ndraws_elbo`); `history_length` and
+`init_radius` are the bundle's names. A keyword that is an input of a call has
+the input's name. The draws of a method come from a stream,
+`rng = random_stream(key)`, and need a `Float64` position; a call takes its
+stream by that keyword or one key from a Julia generator,
+`transition!(prepared, generator)`. `lbfgs_method` without a drawn start also
+takes `Float32`.
+
+`test/lbfgs_method.jl` and `test/pathfinder_method.jl` (group `optimization`
+of `test/groups.toml`) hold properties and closed forms, and no agreement with
+another implementation: what one pair of a spherical Gaussian gives; where
+doubling and bisection stop, with the number of calls; what the end of a path
+promises; a Gaussian that is the target, with its ELBO the log of the
+integral; the integral, the mean and the covariance from the ratios of the
+draws; what systematic resampling takes; a uniform start. Each holds on the
+interpreter and as compiled Julia. The files also hold that a compiled call
+on a target written as a kernel allocates nothing; that the static schedule,
+the JAX front end and the C++ front end take each method as it is written;
+and, where `RK_JAX_PYTHON` names a Python with JAX, that the JAX modules of
+`lbfgs_method` and `pathfinder_method` return for one call what Julia
+returns. No test compiles the C++ source.
+
+### An entry among the methods of several states
+
+`compile_state_transition((state, more...), :method!, inputs; ...)` takes a
+tuple of states with their own methods in place of the one. The states are one
+scope: a name is the same field in each, a bank that one declares is the
+other's too, and a method of one calls a method of another by its name where
+the name ends in `!`. A text that several methods use is then written once, as
+a state of its own, and each method gives it with the state that holds its
+entry. A function without `!` that a state's text defines is a name of that
+text alone: a function that several states share is a function of their
+module, marked `@traceable` for JAX and C++. Every state needs its inputs, and
+two methods of one name are refused. The call with one state is unchanged.
+`test/states_together.jl` holds it on the interpreter and as compiled Julia.
+
+### NUTS: a guard that only saves work, kept velocities, and input lists that name what is read at entry
+
+- `if only_saves_work(condition) ... end` in a method of a state is the
+  author's word that the statements change no result where the condition is
+  false. Compiled Julia tests the condition and skips them. Emitted JAX runs
+  them always and has no branch for the guard; so do the kernels for C, C++
+  and WebAssembly, which ReactiveKernels prints from one text. The scheduled
+  program marks the branch (`program_text`, `method_text`), and
+  `check_program` holds that nothing but that `if` reads its condition
+  (fault `guard_read`). `check_only_saves_work(program, entry values...)`
+  runs a program both ways in the interpreter and returns the outputs that
+  are not the same bits and how often a guard was false. The form is fixed:
+  no `else`, no `return`, `break` or `continue` under it, no reader of the
+  `if`'s value, no routine of that name, and no other use of the name in a
+  method; each refusal names the form and the check. Results that agree only
+  to rounding are not this construct, and the statements must be able to run
+  where the condition is false.
+  - Guarded statements that call a kernel no target sees into (a
+    `BlackBoxKernel`, as a rule the model), or that write what its value
+    depends on, are not run always: they would cost a call of that kernel at
+    every pass. Every target tests such a guard as an ordinary `if`, and the
+    printed program says so on the line of the branch.
+  - ReactiveKernels is to have the same mark, under the same name, for the
+    text of a kernel. This package defines `only_saves_work` only where the
+    loaded ReactiveKernels has none, and exports that package's binding where
+    it has one, so that both can be loaded with `using`. A method's text is
+    read by name, with or without a module before it.
+- A join of NUTS by DynamicHMC's and by Stan's rule makes its two further
+  turn tests under `only_saves_work(height > 0)`. For two single states they
+  repeat the first test on the same numbers. Every value is unchanged. In
+  compiled Julia a transition takes 0.92 to 0.97 of the time with a diagonal
+  or a dense metric at 20 and 100 dimensions (4,000 windows of 30 calls, both
+  texts in turn in one process, one BLAS thread; in every case the ratios
+  from the 10th to the 90th percentile lie below 1). The gain is in the
+  tree's own work, so it is smaller beside a model that costs more. The JAX
+  module differs from the one before only in
+  the names of temporaries: its lowered program is the same text. The
+  shipped builders that take this text (`reactive_nuts_method`, the segment,
+  the one-step form and the warm-up) have their guards checked in
+  `test/claims_samplers.jl`, and a sampler that gains a guard fails there
+  until it is listed. Among the sources of these methods, three scratch
+  names are gone (`#join_…_value_3`) and two have another number
+  (`#turns_…_result`): a list that named every source had 194 names where
+  there were 197 for a diagonal metric. That 194 is in the first column of
+  the table of the lists of inputs, below; the lists name what a program
+  reads at entry now, and no scratch name. The fields of a one-step tree, the
+  outputs and the names a warm-up carries are unchanged. State made with the
+  package's builders, and `bind_nuts`, need no change; code that lists a
+  method's inputs by hand has to take them from `nuts_inputs` or from the
+  module's `INPUTS`.
+- NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
+  of a run that waits when the metric is dense. A join then makes no product
+  with the metric, where it made up to four. The draws, the counts and every
+  reported value are those of 0.1.91. On a target that costs almost nothing
+  a transition in compiled Julia takes 0.83 times as long at 20 dimensions
+  and 0.70 times at 100 (4,000 windows of 30 calls, both texts in turn in one
+  process, one BLAS thread), and a call of the JAX module for 512 chains on a
+  GPU takes 0.88 times as long at 20 dimensions and 0.42 times at 100. A
+  chain carries two more vectors for every height of the tree. The text of
+  `nuts` holds both forms of a waiting run in four small functions, and a
+  function of the metric chooses one when a method is built
+  (`_nuts_keeps_velocities`, one method per metric that keeps them).
+  BlackJAX's rule is unchanged.
+  - With a diagonal or a low-rank metric a waiting run keeps its momenta
+    only, as in 0.1.91. A velocity of a diagonal metric is one multiplication
+    per coordinate, and keeping it made a call on a GPU slower.
+  - A low-rank metric was measured both ways. With kept velocities a
+    transition in compiled Julia took 0.65 to 0.68 times as long at 20
+    dimensions and 0.63 to 0.64 times at 100 (rank 2 and 8, 300 windows, both
+    forms in turn). A call for 512 chains took 1.00 and 1.12 times as long
+    in JAX on a CPU, and on a GPU 1.5 to 1.7 times as long in the segment and
+    1.4 to 1.6 times in the one-step form at 100 dimensions (rank 2 and 8).
+    The tree of the one-step form is a state that its callers keep and save,
+    so its fields cannot differ by target: the one-step form keeps momenta
+    only, and so does the segment unless its caller asks.
+  - `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` is new: the
+    segment whose waiting runs keep their velocities, for a caller that runs
+    it as compiled Julia. The tree of a segment lives inside one call, so
+    nothing a caller keeps differs: the entry, the outputs and the state to
+    continue from are the same in both forms, and the results agree to
+    rounding. The method has eight arrays more (the velocities
+    at the two ends of the runs `path`, `pending`, `half` and `waiting`),
+    which `nuts_segment_prototypes` makes. The default is the program as it was.
+    The keyword is refused with a diagonal metric and under BlackJAX's rule,
+    each with the reason.
+  **Breaking:** under `rule=:dynamichmc` and `rule=:stan` a dense method of
+  `reactive_nuts_method` has two new quantities among its inputs:
+  `pending_v_first` and `pending_v_last`, the velocities at the two ends of
+  the runs that wait, arrays that the method fills one height at a time. So
+  has `INPUTS` of its JAX module. The velocities at the two ends of the runs
+  `path`, `half` and `waiting` are workspace that the method writes before
+  it reads it. No call lists them, and `reactive_nuts_prototypes` makes
+  them. The outputs are unchanged. State made with the package's builders,
+  and `bind_nuts`, need no change. The tree of the one-step form has the
+  fields of 0.1.91 under both of its metrics.
+- `nuts_advance_state(method, position, max_depth)` is new: the first tree of
+  a method from `nuts_advance_method`, with its layout read off the method, so
+  that the two cannot disagree. `nuts_advance_state(position, max_depth;
+  rule=:dynamichmc, metric=:diagonal)` also takes the metric of the kernel or
+  method now. The tree has the same fields under both metrics, so the call of
+  0.1.91 gives the tree it gave. The kernel of `nuts_advance_kernel` refuses
+  a tree of another rule by the type of its argument `tree`, with a
+  `MethodError`.
+- NUTS by BlackJAX's rule with a dense metric makes one product with the
+  metric for the drift of a leapfrog step, where it made two: BlackJAX
+  differentiates `dot(M⁻¹ p, p) / 2` in both occurrences of `p` and sums two
+  halved products, which for a symmetric `M⁻¹` is the velocity `M⁻¹ p`. This
+  affects `reactive_nuts_method(; rule=:blackjax, metric=:dense)` and the
+  dense warm-up of `fixed_dense_method`. The counts and flags are unchanged.
+  The floats agree with BlackJAX's to rounding, no longer by construction in
+  every bit: in compiled Julia they moved by at most 1.2e-15 of the larger of
+  1 and their size in one transition at 20 and at 100 dimensions, and in JAX
+  on the CPU the oracle's 72 dense transitions (36 in each precision) still
+  equal BlackJAX's in every bit. `test/blackjax_oracle.py` compares a dense metric
+  with exact counts and flags and floats within 1e-3 (single precision) and
+  1e-9 (double precision) of the larger of 1 and the value; a diagonal metric
+  stays bit for bit. In compiled Julia on a target that costs almost nothing
+  a transition takes 0.83 times as long at 20 dimensions and 0.87 times at
+  100 (one process, the two forms timed in turn). Two benchmarks compare
+  versions value for value and will report these cases as different from an
+  earlier version's, in the last digits: the lines of `benchmark/nuts/bits.jl`
+  for BlackJAX's rule with a dense metric, and the cases `dense`, `dense_d5`
+  and `dense_d2_f32` of `benchmark/warmup_replay`, whose `compare.py` needs
+  both outputs frozen with this version or later.
+- **Breaking:** `nuts_inputs`, `nuts_advance_inputs` and `nuts_segment_inputs`
+  list what a program reads at entry, where they listed every source of the
+  method. Every other source is workspace that the method writes before it
+  reads it. It has no entry value, and no call lists it: `resolve_method`
+  works it out (0.1.94, the section on a method's scratch). The draws and every
+  result are unchanged: the scheduled program is line for line the one it
+  was, without the inputs it never read.
+
+  | Form | Rule | Metric | Listed before the change | Listed now |
+  | :-- | :-- | :-- | --: | --: |
+  | `reactive_nuts_method` | DynamicHMC's, Stan's | diagonal | 194 | 14 |
+  | | | dense | 196 | 16 |
+  | | BlackJAX's | diagonal, dense | 72 | 13 |
+  | `nuts_advance_method` | DynamicHMC's, Stan's | diagonal | 194 | 49 |
+  | | | low-rank | 196 | 51 |
+  | | BlackJAX's | diagonal | 72 | 46 |
+  | | | low-rank | 74 | 48 |
+  | `nuts_segment_method` | DynamicHMC's, Stan's | diagonal | 205 | 23 |
+  | | | low-rank | 207 | 25 |
+  | | | low-rank, `keep_velocities=true` | 209 | 27 |
+  | | BlackJAX's | diagonal | 83 | 22 |
+  | | | low-rank | 85 | 24 |
+
+  The first column is the length of a list just before this change. It is not
+  that of 0.1.94 in every row: there the one-step form by DynamicHMC's rule
+  with a diagonal metric listed 197 names, three more than the table's 194
+  (the entry on a join's turn tests, above, says which went), and a
+  transition by BlackJAX's rule with a diagonal metric the 72 of the table.
+
+  A transition by DynamicHMC's rule with a diagonal metric had 73 inputs in
+  0.1.89 and 197 in 0.1.91. Its 14 are `key`, `position`, `inverse_mass`,
+  `control`, `step_size`, `max_depth`, `divergence_threshold`, `logdensity`
+  and `gradient`, and five values of the tree that the schedule cannot show
+  to be written first: `pending_first`, `pending_last` and `pending_rho`,
+  arrays that the method fills one height at a time, and `half_weight` and
+  `half_accept`, which it writes in a loop and reads after it. The one-step
+  form takes its arguments, the fields of its tree, and `turning`, `depth`
+  and `acceptance_rate` from the prototypes; the segment takes its arguments
+  and the arrays of its trace beside those five.
+
+  What to change: nothing in a resolve. `resolve_method(method;
+  valid=nuts_inputs(method), outputs=nuts_outputs(method))` resolves as it
+  did, and likewise with the lists of the other two forms. Take the values of
+  the inputs from the prototypes by name, as before, and pass the prototypes
+  whole to `prepare_julia` and `resolved_kernel`: they give the layout of
+  every value, an input or not. Code that reads a value of the workspace out
+  of the tuple of inputs, by its name or by its place, no longer finds it
+  there; the prototypes have it. Each list is for the outputs of its form or
+  any part of them. A resolve for another output that reads more at entry is
+  refused with the name of the source it reads; `valid` takes that name too.
+  - A caller that still lists every source as `valid` gets the same program
+    with the same results. An entry value that the method does not read is
+    checked against its example at each call and not used, which is what
+    `compile_state_transition` does with an input that no update reads.
+  - `reactive_nuts_state` holds a value for every source, as the interpreter
+    needs, and `resolve_method(method, state; outputs)` resolves for all of
+    them as before. `resolved_inputs(program, state)` refuses a program that
+    was resolved with `nuts_inputs`, since the state has more values than the
+    program takes; take them by name, `map(name -> read!(state, name),
+    program.inputs)`.
+  - The module of `jax_nuts_source` has the same names in `INPUTS`, and its
+    `pack_inputs` makes the five values of the tree. `bind_nuts` needs no
+    change. A kernel from `resolved_kernel` and the input record of
+    `cpp_source` for such a program have these inputs only. The portable
+    entries (`nuts_transition_kernel`, `nuts_segment_kernel`,
+    `nuts_advance_kernel` and the C++ sources) keep their arguments.
+  - A prepared call in compiled Julia allocates nothing with either list
+    where the caller knows the types of its inputs. From untyped code a warm
+    transition by DynamicHMC's rule allocates 368 bytes where it allocated
+    1,872, a low-rank segment 608 where it allocated 2,080, and a call of the
+    one-step form 992 where it allocated 2,176 (20 dimensions; the tuple of
+    inputs is 112, 304 and 432 bytes where it was 1,488, 1,776 and 1,608).
+    No time was measured.
+  - The first call of a list for a method schedules it once, 0.02 to 0.6
+    seconds in a warm session. The 32 lists asked last are kept, under
+    references that keep neither a method nor its target alive, and a call
+    after the first takes microseconds.
+
+### Another package adds code to a sampler
+
+A package that uses a sampler of this one adds code to it without copying its
+text. The manual page "Adding code to a sampler" shows each way with a text
+that `test/extensions.jl` builds. A method built without any of this is the
+program it was.
+
+- **New: observers.** Every builder of a NUTS method (`reactive_nuts_method`,
+  `nuts_advance_method`, `nuts_segment_method`, `warmuphmc_method`,
+  `fixed_dense_method`) takes `observers`: states that listen at the points
+  `observe_initial!(; z)` and `observe_leaf!(; z, energy_error, index)`. An
+  observer reads what the point passes, its own fields and the names in its
+  header, and writes its own fields only. What it may not read or write is
+  refused when the method is built. The draws with an observer are the draws
+  without.
+  - A second name for a record that the header names, as `mine = pair` gives
+    one, is no record of the observer's own: the observer reads through it,
+    and a write through it is refused as a write through `pair` is. A copy,
+    `mine = copy(pair)`, is the observer's own: a field of it that is written
+    at a point holds what was written, and a field that nothing writes reads
+    as the value that was copied.
+  - Still open: a field of a copy that nothing writes is no quantity of the
+    method, so an entry that is asked for it by name stops with
+    `method names unknown quantity`, which does not say why. An observer that
+    wants such a value reads it into a field of its own.
+  - Still open: a field of an observer under the name of a phase point that
+    no state of the method takes in its header is not refused. No method of
+    the five builders has such a phase point. Each gives its method one
+    phase point, `z`, and the three texts of every rule take `z` in their
+    headers (`nuts_trajectory`, `nuts` or `blackjax_nuts`, and
+    `euclidean_refresh`), so an observer's field `z` is refused there. The
+    point is open for a method built from pieces without those texts, which
+    no public name makes.
+- **New: `inputs`.** The same builders take an example of every input that an
+  observer adds, as `inputs=(; limit=0.5)`. The example gives the input its
+  type, at the method's precision. A value of another kind is refused by the
+  Julia entries and by the emitted JAX entry, and a `2.0` is no integer. An
+  example under a name that the method has, and one that no text reads, is
+  refused.
+- **New: an observer holds an accumulator.** `welford`, `dual_averaging` and
+  `shifted_sums` keep their values in fields that the observer's own text
+  assigns. The three are not exported: `using ReactiveKernelMethods: welford`.
+  Their inputs, updates and values are documented behaviour from this version
+  on.
+  - An observer of a method built by `reactive_nuts_method`,
+    `nuts_advance_method` or `nuts_segment_method` does not size a field by an
+    added array in this version, and so does not hold `welford`, which needs
+    its input `eye` in the shape of its matrix: the state refuses such a field
+    where it is built, unless the array's example happens to have a size of
+    the method's own example; a chain, built at its prototype, holds it.
+  - Still open: where the array's example has a size of the method's own
+    example, the state's example gives the field that size of the state
+    without a word. Where the observer's text starts the field from the
+    array, a run then gives the field back with the array's own size and with
+    the numbers of the text: through the interpreter, through
+    `nuts_transition_kernel`, `jax_nuts_source` and `nuts_segment_kernel`,
+    and through the C++ entries `nuts_cpp_source` and
+    `nuts_segment_cpp_source` where the caller's buffer has room for it.
+    `prepare_julia` at the state's examples stops with a `DimensionMismatch`.
+  - Still open: a field whose start no run takes, and to which the leaves add
+    the array, stops every target that was run where the two sizes differ.
+    The interpreter, compiled Julia and the native entries stop with a
+    `DimensionMismatch`, the C++ entries return a status without words, and
+    the JAX entry of one transition stops at tracing with an error whose
+    first line does not name the array.
+  - An update of an accumulator writes the accumulator's own values and the
+    fields that the observer gave it where it is held. What the update is
+    told where it is called, it reads: an assignment to the name of an
+    argument changes the update's copy and not the caller's value.
+  - What an update is handed whole, a record or another accumulator, is no
+    copy. An assignment to a field of it is refused where the field is the
+    method's or one that another accumulator of the observer keeps as its
+    own. Where the field is the observer's own, the text is built and the
+    write arrives. A second name for a record, as `again = kept` gives one,
+    is the same record.
+- **New: what a chain keeps for an observer.** On `warmuphmc_method` and
+  `fixed_dense_method` an observer's fields are part of the chain's state:
+  zero in a new state, and kept from one transition and one round to the
+  next.
+- **New: `riemannian_hmc(...; bindings=(; generalized_leapfrog! = my_step!))`**
+  puts a routine in place of the implicit step, which it calls as `next`.
+- **New: `warmuphmc_method(...; step_size_rule)`** and
+  `warmuphmc_prototype(...; step_size_rule, step_size_start)` have another
+  step-size rule held in place of dual averaging. A rule may hold the
+  package's `dual_averaging` in its own text.
+- **New exports:** `NUTSRule`, `DynamicHMCRule`, `StanRule`, `BlackJAXRule`
+  and `nuts_pieces`. `rule` takes a value of such a type beside the Symbols,
+  and `merge(pieces, observer)` adds an observer to the texts of a rule.
+- **Not part of this:** replacing the test of a turn (`layers`, `replace`) is
+  in the package and is not documented or promised yet.
+
+### MCLMC and its tuning, and the step of a splitting as a row of a table
+
+Three names are new: `mclmc_method`, `mclmc_tuning_method` and
+`SYMMETRIC_SPLITTINGS`. Nothing that existed changes: NUTS, the warm-up and
+every other method are as they were.
+
+- **`mclmc_method`** builds one step of microcanonical Langevin Monte Carlo
+  (Robnik and Seljak, arXiv:2303.18221; Robnik, De Luca, Silverstein and
+  Seljak, arXiv:2212.08549) for a log density with its gradient, the model
+  that `hamiltonian_monte_carlo` and NUTS bind. The chain is a position and a
+  unit direction. A step refreshes the direction for half the step, takes one
+  step of a splitting (kicks turn the direction towards the gradient on the
+  sphere, drifts move the position along it) and refreshes again. **No accept
+  step follows, so the chain is biased by its step size.** A step whose energy
+  error is not finite is not taken. The step draws its two normal vectors from
+  a stream, `rng = random_stream(key)`, inside its method. It returns
+  `position`, `direction`, `logdensity`, `gradient`, `energy_error` and `rng`.
+  It evaluates the target once for each drift of its splitting, and once more
+  at its start unless the last step's value and gradient come back in as
+  `cached`.
+- **`mclmc_tuning_method`** builds the tuning as one call with three counted
+  loops (arXiv:2412.08876, appendix E; arXiv:2212.08549, section 2.6): the
+  step size at which the variance of a step's energy error per dimension is
+  `energy_error_target`; a diagonal `scale` from the positions' moments
+  weighted by the step size, with the decoherence length `sqrt(d)`; and the
+  decoherence length from the mean over the coordinates of the steps for one
+  effective draw, `n / n_eff`, so that the coordinates that are slow to forget
+  set it. That is the mean of the authors' code; eq. 33 of arXiv:2212.08549 as
+  printed has `n` over the mean of `n_eff`, which the fastest coordinate sets.
+  A coordinate that did not move in the stage is left out.
+  It returns `step_size`, `decoherence_length`, `scale` (standard deviations)
+  and the chain's `position` and `direction`, which are inputs of
+  `mclmc_method`. The lengths of the stages are the keywords `n_step_size`,
+  `n_scale` and `n_length`, and inputs of a call under the same names, so one
+  built tuning serves other lengths; the third stage stores its positions and
+  runs at most `capacity` steps, a size of the build. It stores them in a
+  matrix of that size which it makes at each call; the input `trace` gives the
+  size and is not written. It is not known whether compiled Julia fills
+  storage that it holds there or makes a new array, once for a tuning: no test
+  measures it. `n_averaged = 50` is the
+  number of steps the rule of the step size averages over (BlackJAX's
+  `num_effective_samples`), and `trust = 1.5` the width of the weight the rule
+  gives an estimate; both are inputs of a call under their keywords' names, as
+  `energy_error_target` is. The target's log density and its gradient are read
+  once before the first stage, so that the scheduled program holds a step once
+  for each stage and not nine steps for the three. The docstring says what
+  `energy_error_target` buys, and lists where the papers and the authors' code
+  (BlackJAX 1.7.1) differ and which side the text takes.
+- **`SYMMETRIC_SPLITTINGS`** holds the step of a splitting as data: the
+  weights of its kicks, the weights of its drifts and its order. It has five
+  rows: `leapfrog`, `minimal_norm` (Omelyan, Mryglod and Folk,
+  arXiv:cond-mat/0110438, two gradients a step), `yoshida` (three leapfrog
+  steps, fourth order), and `omelyan` and `extended_forest_ruth`
+  (arXiv:cond-mat/0110585, eq. 9, four gradients, fourth order). The last two
+  are one form with the paper's two sets of numbers: `omelyan` (eq. 19) for a
+  kick that depends on the position alone, `extended_forest_ruth` (eq. 17) for
+  any kick and drift. MCLMC's kick depends on the direction, which is outside
+  the first case; the test of the order prints both rows' errors on MCLMC's
+  flow. One text runs every row with the kick and the drift it is given, so a
+  further scheme is a further row. `splitting=` of the two methods takes a
+  row's name or a row of your own, `(; kicks, drifts, order)`, and its default
+  is `:minimal_norm`. NUTS does not read the table.
+
+Each method is one text in the syntax of an update: the step, the two rules
+of the tuning and its three stages are updates of their own that call one
+another, with counted loops and draws inside, and without recursion.
+
+`test/splitting.jl` and `test/mclmc.jl` (group `mclmc` of `test/groups.toml`)
+hold properties and closed forms, and no agreement with another
+implementation: each row's sums, symmetry and order, and the two conditions
+of order four to the paper's last digit; the kick and the refresh against the
+papers' printed equations; a unit direction after every step; a step as its
+row's kicks and drifts called one by one; the energy conserved to the order
+of the row with the refresh off, and a step that goes back the way it came; a
+correlated Gaussian's mean and covariance, with tolerances stated in standard
+errors; a variance bias that falls with the energy error target; the tuned
+step size's energy error variance per dimension at its target; the step size
+that one estimate of the rule proposes, at the exponent of order two and of
+order four; the step size carried into the scale's unit at the end of the
+second stage; the decoherence length of the third stage as 0.4 of the distance
+of the mean of `n / n_eff`, from that stage's own positions and step sizes and
+the package's estimator, with coordinates of unequal sizes and one that does
+not move; a step that is not taken where the energy error is not finite,
+and the rule's half step size after it; a third stage whose first four steps
+are not taken, which add no distance to its length, with the step size after
+two that failed; a compiled step that allocates
+nothing; and the number of times a step and a tuning call a target that is a
+Julia function, with the number of places that the tuning's scheduled program
+calls it from.
+
+The forms: both methods resolve to a static schedule. The interpreter and
+compiled Julia give equal results. With `RK_JAX_PYTHON` set, `test/mclmc.py`
+runs the two JAX modules, a chain alone and chains as lanes of one batched
+call, against compiled Julia (one Python process): the stream after a call
+must be the same and every other output agree to nine digits. The tuning's
+C++ source is compiled and run against compiled Julia, the stream the same
+and every other output within 1e-9, with the helper of the package's other
+compiled checks; the step's C++ source is emitted and not compiled by itself.
+A test holds that the form which the C++ is printed from keeps no copy for a
+write of a column of the third stage's positions (`Procedures.slice_copies`
+names no array). It would name an array that an update is told and fills, so
+the stage fills one that it makes.
+Both run the tuning twice:
+with stages of 2, 1 and 1 steps, which holds the stream and the step size,
+and with second and third stages long enough that the scale and the
+decoherence length are estimated, which holds those two.
+
+### The effective sample size is never negative, and at most `m n log10(m n)`
+
+- Fixed: `effective_sample_size(Z, m, n)` could return a negative number, an
+  infinity or a number far above `m n`. It returned `m n / tau` for any `tau`,
+  twice the sum of the autocorrelation pairs less 1, and that is 0 or below 0
+  for draws that go back and forth around their mean, as a chain of NUTS can
+  make them. `tau` is now at least `1 / log10(m n)`, the lower bound of Stan's
+  estimator, so the result is never negative and at most `m n log10(m n)`.
+  Three series by hand: one chain `(1, -2, 1, -1, 2, -1)` has `tau = -1/2` and
+  gave `-12`, and gives `6 log10(6)`, about `4.67`; one chain of eight draws
+  that alternate between `1` and `-1` has `tau = 0` and gave an infinity or a
+  very large number of either sign, and gives `8 log10(8)`, about `7.22`; two
+  such chains have `tau = -29/28` and gave about `-15.4`, and give
+  `16 log10(16)`, about `19.27`.
+- Which results change: a result that was negative, infinite or above
+  `m n log10(m n)`, and no other. `coordinate_ess_rhat`, `worst_ess_rhat`,
+  `ess_rhat_point` and `ess_rhat_method` take their bulk and tail ESS from
+  this function and change with it. In `worst_ess_rhat` one coordinate with a
+  negative result was the smallest ESS of all; it now counts with the largest
+  value a coordinate can have. With fewer than ten draws the bound is below
+  the number of draws.
+- A NaN stays a NaN, natively and on each target: a constant coordinate and a
+  value that is not finite give what they gave.
+- Unchanged: the chains are not split, and inside the bound the numbers are
+  numpyro 0.22's. The term that Stan, ArviZ and MCMCDiagnosticTools add for
+  such draws before the bound is not added.
+- Of numpyro's recorded values in `test/diagnostics_reference.jl` two lie
+  above the bound: the tail ESS of the case `shortest`, 3 chains of 8 draws,
+  `42.35` and `34.29`, which are now `24 log10(24) = 33.125`. The file keeps
+  numpyro's numbers as recorded. `test/diagnostics.jl` holds each recorded
+  ESS under the bound in one place, natively and on each target, and a new
+  set holds the three series above.
+
+### `LogDensityProblems` and `ADTypes` are no longer dependencies, and two floors go down
+
+- `LogDensityProblems` is out of `[deps]` and `[compat]` of the package. No
+  file of `src/` or `ext/` names it, in this version or in 0.1.93. Its floor,
+  2.2.1, held an environment with this package at that version for nothing.
+- `ADTypes` is out of both too. 0.1.92 made it a dependency for the SVI
+  port, and no file of `src/` or `ext/` has named it since. The three texts
+  of the port that give their derivative backend as `AutoEnzyme()` are not
+  loaded by the package, and until one is, it needs no `ADTypes` of its own.
+- An environment with this package still gets `ADTypes`: ReactiveKernels
+  depends on DifferentiationInterface, which depends on it. The floor of
+  1.25.1 was this package's alone. Such an environment may now hold an older
+  `ADTypes`, as far as its DifferentiationInterface admits one:
+  DifferentiationInterface 0.7.21 and 0.7.22 admit 1.23.0 and later.
+- A project that loads `LogDensityProblems` or `ADTypes` itself names it in
+  its own `[deps]`, as `test/Project.toml`, `test/dhmc_replay/Project.toml`
+  and the held-out panel's project of this repository do for
+  `LogDensityProblems`. An environment that had `LogDensityProblems` through
+  this package alone no longer gets it.
+- Two floors of `[compat]` go down: `Preferences` from 1.4 to 1 and
+  `SpecialFunctions` from 2.9.2 to 2. Both are now the floors of
+  ReactiveKernels, and every name the package's code uses of the two is in
+  the lowest version.
+- `RuntimeGeneratedFunctions` stays at 0.5.27, for two repairs of that
+  version.
+  - From 0.5.19 to 0.5.26 two generated functions whose texts differ only in
+    leaves that print alike (`Int32(1)` and `1`, `0.5f0` and `0.5`) got the
+    same id, and the second ran the first one's body without an error (its
+    pull request 157). The Julia driver of a prepared method writes a
+    schedule's constants into its text as values. Which of the package's
+    methods give two such drivers in one session is not traced.
+  - Up to 0.5.26 a local named `id`, `argnames` or `cache_tag` did not
+    compile (its pull request 158). The driver's locals are the quantities'
+    own names, so a method with a quantity of such a name did not build its
+    Julia form.
+- An environment that holds `Preferences` 1.0.0 to 1.3.0 may now hold this
+  package, as far as the rest of it admits that version: JLLWrappers 1.3.0
+  and later, which the library of `SpecialFunctions` brings in, ask 1.2.1.
+- For `SpecialFunctions` the bound admits 2.0.0, and the versions that are
+  newly open are 2.8.0 to 2.9.1. This package asks `LogExpFunctions` 1.0.6,
+  and by the General registry `SpecialFunctions` admits `LogExpFunctions` 1
+  from 2.8.0 on.
+- The lower versions are held by reading and not by a run. Each name the
+  package uses was read in the public tag of the lowest version: in
+  Preferences 1.0.0 `@load_preference` and that it records the key for the
+  image, in SpecialFunctions 2.0.0 `besselix`. A round resolves the newest
+  version that the bounds admit: the round of 0.1.93 ran with Preferences
+  1.6.1 and SpecialFunctions 2.9.2.
+
+### A spliced name where an update assigns says what to write
+
+- An update that assigns to a name spliced into its text, `$(:name) = value`,
+  is refused when the text is read, as before. The refusal said "expected a
+  reactive field or method argument" and now says what stands there and what
+  to write: the name itself, which is looked up as every name of the text is.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
@@ -81,10 +1031,7 @@ warm-up and of the dense chain to its end. `resolve_method` works out which
 sources are a method's scratch, so a call no longer lists them. A warm-up
 round allocates less where it joins draws to a chain's blocks and where it
 adapts its centring. A method as ReactiveKernels' method form holds a source
-that is no input to the type of its example value. Each has a section below. The
-last section is NUTS: a guard for statements that only save work, velocities
-kept with the runs that wait, and input lists that name what a program reads
-at entry.
+that is no input to the type of its example value. Each has a section below.
 
 ### An update takes more of ordinary Julia
 
@@ -199,10 +1146,36 @@ over a generator".
   is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
   of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of
   `constants` (also a field of a table, `constants=(; bucket=(;
-  structured=true))`), a name whose one assignment is such a value, and `&&`,
-  `||` and `!` of these. Only the chosen arm is built, so the other arm may
-  read a part that is not there. `x = nothing` gives a name no value, and
+  structured=true))`), and `&&`, `||` and `!` of these. Only the chosen arm is
+  built, so the other arm may read a part that is not there. A part that is
+  not there is `nothing`: an input, a name that an equation of the state gives
+  `nothing` (`centering = isnothing(prior) ? nothing : prior.shift`), or a
+  parameter with the default `nothing` that the call leaves out.
   `values[family.scale]` reads the field that a `Symbol` of `constants` names.
+  - **The build takes no knowledge from an assignment.** A name that an update
+    assigns is a value of the run, also where it is assigned from a size or
+    from one of these conditions (`n = length(x)` and later `if n == 3`), and
+    so is a literal `true` or `false` given to a method. A branch on such a
+    name has both arms and is the run's, as in 0.1.93. A name can be written
+    again before the branch reads it, by another update, under a condition or
+    in a loop, and the build does not follow that yet.
+  - **What the build knows, no update writes.** An update that assigns a name
+    of `constants`, or a name that an equation of the state fixed, is refused
+    where the method is built.
+  - **One such write is still taken in this version.** A free update that is
+    given a state which another state holds can assign a field of it that
+    the build knows: a field that an equation of the held state fixed, as in
+    `centering = isnothing(prior) ? nothing : prior.shift` where `prior` is
+    `nothing`, or a field that stands for a name of `constants` which the
+    held state was given. With `recenter!(inner, v)` and `t.centering = v`
+    in its text, the write is taken, and the updates of `inner` keep the arm
+    that the build chose for `isnothing(centering)`, whatever was written.
+    The same write to the state itself, given whole as `__self__`, is
+    refused. No text of the package or of its tests has the form.
+  - **A field that a table of `constants` fixes holds for every call.** Where
+    the input has a field of that name, the two agree when the method is
+    built. The input's field is not read when the method runs, and a call
+    that gives another value there is not refused.
 - `continue` in `for i in a, j in b` goes to the next round of the last
   range, as in Julia. `x &= y` and `x |= y` are `x = x & y` and `x = x | y`,
   and `x .&= y` and `x .|= y` the same for each element.
@@ -214,9 +1187,10 @@ over a generator".
 ### What changes for a text that built before
 
 - **Breaking: a method is built for the sizes and types of its example.** A
-  comparison of sizes (`if length(x) == 0`, `size(x, 1) > 0 ? a : b`, also
-  through a name: `n = length(x)` and later `if n > 0`) was a test of the run
-  and is decided when the method is built. The method then holds for the
+  comparison of sizes that stands in the condition itself (`if length(x) ==
+  0`, `size(x, 1) > 0 ? a : b`) was a test of the run and is decided when the
+  method is built. A size that is assigned to a name first (`n = length(x)`
+  and later `if n > 0`) stays a test of the run. The method then holds for the
   sizes that decide it the same way and refuses the others at entry with a
   `DimensionMismatch` ("built for size(x, 1) > 0, which decided a branch when
   it was built (size(x, 1) was 2 at its example); build the method with an
@@ -258,17 +1232,50 @@ over a generator".
 - **Breaking: results by position.** `a, b = f(x)` for a kernel with three
   results is refused ("f returns the record (; a, b, c); give it a name of
   its own"). Name every result, or read by name with `(; a, b) = f(x)`.
-- **Breaking: `nothing` in an update.** `x = nothing` gives the name no
-  value. A name that takes `nothing` on one path and a value of the run on
-  another, under a condition or in a loop that the run decides, is refused;
-  give the two cases two names. A part that is `nothing` is refused where it
-  is read as a value, and an argument whose default is `nothing` and that
-  the caller leaves out is `nothing` in the method.
+- **Fixed, and a text can meet the refusal: `nothing` in an update.** 0.1.93
+  took `nothing` in an update for the name of a quantity: `x = nothing`, a
+  literal `nothing` given to a method and `nothing` as a field of a named
+  tuple were built as a copy from a quantity called `nothing`. Where `x` had
+  its layout from elsewhere (a field of the state, or another assignment of
+  `x`), the method was built, and `x` took an example value of that layout,
+  never `nothing`. Elsewhere the build failed ("cannot infer sampler layout
+  for nothing"). An update gives no name `nothing` now. The three are refused
+  where the method is built: "`x` takes nothing in an update, as a name, as
+  an argument of a call or as a field of a named tuple, and nothing is fixed
+  when the method is built: that is not taken yet". The words go on to say
+  where a name does hold `nothing`: where an equation of the state gives it,
+  or as a parameter with the default `nothing` that the call leaves out.
+- **Breaking: a name that an equation of the state gives `nothing` is no
+  value of the run.** In 0.1.93 an equation `x = nothing` of a state was an
+  equation like any other, with the value `nothing`: another equation could
+  read `x`, as an argument of a function that takes `nothing`, and
+  `isnothing(x)` was a test of the run with both arms built. Now the build
+  knows the name: `isnothing(x)` is decided when the method is built, only
+  the chosen arm is built, and no quantity stands for `x`. A read of `x` as
+  a value is refused ("a part that is `nothing` here is read as a value;
+  read it under `if !isnothing(...)`, which the build decides"). What a text
+  of 0.1.93 loses is a `nothing` that an equation hands on as a value.
+- An argument whose default is `nothing` and that the caller leaves out is
+  `nothing` in the method, in the same way. In 0.1.93 it had no value there,
+  and an equation that read it did not build.
+- **Fixed, and a text can meet the refusal: an update that assigns a name of
+  `constants`.** `constants=(; fast=true)` decides `if fast` when the method
+  is built. A text that also assigned `fast` was built with the arm that
+  `constants` chooses, whatever the text had assigned. That was so in 0.1.93
+  too, for an assignment and for an update of the state that assigns a
+  parameter which was handed the name. Such a text is now refused where the
+  method is built, at every place that writes the name: an assignment, a
+  result of a call, the index of a loop, `copy!`, a parameter that was handed
+  the name, and a field of the state that a free update is given whole. The
+  words say what to write: "`fast` takes a value of the run here, and
+  `constants` gives it as true, fixed when the method is built: the build
+  decides by that value, so no update assigns the name. Give the value of the
+  run another name". A free update that assigns its own parameter has a
+  quantity of its own for it and builds as before.
 - Not breaking, but the program differs: `if flag && u < v` with `flag` a
-  `Bool` of `constants` builds without the arm, or tests `u < v` alone; a
-  literal `true` or `false` given to a method decides its `if`; and a call
-  that passes a name of `bindings` to a kernel is built by this package (it
-  did not compile before).
+  `Bool` of `constants` builds without the arm, or tests `u < v` alone; and a
+  call that passes a name of `bindings` to a kernel is built by this package
+  (it did not compile before).
 - New refusals for texts that did not run before: a function of `bindings`
   given to something that is no kernel (`y = exp(x, f)`), such a call with a
   keyword, a condition of `c ? a : b` that is an integer of `constants`,
@@ -310,6 +1317,13 @@ over a generator".
   (`test/svi_station_terms.jl`, `test/svi_field_source.jl`,
   `test/svi_iteration_cases.jl`) are not in `test/runtests.jl` and have not
   run as a whole. `design/svi-source.md` says how the texts are written.
+  Under the rule above on what the build knows, four of the five are refused
+  where an update gives a name `nothing`: `svi_fields.jl` in every build, and
+  `svi_iteration.jl`, `svi_station_terms.jl` and `svi_sweep.jl` in the builds
+  that take that arm. Some of their branches on a name that an update assigns
+  (`dense = isnothing(prior.log_scale)`) have an arm that reads a part which
+  is not there, so only the build could choose between the two. These texts
+  wait for the build to follow an assignment.
 
 ### The scheduler: a row of implicit solves no longer doubles its work
 
@@ -508,195 +1522,16 @@ over a generator".
   keeps as workspace outside its inputs was therefore not checked against the
   caller's examples.
 
-### NUTS: a guard that only saves work, kept velocities, and input lists that name what is read at entry
+### The Julia driver: a part of a tuple or record at a place that is an input
 
-- `if only_saves_work(condition) ... end` in a method of a state is the
-  author's word that the statements change no result where the condition is
-  false. Compiled Julia tests the condition and skips them. Emitted JAX runs
-  them always and has no branch for the guard; so do the kernels for C, C++
-  and WebAssembly, which ReactiveKernels prints from one text. The scheduled
-  program marks the branch (`program_text`, `method_text`), and
-  `check_program` holds that nothing but that `if` reads its condition
-  (fault `guard_read`). `check_only_saves_work(program, entry values...)`
-  runs a program both ways in the interpreter and returns the outputs that
-  are not the same bits and how often a guard was false. The form is fixed:
-  no `else`, no `return`, `break` or `continue` under it, no reader of the
-  `if`'s value, no routine of that name, and no other use of the name in a
-  method; each refusal names the form and the check. Results that agree only
-  to rounding are not this construct, and the statements must be able to run
-  where the condition is false.
-  - Guarded statements that call a kernel no target sees into (a
-    `BlackBoxKernel`, as a rule the model), or that write what its value
-    depends on, are not run always: they would cost a call of that kernel at
-    every pass. Every target tests such a guard as an ordinary `if`, and the
-    printed program says so on the line of the branch.
-  - ReactiveKernels is to have the same mark, under the same name, for the
-    text of a kernel. This package defines `only_saves_work` only where the
-    loaded ReactiveKernels has none, and exports that package's binding where
-    it has one, so that both can be loaded with `using`. A method's text is
-    read by name, with or without a module before it.
-- A join of NUTS by DynamicHMC's and by Stan's rule makes its two further
-  turn tests under `only_saves_work(height > 0)`. For two single states they
-  repeat the first test on the same numbers. Every value is unchanged. In
-  compiled Julia a transition takes 0.92 to 0.97 of the time with a diagonal
-  or a dense metric at 20 and 100 dimensions (4,000 windows of 30 calls, both
-  texts in turn in one process, one BLAS thread; in every case the ratios
-  from the 10th to the 90th percentile lie below 1). The gain is in the
-  tree's own work, so it is smaller beside a model that costs more. The JAX
-  module differs from the one before only in
-  the names of temporaries: its lowered program is the same text. The
-  shipped builders that take this text (`reactive_nuts_method`, the segment,
-  the one-step form and the warm-up) have their guards checked in
-  `test/claims_samplers.jl`, and a sampler that gains a guard fails there
-  until it is listed. Among the inputs of these methods and of their JAX
-  modules, three scratch names are gone (`#join_…_value_3`) and two have
-  another number (`#turns_…_result`): 194 names where there were 197 for a
-  diagonal metric. The fields of a one-step tree, the outputs and the names a
-  warm-up carries are unchanged. State made with the package's builders, and
-  `bind_nuts`, need no change; code that lists a method's inputs by hand has
-  to take them from `nuts_inputs` or from the module's `INPUTS`.
-- NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
-  of a run that waits when the metric is dense. A join then makes no product
-  with the metric, where it made up to four. The draws, the counts and every
-  reported value are those of 0.1.91. On a target that costs almost nothing
-  a transition in compiled Julia takes 0.83 times as long at 20 dimensions
-  and 0.70 times at 100 (4,000 windows of 30 calls, both texts in turn in one
-  process, one BLAS thread), and a call of the JAX module for 512 chains on a
-  GPU takes 0.88 times as long at 20 dimensions and 0.42 times at 100. A
-  chain carries two more vectors for every height of the tree. The text of
-  `nuts` holds both forms of a waiting run in four small functions, and a
-  function of the metric chooses one when a method is built
-  (`_nuts_keeps_velocities`, one method per metric that keeps them).
-  BlackJAX's rule is unchanged.
-  - With a diagonal or a low-rank metric a waiting run keeps its momenta
-    only, as in 0.1.91. A velocity of a diagonal metric is one multiplication
-    per coordinate, and keeping it made a call on a GPU slower.
-  - A low-rank metric was measured both ways. With kept velocities a
-    transition in compiled Julia took 0.65 to 0.68 times as long at 20
-    dimensions and 0.63 to 0.64 times at 100 (rank 2 and 8, 300 windows, both
-    forms in turn). A call for 512 chains took 1.00 and 1.12 times as long
-    in JAX on a CPU, and on a GPU 1.5 to 1.7 times as long in the segment and
-    1.4 to 1.6 times in the one-step form at 100 dimensions (rank 2 and 8).
-    The tree of the one-step form is a state that its callers keep and save,
-    so its fields cannot differ by target: the one-step form keeps momenta
-    only, and so does the segment unless its caller asks.
-  - `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` is new: the
-    segment whose waiting runs keep their velocities, for a caller that runs
-    it as compiled Julia. The tree of a segment lives inside one call, so
-    nothing a caller keeps differs: the entry, the outputs and the state to
-    continue from are the same in both forms, and the results agree to
-    rounding. The method's workspace has eight arrays more (the velocities
-    at the two ends of the runs `path`, `pending`, `half` and `waiting`),
-    which `nuts_segment_prototypes` makes. The default is the program as it was.
-    The keyword is refused with a diagonal metric and under BlackJAX's rule,
-    each with the reason.
-  **Breaking:** under `rule=:dynamichmc` and `rule=:stan` a dense method of
-  `reactive_nuts_method` has eight quantities more among its inputs: the
-  velocities at the two ends of the runs `path`, `pending`, `half` and
-  `waiting` (`path_v_first`, `path_v_last` and so on). So has `INPUTS` of its
-  JAX module. The outputs are unchanged. State made with the package's
-  builders, and `bind_nuts`, need no change. The tree of the one-step form
-  has the fields of 0.1.91 under both of its metrics.
-- `nuts_advance_state(method, position, max_depth)` is new: the first tree of
-  a method from `nuts_advance_method`, with its layout read off the method, so
-  that the two cannot disagree. `nuts_advance_state(position, max_depth;
-  rule=:dynamichmc, metric=:diagonal)` also takes the metric of the kernel or
-  method now. The tree has the same fields under both metrics, so the call of
-  0.1.91 gives the tree it gave. The kernel of `nuts_advance_kernel` refuses
-  a tree of another rule by the type of its argument `tree`, with a
-  `MethodError`.
-- NUTS by BlackJAX's rule with a dense metric makes one product with the
-  metric for the drift of a leapfrog step, where it made two: BlackJAX
-  differentiates `dot(M⁻¹ p, p) / 2` in both occurrences of `p` and sums two
-  halved products, which for a symmetric `M⁻¹` is the velocity `M⁻¹ p`. This
-  affects `reactive_nuts_method(; rule=:blackjax, metric=:dense)` and the
-  dense warm-up of `fixed_dense_method`. The counts and flags are unchanged.
-  The floats agree with BlackJAX's to rounding, no longer by construction in
-  every bit: in compiled Julia they moved by at most 1.2e-15 of the larger of
-  1 and their size in one transition at 20 and at 100 dimensions, and in JAX
-  on the CPU the oracle's 72 dense transitions (36 in each precision) still
-  equal BlackJAX's in every bit. `test/blackjax_oracle.py` compares a dense metric
-  with exact counts and flags and floats within 1e-3 (single precision) and
-  1e-9 (double precision) of the larger of 1 and the value; a diagonal metric
-  stays bit for bit. In compiled Julia on a target that costs almost nothing
-  a transition takes 0.83 times as long at 20 dimensions and 0.87 times at
-  100 (one process, the two forms timed in turn). Two benchmarks compare
-  versions value for value and will report these cases as different from an
-  earlier version's, in the last digits: the lines of `benchmark/nuts/bits.jl`
-  for BlackJAX's rule with a dense metric, and the cases `dense`, `dense_d5`
-  and `dense_d2_f32` of `benchmark/warmup_replay`, whose `compare.py` needs
-  both outputs frozen with this version or later.
-- **Breaking:** `nuts_inputs`, `nuts_advance_inputs` and `nuts_segment_inputs`
-  list what a program reads at entry, where they listed every source of the
-  method. Every other source is workspace that the method writes before it
-  reads it. It has no entry value, and no call lists it: `resolve_method`
-  works it out (the section on a method's scratch above). The draws and every
-  result are unchanged: the scheduled program is line for line the one it
-  was, without the inputs it never read.
-
-  | Form | Rule | Metric | Inputs before | Inputs now |
-  | :-- | :-- | :-- | --: | --: |
-  | `reactive_nuts_method` | DynamicHMC's, Stan's | diagonal | 194 | 14 |
-  | | | dense | 196 | 16 |
-  | | BlackJAX's | diagonal, dense | 72 | 13 |
-  | `nuts_advance_method` | DynamicHMC's, Stan's | diagonal | 194 | 49 |
-  | | | low-rank | 196 | 51 |
-  | | BlackJAX's | diagonal | 72 | 46 |
-  | | | low-rank | 74 | 48 |
-  | `nuts_segment_method` | DynamicHMC's, Stan's | diagonal | 205 | 23 |
-  | | | low-rank | 207 | 25 |
-  | | | low-rank, `keep_velocities=true` | 209 | 27 |
-  | | BlackJAX's | diagonal | 83 | 22 |
-  | | | low-rank | 85 | 24 |
-
-  A transition by DynamicHMC's rule with a diagonal metric had 73 inputs in
-  0.1.89 and 197 in 0.1.91. Its 14 are `key`, `position`, `inverse_mass`,
-  `control`, `step_size`, `max_depth`, `divergence_threshold`, `logdensity`
-  and `gradient`, and five values of the tree that the schedule cannot show
-  to be written first: `pending_first`, `pending_last` and `pending_rho`,
-  arrays that the method fills one height at a time, and `half_weight` and
-  `half_accept`, which it writes in a loop and reads after it. The one-step
-  form takes its arguments, the fields of its tree, and `turning`, `depth`
-  and `acceptance_rate` from the prototypes; the segment takes its arguments
-  and the arrays of its trace beside those five.
-
-  What to change: nothing in a resolve. `resolve_method(method;
-  valid=nuts_inputs(method), outputs=nuts_outputs(method))` resolves as it
-  did, and likewise with the lists of the other two forms. Take the values of
-  the inputs from the prototypes by name, as before, and pass the prototypes
-  whole to `prepare_julia` and `resolved_kernel`: they give the layout of
-  every value, an input or not. Code that reads a value of the workspace out
-  of the tuple of inputs, by its name or by its place, no longer finds it
-  there; the prototypes have it. Each list is for the outputs of its form or
-  any part of them. A resolve for another output that reads more at entry is
-  refused with the name of the source it reads; `valid` takes that name too.
-  - A caller that still lists every source as `valid` gets the same program
-    with the same results. An entry value that the method does not read is
-    checked against its example at each call and not used, which is what
-    `compile_state_transition` does with an input that no update reads.
-  - `reactive_nuts_state` holds a value for every source, as the interpreter
-    needs, and `resolve_method(method, state; outputs)` resolves for all of
-    them as before. `resolved_inputs(program, state)` refuses a program that
-    was resolved with `nuts_inputs`, since the state has more values than the
-    program takes; take them by name, `map(name -> read!(state, name),
-    program.inputs)`.
-  - The module of `jax_nuts_source` has the same names in `INPUTS`, and its
-    `pack_inputs` makes the five values of the tree. `bind_nuts` needs no
-    change. A kernel from `resolved_kernel` and the input record of
-    `cpp_source` for such a program have these inputs only. The portable
-    entries (`nuts_transition_kernel`, `nuts_segment_kernel`,
-    `nuts_advance_kernel` and the C++ sources) keep their arguments.
-  - A prepared call in compiled Julia allocates nothing with either list
-    where the caller knows the types of its inputs. From untyped code a warm
-    transition by DynamicHMC's rule allocates 368 bytes where it allocated
-    1,872, a low-rank segment 608 where it allocated 2,080, and a call of the
-    one-step form 992 where it allocated 2,176 (20 dimensions; the tuple of
-    inputs is 112, 304 and 432 bytes where it was 1,488, 1,776 and 1,608).
-    No time was measured.
-  - The first call of a list for a method schedules it once, 0.02 to 0.6
-    seconds in a warm session. The 32 lists asked last are kept, under
-    references that keep neither a method nor its target alive, and a call
-    after the first takes microseconds.
+- Fixed: where a kernel reads a part of a tuple or record at a place that is
+  one of its inputs, the Julia driver of a prepared method could write the
+  wrong part, without an error. For `pair[i]` it took the place from the
+  example the method was prepared with and wrote it for every call. For
+  `sides[left]`, where the record has a field with the name of the number
+  that gives the place, it wrote that field. This held up to 0.1.93. Such a
+  kernel is now handed to ReactiveKernels whole. No kernel of this package
+  has either text.
 
 ## 0.1.93
 
@@ -1410,9 +2245,10 @@ refusals are new; they are the lines marked **Breaking** below.
   `ReactiveKernels.KernelSpec` of the procedure after
   `Procedures.update_in_place`. `cpp_source`, `cpp_header`, the NUTS kernels
   and the C++ and wasm sources follow. Arguments, ports, record fields and
-  results are unchanged. The package no longer prints a kernel text and
-  evaluates it, and ReactiveKernels decides which arrays are written in
-  place.
+  results are unchanged by position, and by name where the name is a plain
+  identifier; a **Breaking** entry below says what another name becomes. The
+  package no longer prints a kernel text and evaluates it, and
+  ReactiveKernels decides which arrays are written in place.
 - A kernel is prepared as a callee of the form once, at its first use, and
   keeps it (`PureKernel` has a field for it). Until ReactiveKernels takes a
   kernel that is prepared already, that is one preparation and one inference
@@ -1444,7 +2280,8 @@ refusals are new; they are the lines marked **Breaking** below.
   runs it as a loop over the slices on every target. A mapped kernel that
   keeps several results as one tuple is lowered for native Julia only.
 - The emitted C++ names its locals as the method does, where they were
-  `value_<k>`. Record fields are unchanged.
+  `value_<k>`. Record fields are unchanged by position, and by name where
+  the name is a plain identifier.
 - **Breaking:** `resolved_kernel` refuses an input named `callee_<k>`; rename
   it. Inputs named `value_<k>`, `temporary_<k>` and `child_<k>` are accepted
   now. An input whose name is no plain identifier has the port name that

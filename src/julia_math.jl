@@ -85,8 +85,26 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
         f === Base.first && return _julia_project_term(args[1], 1)
         f === Base.last && return _julia_project_term(args[1], nfields(args[1].prototype))
     elseif !broadcasted && length(args) == 2 && args[1].kind === :product &&
-            (f === Base.getindex || f === Base.getfield) && args[2].expression isa Union{Int,Symbol}
+            (f === Base.getindex || f === Base.getfield) &&
+            (args[2].kind === :symbol || args[2].kind === :scalar && args[2].expression isa Int)
+        # A part of a tuple or record at a place the text gives: an integer, or a
+        # quoted name. A number held under a name is a place of the run, also where
+        # the record has a field of that name, and stays ReactiveKernels'.
         return _julia_project_term(args[1], args[2].expression)
+    elseif !broadcasted && length(args) == 1 && args[1].kind === :array && f === Base.length
+        # The length of an array held under a name, or of one that is a field of a
+        # record held under one, as its author writes it. It reads none of the
+        # array's values.
+        callee = _julia_callable_callee(p, f)
+        isnothing(callee) && return nothing
+        return _JuliaMathTerm(Expr(:call,callee,args[1].expression),Int,nothing,:scalar)
+    elseif !broadcasted && length(args) >= 2 && args[1].kind === :array && f === Base.getindex &&
+            isconcretetype(args[1].element) && all(a -> a.kind === :scalar && a.expression isa Int, args[2:end])
+        # One entry of such an array at a place written out in integers, `x[1]`.
+        # The text is the author's, so a place the array lacks fails where the
+        # run reaches it. A place that is a value of the run stays ReactiveKernels'.
+        places = Any[a.expression for a in args[2:end]]
+        return _JuliaMathTerm(Expr(:ref,args[1].expression,places...),args[1].element,nothing,:scalar)
     end
     any(a -> a.kind === :product, args) && return nothing
     f === ReactiveKernels._native_mul && (f = (*))
@@ -244,7 +262,11 @@ function _julia_math_term(p,@nospecialize(k),@nospecialize(x),env,temporaries,us
         base = _julia_math_term(p,k,x.args[1],env,temporaries,used)
         idx = x.args[2] isa Int ? x.args[2] : begin
             it = _julia_math_term(p,k,x.args[2],env,temporaries,used)
-            !isnothing(it) && it.prototype isa Int ? it.prototype : nothing
+            # A constant of a module, or a local that the text sets to an integer,
+            # is that integer. An input of the kernel has a name here and the value
+            # of its example beside it: a place read from the example would be
+            # written into the text for every call.
+            !isnothing(it) && it.kind === :scalar && it.expression isa Int ? it.expression : nothing
         end
         !isnothing(base) && idx isa Int && return _julia_project_term(base, idx)
         return nothing

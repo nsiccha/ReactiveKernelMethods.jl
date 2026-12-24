@@ -39,10 +39,13 @@ concurrency:
   group: tests-${{ github.ref }}-${{ inputs.commit }}
   cancel-in-progress: true
 
+# Both jobs run on Ubuntu 26.04. The jaxlib wheel of test/requirements-jax.txt
+# needs glibc 2.43, which that release has and Ubuntu 24.04 does not: there pip
+# installs the wheel and `import jax` fails.
 jobs:
   plan:
     name: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
@@ -84,7 +87,7 @@ jobs:
   test:
     name: test (${{ matrix.group }})
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -114,6 +117,16 @@ jobs:
         with:
           python-version: '3.14'
 
+      # The system's release, for the cache key: `runner.os` is `Linux` on every
+      # Ubuntu image, and the Python packages and Julia's compiled images depend
+      # on the system's libraries.
+      - name: Name the system
+        id: system
+        run: |
+          . /etc/os-release
+          echo "=== SYSTEM $ID-$VERSION_ID; $(ldd --version | head -n 1)"
+          echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+
       # One entry for all groups: Julia's packages and their compiled images,
       # the built environment and the Python packages. The key names what
       # decides their content, so an entry is written once and then only read.
@@ -129,19 +142,21 @@ jobs:
             ~/.julia/registries
             ~/.julia/scratchspaces
             ~/.cache/rkm-test
-          key: environment-${{ runner.os }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-python${{ steps.python.outputs.python-version }}
+          key: environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-python${{ steps.python.outputs.python-version }}
           restore-keys: |
-            environment-${{ runner.os }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-
-            environment-${{ runner.os }}-julia${{ steps.julia.outputs.julia-version }}-
+            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-
+            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-
 
       # test/portable_c_host.jl compiles with clang++-21 and clang-21 when they
-      # are on PATH, as on the machines the tests are developed on.
+      # are on PATH, as on the machines the tests are developed on. An image
+      # without them takes them from apt.llvm.org's archive for its release.
       - name: Install clang 21
         run: |
           if ! command -v clang++-21 > /dev/null; then
+            release=$(. /etc/os-release && echo "$VERSION_CODENAME")
             curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
               sudo gpg --dearmor -o /usr/share/keyrings/apt.llvm.org.gpg
-            echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" |
+            echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$release/ llvm-toolchain-$release-21 main" |
               sudo tee /etc/apt/sources.list.d/llvm-21.list
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends clang-21

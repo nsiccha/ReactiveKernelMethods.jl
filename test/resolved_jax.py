@@ -170,6 +170,25 @@ def test_indexed(module):
         assert_tree(jax.jit(module.transition)(wide, index, rhs), want)
 
 
+def test_side_at(module):
+    # `sides[left]` in the kernel's text, emitted with an example whose place
+    # is 2. The part read is the one at the place of the call.
+    sides = dict(left=jnp.float64(2.0), right=jnp.float64(5.0))
+    try:
+        for place, expected in ((1, 3.0), (2, 6.0)):
+            for run in (module.transition, jax.jit(module.transition)):
+                result, = run(sides, jnp.int64(place))
+                np.testing.assert_array_equal(np.asarray(result), expected)
+    except Exception:
+        # What the module wrote where it reads the part.
+        print("side_at.py, the lines that name `sides` or `left`:")
+        with open(module.__file__) as source:
+            for line in source.read().splitlines():
+                if "sides" in line or "left" in line:
+                    print("   ", line)
+        raise
+
+
 if __name__ == "__main__":
     sys.path.insert(0, sys.argv[1])
     jax.config.update("jax_enable_x64", False)
@@ -196,6 +215,7 @@ if __name__ == "__main__":
     for name in ("carried_quorum", "cached_quorum"):
         test_quorum(importlib.import_module(name))
     test_indexed(importlib.import_module("indexed"))
+    test_side_at(importlib.import_module("side_at"))
     q = jnp.array([1., 2.])
     assert_tree(jax.jit(importlib.import_module("single").transition)(q), ((q, -q),))
     key = jax.random.key(47)

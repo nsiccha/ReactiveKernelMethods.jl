@@ -23,7 +23,10 @@ _nuts_tape(::Type{T}, rows, d) where {T} = (; leaf_positions=zeros(T, rows, d), 
 # values as `inputs` and its own examples as `hints`. The example for
 # `kinetic_velocity` is given for the function, not for one result: every
 # velocity in a sampler's text has the shape of a momentum, for every metric.
-function _nuts_source(::Type{T}, metric, record; inputs=(;), hints=(;)) where {T}
+# `added` are the examples of the inputs that the builder's caller adds for an
+# extension. They join the source behind the method's own inputs, and none has
+# a name that the source has by then (`_add_inputs!`, kernel_extensions.jl).
+function _nuts_source(::Type{T}, metric, record; inputs=(;), added=(;), hints=(;)) where {T}
     d, depth = _NUTS_EXAMPLE
     q = zeros(T, d)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
@@ -34,7 +37,7 @@ function _nuts_source(::Type{T}, metric, record; inputs=(;), hints=(;)) where {T
     for name in _NUTS_OPAQUE
         source.types[name] = Any
     end
-    source
+    _add_inputs!(source, added)
 end
 
 # The source of a method on the Euclidean phase point of a metric: its entry
@@ -60,10 +63,18 @@ function _phase_source(::Type{T}, metric; before=(;), inputs=(;), hints=(;)) whe
 end
 _metric_groups(metric) = metric === :lowrank ? (; inverse_mass=_LOWRANK_METRIC) : (;)
 
-function _nuts_bindings(::Type{T}, rule, metric, value_and_gradient, randomness) where {T}
+# The bindings are
+# `(; target=value_and_gradient, kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)`.
+# The target holds the type of the user's function, so it is put in front of
+# the rest by names and values: Julia would compile `merge` for each target.
+Base.@nospecializeinfer function _nuts_bindings(::Type{T}, rule, metric, @nospecialize(value_and_gradient),
+        @nospecialize(randomness)) where {T}
     k = _nuts_kernels(T, metric, rule)
     drift = rule === :blackjax ? (; drift=k.drift_velocity) : (;)
-    (; target=value_and_gradient, kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)
+    rest = (; kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)
+    # A `randomness` that has the name `target` gives its value, as it did.
+    isdefined(rest, :target) && return (; target=value_and_gradient, rest...)
+    NamedTuple{(:target, keys(rest)...)}((value_and_gradient, values(rest)...))
 end
 
 # A kept layout as a value for other sizes. `sizes` maps each size of the
@@ -78,7 +89,10 @@ function _nuts_sized(@nospecialize(x), sizes, made)
 end
 _nuts_size(sizes, n) = get(sizes, n) do
     throw(ArgumentError("a NUTS workspace array has an axis of $n entries at the example, " *
-        "which is neither its dimension nor its depth"))
+        "which is neither its dimension nor its depth. A NUTS state sizes a value by those two alone, so a " *
+        "field of an observer that takes its shape from an array given in `inputs` is refused here: give " *
+        "the field its shape from the position or the depth, or hold it in a chain (`warmuphmc_method`, " *
+        "`fixed_dense_method`), which is built at its prototype"))
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all
