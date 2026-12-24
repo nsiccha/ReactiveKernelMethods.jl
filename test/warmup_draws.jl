@@ -223,20 +223,28 @@ end
 # that each prepared round asks about. A warm-up that adapts centring keeps questions: the candidates of its
 # centring are lent, and they reach the control it selects, the point it moves and the position by name.
 @testset "the names a prepared round asks about before a call" begin
+    # The text of a prepared round's driver, and the names of which it asks.
     function asked(case)
+        text = RKM.RuntimeGeneratedFunctions.get_expression(first(prepared_round(case)).driver)
         names = String[]
         walk(x) = if x isa Expr
             x.head === :call && first(x.args) === :_julia_own! && push!(names, string(x.args[3]))
             foreach(walk, x.args)
         end
-        walk(RKM.RuntimeGeneratedFunctions.get_expression(first(prepared_round(case)).driver))
-        sort!(unique!(names))
+        walk(text)
+        text, sort!(unique!(names))
     end
-    for (label, case) in (("diagonal", DIAGONAL), ("dense", DENSE), ("diagonal with centring adapted", centring()))
-        names = asked(case)
+    # Each case is built and prepared inside a set of its own, and the new one comes last. No other test
+    # builds a warm-up that adapts centring with a stream's draws, and none prepares the funnel's three
+    # kernels as compiled Julia. If either fails, the two lines before it are printed, and the failure is
+    # that set's alone and says nothing about the question.
+    cases = ("diagonal" => () -> DIAGONAL, "dense" => () -> DENSE, "diagonal with centring adapted" => centring)
+    @testset "$label" for (label, case) in cases
+        text, names = asked(case())
         println("$label: the prepared round asks of ", length(names), " names whether they hold a lent array",
             isempty(names) ? "" : ": " * join(names, ", "))
-        occursin("centring", label) && @test !isempty(names)
+        @test text isa Expr
+        case === centring && @test !isempty(names)
     end
 end
 
