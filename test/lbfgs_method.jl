@@ -21,13 +21,15 @@ everywhere(x, control) = (-dot(x, x) / 2, -x)
 beyond_one(x, control) = x[1] > 1 ? everywhere(x, control) : (NaN, fill(NaN, length(x)))
 nowhere(x, control) = (NaN, fill(NaN, length(x)))
 
-@testset "one pair of a spherical Gaussian recovers its inverse Hessian" begin
-    # ℓ = -‖θ - m‖² / 2v has the inverse Hessian v I. A step s along the gradient has y = s / v, so the scalar
-    # rule gives sᵀy / yᵀy = v, the diagonal rule gives v in every coordinate, and the BFGS update of v I by
-    # that pair is v I. From the first iterate the quasi-Newton estimate is the maximum, in every coordinate.
+@testset "one pair: the inverse Hessian of a spherical Gaussian, and either rule for the first inverse Hessian" begin
+    P = Matrix(correlated(N))
     for rule in (:diagonal, :scalar)
         ascent = lbfgs(gaussian; position=zeros(N), control=spherical(1.0, MODE), first_inverse_hessian=rule)
-        for run in ways(ascent), v in (0.25, 9.0)
+        both = ways(ascent)
+        # ℓ = -‖θ - m‖² / 2v has the inverse Hessian v I, and a step s along the gradient has y = s / v. The
+        # gradient at the first iterate lies along that pair, so H g is v g and the quasi-Newton estimate is the
+        # maximum. That holds the two loops alone: along its own pair H is the same for every first inverse Hessian.
+        for run in both, v in (0.25, 9.0)
             control = spherical(v, MODE)
             one = run((; position=START, control, max_iterations=1))
             @test one.iterations == 1
@@ -39,6 +41,22 @@ nowhere(x, control) = (NaN, fill(NaN, length(x)))
             @test two.converged
             # The second step is the trial 1 itself: one call more than the first iterate took.
             @test two.evaluations == one.evaluations + 1
+        end
+        # On a correlated Gaussian the gradient at the first iterate is not along the pair, and H g is that of the
+        # rule. H is the BFGS update of the first inverse Hessian D by the pair (Nocedal and Wright, 6.17), written
+        # as matrices: Vᵀ D V + s sᵀ / sᵀy with V = I - y sᵀ / sᵀy. The scalar rule is D = (sᵀy / yᵀy) I. The
+        # diagonal rule inverts each diagonal entry of the BFGS update of the matrix B = (yᵀy / sᵀy) I.
+        control = model(P, MODE)
+        for run in both
+            one = run((; position=START, control, max_iterations=1))
+            s = one.position .- START
+            y = last(gaussian(START, control)) .- one.gradient
+            curve, bend = dot(s, y), dot(y, y)
+            B = bend / curve * Matrix(I, N, N)
+            D = rule === :scalar ? inv(B) :
+                Diagonal(1 ./ diag(B - B * s * s' * B / dot(s, B * s) + y * y' / curve))
+            V = I - y * s' / curve
+            @test one.direction ≈ (V' * D * V + s * s' / curve) * one.gradient rtol = 1e-10
         end
     end
 end
@@ -156,10 +174,10 @@ end
         for run in ways(ascent)
             out = run((; position=zeros(n)))
             @test out.converged
-            # What the gradient test promises, and what it means for the distance to the maximum.
+            # What the gradient test promises. For these variances the maximum is then nearer than 6e-10 of its norm.
             @test norm(out.gradient) <= tolerance * max(1, norm(out.position))
             @test (out.logdensity, out.gradient) == gaussian(out.position, control)
-            @test norm(out.position .- m) <= opnorm(inv(P)) * norm(out.gradient) + 1e-10
+            @test out.position ≈ m rtol = 1e-8
             # More iterations than pairs: the ring of pairs has gone around.
             history_length == 2 && @test out.iterations > 2
             @test out.evaluations >= out.iterations + 1
@@ -239,7 +257,6 @@ end
 
 @testset "a uniform start, drawn again until the density is finite" begin
     radius = 2.0
-    uniform(key, counter) = radius .* (2 .* ReactiveKernels.random_uniforms(key, counter, N) .- 1)
     start = finite_start(beyond_one; position=zeros(N), rng=random_stream(0), init_radius=radius)
     all_tries = Int[]
     for (way, run) in enumerate(ways(start)), seed in 1:(way == 1 ? 20 : 400)
@@ -248,8 +265,8 @@ end
         @test out.position[1] > 1 && all(abs.(out.position) .<= radius)
         # Each try takes N uniform numbers of the stream, and the position is the last try.
         @test out.rng == (; key=seed, counter=out.tries * N)
-        @test out.position == uniform(seed, (out.tries - 1) * N)
-        @test all(uniform(seed, (k - 1) * N)[1] <= 1 for k in 1:(out.tries - 1))
+        @test out.position == uniform_start(seed, (out.tries - 1) * N)
+        @test all(uniform_start(seed, (k - 1) * N)[1] <= 1 for k in 1:(out.tries - 1))
         @test (out.logdensity, out.gradient) == beyond_one(out.position, ())
         way == 2 && push!(all_tries, out.tries)
     end
@@ -295,6 +312,16 @@ end
         @test out.converged
         @test out.position ≈ MODE rtol = 1e-10
         @test out.evaluations >= 1 + out.iterations
+        # The path begins at the draw and not at the position of the build. Without an iteration it ends there. Its
+        # first step goes along the gradient, which on a spherical Gaussian points from the draw to the maximum.
+        drawn = uniform_start(seed, 0)
+        still = run((; rng=random_stream(seed), max_iterations=0))
+        @test still.iterations == 0 && still.position == drawn
+        @test (still.logdensity, still.gradient) == gaussian(drawn, control)
+        one = run((; rng=random_stream(seed), max_iterations=1))
+        moved, way = one.position .- drawn, MODE .- drawn
+        @test one.iterations == 1 && dot(moved, way) > 0
+        @test moved ≈ dot(moved, way) / dot(way, way) .* way rtol = 1e-10
     end
     generator, reference = Xoshiro(12), Xoshiro(12)
     given = run!(ascent, generator)
@@ -336,7 +363,9 @@ end
     for run in ways(ascent, prepared)
         out = run((; position=ones(3), gradient_tolerance=1e-10, relative_tolerance=0.0))
         @test out.converged
-        @test norm(out.position) <= opnorm(inv(P)) * norm(out.gradient) + 1e-12
+        # The gradient test at a maximum at 0, and what it means for the distance: ‖P⁻¹‖ is 4.3.
+        @test norm(out.gradient) <= 1e-10
+        @test norm(out.position) <= 5e-10
     end
     start = finite_start(quadratic; position=ones(3), control=P, rng=random_stream(0))
     holds_forms(:lbfgs, ascent)
