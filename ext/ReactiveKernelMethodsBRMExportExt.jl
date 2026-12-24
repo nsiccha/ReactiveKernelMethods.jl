@@ -3,7 +3,7 @@ module ReactiveKernelMethodsBRMExportExt
 # `export_brm_method`: the export of a model of BayesianRegressionModels with
 # one of the package's methods, for synthetic examples and for consumers'
 # models. The function is declared and documented in
-# src/extension_functions.jl. Everything else in this file is the extension's
+# src/package_extensions.jl. Everything else in this file is the extension's
 # own and no name of the package.
 # The model density and centering math are emitted by RK; only the black-box
 # target binding and method driver are authored in Python.

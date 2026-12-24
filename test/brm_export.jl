@@ -48,7 +48,7 @@ end
     # What Julia appends to the `MethodError`, for a session in which `loaded`
     # says which packages are there and the extension is not.
     hint(error; loaded, extension_loaded=Returns(false)) = sprint() do io
-        rkm._extension_error_hint(io, error, (), (); loaded, extension_loaded)
+        rkm._package_extension_error_hint(io, error, (), (); loaded, extension_loaded)
     end
     plain = MethodError(export_brm_method, ("dir", nothing))
     # A call with keywords raises the error in this form on Julia 1.10.
@@ -79,9 +79,13 @@ end
     project = TOML.parsefile(joinpath(pkgdir(rkm), "Project.toml"))
     @test [id.name for id in asked] == project["extensions"]["ReactiveKernelMethodsBRMExportExt"]
     @test all(id -> string(id.uuid) == project["weakdeps"][id.name], asked)
+    # Every function in the table has its extension in `Project.toml`, and
+    # the package itself gives it no method.
+    @test all(((f, extension),) -> haskey(project["extensions"], String(extension)) &&
+        !any(m -> parentmodule(m) === rkm, methods(f)), rkm._PACKAGE_EXTENSION_FUNCTIONS)
     # In this session the extensions are loaded. A call that no method takes
     # then gets Julia's own words, and so does every other function.
-    silent(error) = sprint(io -> rkm._extension_error_hint(io, error, (), ()))
+    silent(error) = sprint(io -> rkm._package_extension_error_hint(io, error, (), ()))
     @test silent(plain) == silent(keywords) == silent(MethodError(brm_centering_kernels, ())) == ""
     @test hint(MethodError(centering_kernels, ()); loaded=Returns(false)) == ""
     # `streaming` was a keyword that nothing read. A call that passes it is

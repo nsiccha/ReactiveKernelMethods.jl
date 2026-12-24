@@ -1,5 +1,8 @@
-# The functions whose methods an extension of this package holds, and what a
-# call of one says while its extension is not loaded.
+# The functions whose methods a package extension holds, and what a call of
+# one says while that extension is not loaded. A package extension is a module
+# of `ext/` that Julia loads once the packages `Project.toml` names for it are
+# loaded. It is not an extension of a method that is built from states
+# (kernel_extensions.jl).
 
 """
     export_brm_method(dir, rk; kind, start=brm_start(rk, (;); base=:prior_median), emit=true,
@@ -56,8 +59,9 @@ function export_brm_method end
 function brm_centering_kernels end
 
 # Each of these functions with the extension that holds its methods.
-const _EXTENSION_FUNCTIONS = ((export_brm_method, :ReactiveKernelMethodsBRMExportExt),
-                              (brm_centering_kernels, :ReactiveKernelMethodsBRMExt))
+const _PACKAGE_EXTENSION_FUNCTIONS = (
+    (export_brm_method, :ReactiveKernelMethodsBRMExportExt),
+    (brm_centering_kernels, :ReactiveKernelMethodsBRMExt))
 
 # The packages that each extension waits for. `Project.toml` is the one place
 # that names them. It is read while the package is compiled, and the image
@@ -67,7 +71,7 @@ const _EXTENSION_FUNCTIONS = ((export_brm_method, :ReactiveKernelMethodsBRMExpor
 # comprehension. What the file holds has no type the compiler knows, and a
 # function of this package that worked on it would stand in the image with
 # calls that a method of another package drops (test/image_invalidation.jl).
-const _EXTENSION_PACKAGES = Dict{Symbol,Vector{Base.PkgId}}()
+const _PACKAGE_EXTENSION_PACKAGES = Dict{Symbol,Vector{Base.PkgId}}()
 let file = joinpath(dirname(@__DIR__), "Project.toml")
     include_dependency(file)
     project = TOML.parsefile(file)
@@ -79,20 +83,20 @@ let file = joinpath(dirname(@__DIR__), "Project.toml")
             table = haskey(project["weakdeps"], name) ? project["weakdeps"] : project["deps"]
             push!(identifiers, Base.PkgId(Base.UUID(table[name]), name))
         end
-        _EXTENSION_PACKAGES[Symbol(extension)] = identifiers
+        _PACKAGE_EXTENSION_PACKAGES[Symbol(extension)] = identifiers
     end
 end
 
 _package_loaded(id::Base.PkgId) = Base.root_module_exists(id)
-_extension_loaded(extension::Symbol) = Base.get_extension(@__MODULE__, extension) !== nothing
+_package_extension_loaded(extension::Symbol) = Base.get_extension(@__MODULE__, extension) !== nothing
 _listed(names) = join(names, ", ", " and ")
 
 # What a call of `f` says while `extension` is not loaded, and `nothing` once
 # it is: a call that no method takes then gets Julia's own words. `loaded`
 # says whether a package is loaded in this session.
-function _extension_sentence(f, extension::Symbol, loaded, extension_loaded)
+function _package_extension_sentence(f, extension::Symbol, loaded, extension_loaded)
     extension_loaded(extension) && return nothing
-    packages = _EXTENSION_PACKAGES[extension]
+    packages = _PACKAGE_EXTENSION_PACKAGES[extension]
     names = [id.name for id in packages]
     absent = [id.name for id in packages if !loaded(id)]
     one = length(names) == 1
@@ -112,12 +116,12 @@ end
 # hands the hint the error of a call with keywords as a call of the function
 # itself. As raised, that error is one of `Core.kwcall`, whose second argument
 # is the function; this form is read too.
-function _extension_error_hint(io, exc, argtypes, kwargs;
-        loaded=_package_loaded, extension_loaded=_extension_loaded)
+function _package_extension_error_hint(io, exc, argtypes, kwargs;
+        loaded=_package_loaded, extension_loaded=_package_extension_loaded)
     f = exc.f === Core.kwcall && exc.args isa Tuple && length(exc.args) > 1 ? exc.args[2] : exc.f
-    for (g, extension) in _EXTENSION_FUNCTIONS
+    for (g, extension) in _PACKAGE_EXTENSION_FUNCTIONS
         f === g || continue
-        sentence = _extension_sentence(g, extension, loaded, extension_loaded)
+        sentence = _package_extension_sentence(g, extension, loaded, extension_loaded)
         sentence === nothing || print(io, "\n", sentence)
         return
     end

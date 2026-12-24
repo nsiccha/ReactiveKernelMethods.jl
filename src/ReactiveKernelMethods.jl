@@ -134,17 +134,17 @@ include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
-include("extension_functions.jl")
+include("package_extensions.jl")
 
 # A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl),
-# and one of a function whose methods an extension holds says which packages to load
-# (extension_functions.jl).
+# and one of a function whose methods a package extension holds says which packages to load
+# (package_extensions.jl).
 # Each hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
 # into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
 # another package takes every compiled caller of that out of this package's image.
 function __init__()
     Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
-    Base.invokelatest(Base.Experimental.register_error_hint, _extension_error_hint, MethodError)
+    Base.invokelatest(Base.Experimental.register_error_hint, _package_extension_error_hint, MethodError)
 end
 
 include("precompile.jl")

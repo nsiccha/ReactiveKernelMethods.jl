@@ -82,7 +82,7 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 
 [extensions]
 # `export_brm_method`. The error of a call before the extension is loaded
-# names these packages in this order (src/extension_functions.jl).
+# names these packages in this order (src/package_extensions.jl).
 ReactiveKernelMethodsBRMExportExt = ["BayesianRegressionModels", "ReactiveKernelsPPL", "WarmupHMC", "Enzyme", "LogDensityProblems"]
 ReactiveKernelMethodsBRMExt = "BayesianRegressionModels"
 ReactiveKernelMethodsBRMPythonCallExt = ["BayesianRegressionModels", "PythonCall"]
