@@ -3056,6 +3056,19 @@ end
         check!(gate, energy_error)
     end
 end
+# Holds the sums and does not count their values, which the state only reads.
+@kernel leaf_sums_uncounted() = begin
+    sums = shifted_sums(bare_from, bare_total, bare_squares)
+    observe_initial!(; z) = begin
+        bare_from = zero(z.position)
+        bare_total = zero(z.position)
+        bare_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+    end
+end
 # A state that assigns and reads its fields through the receiver, `self.field`, and in a routine that is
 # given the state whole. One field has the spelling of a name of `constants`: `record`, which every NUTS
 # builder fixes. Held as `passes` it is the state's own value `passes_record`, a count of the run, and the
@@ -3366,6 +3379,12 @@ end
     text = refused(() -> build(observers=(holds_bare,)))
     @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
         "gives a state that it holds every value which the state keeps", text)
+    # A count changes while the sums are used, so it is no input of the observer's header, though the state only reads it.
+    text = refused(() -> build(observers=(leaf_sums_uncounted,)))
+    @test occursin("sums has no value for its input count; pass it, or give it a default: the observer " *
+        "`leaf_sums_uncounted` gives a state that it holds every value which the state keeps", text)
+    @test occursin("as the `count` of `shifted_sums` does, is a field of the holder's own too: the holder's text assigns " *
+        "it, 0 where it starts the sums and one more beside each `add!`", text)
 end
 
 end # module KernelExtensions
