@@ -127,6 +127,12 @@ if VERSION < v"1.11-"
     report("metropolis_hastings", typeof(density))
     report("metropolis_hastings with a proposal", typeof(shifted))
 end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "a build for a new target compiles no builder again" begin
+    @test_skip VERSION < v"1.11-"
+end
 end
 
 # --- One compiled copy for every kernel of a method -------------------------------
@@ -153,14 +159,26 @@ one_of(K) = S -> S.name === Base.unwrap_unionall(K).name && isconcretetype(S)
 # A tuple that holds names and nothing else, of one count.
 names_of_one_count(S) = S <: Tuple && isconcretetype(S) && !isempty(S.parameters) && all(P -> P === Symbol, S.parameters)
 
+# A record of one type: its names and the types of its values given.
+one_record(S) = S <: NamedTuple && isconcretetype(S)
+
 const ROUTINE, PURE, BLACK_BOX = one_of(R._KernelRoutine), one_of(R.PureKernel), one_of(R.BlackBoxKernel)
-# What no signature of these functions may hold.
+# What no signature of these functions may hold. Each function stands in the row of what it
+# is handed, so that its row can fail:
+#   - `_kernel_optional` takes a routine's record of defaults and never the routine, so no
+#     signature of it could hold a routine's type; compiled for each routine it would hold
+#     the type of that routine's record.
+#   - `_kernel_known!` takes a name, a record of names or `()`, and a routine only where a
+#     text hands an update on as an argument, which no NUTS text does. So it stands in the
+#     row of names of one count as well.
 const EACH_KERNEL = (
-    ("a routine's type", ROUTINE, (R._kernel_formals, R._kernel_optional, R._kernel_writes!, R._kernel_enter!,
+    ("a routine's type", ROUTINE, (R._kernel_formals, R._kernel_writes!, R._kernel_enter!,
         R._kernel_expand, R._kernel_expanded, R._kernel_known!)),
+    ("the record of one routine's defaults", one_record, (R._kernel_optional,)),
     ("a pure kernel's type", PURE, (R._literal_bool, R.Quantity, R.ResolvedCall)),
     ("a black-box kernel's type", BLACK_BOX, (R.Quantity, R.ResolvedCall)),
-    ("names of one count", names_of_one_count, (R.Quantity, R.ResolvedCall, R._ValueFlow, R._name_set)),
+    ("names of one count", names_of_one_count, (R.Quantity, R.ResolvedCall, R._ValueFlow, R._name_set,
+        R._kernel_known!)),
 )
 specialized(f) = any(mi isa Core.MethodInstance for m in methods(f) for mi in Base.specializations(m))
 # The signatures Julia has made of a method that reads a field, in which the
@@ -200,6 +218,8 @@ if VERSION < v"1.11-"
     @test within(PURE, Tuple{typeof(sin),PureKernel{Int,Float64}}) && !within(PURE, Tuple{typeof(sin),PureKernel})
     @test within(ROUTINE, Tuple{Any,R._KernelRoutine{typeof(sin),typeof(cos)}}) && !within(ROUTINE, Tuple{Any,R._KernelRoutine})
     @test within(names_of_one_count, Tuple{Any,Tuple{Symbol,Symbol}})
+    @test within(names_of_one_count, Tuple{Any,@NamedTuple{a::Symbol, b::Symbol}})
+    @test within(one_record, Tuple{Any,@NamedTuple{a::Int}}) && !within(one_record, Tuple{Any,NamedTuple})
     @test !within(names_of_one_count, Tuple{Any,Tuple{Vararg{Symbol}},Tuple,Tuple{},Tuple{Symbol,Int}})
     for (what, found, functions) in EACH_KERNEL, f in functions
         # The build ran the function, so Julia has made a signature of it.
@@ -225,6 +245,12 @@ if VERSION < v"1.11-"
     @test [(m.name, m.line, T) for m in inlining for T in made_with([m], ROUTINE)] == []
     report_each("a_routine's_type", ROUTINE)
     report_each("a_pure_kernel's_type", PURE)
+end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "a build compiles no builder again for each kernel" begin
+    @test_skip VERSION < v"1.11-"
 end
 end
 
@@ -260,6 +286,12 @@ if VERSION < v"1.11-"
         end
     end
     report("reactive_nuts_method", typeof(other_nuts_joint))
+end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "a NUTS method for a new target compiles no builder again" begin
+    @test_skip VERSION < v"1.11-"
 end
 end
 
@@ -349,6 +381,12 @@ if VERSION < v"1.11-"
     report("riemannian_hmc", typeof(rm_joint))
     report("riemannian_hmc with the metric alone", typeof(rm_metric))
     report("a state's method", typeof(ninety_one))
+end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "Riemannian HMC and a state's method for a new target compile no builder again" begin
+    @test_skip VERSION < v"1.11-"
 end
 end
 

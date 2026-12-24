@@ -108,6 +108,9 @@ function initialize(::Val{:RKM}, rng, target, q, step_size, inverse_mass)
     function transition(state)
         arguments = RKM.resolved_inputs(template,
             (; key=rand(rng, UInt64), state.position, state.logdensity, state.gradient))
+        # After 0.1.95 `transition!` binds a target handed over as itself: the seconds this file
+        # reports are then of a transition that calls the target through one dispatched call, and
+        # before of one with the target compiled into it. The draws are the same in both.
         pos, logp, grad, n, divergent, accept, depth =
             RKM.transition!(workspace, banks[1 + state.bank], oracle!; inputs=arguments)
         RKMState(pos, logp, grad, !state.bank), n, divergent, accept, depth
@@ -350,9 +353,10 @@ function package_sources()
     sources
 end
 
-# Nonfinite numbers become the strings brm_export.jl writes. The text is complete before
-# the previous file is replaced.
+# Nonfinite numbers become the strings `export_brm_method` writes: `json_rows` is its
+# extension's own function. The text is complete before the previous file is replaced.
 function write_receipt(path, receipt)
+    json_rows = Base.get_extension(RKM, :ReactiveKernelMethodsBRMExportExt).json_rows
     text = sprint(io -> JSON.print(io, json_rows(receipt), 1))
     write(path * ".tmp", text)
     mv(path * ".tmp", path; force=true)

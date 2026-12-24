@@ -152,6 +152,31 @@ _stream_key(rng, entry) = (; rng=random_stream(rand(rng, Int64)))
 
 # ---- A Julia generator at the call ---------------------------------------
 
+# The draw of a transition of `draws_from`: one key from the caller's generator for the stream in the entry input
+# `name`. It knows the name it writes, so the entry of a call refuses a generator beside a stream of that name:
+# the key would replace the stream, and the call would run on the generator without a word.
+struct _StreamKey{name} end
+(::_StreamKey{name})(rng, entry) where name = NamedTuple{(name,)}((random_stream(rand(rng, Int64)),))
+@inline function _one_stream(::_StreamKey{name}, updates, rng) where name
+    isnothing(rng) || !haskey(updates, name) || _two_streams(name)
+    rng
+end
+@noinline _two_streams(name) = throw(ArgumentError("a Julia generator and `$name = random_stream(key)` were both " *
+    "given, and the generator's key would replace the stream; give one of the two"))
+
+# The draw of a transition that takes no generator, with the words that say what the method lacks. A call with a
+# generator is refused in these words after its entry is checked, and takes no key; a call without one runs.
+struct _NoGenerator
+    words::String
+end
+(draw::_NoGenerator)(rng, entry) = throw(ArgumentError(draw.words))
+function _refuses_generator(s::SamplerTransition{Names}, words) where Names
+    draw = _NoGenerator(words)
+    exemplars = getfield(s, :exemplars)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing,
+        typeof(s.check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing, s.check)
+end
+
 """
     draws_from(transition, name)
 
@@ -159,13 +184,15 @@ The transition that takes the stream in its entry input `name` from a Julia
 generator: `transition!(prepared, rng)` and `run!(transition, rng)` take one
 key from `rng` for the step and start that stream at draw 0. The entry is
 checked before the key is taken, so an entry error leaves `rng` as it was.
+A call that gives a generator and the stream `name` together is refused: the
+key would replace the stream.
 Use it for a transition made with `compile_state_transition` whose update
 draws; the built-in samplers do this themselves when given a stream.
 """
 function draws_from(s::SamplerTransition{Names}, name::Symbol) where Names
     haskey(s.inputs, name) || throw(ArgumentError("the transition has no entry input $name"))
-    draw = (rng, entry) -> NamedTuple{(name,)}((random_stream(rand(rng, Int64)),))
+    draw = _StreamKey{name}()
     exemplars = getfield(s, :exemplars)
-    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing}(
-        s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing,
+        typeof(s.check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing, s.check)
 end

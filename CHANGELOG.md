@@ -154,20 +154,21 @@ this file. An entry that breaks something a dependant relies on says
   `run_fits(..., resume=True)` on an output that an earlier version began is
   refused with "restart identity mismatch (sources, data, starts, settings,
   environment or batching)". Finish a running fit before the pin moves, or
-  start it anew. It is a refusal: no fit goes on with other code than it
-  began with. **The same held from 0.1.94 to 0.1.95, and the entry of 0.1.95
+  start it anew. A finished output is refused in the same words, since the
+  identity is compared before any fit's status is read; `fit_ledger` and
+  `admitted_draws` still read it. It is a refusal: no fit goes on with
+  other code than it began with. **The same held from 0.1.94 to 0.1.95, and the entry of 0.1.95
   did not say it:** `python/rkm_warmuphmc.py` changed there, which is one of
   the eleven files whose digests the identity holds (`_environment()` in
   `python/rkm_fits.py`).
-- **Fixed: an export of a model with centring cells and no walk states
-  records its controls, and its bundle starts there.** `export_brm_method`
-  of `examples/brm_export.jl` wrote `initial_control` for a model with walk
-  states alone. A model with centring cells and none of those could be
-  exported with a control (`warmuphmc = (; control)`): its native checkpoint
-  ran at that control, and `WarmupHMCBundle` started every chain at control
-  zero. The export records the control for every model with centring cells:
-  the one its method was given, zero without one. `n_states` stays with the
-  walk states.
+- **Fixed: an export of a model with centring cells and no walk states records
+  its controls, and its bundle starts there.** `export_brm_method` wrote
+  `initial_control` for a model with walk states alone. A model with centring
+  cells and none of those could be exported with a control (`warmuphmc = (;
+  control)`): its native checkpoint ran at that control, and `WarmupHMCBundle`
+  started every chain at control zero. The export records the control for
+  every model with centring cells: the one its method was given, zero without
+  one. `n_states` stays with the walk states.
 - **Fixed: the exported start is a point of the model, and a bundle maps it
   into the sampler's frame at the controls the chains start with,** wherever
   the export has centring cells. 0.1.95 mapped it for an export with walk
@@ -286,6 +287,299 @@ this file. An entry that breaks something a dependant relies on says
   refused ("an array whose length depends on data"). What to change: copy
   the declared input under a name that is no entry input, or read the
   declared input itself.
+
+### A target handed to `transition!`: the type of its scalars, and a workspace that calls none
+
+- **Breaking, in a small way: a target handed to `transition!` as itself gets
+  each scalar argument in the type of its prototype.** A method can give a
+  scalar another type than its prototype has: the constant `2` for a quantity
+  prototyped as `0.`, or a binding that returns an `Int`. Up to 0.1.95 the
+  function was then called with the `Int`. It is now called with `2.0`, also
+  for a scalar inside a tuple control, as the C and C++ entries hand a target
+  one. The value is converted as `convert` converts it, so for a prototype of
+  a float it is rounded to that type: a `Float64` to the nearest `Float32`, a
+  large integer to the nearest float. A value that `convert` refuses, 0.5 for
+  a prototype of `Int`, is refused before the target is called, with the
+  quantity's name, the value and both types. **What to change:** nothing where the target takes a number
+  of either type. Where it tells them apart, give the prototype the type the
+  method makes, or write the constant in the prototype's type.
+- **Fixed: a bound target ran into a `TypeError` in such a method.** The
+  handle of `bind_julia_oracle` was refused, by a `TypeError` that named
+  neither the argument nor the quantity, where the same function handed over
+  as itself ran. Both forms now run and get the same value.
+- **Fixed, and a call can meet the refusal: a target handed to a workspace
+  that calls none.** `transition!` on a workspace prepared without
+  `gradient=`, handed a function, ran the kernel's own binding and returned
+  its values. The function was never called, and nothing said so. It is now
+  refused, in the words `bind_julia_oracle` always had: `no reachable gradient
+  call in this workspace`. `prepare_julia(program, prototypes; gradient=:name)`
+  refuses a name that no call of the method has, by the name. **What to
+  change:** name the kernel in `gradient=`, or pass `nothing`, which stays
+  the call for a workspace without a gradient call.
+- **Fixed: a handle bound a second time.**
+  `bind_julia_oracle(workspace, bind_julia_oracle(workspace, f))` returned a
+  handle around a handle, and the first transition failed with a `MethodError`
+  that named an internal type. The bind now returns the handle it is handed.
+
+### `importance_resampling_method` and `pathfinder_method` refuse log ratios of which no weights can be made
+
+- **Breaking: a call with a `NaN` or `+Inf` among `log_ratios`, or with ratios
+  that are all `-Inf`, is refused.** In 0.1.95 it returned `log_weights` that
+  were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
+  ones, and nothing said so. It is now an `ArgumentError` that names
+  `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
+  the same words as its runtime checks do (`runtime_checks`), and the C++ source
+  throws `std::invalid_argument`. A caller whose ratios can be such tests them
+  before the call, `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or
+  catches the refusal.
+- **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
+  is never taken.
+- **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
+  no draw of the kept Gaussian has a finite log density: with a single draw
+  outside the support, or from a start at which the gradient is not finite.
+  That call is refused after the path and the draws, with the `ArgumentError`
+  "no draw of the kept Gaussian has a finite log density". With few draws,
+  give more; or catch the refusal and take another start. In the JAX module
+  with the default `runtime_checks = :raise`, a raise in one lane of
+  `jax.vmap` ends the call for every lane.
+- `psis_log_weights` checks nothing, as before. Its docstring now says that it
+  returns weights that are all `NaN` for such ratios.
+- Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
+### A call of `lbfgs_method`, `finite_start_method` and `pathfinder_method` refuses the settings that the constructor refuses
+
+- **Breaking: a setting that the constructor refuses is refused at a call
+  too,** by `run!` and by `transition!`, in the same words. In 0.1.95 a call
+  took it: `n_draws_elbo = 0` made every ELBO exactly 0 and kept the Gaussian of
+  the first iterate, `max_trials = 0` returned the start with
+  `converged = false`, and `first_step = 0.0`, a `curvature` above 1, a negative
+  tolerance, `init_radius = 0.0` and a negative `max_iterations` all passed.
+  Give a value that the constructor takes.
+- The conditions stand in one function, which the three constructors call on
+  their keywords and every call on its entry. The check of a call runs before a
+  key is taken from a Julia generator, so a refused call leaves the generator
+  as it was.
+- The JAX module and the C++ source take the numbers they are given, as before:
+  their caller holds the settings to these conditions.
+- `SamplerTransition` has a seventh type parameter, the type of that check, and
+  a field for it. Code that writes `SamplerTransition{Names}` or reads the
+  documented fields is not affected.
+- Tests: `test/lbfgs_method.jl`, "a path from a start that is drawn", and
+  `test/pathfinder_method.jl`, "a start that is drawn, and what the constructor
+  refuses".
+
+### `run!` refuses an array of another length than `lbfgs_method`, `finite_start_method`, `pathfinder_method` or `importance_resampling_method` was built with
+
+- **Breaking, and a wrong result in 0.1.95: the interpreter took an array of
+  another length.** `run!` of an `importance_resampling_method` built for four
+  draws, with `log_ratios = zeros(2)`, returned `resampled == [1, 2, 0, 0]`
+  beside two `log_weights`: it ran over the ratios given and wrote into the
+  `resampled` of the build. `run!` of `lbfgs_method` with a `position` of
+  another length threw `DimensionMismatch("replacement slice axes")` when it
+  stored its first pair, or returned where the path ended before one. This is
+  by reading the source of 0.1.95; no run of 0.1.95 confirmed it.
+- **Now** `run!` and `transition!` of the four methods refuse, at the entry of
+  the call, an array that the method sizes its results by and whose axes are
+  not those of the build: `position`, for `pathfinder_method` also `draws`,
+  `log_ratios` and `resampled`, and for `importance_resampling_method`
+  `log_ratios` and `resampled`. The refusal is a `DimensionMismatch` that
+  names the input and both axes:
+  "`log_ratios` has the axes (Base.OneTo(2),), and the method is built for the
+  axes (Base.OneTo(4),); build a method for each size". Build one method for
+  each number of draws and each number of coordinates.
+- **`control` is not held to the build.** The method only hands it to
+  `value_and_gradient`: the interpreter takes a control of any size, and
+  `prepare_julia(method; data = (:control,))` lets each compiled call give one
+  of another length, as before.
+- **Compiled Julia refused such a call before,** with
+  `DimensionMismatch("Julia transition array axes")`. For these four methods
+  the words are now the ones above; the type of the error is the same.
+- The docstring of `importance_resampling_method` says that the number of draws
+  is fixed when the method is built, and those of the three others say it of
+  the number of coordinates.
+- The interpreter of the other methods of the package is unchanged.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights" and "a start that is drawn, and what the
+  constructor refuses"; `test/lbfgs_method.jl`, "the search doubles and bisects
+  to a step that meets both conditions" and "a control declared as data runs
+  at another length".
+
+### `history_length` is fixed where `lbfgs_method` and `pathfinder_method` are built, and is no input of a call
+
+- **Breaking: `history_length` is no input of `run!` and `transition!`, of the
+  JAX module or of the C++ entry.** The documents of 0.1.95 said that it is
+  fixed when the method is built, and the method took it at a call all the
+  same. Build the method with the number of pairs you want:
+  `lbfgs_method(; history_length = 20, ...)`.
+- **What a caller sees who still passes it:**
+  - `run!` and `transition!` refuse the call with an `ArgumentError` that
+    names it: "no input of this method: `history_length`. Its inputs are ...".
+  - The JAX module's `INPUTS` no longer holds the name, and `transition` takes
+    its inputs by position in the order of `INPUTS`. A caller who builds the
+    arguments from `INPUTS` is not affected. A caller who wrote the positions
+    out passes one argument too many, which Python refuses with a `TypeError`.
+  - The C++ entry has one parameter less.
+- **A smaller value at a call worked in 0.1.95,** by reading: the path then
+  kept that many pairs. Build the method with the smaller number instead.
+- **Why: the pairs are stored in arrays that have the rows of the build.** In
+  0.1.95 a larger `history_length` at a call was taken, and a path that stored
+  more pairs than were built ended in a `BoundsError` in the middle, on the
+  interpreter and in compiled Julia. In the JAX module under plain `jax.jit`
+  the same call goes on, by reading the emitter: the write of a pair past the
+  rows is dropped and its read is clamped to the last row, so the path uses
+  wrong pairs and says nothing. No run has settled that.
+- The method takes the number as a value of its build (`constants`), so the
+  texts of the JAX module and of the C++ source hold it as a number.
+- **The refusal of a name that is no input names it, for every method.**
+  `resolved_inputs` said "unknown resolved input override"; it now says which
+  name, and which names the method takes. It is an `ArgumentError` as before.
+- Tests: `test/lbfgs_method.jl`, "the search doubles and bisects to a step
+  that meets both conditions" and "the forms of the two methods, and a
+  compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
+  start that is drawn, and what the constructor refuses".
+
+### A call with a Julia generator and the stream it would replace is refused
+
+- **Breaking: `transition!(prepared, generator; rng = random_stream(key))` and
+  the same call of `run!` are refused** for every transition of `draws_from`:
+  `lbfgs_method` and `pathfinder_method` with a start that is drawn,
+  `finite_start_method`, `importance_resampling_method`, `mclmc_method`,
+  `mclmc_tuning_method`, and a transition that a caller gave to `draws_from`.
+  Until now the call ran on a key from the generator and dropped the stream of
+  the keyword without a word. Give one of the two.
+- The refusal is an `ArgumentError` that names the input: "a Julia generator
+  and `rng = random_stream(key)` were both given, and the generator's key
+  would replace the stream; give one of the two". It comes before a key is
+  taken, so the generator is as it was.
+- The built-in samplers that draw from variates or from a stream refused the
+  pair already, with "supply either an RNG or its random variates".
+- Test: `test/lbfgs_method.jl`, "a path from a start that is drawn".
+
+### Prepared data that is equal in every fit of a batch enters the compiled round once
+
+- **Prepared data that is equal in every fit of a batch is passed to the
+  compiled round once,** without a row for each fit, in `run_lanes` and in the
+  replica scheduler. **Breaking: for the same seeds the draws can differ from
+  0.1.95,** on a CPU as on a card, also for a batch of one fit, which shares
+  everything: a round that takes an array once is another program than one
+  with a row for each fit, and an array of floats that enters a matrix product
+  can be summed in another order. They are draws of the same posterior. No run
+  has shown the difference on a CPU either way. For a replica batch on a card
+  there is a second cause. The sizing of its lanes counted every prepared
+  array for every lane and now counts a shared one once, so a batch whose
+  lanes did not all fit can be given more of them. The number of lanes decides
+  which temperatures warm up together and in which order chains reach their
+  quorum, so other chains can be admitted.
+  - **What counts as equal:** the type, shape and bytes of each array that
+    `prepare_data` returns, after the cast to the export's precision. There is
+    no tolerance, and the arrays need not be one object. `0.0` beside `-0.0`,
+    or a NaN with other bits, is stacked as before. A `model.py` that
+    ReactiveKernels wrote, as in every export of `export_brm_method`, keeps
+    its prepared numbers in one array for each type, which is shared or
+    stacked whole: with an outcome of counts that differs between the fits,
+    the index arrays are stacked too.
+  - **Compilations:** a kept round is kept for the arrays it shares. A study
+    whose batches differ in which arrays happen to be equal compiles one round
+    for each case, where it compiled one. No setting turns the rule off.
+  - **New in a batch's manifest:** `shared_inputs`, the names of the inputs
+    that were passed once. In a replica batch's `lane_plan`,
+    `shared_prepared_bytes` is new, and `prepared_bytes_per_lane` counts a
+    lane's own arrays alone.
+  - A changed runner file stops a resume of outputs that an older release
+    wrote; see "Fits from Python" above.
+
+### `export_brm_method` is a function of the package
+
+- **New: `export_brm_method` is exported.** Up to 0.1.95 a caller got it by
+  `include("examples/brm_export.jl")`, which defined sixteen functions and a
+  constant in the caller's module. `using ReactiveKernelMethods` gives it
+  now, with its docstring. Its methods are in an extension that Julia loads
+  once BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
+  LogDensityProblems are loaded. A session that holds an `RKBRMI` model has
+  three of them loaded and adds `using WarmupHMC, Enzyme`.
+- **New: a call before the extension is loaded says which packages to
+  load.** Julia's `MethodError` then ends with one sentence: the packages the
+  function is defined with, which of them are not loaded, and the `using`
+  line to add. `brm_centering_kernels` says the same while
+  BayesianRegressionModels is not loaded.
+- **Breaking: the keyword `streaming` of `export_brm_method` is gone.** It
+  was accepted and never read. A call that passes it is refused with a
+  `MethodError`: delete the keyword. `export.json` keeps its field
+  `streaming`.
+- **Breaking: the include no longer defines the other functions.**
+  `json_rows`, `prepare_brm_method`, thirteen more functions and the constant
+  `BRM_CHECKPOINT_REPORT_STEPS` are the extension's own and no names of the
+  package. A script that called one of them has no public replacement.
+- **`examples/brm_export.jl` stays for now and defines nothing.** It loads
+  the packages that its `using` lines named, so a script that includes it and
+  calls `export_brm_method` runs unchanged. A later version removes the
+  file. Replace the include by `using` lines for the packages the script
+  calls.
+- **Dependencies.** JSON, DifferentiationInterface and the standard library
+  TOML become dependencies. All three are loaded with the package already,
+  through Treebars, ReactiveKernels and Preferences, so no environment gains
+  a package. Enzyme, LogDensityProblems, ReactiveKernelsPPL and WarmupHMC
+  become weak dependencies. Their bounds are JSON 1, DifferentiationInterface
+  0.7, LogDensityProblems 2, Enzyme 0.13, ReactiveKernelsPPL 0.2 and WarmupHMC
+  0.3.1: each is the lowest version that reading showed to have what the
+  extension calls, and none of these versions ran. An environment reaches
+  fewer of them, because BayesianRegressionModels 0.3.151 asks Enzyme
+  0.13.222, ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
+
+### `transition!` binds a function that it is handed
+
+- **What a caller gets.** Hand the target over as it is:
+  `transition!(workspace, destinations, oracle!; inputs=args)`. Julia compiles
+  the transition once for a workspace's types, and for a new function only the
+  call of that function. Up to 0.1.95 that took the handle of
+  `bind_julia_oracle`, and a function handed over as itself had the whole
+  transition compiled for it: 1.12 to 1.22 s for NUTS at 0.1.94.
+- **A warm transition allocates nothing, whatever callable is handed over,**
+  where its array arguments are of the prepared types. After a change of
+  target it allocates once, where Julia holds the callable without a box: 16
+  bytes for a closure over one value, 32 for an immutable struct of two
+  numbers, nothing for a top-level function or a mutable struct. A stand-in in
+  plain Julia 1.10 measured it for six kinds of callable in both forms of the
+  call; `test/julia.jl` holds the 0 for a closure that captures an array and
+  for an immutable callable struct, and the 16 and 32 as upper bounds. The
+  package's own run of that test is still to come.
+- **The workspace keeps the function it was last handed alive,** with what
+  that function captures, until it is handed another. A caller who alternates
+  between targets keeps a handle of `bind_julia_oracle` for each; a handle is
+  taken as it is, and a change of target then allocates nothing. Two tasks
+  never share a workspace.
+- **What a function meets that it did not, handed over as itself.** The
+  values a caller gets are equal.
+  - An array argument of another type than the prepared one, a view for one,
+    reaches it as a dense copy, in storage that the workspace allocates at
+    the first such call. Every such call copies. A function that keeps its
+    argument, or compares it by identity, sees the copy.
+  - Julia does not inline it into the transition: one call for each gradient
+    is dispatched at run time, about 65 ns for each gradient of an
+    8-coordinate Gaussian as measured for 0.1.7.
+- **`specialize_julia_oracle(oracle!)`** (new, exported; the name may still
+  change) gives the form of before: a handle that carries the function's
+  type, for which Julia compiles the transition and can inline the target.
+  The function is then called with the arrays the method has.
+- **`prepare_julia(sampler; oracle! = f)` binds once, at preparation.** A
+  prepared sampler is of one type for every target.
+  `oracle! = specialize_julia_oracle(f)` gives the form of before.
+- **The image of an installed package** holds the call a user now makes: the
+  NUTS workload's first transition hands its function over as itself, and its
+  second goes through a handle that the caller keeps. That this adds the entry
+  for a function and drops none is read from the code and not measured.
+  `examples/samplers/nuts.jl` hands its target over as it is.
+- **Not covered: a sampler that has its target in the method**
+  (`hamiltonian_monte_carlo(f; ...)`, `metropolis_hastings`, a NUTS method run
+  without `gradient=`). Its workspace holds the function among its kernels, so
+  its transition is compiled for each target as before.
+- **Open, and not repaired here: what type a scalar has that a method makes in
+  another type than its prototype's.** The Julia driver holds it to the
+  prototype's type at the target's call alone and keeps it as made everywhere
+  else; the C and C++ entries hold it everywhere; the JAX entry holds it
+  within floats or within integers; the reference run keeps the value as
+  written.
 
 ### A build for a new target: Riemannian HMC, and a state with its own methods
 
@@ -478,6 +772,56 @@ this file. An entry that breaks something a dependant relies on says
   pieces built on `BlackJAXRule()` are refused under it.
 - Tested in `test/extensions.jl`: both endings, and that neither names
   `nuts_family`.
+
+### A draw whose log ratio is `-Inf` has the weight zero also where the smoothed tail would reach it
+
+- **Fixed: `psis_log_weights` gave a draw with the ratio `-Inf` a weight above
+  zero** where fewer ratios were finite than the smoothed tail is long
+  (`psis_tail_length(n)`, a fifth of the draws up to 225). The tail then held
+  such draws, and the smoothing gave each of them a quantile of the fit. Of 30
+  ratios with 5 finite, one draw with `-Inf` got a weight; of 100 with 16
+  finite, four did. `importance_resampling_method` and `pathfinder_method`
+  could so resample a draw outside the support of the target, which
+  Pathfinder meets where fewer of its draws fall in the support than the tail
+  is long.
+- **Now a tail that holds a ratio of `-Inf` is not smoothed.** The weights are
+  the finite ratios normalized, and the Pareto shape is `Inf`, as where the
+  tail has fewer than 5 draws. A tail of finite ratios is smoothed as before,
+  with the same numbers.
+- **This is the one place where the weights are not arviz-stats'.**
+  arviz-stats 1.3.3 smooths such a tail and gives the draw a weight
+  (`_ps_tail` in `arviz_stats/base/diagnostics.py` replaces every entry of
+  the tail).
+- **What changes for a caller:** for such a sample `pareto_shape` is `Inf`
+  where it was a number, and no entry of `resampled` is a draw with the ratio
+  `-Inf`.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
+### A generator given to a method that draws nothing is refused in words that say so
+
+- `transition!(prepare_julia(lbfgs_method(; value_and_gradient, position)), generator)`
+  and the same `run!` were refused with "supply random variates explicitly for
+  this sampler", and the method has no variates. The refusal now says that
+  the method was built without `init_radius`, so it draws no start and takes
+  no generator, and that `init_radius` with `rng = random_stream(key)` builds
+  one that does. It is an `ArgumentError` as before, and takes no key.
+- Every other transition with no random inputs and no draw says "a Julia
+  generator was given to a method that draws nothing; call it without one",
+  and names `draws_from` for a method of `compile_state_transition` whose
+  update draws from a stream.
+- Test: `test/lbfgs_method.jl`, "the forms of the two methods, and a compiled
+  iteration that allocates nothing".
+
+### Documents and tests of 0.1.95 corrected
+
+- The README's and the 0.1.95 entry's "the handle allocates nothing" now says
+  for which arguments, and the README's 65 ns says that it was measured for
+  0.1.7.
+- The three sentences of the 0.1.95 entry on `test/builder_new_target.jl` now
+  say that the file holds what it holds on Julia 1.10. On a later Julia its
+  sets, and the one of `test/image_invalidation.jl`, passed without a check;
+  they are now marked skipped there.
 
 ### A call of a name that nothing defines is refused where the method is built
 
@@ -751,8 +1095,9 @@ this file. An entry that breaks something a dependant relies on says
   again for each new target. The builders now take the target, and the
   bindings made of it, as values whose type Julia does not compile for
   (`@nospecialize`, the rule at the head of `src/bindings.jl`).
-  - **Measured** in one job on one CPU, this change against the commit it
-    stands on, the least and the median of 15 builds in one process of each.
+  - **Measured** in one job on one CPU under Julia 1.10, this change against
+    the commit it stands on, the least and the median of 15 builds in one
+    process of each.
     The HMC example for a new target: 33 and 44 ms, where it took 496 and
     566 ms. The Metropolis example: 32 and 36 ms, where it took 515 and
     547 ms. A further build for the same target: HMC 10 and 13 ms, where it
@@ -776,9 +1121,9 @@ this file. An entry that breaks something a dependant relies on says
     Riemannian example for a new target took 0.40 and 0.48 s, where it took
     0.97 and 1.15 s (one build in each of two processes, not the least of
     15 as above).
-  - `test/builder_new_target.jl` holds it: after builds for targets of its
-    own, no signature Julia has made of the six builders holds a target's
-    type.
+  - `test/builder_new_target.jl` holds it on Julia 1.10: after builds for
+    targets of its own, no signature Julia has made of the six builders holds
+    a target's type. On a later Julia the set is skipped and holds nothing.
 - **What `bindings` takes is as before.** `compile_state_transition` with a
   phase point and an update takes a named tuple, and whatever else gives names
   and functions by `pairs`: a `Dict` with `Symbol` keys built before, though
@@ -829,9 +1174,10 @@ this file. An entry that breaks something a dependant relies on says
 - **Nothing a builder returns changes.** Each place computes what it computed:
   with `getfield`, with a loop, or in a function that takes the value as
   `@nospecialize`.
-- `test/builder_new_target.jl` holds it: after a NUTS build under each
-  stopping rule, no signature Julia has made of the functions named there
-  holds the type of one kernel, of one routine, or of names of one count.
+- `test/builder_new_target.jl` holds it on Julia 1.10: after a NUTS build
+  under each stopping rule, no signature Julia has made of the functions named
+  there holds the type of one kernel, of one routine, or of names of one
+  count. On a later Julia the set is skipped and holds nothing.
 
 ### A NUTS method for a new target
 
@@ -861,9 +1207,10 @@ this file. An entry that breaks something a dependant relies on says
 - **The method that is built is the same.** The bindings have the names, the
   order and the values they had, also where `randomness` names one of them.
   `kernel_method` with pieces takes what it took and hands it on.
-- `test/builder_new_target.jl` holds it: after NUTS builds for two targets of
-  its own, no signature Julia has made of the five builders named there
-  holds a target's type.
+- `test/builder_new_target.jl` holds it on Julia 1.10: after NUTS builds for
+  two targets of its own, no signature Julia has made of the five builders
+  named there holds a target's type. On a later Julia the set is skipped and
+  holds nothing.
 
 ### The image holds the NUTS transition of the shipped example
 
@@ -906,8 +1253,10 @@ this file. An entry that breaks something a dependant relies on says
   is dispatched at run time: about 65 ns for each gradient of an 8-coordinate
   Gaussian (2,046 against 2,363 thousand gradients a second), and nothing
   that showed beside the host's spread for a 56-coordinate panel model
-  differentiated by Enzyme (51.2 against 49.5). The handle allocates nothing:
-  both forms allocated the same, none for the Gaussian. There the binding and
+  differentiated by Enzyme (51.2 against 49.5). The handle allocates nothing
+  for arguments of the prepared array types: both forms allocated the same,
+  none for the Gaussian. An array of another type, a view for one, is copied
+  on each call of a bound target, and the target is handed the copy. There the binding and
   a first transition for a new target took 7.6 ms together, and a first
   transition handed the function 703 ms.
 - **Its seconds with this package's own image are not measured yet.** The

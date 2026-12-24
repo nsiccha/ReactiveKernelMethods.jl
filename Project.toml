@@ -4,6 +4,8 @@ authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
 version = "0.1.96"
 
 [deps]
+DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogExpFunctions = "2ab3a3ac-af41-5b50-aa03-7779005ae688"
 MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
@@ -13,6 +15,7 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 
 [sources]
@@ -27,6 +30,23 @@ Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687
 
 [compat]
 BayesianRegressionModels = "0.3.151"
+# Six bounds came with `export_brm_method`: DifferentiationInterface, Enzyme,
+# JSON, LogDensityProblems, ReactiveKernelsPPL and WarmupHMC. Each is the
+# lowest version that reading showed to have what
+# ext/ReactiveKernelMethodsBRMExportExt.jl calls, and none of these versions
+# ran. An environment reaches fewer of them: BayesianRegressionModels 0.3.151,
+# without which the extension is not loaded, asks Enzyme 0.13.222,
+# ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
+# `AutoEnzyme` is exported in 0.7.0. ReactiveKernels, which loads this
+# package, asks 0.7 too.
+DifferentiationInterface = "0.7"
+# `Enzyme.Reverse` is in 0.13.0.
+Enzyme = "0.13"
+# `JSON.print(io, value)` is in 1.0.0. Treebars, which loads this package,
+# asks 1 too.
+JSON = "1"
+# `dimension`, `logdensity` and `logdensity_and_gradient` are in 2.0.0.
+LogDensityProblems = "2"
 LogExpFunctions = "1.0.6"
 MutatingFunctions = "0.1.10"
 PrecompileTools = "1.2"
@@ -35,20 +55,35 @@ Preferences = "1"
 # down when a round has run an older one.
 PythonCall = "0.9.37"
 ReactiveKernels = "0.2.267"
+# The emission of a model takes `runtime_checks` in every 0.2 (first in
+# 0.1.410), and `coordinate_names` is exported.
+ReactiveKernelsPPL = "0.2"
 # 0.5.27 holds two repairs that the Julia driver needs. Before its pull
 # request 157, bodies that differ only in leaves which print alike had one id
 # and ran one body. Before 158, a local named `id`, `argnames` or `cache_tag`
 # did not compile.
 RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2"
+# The standard library, 1.0.3 with Julia 1.10.
+TOML = "1"
 Treebars = "0.1.14"
+# 0.3.1 is the first version whose copy of the controls holds the `phi` of
+# every chain, which the export writes for a model with walk states.
+WarmupHMC = "0.3.1"
 julia = "1.10"
 
 [weakdeps]
 BayesianRegressionModels = "cdd3e328-398d-47a6-a87b-6047aaf4b4bc"
+Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 PythonCall = "6099a3de-0909-46bc-b1f4-468b9a2dfc0d"
+ReactiveKernelsPPL = "e266ea2a-6817-46cd-8bec-6238f0035f44"
+WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 
 [extensions]
+# `export_brm_method`. The error of a call before the extension is loaded
+# names these packages in this order (src/package_extensions.jl).
+ReactiveKernelMethodsBRMExportExt = ["BayesianRegressionModels", "ReactiveKernelsPPL", "WarmupHMC", "Enzyme", "LogDensityProblems"]
 ReactiveKernelMethodsBRMExt = "BayesianRegressionModels"
 ReactiveKernelMethodsBRMPythonCallExt = ["BayesianRegressionModels", "PythonCall"]
 

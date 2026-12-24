@@ -190,6 +190,15 @@ end
         end
         results == ((0, 6.0), (0, 3.0)) || foreach(println, part_lines(source))
         @test results == ((0, 6.0), (0, 3.0))
+        # A place outside the record is Julia's bounds error: the entry
+        # returns its status, 3, and does not write the output.
+        outside = map((0, 3)) do left
+            out = Ref(-999.0)
+            status = ccall(f, Cint, (Cdouble, Cdouble, Int64, Ref{Cdouble}), 2.0, 5.0, left, out)
+            (Int(status), out[])
+        end
+        outside == ((3, -999.0), (3, -999.0)) || foreach(println, part_lines(source))
+        @test outside == ((3, -999.0), (3, -999.0))
     end
 
     # The parts of `pair` have two types, so the part has no one type in C++.

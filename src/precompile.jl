@@ -89,15 +89,20 @@ _precompile_destination(x) = nothing
                         x = prototypes[name]
                         x isa AbstractArray ? similar(x) : nothing
                     end
-                    # Through the handle of `bind_julia_oracle`, which is of one type for every
-                    # target: the transition compiled here is the one a bound target of a user's
-                    # runs. Handed `_precompile_filled!` itself, the transition would be compiled
-                    # for that function's type, which no call from outside can have.
-                    bound = bind_julia_oracle(workspace, _precompile_filled!)
+                    # The call a user makes: the function handed over as itself. `transition!`
+                    # binds it and runs the transition through a handle that is of one type for
+                    # every target, so what is compiled here is what a user's function runs. The
+                    # call is dispatched at run time here, as at the top level of a user's script,
+                    # and the method it reaches is marked not to be compiled for the function's
+                    # type: the entry is the one for any function, not one for `_precompile_filled!`.
                     template = NamedTuple{inputs}(prototypes)
-                    NamedTuple{outputs}(transition!(workspace, destinations, bound; inputs=Tuple(template)))
+                    NamedTuple{outputs}(transition!(workspace, destinations, _precompile_filled!;
+                        inputs=Tuple(template)))
                     # A chain's further transitions, as the README writes them: the entry values
                     # with the moving state replaced. The tuple has the type of the one above.
+                    # This one goes through a handle that the caller keeps, which is the call of
+                    # every text written for 0.1.95 and of a caller who alternates between targets.
+                    bound = bind_julia_oracle(workspace, _precompile_filled!)
                     transition!(workspace, destinations, bound; inputs=resolved_inputs(template,
                         (; key=UInt64(98), position=q, logdensity=value, gradient=-q)))
                 end
