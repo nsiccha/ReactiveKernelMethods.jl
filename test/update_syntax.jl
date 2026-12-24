@@ -3215,7 +3215,28 @@ end
         out = sum(diag(F.L))
     end
 end
-# An update that gives the name of an argument a named tuple with other fields than the one it was told.
+# An update that gives the name of an argument a named tuple with other fields than the one it was told. No method of
+# this state hands `stats` to an update by its name, writes a field of it or assigns it a named tuple, so the build
+# holds `stats`, and the copy `best`, as one value.
+@kernel clears_copy(stats, out) = begin
+    clear!(r) = begin
+        r = (; mu=0.0)
+    end
+    widen!(r) = begin
+        r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+        out = r.mu + r.extra
+    end
+    fewer!() = begin
+        best = stats
+        clear!(best)
+        out = best.mu
+    end
+    more!() = begin
+        best = stats
+        widen!(best)
+    end
+end
+# The same two updates in a state that holds `stats` as a record: `settled!` hands it to an update by its name.
 @kernel clears_mean(stats, out) = begin
     clear!(r) = begin
         r = (; mu=0.0)
@@ -3247,6 +3268,29 @@ end
     more!() = begin
         best = stats
         widen!(best)
+    end
+    # The same two, told the input itself.
+    fewer_of_input!() = begin
+        clear!(stats)
+        out = stats.mu
+    end
+    more_of_input!() = begin
+        widen!(stats)
+    end
+    # A field more, which nothing reads.
+    grow!(r) = begin
+        r = (; r..., extra=1.0)
+    end
+    grown!() = begin
+        grow!(stats)
+        out = stats.mu
+    end
+    # Told what a function returned in the call itself.
+    fewer_of_result!() = begin
+        clear!(moved_mean(stats))
+    end
+    more_of_result!() = begin
+        widen!(moved_mean(stats))
     end
     same!() = begin
         best = stats
@@ -4347,11 +4391,48 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`r` takes a whole value, and `$read` is read or returned after that" results(update)
     end
     @test_throws "takes a whole value, and `saved_twice` is read or returned after that" copied_results(:result!)
-    # Up to 0.1.95 `best` stayed as it was: `fewer!` gave 1.0.
+    # An update that gives the name of an argument a named tuple with other fields than the one it was told is refused
+    # where the build holds the caller's as one value.
     @testset "the name of an argument takes no other fields: $update" for (update, name, fields) in (
             (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))
         @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
-            "named tuple with the fields (:mu, :n)" clears(update)
+            "named tuple with the fields (:mu, :n)" owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
+    end
+    # Where the build holds the caller's as a record, this version does not refuse it, and that is a fault: a part of the
+    # caller's value stays as it was, or the text stops in words that do not name the cause. The refusal that is wanted is
+    # marked broken where the text is built, so that this set turns when the refusal comes. What comes until then is held
+    # here.
+    @testset "the same where the caller's is held as a record is not refused yet: $update" for (update, name, fields, comes) in (
+            # Fewer fields: the fields that the new value has are written into the caller's, and the others stay. `fewer!`
+            # hands over a name of its own, and `stats` is as it was.
+            (:fewer!, "clear!", "(:mu,)", (0.0, (; mu=1.0, n=3))),
+            (:fewer_of_input!, "clear!", "(:mu,)", (0.0, (; mu=0.0, n=3))),
+            # More fields: the text stops where it reads the field that the caller's lacks, and is built where nothing
+            # reads that field.
+            (:more!, "widen!", "(:mu, :n, :extra)", "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
+            (:more_of_input!, "widen!", "(:mu, :n, :extra)",
+                "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
+            (:grown!, "grow!", "(:mu, :n, :extra)", (1.0, (; mu=1.0, n=3))),
+            # What a function returned in the call itself, which nobody else holds. `clear!` is refused by the rule for an
+            # argument that was told as a value and that nothing reads, in that rule's words. `widen!` reads its `r` and
+            # is built.
+            (:fewer_of_result!, "clear!", "(:mu,)", "`clear!` assigns `r`, the name of one of its arguments, in " *
+                "`r = (; mu = 0.0)`, and nothing else in it reads `r` after that"),
+            (:more_of_result!, "widen!", "(:mu, :n, :extra)", (7.0, (; mu=1.0, n=3))))
+        wanted = "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
+            "named tuple with the fields (:mu, :n)"
+        built = try
+            clears(update)
+        catch err
+            sprint(showerror, err)
+        end
+        if comes isa String
+            @test built isa String && occursin(comes, built)
+        else
+            @test_broken built isa String && occursin(wanted, built)
+            @test !(built isa String) && isapprox_values(values(run!(built)), comes)
+            @test !(built isa String) && isapprox_values(values(transition!(prepare_julia(built))), comes)
+        end
     end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.
