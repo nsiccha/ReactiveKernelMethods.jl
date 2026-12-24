@@ -234,6 +234,15 @@ end
 # the size of a target of unit variances (arXiv:2212.08549, section 2.6).
 # A step that was not taken gives no position.
 #
+# A stage of fewer than ten positions leaves the scale, as one position does.
+# Two positions give a coordinate half of its move from the one to the other,
+# which is near zero for a coordinate that the direction hardly points along,
+# and at that scale the coordinate hardly moves again. Ten is the count from
+# which the standard deviation of `n` independent normal draws is above half
+# of the true one 98 times in 100; for two draws it is 48 times, for five 87.
+# The positions of a chain are not independent, so ten is a lower bound for a
+# stage that estimates anything, and no length to choose.
+#
 # Whether the steps found a coordinate's variance is asked inside the line
 # that takes the new scale, and has no name of its own. A dotted comparison
 # under a name is a `BitVector` in Julia, where the method's example of it is
@@ -262,7 +271,8 @@ end
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
     variance = moments.spread ./ moments.weight
-    new_scale = ifelse.((variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
+    enough = n - failed >= 10
+    new_scale = ifelse.(enough .& (variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
     ratio = new_scale ./ z.scale
     stretch = sqrt(dot(ratio, ratio) / length(z.position))
     z.scale = new_scale
@@ -697,7 +707,17 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
 2. **Scale.** The standard deviation of each coordinate, from the positions of
    this stage weighted by their step sizes, becomes the `scale` (standard
    deviations, not variances); the step size is carried over into the scale's
-   unit, and the decoherence length becomes `sqrt(d)`.
+   unit, and the decoherence length becomes `sqrt(d)`. The stage should be
+   many times as long as the chain takes to forget its position in its slowest
+   coordinate: with the effective sample size `n_eff` a coordinate's standard
+   deviation is off by the fraction `1 / sqrt(2 n_eff)`, 7% at a hundred, and
+   a stage that sees a piece of the path alone gives a scale that is too
+   small. A stage with fewer than ten positions leaves the scale as it was,
+   as `n_scale=0` does; a step that was not taken gives none. Ten independent
+   draws are the fewest whose standard deviation is above half of the true one
+   98 times in 100, and two give one near zero for some coordinate, which then
+   hardly moves again. Ten is where the stage begins to estimate, and no
+   length to choose. Nothing bounds the new scale against the old one.
 3. **Decoherence length.** The stage's `n` positions give each coordinate an
    effective sample size `n_eff` ([`effective_sample_size`](@ref), one chain,
    not split), and `n / n_eff` is the number of steps the chain takes for one

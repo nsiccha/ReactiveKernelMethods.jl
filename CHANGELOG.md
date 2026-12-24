@@ -741,7 +741,7 @@ this file. An entry that breaks something a dependant relies on says
   the same words", "a call with a row of another number of stages" and "a step
   with a cached target is given the target with the position".
 
-### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken
+### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken and sets no scale from a few positions
 
 - **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
   the position, the log density or its gradient is not finite.** From such a
@@ -768,10 +768,18 @@ this file. An entry that breaks something a dependant relies on says
   other. They stand after `rng`. **Breaking for Python callers of the JAX
   module that unpack its results into eight names:** there are eleven now;
   take them by name from `OUTPUTS`.
+- **Breaking: a second stage of fewer than ten positions leaves the scale**
+  that the tuning was given, as a stage of one position did. In 0.1.95 two
+  positions set it: each coordinate got half of its move from the one to the
+  other, which is near zero where the direction hardly pointed, and such a
+  coordinate hardly moved again. A step that was not taken gives no position.
+  The docstring says how long the stage should be; ten is where it begins to
+  estimate. A stage of ten positions or more gives the scale it gave.
 - Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
-  counts the steps it did not take, for each stage", "a step of the third
-  stage that is not taken adds no distance" and the sets of the JAX modules
-  and of the compiled C++.
+  counts the steps it did not take, for each stage", "a second stage of fewer
+  than ten positions leaves the scale", "a step of the third stage that is not
+  taken adds no distance" and the sets of the JAX modules and of the compiled
+  C++.
 
 ## 0.1.95
 

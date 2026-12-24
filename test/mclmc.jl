@@ -537,6 +537,40 @@ end
     @test maximum(abs, base.scale .- 1) > 0.05
 end
 
+@testset "a second stage of fewer than ten positions leaves the scale" begin
+    # Two positions gave each coordinate half of its move from one to the other as a standard deviation.
+    given = [0.5, 1.0, 2.0, 1.0, 1.5]
+    second(n; rng=random_stream(23)) = run!(TUNING; rng, scale=copy(given), step_size=0.4, n_step_size=0, n_scale=n,
+        n_length=0)
+    for n in (2, 3, 9)
+        out = second(n)
+        @test out.scale == given
+        @test out.decoherence_length == sqrt(D)
+        # The step size stays in the unit of the scale that was left: it is the one that as many steps of the
+        # first stage give, which are the same steps.
+        first_stage = run!(TUNING; rng=random_stream(23), scale=copy(given), step_size=0.4, n_step_size=n, n_scale=0,
+            n_length=0)
+        @test out.position == first_stage.position
+        @test out.step_size == first_stage.step_size
+    end
+    out = second(10)
+    @test all(out.scale .!= given)
+    @test all(s -> isfinite(s) && s > 0, out.scale)
+    # A step that was not taken gives no position. From the centre of the ball at the step size 16 the first four
+    # are not taken (see "a step of the third stage that is not taken adds no distance").
+    ball = mclmc_tuning_method(; value_and_gradient=walled, control=4.0, position=zeros(3), rng=random_stream(19),
+        n_step_size=0, n_scale=0, n_length=0, step_size=16.0)
+    for n in 10:13
+        stage = run!(ball; n_scale=n)
+        @test stage.n_scale_failed >= 4
+        @test stage.scale == ones(3)
+    end
+    # A longer stage has ten positions among its steps and sets the scale, though many more fail near the wall.
+    stage = run!(ball; n_scale=300)
+    @test 4 <= stage.n_scale_failed <= 290
+    @test all(stage.scale .!= 1)
+end
+
 @testset "the third stage sets the decoherence length by the mean of the steps for one effective draw" begin
     # The stage's positions and step sizes come from calls that end it after 0 to n steps: a call
     # of t steps returns the position that a longer one stores in its column t, and the step size
