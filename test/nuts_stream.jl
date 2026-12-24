@@ -628,6 +628,14 @@ end
     s.position = result[2]
     return result
 end
+# A segment of transitions, whose arguments are those of `nuts_segment_kernel` in its order.
+@kernel play!(s; chain_key, number, logdensity, gradient, step_size, inverse_mass, adaptation, control, n_transitions,
+        max_depth, divergence_threshold) = begin
+    result = segment(chain_key, number, s.position, logdensity, gradient, step_size, inverse_mass, adaptation,
+        control, n_transitions, max_depth, divergence_threshold)
+    s.position = result[8]
+    return result
+end
 end
 # That caller around the one-step entry `kernel`, from an example of its inputs, and the names of what the entry gives.
 function caller_step(kernel, example)
@@ -665,8 +673,30 @@ function write_batch(directory, n)
         "tapes" => emitted("step_tapes", kernel(; variates=first(tape).draws), tape))
 end
 
+# Two segments of `n` transitions in a caller's method. The second goes on from
+# what the first returned, its step size and the state of its rule included.
+function write_segment(directory, n)
+    options = (; start(Float64, :diagonal)..., adapting(Float64)..., n_transitions=n)
+    kernel = nuts_segment_kernel(segment_method(nuts_randomness(:stream)); options..., chain_key=KEY)
+    example = (; position0=options.position, chain_key=Int64(KEY), number=1,
+        options[filter(!=(:position), keys(options))]..., divergence_threshold=1000.0)
+    result = invoke_kernel(kernel, example.chain_key, example.number, example.position0,
+        map(field -> example[field], kernel.have[4:end])...)
+    step = compile_state_transition(Caller.chain, Caller.play!, example; bindings=(; segment=kernel),
+        hints=(; result), outputs=(:result,))
+    write(joinpath(directory, "segment.py"), jax_source(step; data=(:n_transitions, :max_depth)))
+    tape, now, expected = segment_method(nothing), options, []
+    for numbers in (1:n, n+1:2n)
+        out = segment(tape, (; now..., variates=columns(Float64, KEY, numbers)))
+        push!(expected, by_name(out))
+        now = (; now..., out[CONTINUED]...)
+    end
+    Dict("name" => "segment", "fields" => collect(String.(keys(result))), "inputs" => by_name(example),
+        "expected" => expected)
+end
+
 # The search, as the module of a scheduled program. Its state for the step-size
-# rule is a record, which the other cases do not have, so it is left out here.
+# rule is a record, which the segment's case holds, so it is left out here.
 function write_search(directory)
     method = nuts_step_size_search_method(; value_and_gradient=typed_target(Float64),
         randomness=nuts_randomness(:stream))
@@ -730,7 +760,8 @@ const OWN_KEY = merge(nuts_randomness(:stream), (; transition_key=PureKernel(own
             end
             cases = Dict("transitions" => [write_transitions(directory, String(metric), metric, Float64, 4)
                     for metric in (:diagonal, :dense)],
-                "batch" => write_batch(directory, 4), "search" => write_search(directory),
+                "segment" => write_segment(directory, 4), "batch" => write_batch(directory, 4),
+                "search" => write_search(directory),
                 "single" => single isa String ? nothing : single)
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             script = joinpath(@__DIR__, "nuts_stream.py")

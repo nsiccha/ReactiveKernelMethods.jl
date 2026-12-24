@@ -11,6 +11,7 @@ round differently).
 - One transition (``rkm_nuts.bind_nuts``): a chain in which each step gives
   the number of the next, and what the step refuses: before it runs, and
   compiled, where only the program knows the number.
+- Two segments of transitions, the second from what the first returned.
 - The one-step entry in a caller that is mapped over chains
   (``rkm_checks.lanes``, a ``jax.vmap``). Each chain has its own key and its
   own transition, and their trees end at different rounds. The time of a round
@@ -65,6 +66,11 @@ def differences(got, expected, tolerance):
     """The names of the values that differ from Julia's."""
     names = []
     for name, entry in expected.items():
+        if "tuple" in entry:  # a record of Julia's: JAX has its values in the same order
+            have, want = dict(enumerate(got[name])), dict(enumerate(entry["tuple"]))
+            if have.keys() != want.keys() or differences(have, want, tolerance):
+                names.append(name)
+            continue
         want, have = value(entry), np.asarray(got[name])
         same = have.shape == want.shape and (
             np.allclose(have, want, rtol=tolerance, atol=tolerance) if want.dtype.kind == "f"
@@ -175,6 +181,28 @@ def check_transitions(case, directory):
           f"{jitted._cache_size()} times, with a Python integer as the first number")
 
 
+def check_segment(case, directory):
+    module = load(directory, case["name"])
+    start = {name: value(entry) for name, entry in case["inputs"].items()}
+    prepared = module.prepare_data(*(int(start[name]) for name in module.DATA))
+    step = jax.jit(lambda *args: module.transition(*args, **prepared))
+
+    def play(now):
+        (result,) = step(*(now[name] for name in module.INPUTS))
+        return dict(zip(case["fields"], result, strict=True))
+
+    now, count = start, int(start["n_transitions"])
+    for part, expected in enumerate(case["expected"], start=1):
+        out = play(now)
+        wrong = differences(out, expected, 1e-9)
+        assert not wrong, f"segment {part} differs from Julia's in {wrong}"
+        assert int(out["first_transition"]) == part * count + 1, (part, int(out["first_transition"]))
+        now = {**now, "position0": out["position"], "number": out["first_transition"],
+               **{name: out[name] for name in ("logdensity", "gradient", "step_size", "adaptation")}}
+    fails(lambda: play({**start, "number": np.int64(0)}), "counts a chain's transitions from 1")
+    print(f"segment: {len(case['expected'])} segments of {count} transitions agree with Julia")
+
+
 def check_search(case, directory):
     module = load(directory, case["name"])
     out = jax.jit(module.transition)(*(value(case["inputs"][name]) for name in module.INPUTS))
@@ -264,6 +292,7 @@ def main(directory):
     cases = json.loads((directory / "cases.json").read_text())
     for case in cases["transitions"]:
         check_transitions(case, directory)
+    check_segment(cases["segment"], directory)
     check_search(cases["search"], directory)
     check_batch(cases["batch"], directory)
     report_times(cases["batch"], directory)
