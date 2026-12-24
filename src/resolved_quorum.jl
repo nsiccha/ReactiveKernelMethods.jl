@@ -91,7 +91,6 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     end
     isempty(data) || foreach(((_, program),) -> _check_data_binding(program), programs)
     protos = something(q.prototypes, (;))
-    asked = all(name -> haskey(protos, name), data)     # by this module, or else by each program
     for name in data
         entry = haskey(protos, name) ? _data_in_itself(String(name), typeof(protos[name])) : nothing
         isnothing(entry) || throw(ArgumentError("`$entry` in the data holds a struct that is among its own fields, " *
@@ -100,16 +99,16 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     end
     out = IOBuffer()
     println(out, "import jax\nimport jax.numpy as jnp\n")
+    casts = Pair{Symbol,String}[]
     for (name, program) in programs
         println(out, "def $name(bindings):")
-        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks, data,
-            check_data=!asked))
+        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks, data, casts))
         println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS",
             isempty(data) ? "" : ", prepare_data=prepare_data", ")\n")
     end
     println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")
     println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
-    isempty(data) || _emit_quorum_data(out, data, !isnothing(q.between), protos, float_type)
+    isempty(data) || _emit_quorum_data(out, data, !isnothing(q.between), protos, float_type, casts)
     # A program reads the data as keywords after the carried values.
     prepared(program) = isempty(data) ? "" : ", **_prepared(\"$program\")"
     println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
@@ -218,17 +217,20 @@ function _check_data_binding(program::ResolvedMethod)
 end
 
 # The module's `DATA` and `prepare_data`, over those of its programs, and what a program is handed of the bound data.
-# `protos` has the data that the method was built with, by the quantity's name.
-function _emit_quorum_data(out, data, between::Bool, protos::NamedTuple, float_type)
+# `protos` has the data that the method was built with, by the quantity's name. Data without such an example are asked
+# for what the programs cast (`casts`). They are asked here and not in each program, because a program would read what
+# can be read only once and leave nothing for the next.
+function _emit_quorum_data(out, data, between::Bool, protos::NamedTuple, float_type, casts)
     used = union(Set{String}(_JAX_RESERVED), ("_round", "_summary", "_between"))
     names = [_jax_fresh!(used, name) for name in data]
     arguments = join(names, ", ")
     programs = between ? ("round", "summary", "between") : ("round", "summary")
     entries = join(("\"$program\": _$program.prepare_data($arguments)" for program in programs), ",\n            ")
-    checks = join(("    $argument = _check_data($(_jax_name(name)), $argument, " *
-        "$(_data_kind(typeof(protos[name]), float_type)))\n"
-        for (name, argument) in zip(data, names) if haskey(protos, name)))
-    isempty(checks) || println(out, _JAX_DATA_CHECK)
+    kinds(name) = haskey(protos, name) ? [_data_kind(typeof(protos[name]), float_type)] :
+        unique(kind for (q, kind) in casts if q === name)
+    checks = join("    " * _data_check_line(argument, name, kind, haskey(protos, name)) * "\n"
+        for (name, argument) in zip(data, names) for kind in kinds(name))
+    println(out, _JAX_DATA_CHECK)
     println(out, "DATA = (", join((_jax_name(name) for name in data), ", "), ",)\n")
     println(out, """def prepare_data($arguments):
     \"\"\"The data `DATA`, the same for every chain and round, for `bind(data=...)`.

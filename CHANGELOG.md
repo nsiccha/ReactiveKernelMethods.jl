@@ -186,9 +186,9 @@ this file. An entry that breaks something a dependant relies on says
     if the module holds it. Without its 64-bit mode JAX has 32 bits for it, and
     an integer above 2147483647 is refused. A module of `float_type=Float32`
     has 32 bits for a floating-point number in either mode. What these round
-    is taken: a finite number stays finite, and one that is not zero does not
-    become zero. A dictionary's order says nothing there. In Julia the fields
-    of a named tuple have the prototype's order.
+    is taken: a number that is too small for them becomes zero, and one that
+    is too large is refused. A dictionary's order says nothing there. In Julia
+    the fields of a named tuple have the prototype's order.
   - Without the 64-bit mode `prepare_data` also refuses what it computed and
     JAX would hold as another integer or as infinite, such as a running sum of
     large counts.
@@ -228,10 +228,8 @@ this file. An entry that breaks something a dependant relies on says
   - an integer of more than 32 bits that the transition is handed became
     another integer in JAX without its 64-bit mode, as a module of
     `float_type=Float32` usually runs;
-  - 1e300 became infinite and 1e-300 became zero in a module of
-    `float_type=Float32`. In JAX without its 64-bit mode a module of double
-    precision refuses 1e300 where the transition is handed it, and takes
-    1e-300 as zero as before;
+  - 1e300 became infinite in a module of `float_type=Float32`, and in JAX
+    without its 64-bit mode where the transition is handed it;
   - a Python named tuple with the method's fields in another order had its
     entries taken for one another.
 - What to change: give an integer for an entry that is declared as one, or
@@ -244,8 +242,9 @@ this file. An entry that breaks something a dependant relies on says
   integers, integers for floating-point numbers, another width, a dictionary
   with further entries, a tuple in the order of the fields, and rows that can
   be read only once, such as a generator. A floating-point number is rounded to
-  the method's type, as in Julia: a finite number stays finite, and one that is
-  not zero does not become zero.
+  the method's type, as in Julia. One that is too small for that type becomes
+  zero, as the tail of a table does in single precision, and one that is too
+  large is refused.
 - The text of every module with declared data has this check. A module without
   is unchanged.
 - The casts are those of ReactiveKernels (snag `prepare-data-cas-307a5ccb`),

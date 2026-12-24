@@ -1182,10 +1182,11 @@ depending on changing state remain dynamic and are refused.
 
 `prepare_data` casts the data to the types that the method reads, and refuses
 by the entry's name a value that would become another number: 1.5 where that type
-is `Int64`, 1e300 and 1e-300 in a module of `float_type=Float32`, and, without
-JAX's 64-bit mode, an integer of more than 32 bits or a number like 1e300 that
-the transition is handed. Whole floating-point numbers for integers, integers for
-floating-point numbers and numbers of another width are taken.
+is `Int64`, 1e300 in a module of `float_type=Float32`, and, without JAX's 64-bit
+mode, an integer of more than 32 bits or a number like 1e300 that the transition
+is handed. Whole floating-point numbers for integers, integers for floating-point
+numbers and numbers of another width are taken. A number that is too small for
+the type becomes zero.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a
@@ -1225,26 +1226,27 @@ end
 
 # The module's `prepare_data`: the run-fixed inputs, which `transition` reads
 # where no kernel takes them as prepared data, and each call's prepared data.
-# With `check` it refuses a value that a cast on this way would change, and a
-# module without it asks the data itself. What is computed here is asked in
-# both (`_check_handed`, in `_JAX_DATA_CHECK`).
-function _jax_prepare_data!(out, e, data, runtime_data; check=true)
+# It refuses a value that a cast on this way would change. For a module that
+# asks the data itself `casts` takes each input with a kind of its casts, and
+# nothing is asked here but what is computed (`_check_handed`, in
+# `_JAX_DATA_CHECK`).
+function _jax_prepare_data!(out, e, data, runtime_data, casts)
     println(out)
     println(out, "def prepare_data", _jax_pack(data; single_comma=false), ":")
     for line in ("\"\"\"The data `DATA`, the same for every call of a run, as `transition` takes them.", "",
             "Call `transition(*inputs, **prepared)` with the result. It holds the data the",
             "transition still reads and, for each call that reads them, what depends on",
             "them alone, computed here once. Integers among it that set a size, a loop",
-            "bound or a branch are static to `jax.jit`; new values trace again.", (check ? ("",
+            "bound or a branch are static to `jax.jit`; new values trace again.", (isnothing(casts) ? ("",
             "A value that would become another number is refused, such as 1.5 where the",
             "method has integers.") : ())..., "\"\"\"")
         println(out, isempty(line) ? "" : "    " * line)
     end
     # Two calls may read one input as two types.
-    for (q, kind) in unique((q, kind) for p in e.prepared for ((_, q), kind) in zip(p.ports, p.kinds))
-        check && kind != _ANY_DATA &&
-            println(out, "    ", e.names[q], " = _check_data(", _jax_name(q), ", ", e.names[q], ", ", kind,
-                ", strict=False)")
+    asked = unique(q => kind for p in e.prepared for ((_, q), kind) in zip(p.ports, p.kinds) if kind != _ANY_DATA)
+    isnothing(casts) || append!(casts, asked)
+    for (q, kind) in (isnothing(casts) ? asked : ())
+        println(out, "    ", _data_check_line(e.names[q], q, kind, false))
     end
     for p in e.prepared
         arguments = ["**{" * join((_jax_name(port) * ": " * e.names[q] for (port, q) in p.ports), ", ") * "}"]
@@ -1306,9 +1308,9 @@ function _entry_python_check(io, indent, condition, read)
 end
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
-# quorum module composes two of them, and asks the data itself (`check_data`).
+# quorum module composes two of them, and asks the data itself (`casts`).
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=(), position_vectors=(), runtime_checks=:raise, check_data=true)
+        data=(), position_vectors=(), runtime_checks=:raise, casts=nothing)
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
@@ -1345,7 +1347,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     body = IOBuffer()
     println(body,"def transition", _jax_pack(parameters;single_comma=false),":")
     write(body, take!(code))
-    isempty(data) || _jax_prepare_data!(body, e, python(data), python(runtime_data); check=check_data)
+    isempty(data) || _jax_prepare_data!(body, e, python(data), python(runtime_data), casts)
 
     out = IOBuffer()
     use_jsp = any(c -> !isnothing(c.inline) &&
@@ -1357,7 +1359,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     println(out, "INPUTS = ", _jax_tuple(names, positional))
     isempty(data) || println(out, "DATA = ", _jax_tuple(names, data))
     println(out, "OUTPUTS = ", _jax_tuple(names, output_names), "\n")
-    !isempty(data) && check_data && println(out, _JAX_DATA_CHECK)
+    !isempty(data) && isnothing(casts) && println(out, _JAX_DATA_CHECK)
     write(out, take!(body))
     println(out)
     println(out, """def _outputs(value, n):

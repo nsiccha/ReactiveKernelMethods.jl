@@ -122,7 +122,7 @@ assert counted.DATA == ("table",), counted.DATA
 table = {"counts": [1, 2, 3], "weights": [0.5, 1.0, 1.5]}
 for same in (table, dict(reversed(table.items())), tuple(table.values()), {**table, "label": "unused"},
              {**table, "counts": [1.0, 2.0, 3.0]}, {**table, "counts": np.array([1, 2, 3], dtype=np.uint8)},
-             {**table, "weights": np.array([0.5, 1.0, 1.5], dtype=np.float32)}):
+             {**table, "weights": np.array([0.5, 1.0, 1.5], dtype=np.float32)}, table.values(), iter(table.values())):
     assert total(counted, same) == 16.0, same
 assert total(counted, {**table, "weights": [1, 1, 1]}) == 15.0
 assert total(counted, {**table, "counts": [3000000000, 0, 0]}) == 6000000000.0
@@ -131,6 +131,8 @@ for counts, words in (([1.5, 2, 3], "`table.counts` holds 1.5, which int64 does 
                       (np.array([1, 2, 2**63], dtype=np.uint64),
                        "`table.counts` holds 9223372036854775808, which int64 does not hold")):
     refused(words, counted.prepare_data, {**table, "counts": counts})
+    # The entries of a record by their places, whatever gives them.
+    refused(words, counted.prepare_data, {**table, "counts": counts}.values())
 refused("`k` holds 1.5, which int64 does not hold", data.prepare_data, 1.5)
 refused("`cfg.modes` holds 2.5, which int64 does not hold", lambda cfg: fixed.prepare_data(2, cfg),
         {"n": 3, "modes": [2.5, 3]})
@@ -165,10 +167,10 @@ try:
     assert total(counted_single, table) == 16.0
     refused("holds 3000000000, which int32 does not hold. Without its 64-bit mode", counted_single.prepare_data,
             {**table, "counts": [3000000000, 0, 0]})
-    # A finite number stays finite, and one that is not zero does not become zero.
-    for value in (1e300, 1e-300):
-        refused(f"`table.weights` holds {value}, which float32 does not hold. This module holds float64 values as",
-                counted_single.prepare_data, {**table, "weights": [0.5, value, 1.5]})
+    # A finite number stays finite. One that is too small for the precision is zero there, as the tail of a table is.
+    refused("`table.weights` holds 1e+300, which float32 does not hold. This module holds float64 values as",
+            counted_single.prepare_data, {**table, "weights": [0.5, 1e300, 1.5]})
+    assert total(counted_single, {**table, "weights": [0.5, np.exp(-15.0**2 / 2), 1.5]}) == 14.0
 finally:
     jax.config.update("jax_enable_x64", True)
 

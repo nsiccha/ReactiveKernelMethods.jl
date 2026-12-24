@@ -438,6 +438,23 @@ end
 @kernel weighted_summary(clock) = begin
     summary = [ifelse(clock >= 2, 4.0, 1.0), 0.5, 0.0, 0.0, 0.1, 1.0, 1.0, NaN, NaN]
 end
+# Rows that two programs of the module read, the round and the summary.
+@traceable row_count(rows) = length(rows)
+@kernel grouped_tick(clock, rows) = begin
+    next_clock = clock + row_count(rows)
+end
+@kernel grouped_summary(clock, rows) = begin
+    summary = [ifelse(clock >= row_count(rows), 4.0, 1.0), 0.5, 0.0, 0.0, 0.1, 1.0, 1.0, NaN, NaN]
+end
+function grouped_method()
+    types = (; clock=Int, rows=Vector{Vector{Int}})
+    summary = PureKernel(grouped_summary; have=(:clock, :rows), want=:summary, types)
+    tick = PureKernel(grouped_tick; have=(:clock, :rows), want=:next_clock, types)
+    graph = MethodGraph([Quantity(:clock), Quantity(:rows), Quantity(:summary, (:clock, :rows), summary),
+        Quantity(:verdict)])
+    QuorumMethod(MethodSpec(graph, Transition(:clock, tick, (:clock, :rows))), RKM._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES, data=(:rows,))
+end
 @testset "what a quorum method takes as data" begin
     summary = PureKernel(weighted_summary; have=(:clock,), want=:summary, types=(; clock=Int))
     tick = PureKernel(weighted_tick; have=(:clock, :weights), want=:next_clock,
@@ -459,6 +476,11 @@ end
     source = jax_source(build(; data=(:weights,)), (:clock, :verdict))
     @test occursin("DATA = (\"weights\",)", source) && occursin("def prepare_data(weights):", source)
     @test !occursin("prepare_data", jax_source(build(), (:clock, :weights, :verdict)))
+    # Without an example of the data the module asks for what its programs cast, once for all of them.
+    asked = "_check_data(\"rows\", rows, (\"rows\", (\"numbers\", \"int64\", 1)), strict=False)"
+    grouped = jax_source(grouped_method(), (:clock, :verdict))
+    @test count("def _check_data(", grouped) == 1 && count(asked, grouped) == 1
+    @test count("def prepare_data(rows):", grouped) == 3
     @test occursin("is given to the module once", refusal(() ->
         jax_source(build(; data=(:weights,)), (:clock, :weights, :verdict))))
     # The module that keeps a flag beside every value has no place for them.
@@ -477,7 +499,8 @@ end
     @test all(source -> occursin("_check_data(\"data\", data, (\"record\", ((\"x\", (\"numbers\", \"float64\", 2)), " *
         "(\"y\", (\"numbers\", \"float64\", 1)),)))", source), (inside, bound))
     # It asks what it was given, and hands on what each of its programs computed of that when it is asked, too.
-    @test all(source -> count("return _check_handed({", source) == count("def prepare_data(", source) - 1 > 0,
+    # Each program has a `prepare_data(data)`, and the module one over them. ReactiveKernels writes a type at the name.
+    @test all(source -> count("return _check_handed({", source) == count("def prepare_data(data):", source) - 1 > 0,
         (inside, bound))
     @test occursin("(\"x\", (\"numbers\", \"float64\", 2, \"float32\"))",
         emitted(diagonal(Float32; data, logdensity=regression, ad_backend=AD).method))
@@ -507,9 +530,10 @@ end
         write(joinpath(directory, "counts.json"), JSON.json((; x=[collect(row) for row in eachrow(data.x)], data.counts)))
         write(joinpath(directory, "running.py"),
             emitted(diagonal(; data, logdensity=running_density, ad_backend=AD).method))
+        write(joinpath(directory, "grouped.py"), jax_source(grouped_method(), (:clock, :verdict)))
         # The check alone, for the forms of data that no module here reads.
         example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a",
-            span=Span(0.5, 2), spans=[Span(0.5, 2)], recorded=Recorded([1]))
+            span=Span(0.5, 2), spans=[Span(0.5, 2)], recorded=Recorded([1]), groups=[[[1, 2], [3]], [[4]]])
         write(joinpath(directory, "check.py"), RKM._JAX_DATA_CHECK * "\nKIND = " * RKM._data_kind(typeof(example)) *
             "\nSINGLE = " * RKM._data_kind(typeof(data), Float32) * "\n")
     end

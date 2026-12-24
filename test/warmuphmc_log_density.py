@@ -9,6 +9,7 @@ The files of the directory say what is checked:
 - ``framed.py``, whose density stands in a centring frame, against the values of Julia's interpreter.
 - ``counts.py``, which refuses data of another kind than its own.
 - ``running.py``, whose ``prepare_data`` computes integers from the data.
+- ``grouped.py``, a quorum method that was built without an example of its data, which two of its programs read.
 
 Keys, counts and flags must be equal, and floating-point values agree to a scaled deviation of 1e-7.
 Put RKM's ``python`` directory on PYTHONPATH.
@@ -21,6 +22,7 @@ sys.dont_write_bytecode = True
 import json
 from collections import namedtuple
 from decimal import Decimal
+from itertools import groupby
 from pathlib import Path
 
 import jax
@@ -102,14 +104,14 @@ def narrow(prepare, x, counts):
     large = {"x": x, "counts": np.where(counts > 0, 3000000000, counts)}
     huge = {"x": np.where(x > 0, 1e300, x), "counts": counts}
     tiny = {"x": np.where(x > 0, 1e-300, x), "counts": counts}
-    prepare(large), prepare(huge), prepare(tiny)
+    prepare(large), prepare(huge)
     jax.config.update("jax_enable_x64", False)
     try:
         prepare({"x": x, "counts": counts})
         prepare({"x": np.where(x > 0, np.inf, x), "counts": counts})
+        prepare(tiny)
         for given, words in ((large, "`data.counts` holds 3000000000, which int32 does not hold"),
-                             (huge, "`data.x` holds 1e+300, which float32 does not hold"),
-                             (tiny, "`data.x` holds 1e-300, which float32 does not hold")):
+                             (huge, "`data.x` holds 1e+300, which float32 does not hold")):
             refused(words, prepare, given)
             refused("Without its 64-bit mode (`jax_enable_x64`)", prepare, given)
     finally:
@@ -172,12 +174,26 @@ def computed(directory):
         jax.config.update("jax_enable_x64", True)
 
 
+def grouped(directory):
+    """Rows that can be read only once reach every program of a module, and each entry is asked for its cast."""
+    module = load_module(directory / "grouped.py")
+    rows = [[1, 2], [3]]
+    want = module.prepare_data(rows)
+    for once in (iter(rows), (row for row in rows), map(tuple, rows)):
+        got = module.prepare_data(once)
+        assert jax.tree.structure(got) == jax.tree.structure(want)
+        assert jax.tree.all(jax.tree.map(np.array_equal, got, want))
+    state = module.bind(data=want).run(module.initialize(clock=0, verdict=np.zeros(4)))
+    assert int(state[0][0]) == 2, state
+    refused("`rows[1]` holds 2.5, which int64 does not hold", module.prepare_data, iter([[1], [2.5]]))
+
+
 def check_alone(directory):
     """The forms of data that no module here reads: rows of their own lengths, a tuple, records, text and a struct."""
     scope = {}
     exec((directory / "check.py").read_text(), scope)
     good = {"rows": [[1.0], [2.0, 3.0]], "pair": (1, [True]), "records": [{"a": 1.0, "b": 2}], "label": "a",
-            "span": (0.5, 2), "spans": [(0.5, 2)], "recorded": ([[1, 2]],)}
+            "span": (0.5, 2), "spans": [(0.5, 2)], "recorded": ([[1, 2]],), "groups": [[[1, 2], [3]], [[4]]]}
 
     def check(**changed):
         scope["_check_data"]("data", {**good, **changed}, scope["KIND"])
@@ -200,13 +216,18 @@ def check_alone(directory):
             ("`data.span` is of type float, and a tuple of (start, count)", {"span": 0.5}),
             ("`data.spans[0].count` holds float64 values, and int64 values", {"spans": [(0.5, 2.5)]}),
             ("`data.recorded.values` holds float64 values, and int64 values", {"recorded": ([1.5],)}),
+            ("`data.groups[0][1]` holds float64 values, and int64 values", {"groups": [[[1], [2.5]]]}),
     ):
         refused(words, check, **changed)
+    refused("`data` is of type dict_values, and a record of (rows, pair,", lambda: scope["_check_data"](
+        "data", good.values(), scope["KIND"]))
 
-    # Rows that can be read only once are read once. What the check returns has them in lists, and the rest as it was.
+    # Rows that can be read only once are read once, and each when it is reached: the next group of `groupby` ends the
+    # one before. What the check returns has them in lists, and the rest as it was.
     def given():
+        groups = groupby([[1, 2], [3], [4]], key=lambda row: row[0] < 4)
         return {**good, "rows": (row for row in good["rows"]), "spans": zip([0.5, 1.5], [2, 3]),
-                "records": map(dict, good["records"])}
+                "records": map(dict, good["records"]), "groups": (group for _, group in groups)}
 
     for strict in (True, False):
         def kept(value):
@@ -215,8 +236,10 @@ def check_alone(directory):
         assert kept(good) is good
         for got in (kept(given()), dict(zip(good, kept(tuple(given().values()))))):
             assert got["rows"] == good["rows"] and got["spans"] == [(0.5, 2), (1.5, 3)]
-            assert got["records"] == good["records"]
+            assert got["records"] == good["records"] and got["groups"] == good["groups"]
             assert all(got[name] is good[name] for name in ("pair", "label", "span", "recorded"))
+        # A named tuple keeps its names, by which the next one who reads it is asked for their order.
+        assert kept(namedtuple("Given", good)(**given()))._fields == tuple(good)
     refused("`data.rows[1]` holds int64 values", check, rows=iter([[1.0], [2]]))
 
     # The module of a plain method refuses only what a cast changes.
@@ -227,6 +250,11 @@ def check_alone(directory):
          label=1, extra=1)
     cast(pair=(1, [1, 0]), rows=1.0, records=None, span={"start": 0.5}, recorded=())
     cast(pair=(1, np.array([1, False], dtype=object)), recorded=(np.array([1, 2.0, Decimal(3)], dtype=object),))
+    # It reads a record that is no dictionary by the places of its entries, whatever gives them.
+    for form in (dict.values, lambda record: iter(record.values()), lambda record: np.array([*record.values()])):
+        cast(records=[form({"a": 1.0, "b": 2.0})])
+        refused("`data.records[0].b` holds 2.5, which int64 does not hold", cast, records=[form({"a": 1.0, "b": 2.5})])
+    assert scope["_check_data"]("data", iter(good.values()), scope["KIND"], strict=False) == tuple(good.values())
     for words, changed in (
             ("`data.recorded.values` holds 1.5, which int64 does not hold", {"recorded": ([2, 1.5],)}),
             ("`data.recorded.values` holds nan, which int64 does not hold", {"recorded": ([np.nan],)}),
@@ -245,14 +273,14 @@ def check_alone(directory):
     ):
         refused(words, cast, **changed)
 
-    # A module in single precision holds these numbers as `Float32`, also in JAX's 64-bit mode. What it rounds is taken:
-    # a finite number stays finite, and one that is not zero does not become zero.
+    # A module in single precision holds these numbers as `Float32`, also in JAX's 64-bit mode. What it rounds is taken,
+    # and a number that is too small for it is zero, as the tail of a table is. A finite number stays finite.
     for strict in (True, False):
         def single(x):
             scope["_check_data"]("data", {"x": x, "counts": [3000000000]}, scope["SINGLE"], strict)
 
-        single([[1.5, 0.1, 0.0, 1e-40, np.inf, np.nan]])
-        for value in (1e300, -1e300, 1e-300):
+        single([[1.5, 0.1, 0.0, 1e-40, 1.4e-49, 1e-300, np.inf, np.nan]])
+        for value in (1e300, -1e300):
             refused(f"`data.x` holds {value}, which float32 does not hold. This module holds float64 values as "
                     "float32: build it with `float_type=Float64`, or scale the data", single, [[1.5, value]])
     refused("`d` holds 1e+300, which float32 does not hold. Declare the entry in double precision, or scale the data",
@@ -264,7 +292,6 @@ def check_alone(directory):
     assert handed(whole) is whole and handed(large) is large
     jax.config.update("jax_enable_x64", False)
     try:
-        # A table that a kernel computes may have entries that are zero for the precision.
         handed({"total": {"passed": np.array([2000000000, 1]), "table": np.array([1e-300, 1.5, np.inf])}})
         refused("`total.passed` holds 4000000000, which int32 does not hold. Without its 64-bit mode", handed, whole)
         refused("`total.passed` holds 1e+300, which float32 does not hold. Without its 64-bit mode", handed, large)
@@ -311,7 +338,7 @@ def two_fits(directory):
 def main(directory):
     directory = Path(directory)
     checks = {"density.py": two_fits, "framed.py": framed, "counts.py": other_data, "running.py": computed,
-              "check.py": check_alone}
+              "grouped.py": grouped, "check.py": check_alone}
     present = [check for name, check in checks.items() if (directory / name).exists()]
     assert present, f"{directory} holds no module"
     for check in present:

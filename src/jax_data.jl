@@ -54,6 +54,10 @@ function _data_in_itself(name::String, @nospecialize(T), outer=())
     T <: AbstractArray ? _data_in_itself(name, eltype(T), outer) : nothing
 end
 
+# The line of `prepare_data` that asks `argument`, the data `name`, for `kind`.
+_data_check_line(argument, name, kind, strict) =
+    "$argument = _check_data($(_jax_name(name)), $argument, $kind$(strict ? "" : ", strict=False"))"
+
 # The check of an emitted module's `prepare_data`. NumPy casts what it is given to the type that the programs read, and
 # does so without a word where that type does not hold a value: 1.5 becomes the integer 1.
 #
@@ -66,11 +70,11 @@ end
 # ReactiveKernels knows which of them holds, so every integer entry is asked.
 #
 # A module in single precision holds floating-point numbers in 32 bits, and both rules ask the data for that. What it
-# rounds is taken: a finite number stays finite, and one that is not zero does not become zero. JAX holds every number
-# in 32 bits unless its 64-bit mode is on. The strict rule asks the data for that, too. A kernel of a plain method may
-# read a large number on the host alone, so its module asks what a transition is handed (`_check_handed`). Every module
-# asks that, because `prepare_data` also computes numbers. There a zero is taken: a table may have entries that are zero
-# for the precision.
+# rounds is taken, and so is a number that is too small for it and becomes zero, as the tail of a table does. A finite
+# number that would be infinite is refused. JAX holds every number in 32 bits unless its 64-bit mode is on. The strict
+# rule asks the data for that, too. A kernel of a plain method may read a large number on the host alone, so its module
+# asks what a transition is handed (`_check_handed`). Every module asks that, because `prepare_data` also computes
+# numbers.
 #
 # The check reads the data before the cast does. Rows that can be read only once, as a generator has them, are read into
 # a list, and `_check_data` returns the data with it.
@@ -101,8 +105,15 @@ def _check_data(name, value, kind, strict=True):
                            np.dtype(kind[3] if kind[3:] else kind[1]), strict)
     if form in ("numbers", "any"):
         return value
-    if form == "rows" and isinstance(value, Iterator):
-        value = list(value)
+    if form == "rows":
+        if hasattr(value, "__iter__"):
+            return _check_rows(name, value, kind[1], strict)
+        if strict:
+            raise _other_data(f"`{name}` is {_data_type(value)}, and a list of rows")
+        return value
+    if form == "record" and not strict and not isinstance(value, (tuple, list, dict)) and hasattr(value, "__iter__"):
+        # The kernels read its entries by their places, as those of `table.values()`.
+        value = tuple(value)
     parts, fault = _data_parts(name, value, form, kind[1])
     if strict and fault is not None:
         raise _other_data(fault)
@@ -111,14 +122,19 @@ def _check_data(name, value, kind, strict=True):
         return value
     if isinstance(value, dict):
         return {**value, **dict(zip((field for field, _ in kind[1] if field in value), read))}
-    return [*read, *value[len(read):]]
+    read += value[len(read):]
+    return value._make(read) if hasattr(value, "_make") else read
+
+def _check_rows(name, value, kind, strict):
+    # Each row is asked when it is reached: the next group of `itertools.groupby` ends the one before.
+    rows, same = [], not isinstance(value, Iterator)
+    for i, row in enumerate(value):
+        rows.append(_check_data(f"{name}[{i}]", row, kind, strict))
+        same = same and rows[-1] is row
+    return value if same else rows
 
 def _data_parts(name, value, form, kinds):
     # The parts of `value`, each with its name and its kind, and what sets its form apart from `form`, or None.
-    if form == "rows":
-        if not hasattr(value, "__iter__"):
-            return [], f"`{name}` is {_data_type(value)}, and a list of rows"
-        return [(f"{name}[{i}]", row, kinds) for i, row in enumerate(value)], None
     if form == "tuple":
         fields, wanted = None, f"a tuple of {_counted(len(kinds), 'entry', 'entries')}"
         parts = [(f"{name}[{i}]", kind) for i, kind in enumerate(kinds)]
@@ -142,8 +158,8 @@ def _data_parts(name, value, form, kinds):
     whole = isinstance(value, (tuple, list, dict)) and len(value) == len(kinds) == len(found)
     return found, None if whole else f"`{name}` is {_data_type(value)}, and {wanted}"
 
-def _check_numbers(name, array, dtype, axes, cast, strict, given=True):
-    # The data have `dtype` values, which the module casts to `cast`. Not `given` are those that it computed.
+def _check_numbers(name, array, dtype, axes, cast, strict):
+    # The data have `dtype` values, which the module casts to `cast`.
     if strict and axes is not None and array.ndim != axes:
         raise _other_data(f"`{name}` has {_counted(array.ndim, 'axis', 'axes')}, and {_counted(axes, 'axis', 'axes')}")
     # A list without entries says nothing about their type.
@@ -157,7 +173,8 @@ def _check_numbers(name, array, dtype, axes, cast, strict, given=True):
     held = jax.dtypes.canonicalize_dtype(cast) if strict else cast
     if array.dtype.kind in "OSU":
         # An array of Python objects or of text, which the strict rule has refused. Its numbers are asked type by type.
-        # The cast takes `None` and text for Booleans, without a word, and otherwise says itself what is no number.
+        # The cast takes `None` and text for Booleans, without a word. Among floating-point numbers it makes NaN of
+        # `None`, which the result shows, and it says itself what else is no number.
         whole = array.ravel().tolist()
         for one in dict.fromkeys(map(type, whole)):
             entries = [entry for entry in whole if type(entry) is one]
@@ -176,8 +193,7 @@ def _check_numbers(name, array, dtype, axes, cast, strict, given=True):
     if held.kind in "biu":
         lost = changed != array
     else:
-        lost = (np.isfinite(array) & ~np.isfinite(changed) | given & (array != 0) & (changed == 0)
-                | real & (array.imag != 0))
+        lost = np.isfinite(array) & ~np.isfinite(changed) | real & (array.imag != 0)
     if lost.any():
         value = array[lost].flat[0].item()
         # A number out of the range of its own type, and no fraction or complex number in a type without them.
@@ -209,6 +225,6 @@ def _check_handed(prepared):
                     if isinstance(leaf, (np.ndarray, np.generic, float, complex)):
                         leaf = np.asarray(leaf)
                         if leaf.dtype.kind in "iufc":
-                            _check_numbers(part, leaf, leaf.dtype, None, leaf.dtype, True, given=False)
+                            _check_numbers(part, leaf, leaf.dtype, None, leaf.dtype, True)
     return prepared
 """
