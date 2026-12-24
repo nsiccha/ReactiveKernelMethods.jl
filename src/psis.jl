@@ -116,13 +116,27 @@ after entry `n`, and `k` is the Pareto shape. Entries of `lr` after `n` take no 
 `Float32` values; the arithmetic is `Float64` for both, so `Float32` ratios give the result of the same values as
 `Float64`.
 
+Nothing is checked. With a `NaN` or `+Inf` among `lr[1:n]`, or with values that are all `-Inf`, every weight is
+`NaN`; [`importance_resampling_method`](@ref) refuses such ratios before it calls this.
+
 The largest [`psis_tail_length`](@ref)`(n)` ratios are replaced by the expected order statistics of the
 generalized Pareto distribution fitted to their excess over the largest ratio below them
 ([`generalized_pareto_fit`](@ref)), none larger than the largest ratio; then the log weights are normalized
 ([`normalized_log_weights`](@ref)).
 
-The weights are only normalized, not smoothed, when the tail has fewer than 5 draws or its values are all equal
-(`k = Inf`; arviz-stats refuses such a sample), or when the fit gives no finite shape (`k` as the fit gives it).
+The weights are only normalized, not smoothed, when the tail has fewer than 5 draws, as with `n < 25`, or its
+values are all equal (`k = Inf`; arviz-stats refuses such a sample), or when the fit gives no finite shape (`k` as
+the fit gives it). With `n` from 25 to 29 the tail has 5 draws, of which the first quartile is the first, so where
+such a tail is fitted at all, the fit gives `NaN` for every sample, as arviz-stats' does.
+
+Such a `k` says that no shape was estimated, and nothing of how good the sample is. A caller who holds the shape to
+a threshold asks `k <= threshold`, which is false for `Inf` and for `NaN`; `k > threshold` is false for a `NaN`
+too, and takes it for a good sample.
+
+A ratio of `-Inf` is a weight of zero, always. A tail that holds one is therefore not smoothed either (`k = Inf`):
+that is the case where fewer ratios are finite than the tail is long. arviz-stats 1.3.3 smooths such a tail and
+gives each of its `-Inf` draws the fitted quantile as a weight; this is the one place where the weights are not
+arviz-stats'.
 
 Among draws with equal ratios the earlier draw comes first ([`prefix_sortperm`](@ref)): it receives the smaller
 smoothed weight, and where a tie reaches across the start of the tail, the later draws are the ones smoothed.
@@ -147,7 +161,11 @@ either way.
         cutoff = a[order[first_tail - 1]]
         max_tail = a[order[n]]
         min_tail = a[order[first_tail]]
-        if abs(max_tail - min_tail) >= 2.2250738585072014e-308       # numpy's finfo(float).tiny (floatmin, no C++ call)
+        # A ratio of -Inf is a weight of zero, always, so a tail that reaches one is not smoothed: the quantiles of
+        # the fit would give each such draw a weight, as arviz-stats 1.3.3 does (`_ps_tail` replaces every entry of
+        # the tail). A tail of finite ratios above a cutoff of -Inf is smoothed as before.
+        # 2.2250738585072014e-308 is numpy's finfo(float).tiny (floatmin, no C++ call).
+        if (min_tail > -Inf) & (abs(max_tail - min_tail) >= 2.2250738585072014e-308)
             ec = exp(cutoff)
             x = zeros(N)
             for j in 1:M

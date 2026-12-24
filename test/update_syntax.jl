@@ -529,6 +529,20 @@ end
         y = exp(x, curve)
     end
 end
+# A kernel of the module with one result, called by its name. Its text and that of the update have a vector
+# times a matrix of one row, and no value of the entry has the shape of either result.
+ReactiveKernels.@kernel spread(x, y) = begin
+    gap = x .- y
+    outer = gap * transpose(gap)
+    halved = outer ./ 2
+end
+@kernel spreads(x, y) = begin
+    add!() = begin
+        total = zero(x * transpose(x))
+        added = spread(x, y)
+        total = total .+ added
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -590,6 +604,52 @@ end
     go!() = begin
         rate = a + 0.5
         redouble!(rate)
+    end
+end
+# A free update owns the names that it assigns. A call in it calls the function of that name all the same,
+# as in an update of a state: a function of `bindings`, or a kernel of the module.
+@kernel doubles_free!(state) = begin
+    double = double(state.a)
+    state.y = double + 1
+end
+# The call of the second round meets the value that the first round left.
+@kernel doubles_free_twice!(state) = begin
+    for _ in 1:2
+        double = double(state.a) + 1
+        state.a = double
+    end
+    state.y = state.a
+end
+# The name becomes the record of the kernel's two results.
+@kernel pair_free!(state) = begin
+    pair = pair(state.a, state.rate)
+    state.y = pair.value + pair.slope
+end
+@kernel tangent_free!(state) = begin
+    tangent_at = tangent_at(state.a, state.rate, curve)
+    state.y = tangent_at.line - tangent_at.height
+end
+# A function of the module, called where `bindings` has none of that name.
+trebled(x) = 3x
+@kernel trebles_free!(state) = begin
+    trebled = trebled(state.a)
+    state.y = trebled
+end
+@kernel calls_own_names(a, rate, y) = begin
+    once!() = begin
+        doubles_free!(__self__)
+    end
+    twice!() = begin
+        doubles_free_twice!(__self__)
+    end
+    pair!() = begin
+        pair_free!(__self__)
+    end
+    tangent!() = begin
+        tangent_free!(__self__)
+    end
+    trebles!() = begin
+        trebles_free!(__self__)
     end
 end
 @kernel touched(x, rate, y) = begin
@@ -867,6 +927,30 @@ end
     end
     bound_inside!() = begin
         y = map(u -> given(u), y)
+    end
+end
+
+# The arguments of a call are computed in Julia's order: from left to right, and
+# those after a `;` last. What one of them has read stays as it was read when a
+# later one changes it.
+@kernel argument_order(n, x) = begin
+    tick!() = begin
+        n += 1
+        return 2n
+    end
+    weigh!(a; k, l=0.0) = begin
+        x = a + 10k + 100l
+    end
+    weigh_defaults!(a=tick!(); k=tick!()) = begin
+        x = a + 10k
+    end
+    update!() = weigh!(tick!(); k=tick!(), l=tick!())
+    defaults!() = weigh_defaults!()
+    read_first!() = begin
+        x = shifted(n; scale=tick!())
+    end
+    read_keyword!() = begin
+        x = shifted(1.0; by=n, scale=tick!())
     end
 end
 
@@ -1175,6 +1259,277 @@ end
         step!(m)
     end
 end
+# What an update does with the name of an argument. Each entry hands its update `a`, a value of the state.
+@kernel raise_handed!(state) = begin
+    state.a = state.a + 1
+end
+@kernel lose_free!(state, x) = begin
+    x = x + state.a
+end
+@kernel give_free!(x) = begin
+    x = x + 1
+    return x
+end
+@kernel told(a, xs) = begin
+    lose!(x) = begin
+        x = x + 1
+    end
+    # The next round reads `total` for its own next value alone, and the sum is lost.
+    total!(total, terms) = begin
+        for i in eachindex(terms)
+            total += terms[i]
+        end
+    end
+    # The other arm reads the name, and no path leads there from the assignment.
+    other_arm!(x) = begin
+        if a > 0
+            x = 2x
+        else
+            a = x
+        end
+    end
+    use!(x) = begin
+        x = x + 1
+        a = 10x
+    end
+    round!(x) = begin
+        for i in 1:3
+            a += x
+            x = 2x
+        end
+    end
+    # The build cuts the arm that reads the name. The text is the same in every build, and so is the answer.
+    cut!(x) = begin
+        x = x + 1
+        if isnothing(xs)
+            a = x
+        else
+            a += 5
+        end
+    end
+    give!(x) = begin
+        x = x + 1
+        return x
+    end
+    loses!() = begin
+        lose!(a)
+    end
+    totals!() = begin
+        total!(a, xs)
+    end
+    in_other_arm!() = begin
+        other_arm!(a)
+    end
+    frees!() = begin
+        lose_free!(__self__, a)
+    end
+    uses!() = begin
+        use!(a)
+    end
+    rounds!() = begin
+        round!(a)
+    end
+    cuts!() = begin
+        cut!(a)
+    end
+    gives!() = begin
+        a = give!(a)
+    end
+    gives_free!() = begin
+        a = give_free!(a)
+    end
+    hands!() = begin
+        raise_handed!(__self__)
+    end
+end
+# What an update does with an entry of an argument, or by a copy onto it. A plain value is held in a copy, and
+# a record that is handed whole is not.
+@kernel mark_handed!(state) = begin
+    state.xs[1] = 10state.a
+end
+@kernel mark_free!(v, by) = begin
+    v[1] = 10by
+end
+@kernel told_parts(a, xs, ys) = begin
+    mark!(v) = begin
+        v[1] = 10a
+    end
+    # The next round reads an entry for the next entry alone.
+    sum_up!(v) = begin
+        for i in 2:length(v)
+            v[i] += v[i - 1]
+        end
+    end
+    onto!(to, from) = begin
+        copy!(to, from)
+    end
+    # What the first statement gives the name is lost with the entry.
+    start_anew!(v) = begin
+        v = zero(v)
+        v[1] = 10a
+    end
+    mark_and_sum!(v) = begin
+        v[1] = 10a
+        a = sum(v)
+    end
+    marked!(v) = begin
+        v[1] = 10a
+        return v
+    end
+    taken!(to, from) = begin
+        copy!(to, from)
+        return to
+    end
+    marks!() = begin
+        mark!(xs)
+    end
+    sums_up!() = begin
+        sum_up!(xs)
+    end
+    copies!() = begin
+        onto!(xs, ys)
+    end
+    starts_anew!() = begin
+        start_anew!(xs)
+    end
+    marks_free!() = begin
+        mark_free!(xs, a)
+    end
+    marks_and_sums!() = begin
+        mark_and_sum!(xs)
+    end
+    takes_marked!() = begin
+        xs = marked!(xs)
+    end
+    takes_copied!() = begin
+        xs = taken!(xs, ys)
+    end
+    marks_handed!() = begin
+        mark_handed!(__self__)
+    end
+    # The update of `copies!`, told two records.
+    copies_a_record!() = begin
+        point = (; first=a, second=2a)
+        other = (; first=3a, second=4a)
+        onto!(point, other)
+        a = point.first + point.second
+    end
+end
+# The texts that are refused for a plain value, told a named tuple and a random stream that the state carries. A
+# method of the state is handed their fields, so an assignment to the name of the argument writes the state's.
+@kernel name_another!(state, to, from) = begin
+    to = from
+end
+@kernel told_records(p, q, rng, x) = begin
+    set_to!(to, from) = begin
+        to = from
+    end
+    skip!(r) = begin
+        r = (; r..., counter=r.counter + 1)
+    end
+    onto!(to, from) = begin
+        copy!(to, from)
+    end
+    sets!() = begin
+        set_to!(p, q)
+    end
+    # The draw after the call is the stream's second.
+    skips!() = begin
+        skip!(rng)
+        x = rand(rng)
+    end
+    copies!() = begin
+        onto!(p, q)
+    end
+    names_another!() = begin
+        name_another!(__self__, p, q)
+    end
+end
+# Methods without `!` that assign the name of an argument, or give the new value a name of its own (`onward`). `mine`,
+# `coin` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
+# where an update draws from it by its name, and as one value elsewhere: `given_stream` has no such draw, and
+# `given_record` has one.
+@kernel given_stream(y, v, rng) = begin
+    restarted(r) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    late(r) = begin
+        coin = rand(r)
+        if coin > 2
+            r = (; r..., counter=0)
+        end
+        return coin
+    end
+    halved(x) = begin
+        x = x / 2
+        return x
+    end
+    doubled(u) = begin
+        u = 2 .* u
+        total = sum(u)
+        return total
+    end
+    restart!() = begin
+        y += restarted(rng)
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+    late!() = begin
+        y += late(rng)
+    end
+    halve!() = begin
+        y = halved(y) + y
+    end
+    double!() = begin
+        y = doubled(v) + sum(v)
+    end
+end
+@kernel given_record(y, rng) = begin
+    restarted(r) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    late(r) = begin
+        coin = rand(r)
+        if coin > 2
+            r = (; r..., counter=0)
+        end
+        return coin
+    end
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    restart!() = begin
+        y += restarted(rng)
+        y += rand(rng)
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+    late!() = begin
+        y += late(rng)
+    end
+    onward!() = begin
+        y += onward(rng)
+        y += rand(rng)
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -1242,6 +1597,9 @@ end
     # A parameter of an update of the state is the name that the call gave.
     set!(flag) = begin
         flag = a > 100
+        if flag
+            a += 1
+        end
     end
     handed!() = begin
         set!(fast)
@@ -1505,6 +1863,7 @@ end
     # A parameter that the call leaves out and whose default is `nothing`.
     own_first!(frame=nothing) = begin
         frame = frame + a
+        a = frame
     end
     own_first_value!() = begin
         own_first!()
@@ -1526,6 +1885,9 @@ end
     record_later!(frame=nothing) = begin
         if a > 0
             frame = (; shift=x[1])
+        end
+        if !isnothing(frame)
+            a += frame.shift
         end
     end
     record_under_condition!() = begin
@@ -2485,6 +2847,9 @@ end
 
 isapprox_record(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(isapprox, values(a), values(b)))
 isapprox_record(a, b) = isapprox(a, b; atol=1e-14)
+# The values of a case against the values it expects. `map` over two tuples stops at the shorter one,
+# so the two lengths are compared first: a case that expects fewer values than it gets does not pass.
+isapprox_values(actual, expected) = length(actual) == length(expected) && all(map(isapprox_record, actual, expected))
 
 _python(x::Bool) = x ? "True" : "False"
 _python(x::Integer) = "np.int64($x)"
@@ -2710,6 +3075,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "default_input" => (owned(S.average, :default!, (; m=1.0), (:m,)), (1.5,), 0),
         "given_default" => (owned(S.average, :default!, (; m=1.0, rate=2.0), (:m,)), (3.0,), 0),
         "expression_keyword" => (free(S.double_step!, (; phase..., stepsize=h), (:q, :p)), twice, 2),
+        # `tick!` adds one to n and returns 2n.
+        "order_of_an_update" => (owned(S.argument_order, :update!, (; n=0.0, x=0.0), (:x, :n)), (2.0 + 40.0 + 600.0, 3.0), 0),
+        "order_of_defaults" => (owned(S.argument_order, :defaults!, (; n=0.0, x=0.0), (:x, :n)), (2.0 + 40.0, 2.0), 0),
+        "order_read_first" => (owned(S.argument_order, :read_first!, (; n=3.0, x=0.0), (:x, :n)), (8.0 * 3.0, 4.0), 0),
+        "order_read_keyword" => (owned(S.argument_order, :read_keyword!, (; n=3.0, x=0.0), (:x, :n)), (8.0 + 3.0, 4.0), 0),
         "passed_update" => (free(S.passed_step!, (; phase..., stepsize=h), (:q, :p); more=(; step_f=S.leapfrog!)), fwd, 2),
         "value_method" => (owned(S.returned, :value!, (; a=1.0, b=0.25), (:a,)), (0.5,), 0),
         "update_condition" => (owned(S.returned, :condition!, (; a=1.0, b=0.25), (:a,)), (102.0,), 0),
@@ -2778,6 +3148,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "index_vector" => (owned(S.restricted, :evaluate!, (; value=0.0, picked=zeros(2, 4), tail=0.0, x=[1.0, 2.0, 3.0, 4.0],
             A=reshape(collect(1.0:16.0), 4, 4), rows=[1, 3]), (:value, :picked, :tail)),
             (136.0, [1.0 5.0 9.0 13.0; 3.0 7.0 11.0 15.0], 8.0), 0),
+        # x - y = [0.5, 1.5], and half of its outer product.
+        "kernel_with_one_result" => (owned(S.spreads, :add!, (; x=[1.0, 2.0], y=[0.5, 0.5]), (:total,)),
+            ([0.125 0.375; 0.375 1.125],), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),
@@ -2916,9 +3289,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "$name" for (name, (s, expected, n)) in cases
         native = prepare_julia(s)
         calls[] = 0
-        @test all(map(isapprox_record, values(run!(s)), expected))
+        @test isapprox_values(values(run!(s)), expected)
         @test calls[] == n
-        @test all(map(isapprox_record, values(transition!(native)), expected))
+        @test isapprox_values(values(transition!(native)), expected)
         @test calls[] == 2n
     end
     # A state that another state holds, in the texts of the repairs after 0.1.95. Each is built by itself, so
@@ -3037,8 +3410,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         ]
         s = build()
         native = prepare_julia(s)
-        @test all(map(isapprox_record, values(run!(s)), expected))
-        @test all(map(isapprox_record, values(transition!(native)), expected))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(native)), expected)
     end
     # A state held inside a state is expanded before the method is scheduled,
     # so the scheduled program holds its updates as ordinary instructions and
@@ -3047,7 +3420,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         startswith(name, "member_") || continue
         kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
         result = kernel((s.inputs[n] for n in s.program.inputs)...)
-        @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
+        @test isapprox_values(result isa NamedTuple ? values(result) : (result,), expected)
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
@@ -3089,6 +3462,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         s = compile_state_transition(S.named_as_function, :called!, (; a=1.0, y=0.0); bindings=(; double=doubling), outputs=(:y,))
         @test only(values(run!(s))) == 3.0
         @test only(values(transition!(prepare_julia(s)))) == 3.0
+    end
+    # The same in a free update, whose own the name is. `bindings` is asked before the module, so the last two
+    # cases call two functions: three times 1 by the module's, and twice 1 by the one that is given.
+    @testset "a free update that calls the function whose name it assigns, $name" for (name, bindings, expected) in (
+            (:once!, (; double=doubling), 3.0), (:twice!, (; double=doubling), 7.0), (:pair!, (;), 2.5 * exp(0.75)),
+            (:tangent!, (; curve), 0.75 * exp(0.75)), (:trebles!, (;), 3.0), (:trebles!, (; trebled=doubling), 2.0))
+        start = name in (:pair!, :tangent!) ? 0.5 : 1.0
+        s = compile_state_transition(S.calls_own_names, name, (; a=start, rate=1.5, y=0.0); bindings, outputs=(:y,))
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
     end
     # A name that the state's text assigns is the value also where it is read before the statement that
     # assigns it, and the build has no quantity of that name yet: the equation is built, as in 0.1.93.
@@ -3667,4 +4050,106 @@ end
     twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
+end
+
+@testset "an argument that an update assigns and does not read again is refused where the method is built" begin
+    build(name) = compile_state_transition(UpdateSyntax.told, name, (; a=1.0, xs=[1.0, 2.0]); outputs=(:a,))
+    # An assignment to the name of an argument changes the update's copy of what it was told. The first line
+    # says the update, the name and the statement, and the place stands below it.
+    @testset "$name" for (name, update, argument, statement) in ((:loses!, "lose!", "x", "x = x + 1"),
+            (:totals!, "total!", "total", "total += terms[i]"), (:in_other_arm!, "other_arm!", "x", "x = 2x"),
+            (:frees!, "lose_free!", "x", "x = x + state.a"))
+        text = try
+            build(name)
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test first(split(text, '\n')) == "ArgumentError: `$update` assigns `$argument`, the name of one of its arguments, in " *
+            "`$statement`, and nothing else in it reads `$argument` after that"
+        @test occursin("update_syntax.jl:", text)
+        # The ways that work: the value returned, a field of the state's own, the state handed whole.
+        @test occursin("Return the value and let the caller take it, as in `$argument = $update(...)`; assign a field of the " *
+            "state's own, under another name than the argument's; or have the update handed the state that holds the value, " *
+            "and write through a dot, as in `s.$argument = ...`.", text)
+    end
+    # Built: the name is read after the assignment, in the next round of a loop, or in an arm that the build
+    # cuts; the update returns it; or it is handed the state whole, and the write arrives.
+    @testset "$name" for (name, expected) in ((:uses!, 20.0), (:rounds!, 8.0), (:cuts!, 6.0), (:gives!, 2.0),
+            (:gives_free!, 2.0), (:hands!, 2.0))
+        s = build(name)
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+end
+
+@testset "an argument that holds a named tuple or a random stream can be assigned: a method of the state writes the caller's" begin
+    p, q, rng = (; first=1.0, second=2.0), (; first=3.0, second=4.0), random_stream(7)
+    build(name) = compile_state_transition(UpdateSyntax.told_records, name, (; p, q, rng, x=0.0); outputs=(:p, :rng, :x))
+    @testset "$name" for (name, expected) in ((:sets!, (q, rng, 0.0)), (:copies!, (q, rng, 0.0)),
+            (:skips!, (p, random_stream(7, 2), ReactiveKernels.random_uniform(7, 1))))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    # A free update has names of its own, and says so.
+    @test_throws "`to = ...` in name_another! would name another record" build(:names_another!)
+end
+
+@testset "a method without `!` does not assign the name of an argument that holds a stream" begin
+    drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
+    rng = random_stream(3, 2)
+    one_value(name) = compile_state_transition(UpdateSyntax.given_stream, name, (; y=4.0, v=[1.0, 2.0], rng); outputs=(:y, :v))
+    record(name) = compile_state_transition(UpdateSyntax.given_record, name, (; y=4.0, rng); outputs=(:y,))
+    # Up to 0.1.95 `restart!` was built in both. In `given_record` it set the caller's counter to 0, and the draw after
+    # the call was the stream's second, wherever the stream stood.
+    @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
+            (name, method) in ((:restart!, "restarted"), (:replace!, "replaced"), (:late!, "late"))
+        @test_throws "`r = ...` in `$method` gives another value to the name of an argument that holds a named tuple or a " *
+            "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" build(name)
+    end
+    # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
+    # number and an array are handed over in a copy.
+    @testset "$name, held as $held" for (held, name, s, expected) in (
+            ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
+            ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
+        @test first(values(run!(s))) == expected
+        @test first(values(transition!(prepare_julia(s)))) == expected
+    end
+    @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
+end
+
+@testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin
+    build(name) = compile_state_transition(UpdateSyntax.told_parts, name, (; a=1.0, xs=[1.0, 2.0], ys=[3.0, 4.0]);
+        outputs=(:a, :xs))
+    words(name) = try
+        build(name)
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @testset "$name" for (name, update, argument, statement, instead) in (
+            (:marks!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."),
+            (:sums_up!, "sum_up!", "v", "v[i] += v[i - 1]", "s.v[...] = ..."),
+            (:copies!, "onto!", "to", "copy!(to, from)", "copy!(s.to, ...)"),
+            (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."))
+        text = words(name)
+        @test first(split(text, '\n')) == "ArgumentError: `$update` writes into `$argument`, an argument that is a plain value " *
+            "in this call, in `$statement`, and nothing else in it reads `$argument` after that"
+        @test occursin("update_syntax.jl:", text)
+        @test occursin("Return the value and let the caller take it, as in `$argument = $update(...)`; or have the update " *
+            "handed the state that holds the value, and write through a dot, as in `$instead`.", text)
+    end
+    # The first of the two statements that are lost is the one that is said.
+    @test startswith(words(:starts_anew!), "ArgumentError: `start_anew!` assigns `v`, the name of one of its arguments, in " *
+        "`v = zero(v)`, and nothing else in it reads `v` after that")
+    # Built: the update reads what it wrote, or returns it; it is handed the state whole; or the argument is a
+    # record, onto which the same text copies that is refused for a value.
+    @testset "$name" for (name, expected) in ((:marks_and_sums!, (12.0, [1.0, 2.0])), (:takes_marked!, (1.0, [10.0, 2.0])),
+            (:takes_copied!, (1.0, [3.0, 4.0])), (:marks_handed!, (1.0, [10.0, 2.0])),
+            (:copies_a_record!, (7.0, [1.0, 2.0])))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
 end

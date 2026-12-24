@@ -4,8 +4,10 @@ import RKMSamplerConsumer as C
 include(joinpath(@__DIR__, "../../nuts/workspace.jl")) # GaussianOracle
 include("sampler.jl")
 
+# The direct arm is the target compiled into the transition, which `transition!` made of a
+# target handed over as itself up to 0.1.95 and which takes `specialize_julia_oracle` after it.
 function compare_workspace(sampler, target, bound)
-    direct = C.step(separate_outputs(sampler), target)
+    direct = C.step(separate_outputs(sampler), RKM.specialize_julia_oracle(target))
     target.calls = 0
     result = C.step(sampler, bound)
     n = NamedTuple{sampler.outputs}(result).n_states

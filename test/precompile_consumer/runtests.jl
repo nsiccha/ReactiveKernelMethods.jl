@@ -35,6 +35,7 @@ end
 const IMAGE_SAYS = raw"""
 import ReactiveKernelMethods as RKM
 println("WORKLOAD\t", RKM._NUTS_WORKLOAD[])
+println("KEPT_LISTS\t", length(RKM._NUTS_ENTRIES))
 println("CHECKOUT\t", ispath(joinpath(pkgdir(RKM), ".git")))
 println("PREFERENCE\t", something(RKM._nuts_preference(), "unset"))
 println("RULE\t", join((RKM._precompile_nuts(nothing, true), RKM._precompile_nuts(nothing, false),
@@ -60,11 +61,13 @@ RKM.prepare_julia(program, prototypes; gradient=:eval)
 println("TEXT\t", length(RKM.jax_nuts_source(RKM.reactive_nuts_method(; value_and_gradient=target, rule=:blackjax))))
 """
 
-# A first transition after `FIRST_NUTS`, for two targets no image has seen: one handed
-# to `transition!` as the handle of `bind_julia_oracle`, then one as the function itself.
+# A first transition after `FIRST_NUTS`, for three targets no image has seen: one handed
+# to `transition!` as the handle of `bind_julia_oracle`, one as the function itself, which
+# `transition!` binds, and one that asks for a transition of its own.
 const FIRST_TRANSITION = raw"""
 bound_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 direct_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
+own_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
 arguments = Tuple(NamedTuple{inputs}(prototypes))
 destinations() = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, outputs)
@@ -72,6 +75,7 @@ bound = NamedTuple{outputs}(RKM.transition!(workspace, destinations(), RKM.bind_
 direct = NamedTuple{outputs}(RKM.transition!(workspace, destinations(), direct_target!; inputs=arguments))
 println("BOUND\t", bound.n_states, ' ', bound.position)
 println("DIRECT\t", direct.n_states, ' ', direct.position)
+RKM.transition!(workspace, destinations(), RKM.specialize_julia_oracle(own_target!); inputs=arguments)
 """
 
 # The shipped example as it stands, and then what the image says of itself.
@@ -118,6 +122,12 @@ mktempdir() do dir
             # was written, and 1022 with the image of a checkout.
             @test haskey(with.said, "TEXT")
             @test with.compiled < 100
+            # The workload asks five lists of inputs, and each is kept with the
+            # schedule it was read off (`nuts_inputs`). A kept list is found again by
+            # the vectors of its method, which no method of a session can be, so the
+            # workload empties the table where it ends: right after loading, before
+            # the first call, the image holds none.
+            @test with.said["KEPT_LISTS"] == "0"
             as_is = fresh_process(identity, dir, "as_is"; nuts=false)
             checkout, preference = as_is.said["CHECKOUT"] == "true", as_is.said["PREFERENCE"]
             expected = preference == "true" || (preference == "unset" && !checkout)
@@ -141,16 +151,22 @@ mktempdir() do dir
             # The workload ran its transition through a handle, and the handle is of one type
             # for every target. So a workspace of the workload's types compiles no transition
             # for a new target that is bound, whatever its sizes: 50 coordinates and a depth
-            # of 10 here. Handed the function itself, the transition is compiled for that
-            # function: the trace does name a transition compiled here.
+            # of 10 here. Handed the function itself, `transition!` binds it and runs the same
+            # transition: up to 0.1.95 the trace named a transition compiled for that function,
+            # and now no signature of `transition!` that Julia compiles here names it. (How
+            # many it compiles at all is printed above and not held: the workload makes this
+            # call too, so the image should hold its entry, which no run has shown yet.)
             @test !any(line -> occursin("_BoundJuliaOracle", line), entries)
-            @test any(line -> occursin("direct_target!", line), entries)
+            @test !any(line -> occursin("direct_target!", line), entries)
+            # The two lines above, and the example's empty list below, say something only
+            # where the trace does name a transition that is compiled here. This one is.
+            @test any(line -> occursin("own_target!", line), entries)
         end
 
         @testset "the shipped NUTS example compiles no transition where the image has the workload" begin
             # The file a user copies, run as it stands at the top level of a fresh process.
-            # It binds its target, and the workload makes its call, so the trace names no
-            # `transition!` at all: the image holds the one the example runs.
+            # It hands its target over as it is, and the workload makes that call, so the
+            # trace names no `transition!` at all: the image holds the one the example runs.
             trace = joinpath(dir, "example.trace")
             said = Dict{String,String}()
             for line in eachline(on(`$JULIA --trace-compile=$trace -e $SHIPPED_EXAMPLE $EXAMPLE`))

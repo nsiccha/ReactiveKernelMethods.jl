@@ -2,23 +2,35 @@
 
     python mclmc.py DIRECTORY
 
-DIRECTORY holds the two modules (mclmc_step.py, mclmc_tuning.py) and the calls
-that test/mclmc.jl made of compiled Julia, what went in and what came out, in
-files whose calls differ in the stream alone: mclmc_step.txt for the step, and
-for the tuning mclmc_tuning.txt (stages too short for an estimate of the scale
-or of the decoherence length) and mclmc_tuning_estimating.txt (stages long
-enough for both). A module runs each call alone, and all calls of a file as
-lanes of one batched call with a stream a lane.
+DIRECTORY holds the modules mclmc_step.py and mclmc_tuning.py, both on a
+Gaussian, and mclmc_ball.py, the tuning on a target without density outside a
+ball. It also holds the calls that test/mclmc.jl made of compiled Julia, what
+went in and what came out, in files whose calls differ in the stream alone:
+
+- mclmc_step.txt, and mclmc_step_lost.txt with steps that are not taken;
+- mclmc_tuning.txt (stages too short for an estimate of the scale or of the
+  decoherence length), mclmc_tuning_estimating.txt (stages long enough for
+  both) and mclmc_tuning_lost.txt (no step of any stage is taken);
+- mclmc_ball.txt, whose second and third stage have steps that are taken and
+  steps that are not, and not the same ones in each lane.
+
+A module runs each call alone, and all calls of a file as lanes of one batched
+call with a stream a lane. The ball's module runs its calls as lanes alone.
 
 The stream after a call must be compiled Julia's exactly, which holds the
 number of the draws; their order shows in the position. Every other output
 must have compiled Julia's shape and agree to RTOL, or to ATOL where it is
 that small.
 
-One process and four compilations: each module alone and batched. The lengths
-of the stages are arguments and the tuning's two files have as many calls, so
-its second file compiles nothing. Every check runs and prints its result, also
-after one that failed, and the process fails if any did.
+The step's and the tuning's module must also raise from a start at which the
+target has no finite value, in the words that Julia's `ArgumentError` has.
+
+One process and five compilations: those two modules alone and batched, and
+the ball's batched. The lengths of the stages, the scale and the step size are
+arguments and the files of a module have as many calls each, so its further
+files compile nothing, and neither does the call that must raise.
+Every check runs and prints its result, also after one that failed, and the
+process fails if any did.
 """
 import importlib
 import sys
@@ -42,6 +54,8 @@ sys.path.insert(0, directory)
 # the energy error. Nine digits are far above it and far below any other
 # difference.
 RTOL, ATOL = 1e-9, 1e-11
+# What a module says of a start at which the log density is not finite.
+NOT_FINITE = "the log density at the start is not finite"
 
 
 def value(kind, numbers):
@@ -100,10 +114,8 @@ def differences(label, got, want):
     return found
 
 
-def alone(module):
+def alone(module, step):
     """Each call by itself. The lengths of the stages are arguments, so one compilation serves every call."""
-    step = jax.jit(module.transition)
-
     def run(calls):
         found = []
         for i, (entry, want) in enumerate(calls):
@@ -111,6 +123,21 @@ def alone(module):
             jax.block_until_ready(result)
             found += differences(f"call {i + 1}", dict(zip(module.OUTPUTS, result, strict=True)), want)
         return found
+
+    return run
+
+
+def refused(module, step):
+    """The first call from a finite position so far out that the target's value there is not finite: it must raise."""
+    def run(calls):
+        entry = dict(calls[0][0])
+        entry["position"] = np.full_like(entry["position"], 1e200)
+        try:
+            jax.block_until_ready(step(*(entry[name] for name in module.INPUTS)))
+            jax.effects_barrier()
+        except Exception as error:
+            return [] if NOT_FINITE in str(error) else [f"it raised other words: {error}"]
+        return ["it did not raise"]
 
     return run
 
@@ -141,10 +168,12 @@ def lanes(module):
     return run
 
 
-def check(name, files):
+def check(name, files, only_lanes=False):
     """Whether every check of one module passed, on each file of its calls.
 
     A module that does not load, or a call that does not trace or run, fails its check.
+    With `only_lanes` the module is compiled once, as a batch: it runs no call alone, and
+    is not asked for the refusal of a start.
     """
     try:
         module = importlib.import_module(name)
@@ -152,7 +181,10 @@ def check(name, files):
         print(f"{name}: the module did not load\n{traceback.format_exc()}")
         return False
     passed = True
-    ways = (("alone", alone(module)), ("as lanes of one batched call", lanes(module)))
+    step = jax.jit(module.transition)
+    ways = [("as lanes of one batched call", lanes(module))]
+    if not only_lanes:
+        ways.insert(0, ("alone", alone(module, step)))
     for file in files:
         try:
             calls = read_calls(f"{directory}/{file}.txt")
@@ -171,10 +203,18 @@ def check(name, files):
                 print("\n".join(f"  {line}" for line in found))
             else:
                 print(f"{file}, {len(calls)} calls {what}: the stream after the call and every output are compiled Julia's")
-    return passed
+    if only_lanes:
+        return passed
+    try:
+        found = refused(module, step)(read_calls(f"{directory}/{files[0]}.txt"))
+    except Exception:
+        found = [f"it did not run\n{traceback.format_exc()}"]
+    print(f"{name}, a start where the target has no finite value: " + ("; ".join(found) or "it raises"))
+    return passed and not found
 
 
 if __name__ == "__main__":
-    results = [check("mclmc_step", ["mclmc_step"]),
-               check("mclmc_tuning", ["mclmc_tuning", "mclmc_tuning_estimating"])]
+    results = [check("mclmc_step", ["mclmc_step", "mclmc_step_lost"]),
+               check("mclmc_tuning", ["mclmc_tuning", "mclmc_tuning_estimating", "mclmc_tuning_lost"]),
+               check("mclmc_ball", ["mclmc_ball"], only_lanes=True)]
     sys.exit(0 if all(results) else 1)

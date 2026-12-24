@@ -424,14 +424,19 @@ end
 end
 
 const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
-_nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
+# A rule type is given as a value of it, `StanRule()`. The type alone is a slip that the words name.
+_nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule" *
+    (rule isa Type && rule <: NUTSRule ? ": a rule type is given as a value of it, `$rule()`" : "")))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
 # `keep_velocities` is the form of a run that waits (`nuts`): what the metric
 # keeps on every target (`_nuts_keeps_velocities`), unless a builder whose
 # tree no caller holds was asked for the other form (`nuts_segment_method`).
-_nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_velocities(metric)) =
-    (; record, observe, zero_turns=rule === :stan, keep_velocities)
+# `zero_turns` is Stan's test of a turn. The pieces of a method say which rule they are of, and a builder
+# takes the test from them (`_zero_turns`).
+_nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_velocities(metric),
+        zero_turns=rule === :stan) =
+    (; record, observe, zero_turns, keep_velocities)
 # Where added code may listen: at the first state of a transition, and at every
 # state a leapfrog step adds, after it is weighed. Both pass the phase point as
 # `z`; a leaf also its `energy_error` and its `index`, the number of the state.
@@ -484,7 +489,9 @@ which returns the texts the method is built from:
         merge(nuts_pieces(DynamicHMCRule(), metric), leaf_count)
 
 `reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that
-`observers=(leaf_count,)` gives. The texts of a subtype are DynamicHMC's, with what it merges into them.
+`observers=(leaf_count,)` gives. The texts of a subtype are DynamicHMC's, with what it merges into them:
+a subtype of another package takes DynamicHMC's kernels, so its pieces are built on `DynamicHMCRule()` or
+on `StanRule()`, and pieces built on `BlackJAXRule()` are refused under it.
 """
 abstract type NUTSRule end
 """`DynamicHMCRule()`: the stopping rule of `rule=:dynamichmc`, as a [`NUTSRule`](@ref)."""
@@ -502,17 +509,28 @@ The texts that a NUTS method is built from, for a stopping rule and a metric. `r
 as in `nuts_pieces(::MyRule, ::Val{:dense})`.
 
 `merge(pieces, observer)` returns the pieces with one more observer behind those they have, and leaves
-`pieces` as it was. A builder takes pieces as `pieces=`, in place of those of its `rule`.
+`pieces` as it was.
+
+The pieces say which rule they are of, and a method takes its test of a turn from them. So
+`nuts_pieces(:stan, metric)` and `nuts_pieces(StanRule(), metric)` give Stan's method wherever they are
+built from: under a builder that is given them, under the warm-up, which has no `rule`, and under a rule
+type of another package whose method builds on them.
+
+A builder takes pieces as `pieces=`, in place of those of its `rule`. With pieces of DynamicHMC's rule or
+of Stan's, `rule` is left out. Pieces of BlackJAX's rule are given together with `rule=:blackjax`: the
+kernels of a method are those of the builder's `rule`, and DynamicHMC's, which it has where `rule` is left
+out, serve Stan's texts too. A `rule` of the package beside pieces that are of another rule is refused.
 """
 nuts_pieces(rule, metric::Symbol) = nuts_pieces(rule, Val(metric))
 nuts_pieces(rule::Symbol, ::Val) = _KernelPieces(_nuts_states(_nuts_rule(rule));
-    points=_NUTS_POINTS, open=_NUTS_OPEN, offered=_NUTS_OFFERED)
+    points=_NUTS_POINTS, open=_NUTS_OPEN, offered=_NUTS_OFFERED, rule)
 nuts_pieces(::DynamicHMCRule, metric::Val) = nuts_pieces(:dynamichmc, metric)
 nuts_pieces(::BlackJAXRule, metric::Val) = nuts_pieces(:blackjax, metric)
 # Stan stops as DynamicHMC does and also at a dot product of exactly zero: the
-# same texts with the test of a turn replaced. (`rule=:stan` reaches the same
-# test through the constant `zero_turns`.)
-nuts_pieces(::StanRule, metric::Val) = merge(nuts_pieces(:dynamichmc, metric), stan_turns; replace=(:turns,))
+# texts of `:stan` with the test of a turn replaced. (`rule=:stan` reaches the
+# same test through the constant `zero_turns`, which these pieces say too and
+# which the replaced test does not read.)
+nuts_pieces(::StanRule, metric::Val) = merge(nuts_pieces(:stan, metric), stan_turns; replace=(:turns,))
 @kernel stan_turns() = begin
     nuts.turns(u, v, rho) = (dot(u, rho) <= 0) | (dot(v, rho) <= 0)
 end
@@ -522,43 +540,87 @@ end
 nuts_family(rule) = _nuts_rule(rule)
 nuts_family(::NUTSRule) = :dynamichmc
 nuts_family(::BlackJAXRule) = :blackjax
+# Is the rule a type of another package? Such a rule is of DynamicHMC's family,
+# whatever its method of `nuts_pieces` builds on. The refusal below tells its
+# author the two rules to build on, and does not name `nuts_family`, which is
+# not public.
+_rule_of_another_package(rule) = rule isa NUTSRule && !(rule isa Union{DynamicHMCRule,StanRule,BlackJAXRule})
+# The rule of the package that a `rule` names: a Symbol names itself, the package's three types name
+# theirs, and a rule type of another package names none.
+_nuts_rule_name(rule) = _nuts_rule(rule)
+_nuts_rule_name(::DynamicHMCRule) = :dynamichmc
+_nuts_rule_name(::StanRule) = :stan
+_nuts_rule_name(::BlackJAXRule) = :blackjax
+_nuts_rule_name(::NUTSRule) = nothing
+# The rule that a builder with the keywords `rule` and `pieces` builds by. `rule` is `nothing` where the
+# caller left it out, which is DynamicHMC's rule. Pieces say which rule they are of, and the method takes
+# its test of a turn from them (`_zero_turns`). So a rule of the package beside pieces of another rule
+# says two things, and is refused. A rule type of another package names no rule of the package: its
+# method takes what its pieces say. Pieces of the other family of kernels are refused with the text they
+# hold (`_nuts_method_pieces`).
+function _nuts_asked(@nospecialize(rule), @nospecialize(pieces))
+    isnothing(rule) && return :dynamichmc
+    named = _nuts_rule_name(rule)
+    said = pieces isa _KernelPieces ? pieces.rule : nothing
+    (isnothing(named) || isnothing(said) || named === said || (named === :blackjax) != (said === :blackjax)) &&
+        return rule
+    throw(ArgumentError("the pieces are of the rule `$(repr(said))`, and the builder was given " *
+        "`rule=$(repr(rule))`. Pieces say which rule they are of, and a method takes its test of a turn from " *
+        "them: leave `rule` out, or build the pieces with `nuts_pieces` on the rule that is meant"))
+end
+# Does the method count a dot product of exactly zero as a turn? The text of `nuts` holds that fixed
+# (`zero_turns`), and the pieces say it with the rule they are of, which is Stan's or not. Pieces that say
+# no rule leave it to the builder's.
+_zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :stan
 
 # The texts that a builder makes its method from: those of the rule and the
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
 function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
-        added=())
+        added=(), ruled::Bool=true)
+    # Where the extensions came from that the pieces bring: for the refusal of one that is given again.
+    held = isnothing(pieces) ? "the pieces of `rule=$(repr(rule))` hold it" : "the pieces given as `pieces=` hold it"
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
-    # The kernels and what is fixed follow the rule's family, and the texts
-    # follow the pieces: the two have to be of one family.
+    # The kernels follow the rule's family, and the texts follow the pieces:
+    # the two have to be of one family. `ruled` says that the builder has a
+    # keyword `rule`, which a chain has not.
     family = nuts_family(rule)
     mine, other = _nuts_states(family), _nuts_states(family === :blackjax ? :dynamichmc : :blackjax)
     is(state) = x -> x === state
     foreign = filter(state -> any(is(state), other) && !any(is(state), mine), pieces.states)
     isempty(foreign) || throw(ArgumentError(
         "the pieces hold the text `$(first(foreign).name)`, which is the text of another rule than this method's, " *
-        "`$(repr(rule))`. A method takes its kernels and what it holds fixed from its rule and its texts from the " *
-        "pieces, so the two are of one rule: build the pieces with `nuts_pieces` on that rule, or on a rule type " *
-        "whose `nuts_family` it is"))
+        "`$(repr(rule))`. A method takes its kernels from its rule and its texts from the " *
+        "pieces, so the two are of one rule" * (_rule_of_another_package(rule) ?
+            ". A rule type of another package takes DynamicHMC's kernels in this version: build its pieces with " *
+            "`nuts_pieces` on `DynamicHMCRule()` or `StanRule()`" :
+            ": build the pieces with `nuts_pieces` on that rule" * (ruled && !isnothing(pieces.rule) ?
+                ", or give the builder `rule=$(repr(pieces.rule))`, which is the rule of these pieces" : ""))))
     # The builder's own states come with what their author offers for reading.
     isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
     # The inputs that the builder's caller added for the extensions (`_check_added`).
-    _with_extensions(_pieces(pieces; added); layers, observers)
+    _with_extensions(_pieces(pieces; added); layers, observers, held)
 end
 
 """
-    reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
+    reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
                          float_type=Float64, randomness=nuts_randomness(), record_leaves=false,
-                         observers=(), inputs=(;))
+                         pieces=nothing, observers=(), inputs=(;))
 
 Construct one fixed-metric NUTS transition. The target binding takes
 `(position, control)` and returns `(logdensity, gradient)`. With cached
 initial log density and gradient, it runs once per visited leaf.
-`rule` is `:dynamichmc`, `:stan` or `:blackjax`, and `metric` is `:diagonal` or
-`:dense`. `:stan` makes the three turn tests of `:dynamichmc` and also counts
-a dot product of exactly zero as a turn, as Stan does.
+`rule` is `:dynamichmc`, which it is where it is left out, `:stan` or
+`:blackjax`, and `metric` is `:diagonal` or `:dense`. `:stan` makes the three
+turn tests of `:dynamichmc` and also counts a dot product of exactly zero as a
+turn, as Stan does.
+`pieces` are the texts of the method, as [`nuts_pieces`](@ref) gives them, in
+place of those of `rule`. They say which rule they are of. With pieces of
+`:dynamichmc` or `:stan`, leave `rule` out: beside Stan's pieces,
+`rule=:dynamichmc` written out is refused. Give pieces of `:blackjax` together
+with `rule=:blackjax`.
 The output `acceptance_rate` is the mean acceptance probability of the visited
 leaves. Under `:dynamichmc` and `:stan` it is at most 1, as in DynamicHMC. Under
 `:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the
@@ -575,31 +637,36 @@ example's type: a real number for a floating-point input, an integer for an inte
 an array of as many dimensions for an array. Any other value is refused, and a whole floating-point
 number such as `2.0` is no integer. `rule` is also a [`NUTSRule`](@ref).
 """
-function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
+function reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
         pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
-    _nuts_method(T, value_and_gradient, rule, metric, randomness, record_leaves, pieces, layers, observers, inputs)
+    # `rule` left out is DynamicHMC's (`_nuts_asked`).
+    _nuts_method(T, value_and_gradient, _nuts_asked(rule, pieces), metric, randomness, record_leaves, pieces,
+        layers, observers, inputs)
 end
 # `value_and_gradient` holds the type of the user's function, and so do the
 # bindings made of it. Here they stand before a `;` and are taken as
 # `@nospecialize` (`_standard_transition`, `test/builder_new_target.jl`). Of the
 # code that builds a NUTS method, Julia compiles for a new target the two
-# methods of `reactive_nuts_method` above, which only hand the keywords on.
+# methods of `reactive_nuts_method` above, which hand the keywords on, the
+# `rule` as it was asked for (`_nuts_asked`, which takes nothing of a target).
 Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and_gradient), rule, metric,
         @nospecialize(randomness), record_leaves, @nospecialize(pieces), @nospecialize(layers),
         @nospecialize(observers), @nospecialize(inputs)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
-    # `layers` and `observers` extend the method; `inputs` gives an example of
-    # every input they add, as in `inputs=(; limit=0.5)`. A floating-point
-    # example takes `float_type`, on every target (`_examples`); an integer
-    # stays an integer. `pieces` takes the texts with what `merge` added to them.
-    # No example has a name that the method has (`_add_inputs!`, `_check_added`).
+    # `rule` may be a `NUTSRule`; `observers` extend the method, and so do
+    # `layers`, which are not public (kernel_extensions.jl); `inputs` gives an
+    # example of every input they add, as in `inputs=(; limit=0.5)`. A
+    # floating-point example takes `float_type`, on every target (`_examples`);
+    # an integer stays an integer. `pieces` takes the texts with what `merge`
+    # added to them. No example has a name that the method has (`_add_inputs!`,
+    # `_check_added`).
     added = _examples(T, inputs)
     pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
     only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),
         _nuts_bindings(T, family, metric, value_and_gradient, randomness);
-        constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
+        constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces),
+            zero_turns=_zero_turns(pieces, family)),
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT)))
 end

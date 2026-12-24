@@ -23,6 +23,10 @@ compilations; integers, Booleans and keys exactly), and the densities they
 return must be the model's at the positions they return, computed here in
 NumPy from the data.
 
+What a batch of two fits is given once is held as well, by the names that its
+manifest gets, without a compilation: a `PreparedData` keeps its numbers in one
+array for each type, and the runners share or stack such an array whole.
+
 Every case runs even after another failed, and the script exits with 1 if any
 failed.
 """
@@ -43,7 +47,7 @@ import numpy as np
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "python")]
 
 from rkm_bundle import FitJob, WarmupHMCBundle
-from rkm_lanes import LaneExecutables
+from rkm_lanes import LaneExecutables, shared_inputs, shared_leaves
 from rkm_replica import ReplicaExchangeBundle, _BLOCKS, _empty_blocks, _sample_segments
 
 SHIFT, SCALE = np.array([0.5, -1.0, 2.0]), np.array([1.0, 2.0, 0.5])
@@ -77,6 +81,18 @@ def prepared_data(bundle):
     prepared = bundle.prepare(INPUTS)
     assert type(prepared).__name__ == "PreparedData", type(prepared)
     return prepared
+
+
+def check_shared_inputs(directory):
+    """Two fits of the model share both of its inputs or none: `shift` and `scale` are one array of floats."""
+    bundle = WarmupHMCBundle(directory / "warmup", chains=2, init="start")
+
+    def named(**other):
+        trees = [prepared_data(bundle), bundle.prepare(dict(INPUTS, **other))]
+        return shared_inputs(trees[0], shared_leaves(trees))
+
+    assert named() == ["scale", "shift"], named()
+    assert named(shift=SHIFT + 1) == [], named(shift=SHIFT + 1)
 
 
 def lane_round(directory, ahead):
@@ -136,6 +152,13 @@ WAYS = (("jitted", False), ("compiled ahead of time", True))
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
     failed = []
+    try:
+        check_shared_inputs(directory)
+        print("the inputs that two fits are given once: passed", flush=True)
+    except Exception:
+        failed.append("the inputs that two fits are given once")
+        traceback.print_exc()
+        print("the inputs that two fits are given once: FAILED", flush=True)
     for runner, run in RUNNERS:
         results = []
         for way, ahead in WAYS:

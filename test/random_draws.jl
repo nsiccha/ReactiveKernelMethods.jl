@@ -4,7 +4,7 @@ module TestRandomDraws
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
-using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
+using ReactiveKernels: @traceable, prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
     random_index, rk_cholesky_lower
 
 include(joinpath(@__DIR__, "..", "examples", "random_draws.jl"))
@@ -150,6 +150,8 @@ end
 end
 # Keys enough that rounding to the nearest `Float32` goes up for some uniform numbers and not for others.
 const VECTOR_KEYS = (KEYS..., -831, 1:8...)
+# Chains and transitions whose streams the 32-bit JAX module is given.
+const TRANSITION_STREAMS = ((7, 3), (831, 5))
 # The step as a JAX module in `dir`, with what compiled Julia draws for it: per
 # key the uniform numbers by their bits and the normal numbers.
 function write_float32_vectors(dir)
@@ -164,6 +166,17 @@ function write_float32_vectors(dir)
     write(joinpath(dir, "julia_vectors.txt"), join(rows, '\n'))
 end
 
+# The first place in the streams `keys` whose uniform number is 1 as the
+# nearest `Float32`: one of the numbers from 1 - 2^-25, which come once in
+# 2^25 draws.
+function rounds_to_one(keys; chunk=2^16, limit=2^28)
+    for key in keys, start in 0:chunk:limit-1
+        i = findfirst(u -> Float32(u) == 1f0, random_uniforms(key, start, chunk))
+        isnothing(i) || return (; key, counter=start + i - 1)
+    end
+    nothing
+end
+
 @testset "a vector of draws as long as a Float32 vector is Float32" begin
     step = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
         outputs=(:uniforms, :normals, :rng))
@@ -174,14 +187,105 @@ end
         append!(went_up, Float32.(exact) .> exact)
         expected = (; uniforms=Float32.(exact, RoundToZero), normals=Float32.(random_normals(key, D, D)),
             rng=random_stream(key, 2D))
-        @test all(0 .< expected.uniforms .<= exact)
         for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
             @test actual.uniforms isa Vector{Float32} && actual.normals isa Vector{Float32}
+            # The step's uniform numbers are cut toward zero: above 0 and at most the 64-bit number.
+            @test all(0 .< actual.uniforms .<= exact)
             @test actual == expected
         end
     end
     # The step took both sides of its rounding.
     @test any(went_up) && !all(went_up)
+    # At the top of its range a uniform number is 1 as the nearest `Float32`,
+    # which is what `oftype(x, rand(rng))` gives for a single draw. The
+    # vector's number there is the `Float32` below 1.
+    edge = rounds_to_one(KEYS)
+    @test edge !== nothing
+    if edge !== nothing
+        exact = random_uniforms(edge.key, edge.counter, D)
+        @test oftype(1f0, first(exact)) == 1f0
+        stream = random_stream(edge.key, edge.counter)
+        for actual in (run!(step; rng=stream), transition!(prepared; rng=stream))
+            @test first(actual.uniforms) === prevfloat(1f0)
+            @test actual.uniforms == Float32.(exact, RoundToZero)
+        end
+    end
+end
+
+# A written `Float64` is kept. The vector is then 64-bit numbers whatever the
+# type of the vector whose length it takes, as every vector of draws was
+# before a `Float32` vector had draws of its own.
+@kernel vectors64!(s; rng) = begin
+    uniforms = rand(rng, Float64, length(s.x))
+    normals = randn(rng, Float64, length(s.x))
+    return uniforms, normals
+end
+
+@testset "a vector of draws written with Float64 is 64-bit numbers for a Float32 vector" begin
+    step = compile_state_transition(like32, vectors64!, (; x=zeros(Float32, D), rng=random_stream(0));
+        outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    for key in KEYS
+        expected = (; uniforms=random_uniforms(key, 0, D), normals=random_normals(key, D, D),
+            rng=random_stream(key, 2D))
+        for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+            @test actual.uniforms isa Vector{Float64} && actual.normals isa Vector{Float64}
+            @test actual == expected
+        end
+    end
+end
+
+# As long as a vector that the update computes. The build chooses a draw's
+# type where it builds the draw, and by reading it knows no type for a
+# computed vector there, so that the draws would be 64-bit numbers. Nothing
+# has run this form. The test holds the numbers in whichever type they come,
+# and counts the form as broken where they are not `Float32`.
+@kernel computed32!(s; rng) = begin
+    doubled = 2f0 .* s.x
+    normals = randn(rng, length(doubled))
+    return normals
+end
+function computed_draws(key)
+    step = compile_state_transition(like32, computed32!, (; x=ones(Float32, D), rng=random_stream(0));
+        outputs=(:normals, :rng))
+    out = run!(step; rng=random_stream(key))
+    T = eltype(out.normals)
+    (; T, same=out.normals == T.(random_normals(key, 0, D)) && out.rng == random_stream(key, D))
+end
+
+@testset "a vector of draws as long as a Float32 vector that the update computes" begin
+    answer = try
+        computed_draws(first(KEYS))
+    catch error
+        sprint(showerror, error)
+    end
+    println("A vector of draws as long as a computed Float32 vector: ", answer)
+    built = answer isa NamedTuple
+    # The numbers are the stream's, in the type they come in.
+    @test !built || answer.same
+    float32 = built && answer.T === Float32
+    @test float32 broken=!float32
+end
+
+@testset "a refused draw lists the calls that the page on draws lists" begin
+    # The calls in the first column of the page's table.
+    page = read(joinpath(pkgdir(ReactiveKernelMethods), "docs", "src", "draws.md"), String)
+    table = first(split(last(split(page, "\n## The calls\n"; limit=2)), "\n## "; limit=2))
+    names_in(text) = [String(m[1]) for m in eachmatch(r"`([^`]+)`", text)]
+    calls = reduce(vcat, names_in(split(row, '|')[2]) for row in split(table, '\n') if startswith(row, "| `"))
+    @test length(calls) == 9 && allunique(calls)
+    refusal = try
+        macroexpand(@__MODULE__, :(@kernel three_numbers!(s; rng) = begin
+            drawn = rand(rng, 3)
+            return drawn
+        end))
+        "the text was taken"
+    catch error
+        sprint(showerror, error)
+    end
+    @test occursin("cannot use `rand(rng, 3)`; draw with ", refusal)
+    listed = names_in(last(split(refusal, "; draw with "; limit=2)))
+    @test sort(listed) == sort(calls)
 end
 
 @testset "a stream is given at construction, or the draws are" begin
@@ -297,6 +401,95 @@ end
         @test run!(noted; rng=random_stream(key, 4)) == expected
         @test transition!(prepare_julia(noted); rng=random_stream(key, 4)) == expected
     end
+end
+
+# ---- The draws of one call -------------------------------------------------
+
+# Julia computes the arguments of a call from left to right, and those after a
+# `;` last. Each text stands here once, for an update and for Julia. In Julia
+# its `rng` gives the numbers of the stream in the order in which it is asked.
+@traceable weighed(a; k, l=0.0) = a + 10k + 100l
+const CALLS = (
+    semicolon=:(weighed(randn(rng); k=randn(rng))),
+    comma=:(weighed(randn(rng), k=randn(rng))),
+    keyword_first=:(weighed(k=randn(rng), randn(rng))),
+    several=:(weighed(randn(rng); k=randn(rng), l=randn(rng))),
+    both_kinds=:(weighed(k=randn(rng), randn(rng); l=randn(rng))),
+    # The counter is read before the draw moves it on.
+    counter_first=:(weighed(1.0 * rng.counter; k=randn(rng))),
+)
+mutable struct StreamNumbers
+    key::Int64
+    counter::Int64
+end
+Random.randn(g::StreamNumbers) = (g.counter += 1; random_normal(g.key, g.counter - 1))
+const JULIA_CALLS = map(call -> eval(:(rng -> $call)), CALLS)
+function call_numbers(rng)
+    g = StreamNumbers(rng.key, rng.counter)
+    numbers = map(call -> call(g), JULIA_CALLS)
+    (; numbers..., rng=random_stream(g.key, g.counter))
+end
+const CALL_STREAMS = [random_stream(key, 3) for key in KEYS]
+called(update) = compile_state_transition(RandomDraws.number, update, (; x=0., rng=random_stream(0));
+    outputs=(keys(CALLS)..., :rng))
+function same_as_julia(step)
+    prepared = prepare_julia(step)
+    for rng in CALL_STREAMS
+        expected = call_numbers(rng)
+        @test expected.rng.counter == rng.counter + 13
+        @test run!(step; rng) == expected
+        @test transition!(prepared; rng) == expected
+    end
+end
+
+# The same arguments, given to an update.
+@kernel weigh!(s, a; k, l=0.0) = begin
+    s.x = a + 10k + 100l
+end
+function told(call)
+    at = Meta.isexpr(call.args[2], :parameters) ? 3 : 2
+    Expr(:call, :weigh!, call.args[2:at-1]..., :s, call.args[at:end]...)
+end
+@eval @kernel by_update!(s; rng) = begin
+    $((:($(told(call)); $name = s.x) for (name, call) in pairs(CALLS))...)
+    return $(Expr(:tuple, keys(CALLS)...))
+end
+# Both arguments are left out, and their defaults draw.
+@kernel weigh_defaults!(s, rng, a=randn(rng); k=randn(rng)) = begin
+    s.x = a + 10k
+end
+@kernel by_default!(s; rng) = begin
+    weigh_defaults!(s, rng)
+end
+
+@testset "the draws of one call of an update come in Julia's order" begin
+    same_as_julia(called(by_update!))
+    step = compile_state_transition(RandomDraws.number, by_default!, (; x=0., rng=random_stream(0)); outputs=(:x, :rng))
+    prepared = prepare_julia(step)
+    for rng in CALL_STREAMS
+        expected = (; x=random_normal(rng.key, 3) + 10random_normal(rng.key, 4), rng=random_stream(rng.key, 5))
+        @test run!(step; rng) == expected
+        @test transition!(prepared; rng) == expected
+    end
+end
+
+@eval @kernel by_function!(s; rng) = begin
+    $((:($name = $call) for (name, call) in pairs(CALLS))...)
+    return $(Expr(:tuple, keys(CALLS)...))
+end
+
+@testset "the draws of one call of a Julia function come in Julia's order" begin
+    same_as_julia(called(by_function!))
+    # A splat stands beside the named arguments in the order of the text, and its record is not copied.
+    lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
+    for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),
+            :(s.x = weighed(randn(rng); k=randn(rng), extra...)) => :(s.x = weighed(draw; k=draw_2, extra...)))
+        statements = lowered(text).args
+        @test [first(x.args) for x in statements if Meta.isexpr(x, :kr_call)] == [(:draw,), (:draw_2,)]
+        @test last(statements) == call
+    end
+    # A draw writes its generator alone, so a call with one after its `;` copies nothing else that it reads.
+    @test last(lowered(:(s.x = weighed(extra.a; l=extra.b, k=randn(rng)))).args) == :(s.x = weighed(extra.a; l=extra.b, k=draw))
 end
 
 # ---- Draws in loops and branches ------------------------------------------
@@ -467,20 +660,36 @@ entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> value
     end
 end
 
-@testset "compiled C++ draws the same numbers" begin
-    draws, keys_ = sampled(D), (KEYS..., -831, typemax(Int64))
+# What the C++ of `step` prints for each stream, by the case's number. `wanted` has the results' shapes.
+function cpp_lines(step, streams, wanted)
     decl, body = String[], IOBuffer()
-    for (k, key) in enumerate(keys_)
-        want = sample_reference(key, D)
+    for (k, (rng, want)) in enumerate(zip(streams, wanted))
         println(body, "static void case_$k(void) {\n  drawn_inputs in = {0};\n  drawn_outputs out = {0};")
-        assign!(body, decl, "in", NamedTuple{draws.program.inputs}(entry_arguments(draws, (; rng=random_stream(key)))))
+        assign!(body, decl, "in", NamedTuple{step.program.inputs}(entry_arguments(step, (; rng))))
         buffers!(body, decl, "out.rk_result", want)
         println(body, "  int status = drawn(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
         emit_print(body, "$k out", "out.rk_result", want)
         println(body, "}")
     end
-    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(keys_)])
-    lines = output_lines(compile_and_run(cpp_source(draws; name=:drawn), cpp_header(draws; name=:drawn), host))
+    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(streams)])
+    output_lines(compile_and_run(cpp_source(step; name=:drawn), cpp_header(step; name=:drawn), host))
+end
+
+@testset "compiled C++ takes the draws of one call in Julia's order" begin
+    wanted = call_numbers.(CALL_STREAMS)
+    for update in (by_update!, by_function!)
+        lines = cpp_lines(called(update), CALL_STREAMS, wanted)
+        for (k, want) in enumerate(wanted)
+            @test lines[("case", "$k")] == "status 0"
+            @test all(n -> parity(lines, k, "out.$n", want[n]), keys(CALLS))
+            @test parity(lines, k, "out.rng.counter", want.rng.counter; exact=true)
+        end
+    end
+end
+
+@testset "compiled C++ draws the same numbers" begin
+    draws, keys_ = sampled(D), [KEYS..., -831, typemax(Int64)]
+    lines = cpp_lines(draws, random_stream.(keys_), [sample_reference(key, D) for key in keys_])
     for (k, key) in enumerate(keys_)
         want = sample_reference(key, D)
         @test lines[("case", "$k")] == "status 0"
@@ -514,7 +723,7 @@ end
                 hmc_dense_today=hamiltonian_monte_carlo(joint; dense..., momentum=zeros(D), uniform=.5),
                 mh=metropolis_hastings(density; position=POSITION, scale=.5, rng=random_stream(0)),
                 loop=truncated(random_stream(0)), coins=coins(random_stream(0)), addressed=addressed(random_stream(0)),
-                kept=kept(random_stream(0)))
+                kept=kept(random_stream(0)), by_update=called(by_update!), by_function=called(by_function!))
             for (name, sampler) in pairs(sources)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
             end
@@ -542,6 +751,10 @@ end
             for key in KEYS
                 values, slots = kept_reference(key, ITEMS)
                 push!(cases, join(("kept", key, values..., slots...), ' '))
+            end
+            for rng in CALL_STREAMS
+                numbers = call_numbers(rng)
+                push!(cases, join(("calls", rng.key, rng.counter, numbers.rng.counter, Base.front(Tuple(numbers))...), ' '))
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
             # Every kind of draw from compiled Julia, for a count of the bits that differ:
@@ -578,7 +791,7 @@ end
             samplers = (; hmc=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(INVERSE_MASS)),
                 dense=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(DENSE_INVERSE_MASS)),
                 mh=metropolis_hastings(density; position, scale=.5f0, rng=random_stream(0)))
-            cases = String[]
+            cases, typed = String[], String[]
             for (name, sampler) in pairs(samplers)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
                 # What compiled Julia returns, for the Python side to compare.
@@ -587,13 +800,32 @@ end
                     out = transition!(prepared; rng=random_stream(key))
                     push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
                 end
+                # The stream of a transition, which the page advises for a
+                # chain. Its key is a fold and so beyond 32 bits.
+                name === :hmc || continue
+                for (seed, transition) in TRANSITION_STREAMS
+                    stream = random_stream(seed, transition, 0)
+                    out = transition!(prepared; rng=stream)
+                    push!(typed, join((name, stream.key, out.accepted, out.log_acceptance, out.position...), ' '))
+                end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
+            write(joinpath(dir, "julia_typed_keys.txt"), join(typed, '\n'))
             # A vector of each kind of draw for a `Float32` vector.
             write_float32_vectors(dir)
             # A 32-bit module runs without JAX's 64-bit mode: a process of its own.
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
+            # A key beyond 32 bits enters a 32-bit module as a typed JAX key,
+            # by the page. No test passed one before, so the form is not among
+            # the checks that must hold: it counts as broken where the module
+            # does not take the key or gives other numbers than compiled Julia.
+            file = joinpath(dir, "typed_keys_answer.txt")
+            answer = isfile(file) ? read(file, String) : "no answer"
+            println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)
+            agrees = startswith(answer, "agrees")
+            @test agrees || startswith(answer, "differs") || startswith(answer, "refused")
+            @test agrees broken=!agrees
         end
     end
 end

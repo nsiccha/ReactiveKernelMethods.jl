@@ -102,10 +102,37 @@ def given_points():
     print("given points: regular and stationary points fit; invalid density and gradient refused; flat target uses unit metric")
 
 
+def given_points_near_a_maximum():
+    """A point near a maximum, where an optimizer ended, starts a chain at the target's scale.
+
+    L-BFGS stops there after one step. The one Gaussian that BlackJAX has scored then is that of
+    the point itself, with the unit covariance: a draw from it lies 1 / scale standard deviations
+    away.
+    """
+    mode, scale = jnp.array([1., -2., 3.]), 0.01
+    def logdensity(q):
+        return -jnp.sum(((q - mode) / scale) ** 2) / 2
+
+    point = mode + 1e-3 * scale
+    assert (np.asarray(jax.grad(logdensity)(point)) != 0).all()
+    # One point for all chains, and one for each.
+    keys = jax.random.split(jax.random.key(29), 8)
+    shared = jax.jit(jax.vmap(lambda k: pathfinder_start(k, logdensity, 3, point.dtype, start=point)))(keys)
+    each = jax.jit(jax.vmap(lambda k, q: pathfinder_start(k, logdensity, 3, q.dtype, start=q)))(
+        keys, jnp.tile(point, (8, 1)))
+    for position, metric, usable in map(jax.device_get, (shared, each)):
+        assert usable.all()
+        distance = np.abs(position - np.asarray(mode)) / scale
+        assert (distance < 6).all(), distance.max()
+        np.testing.assert_allclose(metric, np.full((8, 3), scale ** 2), rtol=1e-6)
+    print(f"given points near a maximum: starts within {distance.max():.1f} standard deviations, metric at the target's scale")
+
+
 def main(path=None):
     float32_under_x64()
     retries_nonfinite_starts()
     given_points()
+    given_points_near_a_maximum()
     rng = np.random.default_rng(3)
     record = []
     for d, rho in ((6, 0.0), (20, 0.5)):

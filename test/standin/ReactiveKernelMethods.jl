@@ -32,17 +32,28 @@ const _STANDIN_PARTS = (
     "resolve_liveness.jl" => :all,
     "resolve_method.jl" => :all,
     "resolved_entry.jl" => :all,
+    # The name of a branch that only saves work, which the printed form marks.
+    "authoring.jl" => (:_is_guard,),
+    # `resolve_method` asks for the schedule kept with a NUTS form's list of
+    # inputs. The stand-in has no such form, so the table stays empty and the
+    # answer is `nothing`.
+    "nuts_state.jl" => (:_NutsEntry, :_NUTS_ENTRIES, :_NUTS_ENTRIES_LOCK, :_body_identity, :_kept_schedule),
     "sampler_transition.jl" => (:SamplerTransition,),
     "program_steps.jl" => :all,
     "program_text.jl" => :all,
     "program_check.jl" => :all,
 )
 
-# The name a top-level expression defines, when it is a struct or a method.
+# The name a top-level expression defines, when it is a struct, a method or a
+# constant.
 _standin_defines(@nospecialize(ex)) = nothing
 function _standin_defines(ex::Expr)
     # A docstring or another macro in front of a definition.
     ex.head === :macrocall && return _standin_defines(last(ex.args))
+    if ex.head === :const
+        assigned = only(ex.args)
+        return assigned isa Expr && assigned.head === :(=) && assigned.args[1] isa Symbol ? assigned.args[1] : nothing
+    end
     if ex.head === :struct
         name = ex.args[2]
         name isa Expr && name.head === :<: && (name = name.args[1])

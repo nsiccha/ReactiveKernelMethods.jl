@@ -96,9 +96,20 @@ function timed_calls!(times, transition!::F, ws, dest, target, args::T) where {F
     times
 end
 
+# The form in which a module's `transition!` is handed the target, by the environment variable
+# `RKM_NUTS_TARGET`. `plain` (the default here) is the target compiled into the transition: what
+# every number of this file was of up to 0.1.95, and what `specialize_julia_oracle` gives after
+# it. `default` hands the target over as it is, which `transition!` binds after 0.1.95; for a
+# module of 0.1.95 or before the two are the same. The receipt's environment names the form.
+const TARGET_FORM = get(ENV, "RKM_NUTS_TARGET", "plain")
+TARGET_FORM in ("plain", "default") || error("RKM_NUTS_TARGET is `plain` or `default`, not $TARGET_FORM")
+handed(M::Module, target) =
+    TARGET_FORM == "plain" && isdefined(M, :specialize_julia_oracle) ? M.specialize_julia_oracle(target) : target
+
 # One prepared transition from fixed inputs: depth 4 without a turn, so 15 leaves.
 function fixed_transition(M::Module, rule, outputs; d=50, max_depth=4, calls=15_000)
-    target = FillingGaussian(0)
+    counted = FillingGaussian(0)
+    target = handed(M, counted)
     binding = M.BlackBoxKernel(:eval; native=M.NativeBinding((q, c) -> (-dot(q, q) / 2, -q)),
         jax=M.JAXBinding("rkm_nuts", "value_gradient"))
     method = M.reactive_nuts_method(; rule, value_and_gradient=binding)
@@ -115,9 +126,9 @@ function fixed_transition(M::Module, rule, outputs; d=50, max_depth=4, calls=15_
     dest = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, names)
     first_call = @timed M.transition!(ws, dest, target; inputs=args)
     typed_bytes(M.transition!, ws, dest, target, args)
-    target.calls = 0
+    counted.calls = 0
     bytes = typed_bytes(M.transition!, ws, dest, target, args)
-    leaves = target.calls
+    leaves = counted.calls
     times = Vector{UInt64}(undef, calls)
     timed_calls!(times, M.transition!, ws, dest, target, args)
     cpu = thread_cpu_seconds()
@@ -137,7 +148,7 @@ receipt = Dict{String,Any}(
     "environment" => (; julia=string(VERSION), cpu=Sys.cpu_info()[1].model,
         logical_cpu=Int(ccall(:sched_getcpu, Cint, ())), julia_threads=Threads.nthreads(),
         blas_threads=BLAS.get_num_threads(), DynamicHMC=string(pkgversion(DH)),
-        AdvancedHMC=string(pkgversion(AH)), precision="Float64"),
+        AdvancedHMC=string(pkgversion(AH)), precision="Float64", target_form=TARGET_FORM),
     "sources" => package_sources(), "trees" => Dict(string(n) => r for (n, r) in TREES),
     "adapters" => Dict(string(n) => a for (n, a) in ADAPTERS),
     "tree_errors" => TREE_ERRORS,

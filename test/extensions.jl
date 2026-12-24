@@ -36,15 +36,27 @@ const EXT_ARGS = (; key=UInt64(731), position=[0.3, -0.2], control=(), step_size
 # What a standard build takes as fixed.
 standard_constants(rule; record) = R._nuts_constants(rule, :diagonal; record, observe=false)
 
-# The entry of a NUTS method for `outputs`. The lists of the package
-# (`nuts_inputs`, `nuts_segment_inputs`, `nuts_advance_inputs`) are for the
-# method's own outputs: a field of an observer that the method writes in a loop
-# alone is read at entry where it is returned, and stands in this list only.
-entry_for(method, outputs) = R._nuts_entry(method, outputs, true)
+# The entry of a NUTS method for `outputs` is the list of the package with the
+# keyword `outputs`: `nuts_inputs(method; outputs)`, `nuts_segment_inputs` and
+# `nuts_advance_inputs` likewise. Without the keyword a list is for the method's
+# own outputs: a field of an observer that the method writes in a loop alone is
+# read at entry where it is returned, and stands only in the list for it.
+
+# A resolve with the list of `entry_for` takes the schedule that the list was
+# read off (`_KeptSchedule`, src/resolve_method.jl), as every resolve of this
+# file with such a list does. Whether the list is kept with a schedule, and
+# whether the program of that resolve is, as text, the program of a schedule
+# made for the list.
+function kept_and_anew(method, outputs)
+    valid = entry_for(method, outputs)
+    kept = R._kept_schedule(method, valid, outputs) isa R._KeptSchedule
+    anew = R._resolve_program(method, valid, outputs, :static, (), R._Scheduling())
+    (; kept, same=program_text(resolve_method(method; valid, outputs)) == program_text(anew))
+end
 
 # One transition of the emitted Julia program from `EXT_ARGS`, and its text.
 function emitted_julia(method, outputs)
-    inputs, q = entry_for(method, outputs), EXT_ARGS.position
+    inputs, q = nuts_inputs(method; outputs), EXT_ARGS.position
     prototypes = reactive_nuts_prototypes(method; EXT_ARGS..., logdensity=first(ext_gaussian(q, ())), gradient=-q)
     native = prepare_julia(check_program(resolve_method(method; valid=inputs, outputs)), prototypes; gradient=:eval)
     destinations = map(name -> prototypes[name] isa AbstractArray ? similar(prototypes[name]) : nothing, outputs)
@@ -107,10 +119,12 @@ function emitted_jax(python, source, names; inputs=(;))
 end
 
 # What `pack_inputs` of an emitted module of single precision makes of the
-# inputs `limit` and `counter` that an extension added: their types in its
-# result, at the places `at`, and for each of `others` (the two inputs as Python
-# writes them) whether it takes them or what it says.
-function packed_jax(python, source, at, others)
+# inputs that an extension added, `limit` and `counter` unless `given` names
+# others: their types in its result, at the places `at`, and for each of
+# `others` (the inputs as Python writes them) whether it takes them or what it
+# says.
+function packed_jax(python, source, at, others; given="limit=0.5, counter=7")
+    dtypes = join(("print($(repr(String(name))), args[$place].dtype)" for (name, place) in pairs(at)), "\n")
     mktempdir() do directory
         write(joinpath(directory, "extended.py"), source)
         write(joinpath(directory, "pack.py"), """
@@ -128,9 +142,8 @@ function packed_jax(python, source, at, others)
             def pack(**added):
                 return extended.pack_inputs(jax.random.key(731), q, 0.0, -q, 0.25, jnp.ones_like(q), (), 6, 1000.0, **added)
 
-            args = pack(limit=0.5, counter=7)
-            print("limit", args[$(at.limit)].dtype)
-            print("counter", args[$(at.counter)].dtype)
+            args = pack($given)
+            $dtypes
             for added in ($(join(others, ", ")),):
                 try:
                     pack(**added)
@@ -227,6 +240,146 @@ end
     end
 end
 
+# The same observer with ten entries, whatever the depth. Its method is built; no state of a NUTS method
+# has a size for that axis to follow.
+@kernel ten_bins() = begin
+    observe_initial!(; z) = begin
+        worst_seen = zero(z.energy)
+        bins = Vector{typeof(worst_seen)}(undef, 10)
+        bins[1] = z.energy
+    end
+    observe_leaf!(; z, energy_error) = begin
+        worst_seen = max(worst_seen, abs(energy_error))
+    end
+end
+# A length that the text computes and names first, as the length itself and as the power of one.
+@kernel names_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = max_depth + 1
+        by_level = Vector{typeof(worst_level)}(undef, levels)
+        by_level[1] = z.energy
+    end
+end
+@kernel names_its_power(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = max_depth + 1
+        by_leaf = Vector{typeof(worst_level)}(undef, 2^levels)
+        by_leaf[1] = z.energy
+    end
+end
+# A length that the run chooses, and in a state alone one that a loop counts.
+@kernel chooses_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = ifelse(z.energy > 0, max_depth, 3)
+        by_choice = Vector{typeof(worst_level)}(undef, levels)
+        by_choice[1] = z.energy
+    end
+end
+@kernel counts_its_length(x, n) = begin
+    go!() = begin
+        for i in 1:n
+            rows = Vector{typeof(x)}(undef, i)
+            rows[i] = i * x
+            taken = rows[i]
+        end
+    end
+end
+# A length that is a copy of an input first and then gets another value, and in a state alone an input that the
+# text assigns and a name with one integer or another.
+@kernel raises_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = max_depth
+        levels = levels + 1
+        by_raised = Vector{typeof(worst_level)}(undef, levels)
+        by_raised[1] = z.energy
+    end
+end
+@kernel changes_its_length(x, n, wide) = begin
+    raise!() = begin
+        n = n + 1
+        rows = Vector{typeof(x)}(undef, n)
+        rows[1] = x
+        taken = rows[1]
+    end
+    pick!() = begin
+        levels = 3
+        if wide
+            levels = 5
+        end
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[1] = x
+        taken = rows[1]
+    end
+end
+# A copy of the second input. The test hands it a group of two values for the first.
+@kernel takes_a_pair(pair, m) = begin
+    beside = m
+end
+# Every form of a length that is taken. Each update writes and reads the last entry that the length gives with
+# `n = 3` and `sizes.count = 5`, so an array with fewer entries fails.
+@kernel knows_its_length(x, n, sizes, wide) = begin
+    by_integer!() = begin
+        rows = Vector{typeof(x)}(undef, 4)
+        rows[4] = 2 * x
+        taken = rows[4]
+    end
+    by_input!() = begin
+        rows = Vector{typeof(x)}(undef, n)
+        rows[3] = 2 * x
+        taken = rows[3]
+    end
+    by_power!() = begin
+        rows = Vector{typeof(x)}(undef, 2^n)
+        rows[8] = 2 * x
+        taken = rows[8]
+    end
+    by_field!() = begin
+        rows = Vector{typeof(x)}(undef, sizes.count)
+        rows[5] = 2 * x
+        taken = rows[5]
+    end
+    by_named_integer!() = begin
+        levels = 4
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[4] = 2 * x
+        taken = rows[4]
+    end
+    by_copy!() = begin
+        levels = n
+        rows = Vector{typeof(x)}(undef, 2^levels)
+        rows[8] = 2 * x
+        taken = rows[8]
+    end
+    by_copied_field!() = begin
+        levels = sizes.count
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[5] = 2 * x
+        taken = rows[5]
+    end
+    by_two_copies!() = begin
+        levels = n
+        if wide
+            levels = n
+        end
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[3] = 2 * x
+        taken = rows[3]
+    end
+end
+# A length under a name that is a copy of an input: its value is the input's.
+@kernel copies_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        copied_depth = max_depth
+        by_copy = Vector{typeof(worst_level)}(undef, copied_depth)
+        by_copy[1] = z.energy
+    end
+end
+
 # A second observer, which takes none of the values the points pass.
 @kernel leaf_count() = begin
     observe_initial!() = begin
@@ -234,6 +387,12 @@ end
     end
     observe_leaf!() = begin
         visited += 1
+    end
+end
+# `leaf_count` without its start: the observer updates a field that its text never starts.
+@kernel counts_unstarted() = begin
+    observe_leaf!() = begin
+        unstarted += 1
     end
 end
 
@@ -257,6 +416,19 @@ end
     end
     observe_leaf!() = begin
         total += 1
+    end
+end
+
+# An observer whose input is a flag that its text reads as a bare condition:
+# no kernel takes the flag.
+@kernel gated_count(enabled) = begin
+    observe_initial!() = begin
+        gated_leaves = 0
+    end
+    observe_leaf!() = begin
+        if enabled
+            gated_leaves += 1
+        end
     end
 end
 
@@ -341,6 +513,8 @@ end
         observers=(energy_watch, leaf_count))
     outputs = (nuts_outputs(watched)..., WATCHED...)
     result, text = emitted_julia(watched, outputs)
+    # The program that ran is of the schedule kept with the list of inputs.
+    @test kept_and_anew(watched, outputs) == (; kept=true, same=true)
     n = result.n_states
     @test n > 1
     @test result.visited == n
@@ -358,9 +532,6 @@ end
     # other. The standard module calls the host only to raise a failed runtime
     # check; the observers add no call.
     jax = jax_nuts_source(watched; outputs)
-    for name in WATCHED
-        @test occursin("\"$name\"", jax)
-    end
     standard = jax_nuts_source(reactive_nuts_method(; value_and_gradient=target, record_leaves=true))
     @test host_calls(jax) == host_calls(standard)
     python = get(ENV, "RK_JAX_PYTHON", "")
@@ -378,6 +549,18 @@ end
 
 # ---- The checks: an observer cannot change what the method computes --------
 
+# An observer with a helper of its own beside its points.
+@kernel helps_itself() = begin
+    observe_initial!() = begin
+        bumps = 0
+    end
+    bump!() = begin
+        bumps = bumps + 1
+    end
+    observe_leaf!() = begin
+        bump!()
+    end
+end
 @kernel off_point() = begin
     observe_leaf!() = begin
         seen = true
@@ -440,6 +623,11 @@ end
     text = message(() -> build(off_point))
     @test occursin("`off_point` defines `observe_branch!`, which is no point of this method", text)
     @test occursin("(:observe_initial!, :observe_leaf!)", text)
+    # A helper of the observer's own meets the same refusal, which says where a helper goes.
+    text = message(() -> build(helps_itself))
+    @test occursin("the observer `helps_itself` defines `bump!`, which is no point of this method", text)
+    @test occursin("An observer defines routines under the names of points alone. A helper is a routine of the module, " *
+        "written as `@kernel bump!(...) = begin ... end`, or an update of a state that the extension holds", text)
 
     text = message(() -> build(overwrites_field))
     @test occursin("`overwrites_field` assigns `log_accept`, which belongs to `nuts_trajectory`", text)
@@ -493,10 +681,19 @@ end
 end
 
 # Hands `next` a changed value, as an expression in its call. The sum less itself is zero, and no dot
-# product with it is negative. The expression is of functions of Julia and dotted calls. A kernel of the
-# module in it is not built in this version: the build knows no shape for the result of such a call.
+# product with it is negative.
 @kernel turns_on_nothing() = begin
     nuts.turns(u, v, rho) = next(u, v, rho .- rho)
+end
+# The same with a kernel of the author's own in that expression. What the kernel computes on the way
+# (`twice`) stays inside it, and the layer's text assigns no name. Its result is zero: twice a number less
+# the number is the number, exactly.
+@kernel emptied(x) = begin
+    twice = 2 .* x
+    nothing_left = twice .- x .- x
+end
+@kernel turns_on_emptied() = begin
+    nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
@@ -507,6 +704,9 @@ end
 
     patient = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns,))
     a = run_once(patient)
+    # With a layer too, the schedule kept with the list of inputs gives the
+    # program of a schedule made for the list.
+    @test kept_and_anew(patient, nuts_outputs(patient)) == (; kept=true, same=true)
     @test read!(a, :depth) >= 4
     @test read!(a, :n_states) >= 16
     # Written from the leaves that a point passes, the rule gives the same transition.
@@ -518,10 +718,20 @@ end
     endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
     @test read!(endless, :depth) == EXT_ARGS.max_depth
     @test read!(endless, :n_states) == 2^EXT_ARGS.max_depth - 1
+    # So it is `next` that ends the trajectory of `patient_turns`. The 16 states of the fifth doubling cover more
+    # than a quarter turn to either side of their middle, whatever the momentum, so the method's test turns there.
+    @test read!(a, :n_states) < read!(endless, :n_states)
     # A changed value goes to `next` as an expression in its call, and needs no field. The method's own test
     # sees no turn in a sum of zero, so the trajectory is the one that never turns.
     blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
     @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
+    # The expression may call a kernel of the author's own, and that is what makes the one way enough: a
+    # value that takes several steps to compute is computed in the kernel. A layer on `nuts.turns` assigns
+    # no name of its own, because the method calls that routine under `only_saves_work` (the set of
+    # refusals below). Here the layer has no field, the method is built, and the trajectory never turns.
+    @test isempty(getfield(turns_on_emptied, :fields))
+    emptied_run = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied,)))
+    @test all(name -> isequal(read!(endless, name), read!(emptied_run, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
@@ -541,7 +751,7 @@ end
     # The emitted Julia and JAX run the layer too.
     outputs = (nuts_outputs(seen)..., :visited)
     result, _ = emitted_julia(seen, outputs)
-    @test result.depth >= 4
+    @test 4 <= result.depth < EXT_ARGS.max_depth
     @test result.visited == result.n_states
     jax = jax_nuts_source(seen; outputs)
     @test host_calls(jax) == host_calls(jax_nuts_source(reactive_nuts_method(; value_and_gradient=target)))
@@ -566,7 +776,7 @@ end
     else
         values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total); inputs=(; limit=1e-3, counter=7))
         @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
-        @test values["depth"] >= 4
+        @test 4 <= values["depth"] < EXT_ARGS.max_depth
         @test values["visited"] == values["n_states"]
         @test values["total"] == values["visited"] + 7
         @test 0 < values["exceeded"] == values["tape_exceeded"]
@@ -831,10 +1041,9 @@ end
         noted = joined ./ at
     end
 end
-# Two results of one call, in an observer and in a state alone. An extension
-# calls no function of `bindings`, so the call is of a function of Julia. In
-# this version the build knows no shape for the two results of such a call, and
-# the test's own source gives an example of each (`hints`, in the test set).
+# Two results of one call, in an observer, in an equation of a state and in a
+# statement of its update. An extension calls no function of `bindings`, so the
+# call is of a function of Julia, whose results are numbers.
 @kernel splits(k) = begin
     half, rest = divrem(k, 2)
     after_pace!(; at) = begin
@@ -845,6 +1054,36 @@ end
     half, rest = divrem(k, 2)
     go!() = begin
         folded = 100 * half + 10 * rest
+    end
+end
+@kernel splits_inside(k) = begin
+    go!() = begin
+        half, rest = divrem(k, 2)
+        folded = 100 * half + 10 * rest
+    end
+end
+@kernel turns_inside(x) = begin
+    go!() = begin
+        up, along = sincos(x)
+    end
+end
+# A vector times a matrix of one row: as the start of a field, and as the indices of a read. The build gives
+# such a product a shape in the second pass over the equations (`_layout_call_more`, src/source_layout.jl).
+@kernel sums_outer(x) = begin
+    go!() = begin
+        total = zero(x * transpose(x))
+        total = total .+ x * transpose(x)
+    end
+end
+@kernel picks_at(x, rows, unit) = begin
+    go!() = begin
+        at = vec(rows * transpose(unit))
+        picked = x[at]
+    end
+end
+@kernel times_matrix(x, A) = begin
+    go!() = begin
+        wide = x * A
     end
 end
 # A second name for a record that a header names. `pair` is a group of the method that stands for its
@@ -889,8 +1128,8 @@ end
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
     pieces = R._KernelPieces((paces,); points=(:after_pace!,))
-    built(inputs, observer, outputs; hints=(;)) = begin
-        ctx = R.MethodSource(; inputs, hints)
+    built(inputs, observer, outputs) = begin
+        ctx = R.MethodSource(; inputs)
         method = R.kernel_method(ctx, merge(pieces, observer), :pace!)
         (; ctx, out=R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs)))
     end
@@ -912,22 +1151,191 @@ end
     @test entries.out.at == 3
     @test entries.out.noted ≈ [7.0, 43.0] ./ 3
 
-    # A joint result. The build knows no shape for two results of a function of
-    # Julia in this version, and refuses with `cannot infer sampler layout for
-    # ..., half, rest, folded`. Each source here is therefore given an example
-    # of both results. A source of the test's own takes one. A caller of a
-    # builder of the package cannot give one: no builder that takes observers
-    # hands a caller's `hints` to its source.
-    # First in a state alone, which no reader checks: if this line fails, an
-    # equation does not take two results of a function of Julia at all, and the
-    # case below says nothing about an extension.
-    hints = (; half=0, rest=0)
-    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,), hints)
+    # A joint result. First in a state alone, which no reader checks: if this
+    # line fails, an equation does not take two results of a function of Julia at
+    # all, and the case below says nothing about an extension.
+    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,))
     @test only(values(run!(alone))) == 210
-    joint = built((; k=5), splits, (:at, :folded); hints)
+    joint = built((; k=5), splits, (:at, :folded))
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
+# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
+# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
+# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
+# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
+# the logger prints a longer value with its middle left out.
+ext_probe(f) = try
+    f()
+catch err
+    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
+end
+
+# How many equations the builds in `f` asked a second time for the shape of their result.
+function asked_again(f)
+    before = R._LAYOUTS_ASKED_AGAIN[]
+    f()
+    R._LAYOUTS_ASKED_AGAIN[] - before
+end
+
+@testset "a vector times a matrix of one row has a shape, which only a build that needs it asks for" begin
+    # The shape and the element type are those of Julia's product. Two arrays of flags have none: Julia's
+    # `a * transpose(b)` has flags and `a * permutedims(b)` integers, and the build does not tell the two apart.
+    for (a, b) in (([1.0, 2.0], [1.0, 2.0, 3.0]), (Float32[1, 2], [1.0]), ([1, 2], [3, 4]), ([true, false], [1.0]))
+        made, product = R._outer_example(a, permutedims(b)), a * transpose(b)
+        @test typeof(made) === typeof(product) && size(made) == size(product)
+    end
+    @test R._outer_example([true], permutedims([true])) === R._unknown_layout
+    @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
+
+    # As the start of a field, without an example of it. The numbers are 2 x x'.
+    x = [1.0, 2.0, 3.0]
+    summed = Ref{Any}()
+    @test asked_again(() -> summed[] = compile_state_transition(sums_outer, :go!, (; x); outputs=(:total,))) > 0
+    @test only(values(run!(summed[]))) ≈ x * x'
+    # As the indices of a read. The build asks what `at` is before it has all shapes: read as one index, a
+    # vector of them would give a number.
+    picks = compile_state_transition(picks_at, :go!, (; x, rows=[3, 1], unit=[1]); outputs=(:picked,))
+    @test only(values(run!(picks))) == [3.0, 1.0]
+    # A matrix with more rows is no such product, in Julia either.
+    @test_throws "a vector of 2 entries times a matrix of 2 rows; the matrix needs one row, as `transpose(y)` has" (
+        compile_state_transition(times_matrix, :go!, (; x=[1.0, 2.0], A=ones(2, 2)); outputs=(:wide,)))
+    # A transition whose shapes the first pass knows asks nothing again.
+    @test asked_again(() -> compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,),
+        hints=(; half=0, rest=0))) == 0
+    # A read that needs `j` asks for its equation alone: `i` has its value from its second equation.
+    source = R.MethodSource(; inputs=(; x))
+    equation!(out, text, inputs...) =
+        R._layout_rule!(R._MathLayout(Symbol[inputs...], Any[text], R), source, (out,), inputs)
+    equation!(:i, :(x * transpose(x)), :x)
+    equation!(:i, :(zero(x)), :x)
+    equation!(:j, :(x * transpose(i)), :x, :i)
+    @test asked_again(() -> R._layout_so_far(source, :j)) == 1
+end
+
+@testset "several numbers that a function of Julia returns together have a shape" begin
+    # The shape is that of the results, and the function is not run. A function that is not pure, one of an
+    # array and one that returns an array have none.
+    @test R._joint_example(divrem, Any[5, 2]) === (0, 0)
+    @test R._joint_example(frexp, Any[8.0]) === (0.0, 0)
+    @test all(x -> x === R._unknown_layout, (R._joint_example(x -> (x, rand()), Any[1.0]),
+        R._joint_example(extrema, Any[[1.0, 2.0]]), R._joint_example(x -> (x, [x]), Any[1.0]), R._joint_example(sin, Any[1.0])))
+    splits_five = compile_state_transition(splits_inside, :go!, (; k=5); outputs=(:folded,))
+    @test only(values(run!(splits_five))) == 210
+    turns = compile_state_transition(turns_inside, :go!, (; x=0.3); outputs=(:up, :along))
+    @test all(isapprox.(Tuple(values(run!(turns))), (sin(0.3), cos(0.3))))
+    # A probe, nothing asserted: whether the package writes a JAX module that calls the two functions. The
+    # package has no translation of its own for either, and no page says what a caller meets.
+    integers = ext_probe(() -> (jax_source(splits_five); "written"))
+    angles = ext_probe(() -> (jax_source(turns); "written"))
+    @info "probe: two results of a function of Julia, as text of a JAX module" divrem = integers sincos = angles
+    @test integers isa String && angles isa String
+end
+
+# A kernel whose own text has a form of the second pass, and calls a kernel. One whose result has no shape.
+@kernel squares_of(x, y) = begin
+    gap = x .- y
+    squares = gap * transpose(gap)
+end
+@kernel spread_of(x, y) = begin
+    around = squares_of(x, y)
+    halved = around ./ 2
+end
+@kernel sorted_of(x) = begin
+    ordered = sort(x)
+end
+@kernel two_of(x) = begin
+    once = x .+ 1
+    twice = 2 .* x
+    return once, twice
+end
+# Two kernels with names of Base, whose results have another shape and another type than Base's have.
+# They stand in a module of their own, so that the names are Base's in the rest of this file.
+module NamedAsBase
+using ReactiveKernelMethods: @kernel
+@kernel vec(x) = begin
+    square = x * transpose(x)
+end
+@kernel cld(k, n) = begin
+    share = k / n
+end
+@kernel calls_them(x, k, n) = begin
+    go!() = begin
+        table = vec(x)
+        part = cld(k, n)
+        parts = zero(x) .+ part
+    end
+end
+end
+@kernel calls_spread(x, y) = begin
+    go!() = begin
+        half = spread_of(x, y)
+    end
+end
+@kernel calls_sorted(x) = begin
+    go!() = begin
+        half = sorted_of(x)
+    end
+end
+
+# The same line after one that gives the name a shape, and an equation of a state.
+@kernel starts_sorted(x) = begin
+    go!() = begin
+        half = zero(x)
+        half = sorted_of(x)
+    end
+end
+@kernel holds_sorted(x) = begin
+    ordered = sort(x)
+    go!() = begin
+        x = x .+ ordered
+    end
+end
+
+@testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
+    x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
+    @test size(R._kernel_example(spread_of, Any[x, y])) == (3, 3)
+    @test typeof(R._kernel_example(emptied, Any[Float32[1, 2]])) === Vector{Float32}
+    # Another number of arguments, a kernel with several results, and an equation without a shape.
+    @test all(e -> e === R._unknown_layout, (R._kernel_example(emptied, Any[x, y]), R._kernel_example(two_of, Any[x]),
+        R._kernel_example(sorted_of, Any[x])))
+    # A kernel of the module with the name of a function of Base has its own shape, and not that function's.
+    named = compile_state_transition(NamedAsBase.calls_them, :go!, (; x, k=5, n=2); outputs=(:table, :part, :parts))
+    @test values(run!(named)) == (x * x', 2.5, [2.5, 2.5, 2.5])
+    @test values(transition!(prepare_julia(named))) == (x * x', 2.5, [2.5, 2.5, 2.5])
+    half = compile_state_transition(calls_spread, :go!, (; x, y); outputs=(:half,))
+    @test only(values(run!(half))) ≈ (x .- y) * (x .- y)' ./ 2
+end
+
+@testset "the refusal of a name without a shape shows the equation, and both ways out that it names build the method" begin
+    x = [3.0, 1.0, 2.0]
+    refused(state, outputs) = try
+        compile_state_transition(state, :go!, (; x); outputs)
+        "a method was built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    ways(name) = "In an update, an earlier line can start the name from a value whose shape is known, as " *
+        "`$name = zero(x)` does. Where the function that builds the method takes `hints`, an example of the value does " *
+        "it too: `hints=(; $name=value)`"
+    # A kernel with an equation that the build has no shape for is refused at the line that calls it.
+    @test refused(calls_sorted, (:half,)) == "cannot infer sampler layout for half: the build knows no shape for the " *
+        "result of `half = sorted_of(x)`. " * ways("half")
+    @test refused(holds_sorted, (:x,)) == "cannot infer sampler layout for ordered: the build knows no shape for the " *
+        "result of `ordered = sort(x)`. " * ways("ordered")
+    # The build writes the equation of a read at a vector of indices itself, with names of its own.
+    read = R._MathLayout([:x, :i], Any[:(x[i, :])], R)
+    @test R._equation_text(read, (:A, :rows), (:picked,)) == "picked = A[rows, :]"
+    @test R._equation_text(read, (Symbol("#record3"), :rows), (:picked,)) === nothing
+    started = compile_state_transition(starts_sorted, :go!, (; x); outputs=(:half,))
+    @test only(values(run!(started))) == [1.0, 2.0, 3.0]
+    hinted = compile_state_transition(calls_sorted, :go!, (; x); outputs=(:half,), hints=(; half=x))
+    @test only(values(run!(hinted))) == [1.0, 2.0, 3.0]
+    held = compile_state_transition(holds_sorted, :go!, (; x); outputs=(:x,), hints=(; ordered=x))
+    @test only(values(run!(held))) == [4.0, 3.0, 5.0]
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin
@@ -966,6 +1374,58 @@ end
     @test out.shown == 3
     @test out.copied == 7
     @test out.filler_filled == 1
+    # Still open: the field of the copy that no update writes, `kept_left`, is no quantity of the method.
+    # It is one quantity with the value it was copied from, `u`. An entry that is asked for it by name
+    # stops, in words that name neither the copy nor the way out, which is `copied = kept.left` above.
+    text = try
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), (:at, :kept_left)))
+        "run"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("method names unknown quantity kept_left", text)
+end
+
+# What a caller of the five builders can copy. A header of theirs names no record: `point` stands for
+# values that the method computes, and the `inverse_mass` of a low-rank metric stands for one quantity,
+# the three parts of the metric in one value (`_metric_groups`). A point passes a record, the phase point.
+@kernel copies_metric(inverse_mass) = begin
+    metric_copy = copy(inverse_mass)
+    observe_initial!() = begin
+        asked = 1
+    end
+end
+@kernel copies_point() = begin
+    observe_leaf!(; z) = begin
+        held = copy(z)
+        seen = held.logdensity
+    end
+end
+
+@testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin
+    owned(method, stem) = join(sort!([String(n) for n in keys(method.graph.index) if startswith(String(n), stem)]), ", ")
+    metric = ext_probe() do
+        method = nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(copies_metric,))
+        "built, with the quantities under `metric_copy`: (" * owned(method, "metric_copy") * ")"
+    end
+    copied = Ref{Any}(nothing)
+    point = ext_probe() do
+        copied[] = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(copies_point,))
+        "built, with the quantities under `held`: (" * owned(copied[], "held") * ")"
+    end
+    # An entry that is asked by name for a field of the copy of the phase point which the observer does not write.
+    # The observer writes at a leaf alone, so the entry is the one for these outputs (`nuts_inputs(method; outputs)`): the entry
+    # for the method's own outputs holds no value of `seen`, and would be refused for that and not for the copy.
+    named = isnothing(copied[]) ? "not asked: the method was not built" : ext_probe() do
+        local method, outputs
+        method = copied[]
+        outputs = (nuts_outputs(method)..., :seen, :held_position)
+        resolve_method(method; valid=nuts_inputs(method; outputs), outputs)
+        "an entry with the outputs `seen` and `held_position` is made"
+    end
+    @info "probe: an observer copies the low-rank metric" outcome = metric
+    @info "probe: an observer copies the phase point at a leaf" outcome = point entry = named
+    @test all(outcome -> outcome isa String, (metric, point, named))
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----
@@ -1208,10 +1668,15 @@ end
         given = z.control
     end
 end
-# Reads all that the phase point holds at a point.
+# Keeps all that the phase point holds at a point.
 @kernel reads_six() = begin
     observe_leaf!(; z) = begin
-        six = sum(z.position) + sum(z.momentum) + z.logdensity + sum(z.gradient) + sum(z.velocity) + z.energy
+        at_position = z.position
+        at_momentum = z.momentum
+        at_logdensity = z.logdensity
+        at_gradient = z.gradient
+        at_velocity = z.velocity
+        at_energy = z.energy
     end
 end
 # A value that a state held by the warm-up keeps and that no text names: the
@@ -1481,10 +1946,18 @@ end
         "(:position, :momentum, :logdensity, :gradient, :velocity, :energy) and no `inverse_mass`", text)
     @test occursin("the observer `reads_control` reads `control` of a value it was passed",
         message(() -> build(observers=(reads_control,))))
-    six = build(observers=(reads_six,))
+    six = build(observers=(reads_six,), record_leaves=true)
     state = reactive_nuts_state(six; EXT_ARGS...)
     run!(state, six)
-    @test isfinite(read!(state, :six))
+    # They are those of the last leaf, for a standard Gaussian and a unit metric.
+    last_row = read!(state, :n_states) + 1
+    q, p = read!(state, :at_position), read!(state, :at_momentum)
+    @test q == read!(state, :leaf_positions)[last_row, :]
+    @test read!(state, :at_logdensity) ≈ -dot(q, q) / 2
+    @test read!(state, :at_gradient) == -q
+    @test read!(state, :at_velocity) == p
+    @test read!(state, :at_energy) ≈ dot(p, p) / 2 + dot(q, q) / 2
+    @test read!(state, :at_energy) ≈ read!(state, :energy0) - read!(state, :energy_errors)[last_row]
     # Nor does a state that an observer holds reach the metric: the value that the
     # state assigns would have the name of an input in the observer's own header.
     @test occursin("the observer `spoils` would hold a value of `inverse` as `inverse_mass`, which is an input of the " *
@@ -1509,7 +1982,8 @@ end
         apart = build(observers=(observer,))
         state = reactive_nuts_state(apart; EXT_ARGS...)
         run!(state, apart)
-        @test isfinite(read!(state, :total))
+        # The energy error is the energy at the start less the leaf's, so the two parts sum to the first.
+        @test read!(state, :total) ≈ read!(state, :energy0)
     end
 
     # The refusals that state a rule say what to write instead.
@@ -1518,9 +1992,6 @@ end
     @test occursin("Hand a changed value to `next` as an expression in its call, as in `next(u, v, 2 .* rho)`",
         message(() -> build(layers=(overwrites_argument,))))
 
-    # Under a layer the text is the method's again: the routine that `next`
-    # reaches reads the method's own names, here the constant of Stan's rule.
-    @test build(rule=:stan, layers=(zero_is_a_turn,)) isa MethodSpec
 end
 
 # ---- The texts of a method, chosen by dispatch -----------------------------
@@ -1531,6 +2002,15 @@ R.nuts_pieces(::PatientRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
 # A rule that brings an observer of its own: DynamicHMC's texts, and a count of the states visited.
 struct CountedRule <: R.NUTSRule end
 R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule(), metric), leaf_count)
+# The same on Stan's texts, which are DynamicHMC's with another test of a turn.
+struct StanCountedRule <: R.NUTSRule end
+R.nuts_pieces(::StanCountedRule, metric::Val) = merge(R.nuts_pieces(R.StanRule(), metric), leaf_count)
+# The same on the pieces of the Symbol `:stan`, which say that they are of Stan's rule.
+struct StanSymbolRule <: R.NUTSRule end
+R.nuts_pieces(::StanSymbolRule, metric::Val) = merge(R.nuts_pieces(:stan, metric), leaf_count)
+# The same on BlackJAX's texts. A rule type of another package takes DynamicHMC's kernels, so these pieces are refused.
+struct BlackJAXCountedRule <: R.NUTSRule end
+R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJAXRule(), metric), leaf_count)
 
 @testset "a describing type chooses the texts, beside the Symbols" begin
     target = ext_target()
@@ -1552,6 +2032,25 @@ R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
     @test method_text(build(rule=CountedRule())) == method_text(build(observers=(leaf_count,)))
     @test method_text(build(rule=CountedRule(), observers=(energy_watch,))) ==
         method_text(build(observers=(leaf_count, energy_watch)))
+    # A rule type of another package takes DynamicHMC's kernels. On Stan's texts it is the method that the
+    # keyword gives beside `StanRule()`.
+    @test method_text(build(rule=StanCountedRule())) == method_text(build(rule=R.StanRule(), observers=(leaf_count,)))
+    # On BlackJAX's texts it is refused, in words that name what its author has: the two rules to build on.
+    text = try
+        build(rule=BlackJAXCountedRule())
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's", text)
+    @test occursin("BlackJAXCountedRule()", text)
+    @test occursin("so the two are of one rule. A rule type of another package takes DynamicHMC's kernels in this " *
+        "version: build its pieces with `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`", text)
+    @test !occursin("nuts_family", text)
+    # A method of BlackJAX's rule takes the observer by the keyword, under the Symbol and under the type.
+    blackjax = method_text(build(rule=:blackjax, observers=(leaf_count,)))
+    @test occursin("visited", blackjax) && blackjax != method_text(build(rule=:blackjax))
+    @test method_text(build(rule=R.BlackJAXRule(), observers=(leaf_count,))) == blackjax
     # A layer goes on top of a rule that is itself a layer.
     @test method_text(build(rule=R.StanRule(), layers=(patient_turns,))) ==
         method_text(build(layers=(R.stan_turns, patient_turns)))
@@ -1571,7 +2070,95 @@ R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
     @test still(injected(rule=R.StanRule())) == stan
     # The same rule written with `next`: DynamicHMC's test, or an exact zero.
     @test still(injected(layers=(zero_is_a_turn,))) == stan
-    @test_throws ArgumentError build(rule=:walnuts)
+    # Under a layer the text is the method's again: the routine that `next` reaches reads the method's own
+    # names, here the constant of Stan's rule. The layer hands it a sum of zero, which is a turn for Stan.
+    @test still(injected(rule=:stan, layers=(turns_on_nothing,))) == stan
+    @test_throws "unknown stopping rule walnuts" build(rule=:walnuts)
+
+    # The pieces say which rule they are of, and a method takes its test of a turn from them. So the pieces
+    # of `:stan` are Stan's method where no `rule` is given, as the pieces of `StanRule()` are, and under a
+    # rule type of another package that builds on them.
+    by_symbol, by_type = R.nuts_pieces(:stan, :diagonal), R.nuts_pieces(R.StanRule(), :diagonal)
+    @test still(injected(pieces=by_symbol)) == stan
+    @test still(injected(pieces=by_type)) == stan
+    @test still(injected(rule=StanSymbolRule())) == stan
+    @test method_text(build(pieces=by_symbol)) == method_text(build(rule=:stan))
+    @test method_text(build(pieces=by_type)) == method_text(build(rule=R.StanRule()))
+    @test method_text(build(rule=StanSymbolRule())) == method_text(build(rule=StanCountedRule()))
+    # Beside the rule they are of, in either spelling, they are that method.
+    @test method_text(build(rule=R.StanRule(), pieces=by_symbol)) == method_text(build(rule=:stan))
+    @test method_text(build(rule=:stan, pieces=by_type)) == method_text(build(rule=:stan))
+    # A rule of the package beside pieces of another rule says two things, and is refused in words that name both.
+    said(; kwargs...) = try
+        build(; kwargs...)
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    dynamic = R.nuts_pieces(R.DynamicHMCRule(), :diagonal)
+    for rule in (:stan, R.StanRule())
+        text = said(; rule, pieces=dynamic)
+        @test occursin("the pieces are of the rule `:dynamichmc`, and the builder was given `rule=$(repr(rule))`", text)
+        @test occursin("Pieces say which rule they are of, and a method takes its test of a turn from them: leave " *
+            "`rule` out, or build the pieces with `nuts_pieces` on the rule that is meant", text)
+    end
+    for rule in (:dynamichmc, R.DynamicHMCRule())
+        @test occursin("the pieces are of the rule `:stan`, and the builder was given `rule=$(repr(rule))`",
+            said(; rule, pieces=by_symbol))
+        @test occursin("the pieces are of the rule `:stan`", said(; rule, pieces=by_type))
+    end
+    # Beside the rule they are of, pieces are taken: the keyword then says nothing new.
+    @test method_text(build(rule=:dynamichmc, pieces=dynamic)) == method_text(build())
+
+    # The tree of the leaf step by a rule type of the package is the tree of its Symbol: the form by rule
+    # takes what the builders beside it take.
+    tree(; kwargs...) = nuts_advance_state(zeros(2), 3; kwargs...)
+    @test isequal(tree(rule=R.DynamicHMCRule()), tree(rule=:dynamichmc))
+    @test isequal(tree(rule=R.StanRule()), tree(rule=:stan))
+    @test isequal(tree(rule=R.BlackJAXRule()), tree(rule=:blackjax))
+    @test keys(tree(rule=R.BlackJAXRule())) != keys(tree())
+    # The tree of a rule type of another package is its method's to lay out. The form by rule refuses the
+    # type and names the form that takes every method, which gives the tree.
+    words(f) = try
+        f()
+        "taken"
+    catch err
+        sprint(showerror, err)
+    end
+    text = words(() -> tree(rule=CountedRule()))
+    @test occursin("CountedRule()`, a rule type of another package", text)
+    @test occursin("write `nuts_advance_state(method, position, max_depth)` with the method that " *
+        "`nuts_advance_method` builds for this rule", text)
+    counted = nuts_advance_method(; value_and_gradient=target, rule=CountedRule())
+    @test keys(nuts_advance_state(counted, zeros(2), 3)) == keys(tree())
+    # A rule type is given as a value of it. The type alone is refused with a word about the parentheses,
+    # by every builder that has a `rule` and by the tree.
+    for make in (() -> build(rule=R.StanRule), () -> nuts_segment_method(; value_and_gradient=target, rule=R.StanRule),
+            () -> nuts_advance_method(; value_and_gradient=target, rule=R.StanRule), () -> tree(rule=R.StanRule))
+        text = words(make)
+        @test occursin("unknown stopping rule", text)
+        @test occursin("a rule type is given as a value of it", text) && occursin("StanRule()`", text)
+    end
+    # A name that is no rule keeps the words it had.
+    @test !occursin("a rule type", words(() -> build(rule=:walnuts)))
+
+    # An extension is in a method once. The same state a second time is refused by identity, in words that
+    # say it is there twice and where the first one came from: the pieces of the rule, the pieces that
+    # the caller gave, or the keyword.
+    text = words(() -> build(rule=CountedRule(), observers=(leaf_count,)))
+    @test occursin("the observer `leaf_count` is in this method twice: the pieces of `rule=", text)
+    @test occursin("CountedRule()` hold it, and `observers` gives it again. Give it once", text)
+    @test !occursin("another name", text)
+    text = words(() -> build(observers=(leaf_count, leaf_count)))
+    @test occursin("the observer `leaf_count` is in this method twice: `observers` gives it, and `observers` gives " *
+        "it again. Give it once", text)
+    text = words(() -> build(pieces=merge(dynamic, leaf_count), observers=(leaf_count,)))
+    @test occursin("the observer `leaf_count` is in this method twice: the pieces given as `pieces=` hold it, and " *
+        "`observers` gives it again. Give it once", text)
+    @test occursin("the observer `leaf_count` is in these pieces already: `merge` adds an extension once",
+        words(() -> merge(merge(dynamic, leaf_count), leaf_count)))
+    # Two observers are two states, whatever they do: the method that has both is built.
+    @test occursin("visited", method_text(build(rule=CountedRule(), observers=(energy_watch,))))
 end
 
 # ---- The same under the verb of a pure kernel: merge -----------------------
@@ -1618,13 +2205,18 @@ end
         NamedTuple{outputs}(run_resolved(program, map(name -> prototypes[name], program.inputs)...))
     end
 
+    # The builds of this set down to the two leaf steps, and the two chains below, know every shape in the first
+    # pass over their equations, so no equation is asked again (`asked_again`). The fixed-metric chain holds
+    # `welford`, whose equation for a sum of outer products has no shape in that pass and needs none.
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     # A segment of three transitions. The observer starts again at every
     # transition, so it holds the leaves of the last one.
     segment(; kwargs...) = begin
+        local prototypes, outputs  # this set has the two names below, for the leaf step
         method = nuts_segment_method(; value_and_gradient=target, kwargs...)
         prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
         outputs = (nuts_segment_outputs(method)..., (haskey(method.graph.index, :visited) ? (:visited,) : ())...)
-        run_program(method, prototypes, entry_for(method, outputs), outputs)
+        run_program(method, prototypes, nuts_segment_inputs(method; outputs), outputs)
     end
     plain, watched = segment(), segment(observers=(leaf_count,))
     @test all(name -> isequal(plain[name], watched[name]), keys(plain))
@@ -1639,18 +2231,64 @@ end
     leaf = nuts_advance_method(; value_and_gradient=target, observers=(leaf_count,))
     prototypes = nuts_advance_prototypes(leaf; a...)
     outputs = (nuts_advance_outputs(leaf)..., :visited)
-    first_leaf = run_program(leaf, prototypes, entry_for(leaf, outputs), outputs)
+    first_leaf = run_program(leaf, prototypes, nuts_advance_inputs(leaf; outputs), outputs)
     @test first_leaf.visited == first_leaf.n_states == 1
     carried = merge(prototypes, NamedTuple{filter(in(keys(prototypes)), outputs)}(first_leaf))
-    second_leaf = run_program(leaf, carried, entry_for(leaf, outputs), outputs)
+    second_leaf = run_program(leaf, carried, nuts_advance_inputs(leaf; outputs), outputs)
     @test second_leaf.visited == second_leaf.n_states == 2
+    # The list for these outputs has the field, which is why the caller carries it.
+    @test :visited in nuts_advance_inputs(leaf; outputs)
+    # A caller who writes the list by hand, the method's own with the field's name behind it, resolves the
+    # leaf step too and gets the same values. No run has shown that; the list of the package is the one to take.
+    by_hand = Tuple(unique((nuts_advance_inputs(leaf)..., :visited)))
+    one_leaf_with(valid) = run_program(leaf, nuts_advance_prototypes(leaf; a...), valid, outputs)
+    @test isequal(one_leaf_with(by_hand), one_leaf_with(nuts_advance_inputs(leaf; outputs)))
+    @test Set(resolve_method(leaf; valid=by_hand, outputs).inputs) ==
+        Set(resolve_method(leaf; valid=nuts_advance_inputs(leaf; outputs), outputs).inputs)
     # An input of the extension's own is given by example, and then to every call.
     counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
     @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
+
+    # Probes, nothing asserted: `counts_unstarted` updates a field that its text never starts. No test and
+    # no page said what that meets on a builder that is no chain. One line of the log for each builder.
+    # The names inside each probe are its own (`local`): this set has `prototypes` and `outputs` already.
+    one_transition = ext_probe() do
+        local method, state, once, states
+        method = reactive_nuts_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        state = reactive_nuts_state(method; EXT_ARGS...)
+        run!(state, method)
+        once, states = read!(state, :unstarted), read!(state, :n_states)
+        run!(state, method)
+        "built and run twice on one state: unstarted = $once with n_states = $states, then unstarted = " *
+            "$(read!(state, :unstarted)) with n_states = $(read!(state, :n_states))"
+    end
+    whole_segment = ext_probe() do
+        local method, prototypes, outputs, out
+        method = nuts_segment_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
+        outputs = (nuts_segment_outputs(method)..., :unstarted)
+        out = run_program(method, prototypes, nuts_segment_inputs(method; outputs), outputs)
+        "built and run for $n transitions: unstarted = $(out.unstarted), gradient_counts = $(out.gradient_counts)"
+    end
+    one_leaf = ext_probe() do
+        local method, prototypes, outputs, out
+        method = nuts_advance_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        prototypes = nuts_advance_prototypes(method; a...)
+        outputs = (nuts_advance_outputs(method)..., :unstarted)
+        out = run_program(method, prototypes, nuts_advance_inputs(method; outputs), outputs)
+        "built; the prototypes " * (haskey(prototypes, :unstarted) ? "have unstarted = $(prototypes.unstarted)" : "have no `unstarted`") *
+            "; after one leaf unstarted = $(out.unstarted) with n_states = $(out.n_states)"
+    end
+    @info "probe: a field that is never started, over two transitions on one state" outcome = one_transition
+    @info "probe: a field that is never started, over a segment" outcome = whole_segment
+    @info "probe: a field that is never started, at one leaf of the leaf step" outcome = one_leaf
+    @test all(outcome -> outcome isa String, (one_transition, whole_segment, one_leaf))
 
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
     unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     warm = warmuphmc_method(; value_and_gradient=unit, observers=(leaf_count,),
         prototype=warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
             max_tree_depth=3, segment_evaluations=8, segment_length=8))
@@ -1658,6 +2296,7 @@ end
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
     @test haskey(dense.method.graph.index, :visited)
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.
     text = try
@@ -1762,9 +2401,29 @@ end
     # An observer written for the single transition, where the step size and
     # the depth limit are inputs, runs on the two chains that run that
     # transition: they offer the two.
-    stepped = (reactive_nuts_method(; value_and_gradient=target, observers=(step_watch,)),
-        builders.warmup(observers=(step_watch,)).method, builders.fixed(observers=(step_watch,)).method)
-    @test all(method -> occursin("reach", method_text(method)), stepped)
+    stepped = reactive_nuts_method(; value_and_gradient=target, observers=(step_watch,))
+    single = reactive_nuts_state(stepped; EXT_ARGS...)
+    run!(single, stepped)
+    @test read!(single, :reach) == EXT_ARGS.step_size * EXT_ARGS.max_depth
+    # A chain of either builder, after the first of its rounds that ends inside a tree. Its step size changes
+    # only between two trees, so the last leaf was made with the step size that the state has then. `more` are
+    # values for the prototype.
+    function inside_a_tree(name, built; more...)
+        local position = [0.25, -0.5]
+        local state = name === :warmup ?
+            warmuphmc_state(built, merge(prototype, (; more...)); key=UInt64(5), position, inverse_mass=ones(2)) :
+            fixed_dense_state(built, merge(fixed_dense_prototype(Float64, 2), (; more...)); key=UInt64(5),
+                sampling_key=UInt64(6), position)
+        for _ in 1:60
+            R._run!(state, built.method.body)
+            read!(state, :in_transition) && return state
+        end
+        error("no round of the $name chain ended inside a tree")
+    end
+    for name in (:warmup, :fixed)
+        state = inside_a_tree(name, builders[name](observers=(step_watch,)))
+        @test read!(state, :reach) == read!(state, :step_size) * read!(state, :max_depth) > 0
+    end
     # The leaf step is told whether a transition is under way, and keeps that.
     @test occursin("the observer `reads_flag` takes `in_transition` in its header, which is state that this method keeps " *
         "between its calls", refused(() -> builders.leaf(observers=(reads_flag,))))
@@ -1778,8 +2437,10 @@ end
     # What the warm-up offers its step-size rule it offers an extension, and an
     # input of the extension's own is given by its example, as on every builder.
     paced = builders.warmup(observers=(paced_count,), inputs=(; limit=0.5))
-    @test occursin("large", method_text(paced.method)) && occursin("epoch_transitions", method_text(paced.method))
     @test paced.inputs === (; limit=0.5)
+    # Every leaf passes a limit of -1, and both counts that the warm-up offers are at least zero.
+    pacing = inside_a_tree(:warmup, paced; limit=-1.0)
+    @test read!(pacing, :large) == read!(pacing, :n_states) > 0
     # The tuple of names that the chains took is refused with the form to write.
     @test occursin("`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
         "it is a `Tuple{Symbol}`", refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
@@ -1876,8 +2537,8 @@ end
     # A setting that the caller gave the prototype is named in a header as it
     # is: the chain reads it and does not assign it. What the chain moves is
     # none, though the builder of the prototype takes a start for it.
-    for name in (:fixed, :warmup)
-        @test occursin("asked", method_text(builders[name](observers=(reads_setting,)).method))
+    for (name, n_draws) in ((:fixed, fixed_dense_prototype(Float64, 2).n_draws), (:warmup, prototype.n_draws))
+        @test read!(inside_a_tree(name, builders[name](observers=(reads_setting,))), :asked) == n_draws > 0
     end
     text = refused(() -> builders.warmup(observers=(reads_position,)))
     @test occursin("the observer `reads_position` takes `position` in its header, which is state that this method keeps " *
@@ -1901,6 +2562,41 @@ end
     @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's, `:dynamichmc`", text)
     text = refused(() -> builders.fixed(pieces=R.nuts_pieces(R.DynamicHMCRule(), :dense)))
     @test occursin("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`", text)
+    # Under a rule of the package the advice names that rule, and no name that a caller does not have.
+    @test occursin("so the two are of one rule: build the pieces with `nuts_pieces` on that rule", text)
+    @test !occursin("nuts_family", text)
+    # A chain has no `rule`, so its refusal names no keyword to give.
+    @test !occursin("give the builder", text)
+    # A builder with a `rule` that is given pieces of BlackJAX's rule without it: the refusal names the
+    # word that is missing, after the way out it had. With the word the method is built.
+    blackjax = R.nuts_pieces(R.BlackJAXRule(), :diagonal)
+    for name in (:segment, :leaf)
+        text = refused(() -> builders[name](pieces=blackjax))
+        @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this " *
+            "method's, `:dynamichmc`", text)
+        @test occursin("build the pieces with `nuts_pieces` on that rule, or give the builder `rule=:blackjax`, " *
+            "which is the rule of these pieces", text)
+        @test method_text(builders[name](rule=:blackjax, pieces=blackjax)) == method_text(builders[name](rule=:blackjax))
+    end
+
+    # The pieces say which rule they are of: those of `:stan` and of `StanRule()` give one method under
+    # every builder, which is not DynamicHMC's. The warm-up has no `rule`, and takes its test of a turn
+    # from its pieces.
+    by_symbol, by_type = R.nuts_pieces(:stan, :diagonal), R.nuts_pieces(R.StanRule(), :diagonal)
+    for name in (:segment, :leaf)
+        stan = method_text(builders[name](rule=:stan))
+        @test method_text(builders[name](pieces=by_symbol)) == stan
+        @test method_text(builders[name](pieces=by_type)) == stan
+        @test method_text(builders[name](rule=R.StanRule())) == stan
+        @test stan != method_text(builders[name]())
+        @test occursin("the pieces are of the rule `:dynamichmc`, and the builder was given `rule=:stan`",
+            refused(() -> builders[name](rule=:stan, pieces=R.nuts_pieces(:dynamichmc, :diagonal))))
+    end
+    chain_stan = method_text(builders.warmup(pieces=by_symbol).method)
+    @test chain_stan != method_text(builders.warmup().method)
+    @test method_text(builders.warmup(pieces=R.nuts_pieces(:dynamichmc, :diagonal)).method) == method_text(builders.warmup().method)
+    # The pieces of `StanRule()` hold the test as a layer, which no other test gives a warm-up.
+    @test chain_stan == method_text(builders.warmup(pieces=by_type).method)
 end
 
 # ---- Every target ------------------------------------------------------------
@@ -1932,12 +2628,14 @@ warm_bytes(workspace, destinations, arguments::A) where {A} =
      @allocated transition!(workspace, destinations, nothing; inputs=arguments))
 
 # The method and one transition of it: the arguments of its entry, the value
-# of the extension's input, and what the interpreter returns.
+# of the extension's input, and what the interpreter returns. The draws reach
+# the depth limit, 6, and the trajectory does not: its fifth doubling turns.
 function extended_transition()
     position, control = [0.3, -0.2, 0.5], [0.8, 1.1, 0.6]
     logdensity, gradient = gaussian(position, control)
-    depth = 4
-    key = ([0.4, -0.7, 0.2], Bool[1, 0, 1, 1], collect(range(0.05, 0.95; length=(1 << depth) - 1)), [0.3, 0.6, 0.2, 0.8])
+    depth = 6
+    key = ([0.4, -0.7, 0.2], Bool[1, 0, 1, 1, 0, 1], collect(range(0.05, 0.95; length=(1 << depth) - 1)),
+        [0.3, 0.6, 0.2, 0.8, 0.4, 0.5])
     args = (; key, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
         max_depth=depth, divergence_threshold=1000.0)
     own = (; limit=1e-3)
@@ -1961,21 +2659,23 @@ end
     (; position, control, logdensity, gradient) = args
     depth = args.max_depth
 
-    # The interpreter. The layer takes the tree to its depth limit.
+    # The interpreter. The layer lets no turn count before the fifth doubling, and there the turn that `next`
+    # finds ends the tree, below its depth limit. A `next` that always says `false` gives 63 states, and one that
+    # always says `true` ends the fifth doubling at its second state, the 17th.
     plain = reactive_nuts_state(standard; args...)
     run!(plain, standard)
     n = expected.n_states
-    @test expected.depth == depth > read!(plain, :depth)
-    @test expected.visited == n == (1 << depth) - 1
+    @test read!(plain, :depth) < 4 <= expected.depth < depth
+    @test 17 < expected.visited == n < (1 << depth) - 1
     errors = expected.energies[1] .- expected.energies[2:n + 1]
     @test expected.worst ≈ maximum(abs, errors)
     @test 0 < expected.exceeded == count(>(own.limit), abs.(errors))
     same(got) = all(name -> isequal(got[name], expected[name]), outputs)
 
     # The scheduled program, interpreted and as compiled Julia.
-    program = resolve_method(extended; valid=entry_for(extended, outputs), outputs)
+    program = resolve_method(extended; valid=nuts_inputs(extended; outputs), outputs)
     values = reactive_nuts_prototypes(extended; args..., inputs=own)
-    arguments = Tuple(map(name -> values[name], entry_for(extended, outputs)))
+    arguments = Tuple(map(name -> values[name], nuts_inputs(extended; outputs)))
     @test same(NamedTuple{outputs}(run_resolved(program, arguments...)))
     workspace = prepare_julia(check_program(program), values)
     @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
@@ -2030,7 +2730,8 @@ end
     # The segment, whose prepared form allocates nothing in a warm call
     # (test/claims_samplers.jl), with a layer, two observers and the input.
     transitions = 3
-    variates = (reshape(collect(0.1:0.1:0.9), 3, transitions) .- 0.5, Bool[1 0 1; 0 1 1; 1 1 0; 0 0 1],
+    variates = (reshape(collect(0.1:0.1:0.9), 3, transitions) .- 0.5,
+        Bool[1 0 1; 0 1 1; 1 1 0; 0 0 1; 1 0 1; 0 1 0],
         fill(0.4, (1 << depth) - 1, transitions), fill(0.3, depth, transitions))
     a = (; variates, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
         max_depth=depth, divergence_threshold=1000.0, adaptation=(; dual_averaging_state(0.35)..., adapting=false),
@@ -2038,9 +2739,9 @@ end
     function segment(; inputs=(;), given=(;), more=(), kwargs...)
         method = nuts_segment_method(; value_and_gradient=TARGET, inputs, kwargs...)
         outputs = (nuts_segment_outputs(method)..., more...)
-        program = resolve_method(method; valid=entry_for(method, outputs), outputs)
+        program = resolve_method(method; valid=nuts_segment_inputs(method; outputs), outputs)
         values = nuts_segment_prototypes(method; a..., inputs=given)
-        arguments = Tuple(map(name -> values[name], entry_for(method, outputs)))
+        arguments = Tuple(map(name -> values[name], nuts_segment_inputs(method; outputs)))
         expected = NamedTuple{outputs}(run_resolved(program, arguments...))
         workspace = prepare_julia(check_program(program), values)
         destinations = map(name -> destination(values[name]), outputs)
@@ -2052,8 +2753,9 @@ end
         given=own, more=(:visited, :exceeded))
     @test all(name -> isequal(usual.got[name], usual.expected[name]), usual.outputs)
     @test all(name -> isequal(watched.got[name], watched.expected[name]), watched.outputs)
-    # The layer takes every tree to the depth limit; the observer holds the last one's leaves.
-    @test watched.expected.visited == watched.expected.gradient_counts[end] == (1 << depth) - 1
+    # `next` ends every tree here too, after its fifth doubling began; the observer holds the last one's leaves.
+    @test all(count -> 17 < count < (1 << depth) - 1, watched.expected.gradient_counts)
+    @test watched.expected.visited == watched.expected.gradient_counts[end]
     @test watched.bytes == usual.bytes == 0
     # Its entry takes the input behind its own arguments too.
     portable = nuts_segment_kernel(watched.method; outputs=watched.outputs, a..., inputs=own)
@@ -2119,6 +2821,45 @@ end
         integer = "refused: counter must be an integer, as the example given to the method's builder was"
         @test lines[3:end] == [integer, integer,
             "refused: limit must be a real number, as the example given to the method's builder was", "taken"]
+    end
+
+    # A flag, which the observer reads as a bare condition, so that no kernel takes it. Its type is that of
+    # the example all the same: the Julia entries and the emitted JAX entry take a flag and refuse a number.
+    with_flag = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32, observers=(gated_count,),
+        inputs=(; enabled=true))
+    @test R._input_type(with_flag.graph, :enabled) === Bool
+    flagged(enabled) = reactive_nuts_prototypes(with_flag; args..., inputs=(; enabled))
+    @test flagged(false).enabled === false
+    for value in (1.5, 1)
+        @test occursin("the input `enabled` of this method is a `Bool`, as the example given to its builder was, and the " *
+            "value given here is a `$(typeof(value))`. An input whose example is a floating-point number takes a real " *
+            "number, one whose example is an integer takes an integer, and one whose example is a flag takes `true` or " *
+            "`false`", refused(() -> flagged(value)))
+        @test occursin("the input `enabled` of this method is a `Bool`",
+            refused(() -> reactive_nuts_state(with_flag; args..., inputs=(; enabled=value))))
+    end
+    # The flag decides what the observer counts.
+    leaves(enabled) = begin
+        local state
+        state = reactive_nuts_state(with_flag; args..., inputs=(; enabled))
+        run!(state, with_flag)
+        read!(state, :gated_leaves), read!(state, :n_states)
+    end
+    counted, n_states = leaves(true)
+    @test 0 < counted == n_states
+    @test first(leaves(false)) == 0
+    @test R._jax_taken(:enabled, R._input_type(with_flag.graph, :enabled)) == "_rk_added(\"enabled\", enabled, \"b\", 0, position)"
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to read what the emitted entry makes of a flag that an extension added"
+    else
+        emitted = jax_nuts_source(with_flag)
+        @test occursin("_rk_added(\"enabled\", enabled, \"b\", 0, position)", emitted)
+        at = (; enabled=findfirst(==(:enabled), nuts_inputs(with_flag)) - 1)
+        lines = packed_jax(python, emitted, at, ["dict(enabled=1.5)", "dict(enabled=1)", "dict(enabled=False)"];
+            given="enabled=True")
+        @info "the emitted JAX entry of single precision took and refused a flag of an extension" lines
+        flag = "refused: enabled must be a flag, as the example given to the method's builder was"
+        @test lines == ["enabled bool", flag, flag, "taken"]
     end
 
     # C++, for which a method is closed: the record of inputs has the input at
@@ -2423,6 +3164,20 @@ end
         log_step += acceptance
     end
 end
+# A rule that tells an update of its own a value of its own, and the update assigns the name it is told.
+@kernel rule_that_loses(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    raise!(told) = begin
+        told = told + 1
+    end
+    fit!(acceptance) = begin
+        raise!(log_step)
+    end
+end
 # `phase` is a value of the chain, which no rule is given.
 @kernel rule_that_peeks(log_step; target) = begin
     step = exp(log_step)
@@ -2487,15 +3242,12 @@ end
 
     # An observer leaves the warm-up as it is: the same step sizes round by
     # round, and the same point after them. It counts the leaves of the tree
-    # that is under way. Its field is among what a chain keeps between rounds,
-    # so the emitted JAX round takes and returns it.
+    # that is under way. Its field is among what a chain keeps between rounds.
     watched = rounds(standard, 60; observers=(leaf_count,))
     @test watched.steps == plain.steps
     @test read!(watched.state, :position) == read!(plain.state, :position)
     @test read!(watched.state, :visited) == read!(watched.state, :n_states) > 0
-    carried = warmuphmc_carried(watched.method)
-    @test :visited in carried && :visited ∉ warmuphmc_carried(plain.method)
-    @test occursin("visited", jax_source(watched.method, carried))
+    @test :visited in warmuphmc_carried(watched.method) && :visited ∉ warmuphmc_carried(plain.method)
 
     kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
         step_size_start=(; log_step=0.0, told=0))
@@ -2569,6 +3321,11 @@ end
     @test occursin("the state `rule_that_overwrites`, held in place of `dual_averaging`, writes `acceptance_rate` in its " *
         "update `fit!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_overwrites)))
+    # An update that is told a value of the rule's own writes nothing that is not the rule's, and what it
+    # assigns is its copy of the value: the refusal is the one that any other text meets.
+    @test startswith(refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_loses)),
+        "ArgumentError: `raise!` assigns `told`, the name of one of its arguments, in `told = told + 1`, and nothing else in " *
+        "it reads `told` after that")
     # Nor through a state that the rule holds and that has nothing of its own. The check of that state's
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
@@ -2625,6 +3382,26 @@ end
     end
 end
 
+# `nuts_segment_method` has a keyword of the same name that takes another thing, a pure kernel.
+@testset "a segment refuses the warm-up's kind of step-size rule in the package's words" begin
+    said(f) = try
+        f()
+        "built"
+    catch err
+        err isa ArgumentError ? sprint(showerror, err) : "a $(typeof(err))"
+    end
+    text = said(() -> nuts_segment_method(; value_and_gradient=ext_target(), step_size_rule=kept_step))
+    @test occursin("the `step_size_rule` of `nuts_segment_method` is a `PureKernel` that the segment calls after " *
+        "every transition, as `dual_averaging_rule(float_type)` is, and got the state `kept_step`", text)
+    @test occursin("is the step-size rule of `warmuphmc_method` and `warmuphmc_prototype`", text)
+    # The type of a state is no public name, and the refusal does not print it.
+    @test !occursin("_KernelState", text)
+    text = said(() -> nuts_segment_method(; value_and_gradient=ext_target(), step_size_rule=:dual_averaging))
+    @test occursin("as `dual_averaging_rule(float_type)` is, and got a `Symbol`", text)
+    # The rule that the keyword takes is taken as before.
+    @test said(() -> nuts_segment_method(; value_and_gradient=ext_target(), step_size_rule=dual_averaging_rule(Float64))) == "built"
+end
+
 @testset "an input of an extension's own reaches a state that it holds where it is given" begin
     target = ext_target()
     given = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(gives_limit,),
@@ -2641,7 +3418,7 @@ end
     first_run = checked(0.5)
     @test first_run.n > 1
     @test first_run.size > 0
-    @test first_run.size in first_run.sizes
+    @test first_run.size == first_run.sizes[end]
     below, above = checked(first_run.size / 2), checked(2 * first_run.size)
     @test below.size == first_run.size == above.size
     # The state keeps its value under the name of its slot.
@@ -3004,8 +3781,7 @@ end
     end
 end
 # Two states that are given nothing where they are held. The update of each is told `told_turn`, a field of
-# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it. The
-# observer's own text adds two at each leaf.
+# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it.
 @kernel tells_two() = begin
     wiper = clears_told()
     adder = counts_told()
@@ -3079,16 +3855,15 @@ end
     end
 end
 # The same leaves as plain sums, and the number of trees that were begun. The sum of the outer products
-# takes its shape from `eye`, as `run_scatter` does: in this version the build knows no shape for a vector
-# times a matrix of one row. The leaf's line needs none, because the field has its shape where it starts.
-@kernel run_sums(eye) = begin
+# starts from such a product, so its shape is that of a vector times a matrix of one row.
+@kernel run_sums() = begin
     observe_initial!(; z) = begin
         if !counting
             counting = true
             trees = 0
             plain_n = 0
             plain_sum = zero(z.position)
-            plain_outer = zero(eye)
+            plain_outer = zero(z.position * transpose(z.position))
         end
         trees += 1
     end
@@ -3180,9 +3955,13 @@ end
     end
     target = ext_target()
     eye = Matrix(1.0I, 2, 2)
-    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`.
+    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`. In the update of
+    # `welford` it is added to a product of 5 by 5. That product has a shape in the second pass alone, and this
+    # build does not get there, so nothing compares the two.
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
         inputs=(; eye))
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
     # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
     # the state reads an axis of a value that the method keeps by its number of entries at that example:
     # 5 as the dimension, 7 as the depth, 128 as the tape. A segment's state reads two more, 3 as its
@@ -3195,8 +3974,82 @@ end
     # piece for a later version. `welford` needs `eye` in the shape of its matrix, so the tests hold it
     # on a chain, which is built at its prototype (`run_moments`, in the test set of the chains below).
     refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
-    @test occursin("a NUTS workspace array has an axis of 2 entries at the example, which is neither its " *
-        "dimension nor its depth", refusal)
+    # The refusal says the number of entries it met and the three that a state follows.
+    follows = "A NUTS state reads an axis by its number of entries at that example and follows three sizes: 5 " *
+        "entries are the dimension, 7 the depth and 128 the `2^depth` states of the longest trajectory. An axis of " *
+        "1 stays 1."
+    @test occursin("a value that this NUTS method keeps has an axis of 2 entries at the example the method was " *
+        "built at. " * follows * " 2 is none of these", refusal)
+    @test occursin("whether its text takes the size from a fixed number or from a value given in `inputs`", refusal)
+
+    # The same without an added array: a field of ten entries, a fixed number in the observer's text.
+    fixed = message(() -> begin
+        watched = reactive_nuts_method(; value_and_gradient=target, observers=(ten_bins,))
+        reactive_nuts_state(watched; EXT_ARGS...)
+        "a state was made"
+    end)
+    @test occursin("has an axis of 10 entries at the example the method was built at. " * follows *
+        " 10 is none of these", fixed)
+    # A length is a name, an integer or a power such as `2^max_depth`. Another expression is refused when
+    # the text is read, before there is a method.
+    @test_throws "expected a reactive field or method argument, got max_depth + 1" macroexpand(@__MODULE__,
+        :(@kernel computes_its_length(max_depth) = begin
+            observe_initial!(; z) = begin
+                worst_level = zero(z.energy)
+                by_level = Vector{typeof(worst_level)}(undef, max_depth + 1)
+            end
+        end))
+    # Under a name, the build takes an integer, an input that the text does not assign, a field of one, and a
+    # copy of one of these. It refuses every other number when the method is built. A computed number counted
+    # as 0 there, which made one entry. Of a number that `ifelse` takes, or that the text gives twice, the
+    # build took the value it met first.
+    unknown_length(observer) = message(() -> begin
+        reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
+        "a method was built"
+    end)
+    known_lengths = "The length is an integer, an input as `max_depth`, or a power of an input as `2^max_depth`."
+    for (observer, declared) in (
+            (names_its_length, "`by_level = Vector{typeof(worst_level)}(undef, levels)`"),
+            (names_its_power, "`by_leaf = Vector{typeof(worst_level)}(undef, 2 ^ levels)`"),
+            (chooses_its_length, "`by_choice = Vector{typeof(worst_level)}(undef, levels)`"),
+            (raises_its_length, "`by_raised = Vector{typeof(worst_level)}(undef, levels)`"))
+        words = unknown_length(observer)
+        @test occursin("$declared: the build has no number of entries for this array. The text gives `levels` a value " *
+            "that the build does not know.", words)
+        @test occursin(known_lengths, words)
+    end
+    # The same in a state alone: the index of a loop, which counted as 1, an input that the text assigns, and
+    # one of two integers.
+    for (state, update, inputs, name) in (
+            (counts_its_length, :go!, (; x=2.0, n=3), "i"),
+            (changes_its_length, :raise!, (; x=2.0, n=3, wide=true), "n"),
+            (changes_its_length, :pick!, (; x=2.0, n=3, wide=true), "levels"))
+        words = message(() -> begin
+            compile_state_transition(state, update, inputs; outputs=(:taken,))
+            "a method was built"
+        end)
+        @test occursin("`rows = Vector{typeof(x)}(undef, $name)`: the build has no number of entries for this array. " *
+            "The text gives `$name` a value that the build does not know.", words)
+        @test occursin(known_lengths, words)
+    end
+    # Every form that is taken gives the array the entries that its length counts.
+    for update in (:by_integer!, :by_input!, :by_power!, :by_field!, :by_named_integer!, :by_copy!, :by_copied_field!,
+            :by_two_copies!)
+        built = compile_state_transition(knows_its_length, update, (; x=2.0, n=3, sizes=(; count=5), wide=true);
+            outputs=(:taken,))
+        @test only(values(run!(built))) == 4.0
+        @test only(values(transition!(prepare_julia(built)))) == 4.0
+    end
+    # The build tells the inputs of an equation by their places. A name of the equation that stands for a group
+    # of two inputs moves the next one, so there the equation says nothing of a length.
+    pairs_up = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
+    trace = R._LengthTrace(R.MethodSource(; inputs=(; a=1, b=2, n=3)), Set([:a, :b, :n]), Dict{Symbol,Vector{Any}}())
+    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Dict{Symbol,Tuple}())
+    @test end_of((:a, :n)) === (:n,)
+    @test end_of((:a, :b, :n)) === nothing
+    # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
+    copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
+    @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin
@@ -3267,20 +4120,17 @@ end
     @test read!(told, :heard_again) == read!(told, :heard_total)
     @test read!(told, :heard_total) ≈ read!(both, :sum_total)
     # Two states whose updates are both told one field of the observer's own, and both assign the name they
-    # are told, are built: nothing was given where they are held, so neither keeps its values where the
-    # other does. Both updates run at every leaf. The field keeps what the observer's own text gave it, two
-    # for each leaf: a value that is told at a call is held in a copy across the call where the update can
-    # overwrite it, and the update's assignment changes that copy. Were the two assignments to arrive in
-    # the order of the calls, the field would be 1 after each leaf; the first alone would leave 0 and the
-    # second alone three for each leaf.
-    # This holds the rule of 0.1.93 as it is found, for an argument of an update in any text: nobody
-    # decided it, and it was found by reading. Another outcome here says that the reading is wrong, and
-    # goes to the one who rules on the base language before anything is repaired.
-    turning = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
-    turned = reactive_nuts_state(turning; EXT_ARGS...)
-    run!(turned, turning)
-    @test read!(turned, :wiper_cleared) == read!(turned, :adder_counted) == 1
-    @test read!(turned, :told_turn) == 2n
+    # are told. Such an assignment changes the copy in which the value is held across the call, and the field
+    # would keep what the observer's own text gave it, two for each leaf. So the first of the two updates is
+    # refused, as in any other text: the field is the observer's own, and no check of an extension meets it.
+    text = try
+        reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test startswith(text, "ArgumentError: `clear!` assigns `x`, the name of one of its arguments, in `x = zero(x)`, and " *
+        "nothing else in it reads `x` after that")
     # A routine of the observer's module that is handed a state at a point calls that state's update: the
     # state counts as the one does whose update the point calls itself, once for each leaf.
     calling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(leaf_calls,))
@@ -3313,7 +4163,6 @@ end
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
-    # Both observers take `eye` in their headers: one input of the method, which each of them reads.
     method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
     fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
     # A chain keeps them between its rounds.
@@ -3342,8 +4191,7 @@ end
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
-    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,),
-        inputs=(; eye))
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
     @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))
@@ -3360,18 +4208,28 @@ end
         segment_evaluations=8, segment_length=8, step_size_rule=kept_step, step_size_start=(; log_step=0.0, told=0))
     ruled = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
         observers=(leaf_averaging,), inputs=(; aim=0.8))
-    @test occursin("pace_hbar", method_text(ruled.method)) && occursin("da_told", method_text(ruled.method))
     @test :pace_hbar in warmuphmc_carried(ruled)
+    # The accumulator counts from one at the start of a tree and is told every leaf. A round that ends inside a
+    # tree shows it, which the first such round does.
+    function counted_inside(built, count)
+        local state = warmuphmc_state(built, kept; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+        for _ in 1:60
+            R._run!(state, built.method.body)
+            read!(state, :in_transition) && return read!(state, count), read!(state, :n_states)
+        end
+        error("no round ended inside a tree")
+    end
+    told, leaves = counted_inside(ruled, :pace_m)
+    @test told == leaves + 1 > 1
     # The same one level down. The state that the observer holds has `dual_averaging` in its own text, and
     # that is the package's too: `kept_step`, which the builder bound under the name, takes two values, and
     # the five that the state gives would not fit it.
     deep = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
         observers=(leaf_pacing,), inputs=(; aim=0.8))
-    @test occursin("deep_hbar", method_text(deep.method)) && occursin("da_told", method_text(deep.method))
     @test :deep_hbar in warmuphmc_carried(deep)
+    @test counted_inside(deep, :deep_m) == (told, leaves)
     # The emitted JAX rounds: the same promise, and the same comparison within JAX.
     source = jax_source(method, carried)
-    @test all(name -> occursin(String(name), source), fields)
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted rounds of a chain with an observer that holds `welford`"

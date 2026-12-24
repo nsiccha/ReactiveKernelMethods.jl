@@ -6,6 +6,7 @@ module TestJuliaData
 
 using Test
 using ReactiveKernelMethods
+import ReactiveKernels
 using ReactiveKernels: @kernel, @traceable
 using LinearAlgebra: dot
 import ReactiveKernelMethods as R
@@ -17,6 +18,16 @@ box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...
 function warmbytes(ws, out, oracle::F, args::T) where {F,T}
     transition!(ws, out, oracle; inputs=args)
     @allocated transition!(ws, out, oracle; inputs=args)
+end
+# The calls of the function `name` in the driver that was emitted for `ws`.
+function driver_calls(ws, name::Symbol)
+    found = Expr[]
+    walk(x) = if x isa Expr
+        x.head === :call && first(x.args) === name && push!(found, x)
+        foreach(walk, x.args)
+    end
+    walk(R.RuntimeGeneratedFunctions.get_expression(ws.driver))
+    found
 end
 
 # The model reads its data through a record that also holds a per-call value,
@@ -120,6 +131,76 @@ end
     overwrite = R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
         sequence(R.ResolvedPublish((:data,), (:other,))))
     @test_throws r"assigned by the method" prepare_julia(overwrite, (; data=zA, other=zA); data=(:data,))
+    # A JAX module is held to the same rule.
+    @test_throws r"assigned by the method" jax_source(overwrite; data=(:data,))
+end
+
+# Declared data stays the same for every call of a run, so no instruction of a
+# method writes an input that is declared data. The Julia driver and a JAX
+# module refuse such a method, and they ask one check for it: the same methods
+# are refused, with the same words.
+#
+# The cases stand against what `prepare_julia` and `jax_source` give and name
+# no function of either. They are meant to outlive the JAX printer that this
+# package has today: whatever writes the module is held to them.
+@testset "a declared input that the method writes is refused by both routes, with the same words" begin
+    # What a build says when it refuses, and `nothing` when it builds.
+    refusal(build) = try
+        build()
+        nothing
+    catch err
+        err isa ArgumentError || rethrow()
+        err.msg
+    end
+    said = "data input data is assigned by the method; data stays the same for every call of a run"
+    copied = R.ResolvedPublish((:data,), (:other,))
+    writers = (
+        # A copy into the input.
+        R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,), sequence(copied)),
+        # The same copy in an arm of a branch, which a call need not take.
+        R.ResolvedMethod(sources(:flag, :data, :other), (:flag, :data, :other), (:data,),
+            sequence(R.ResolvedIf(:flag, sequence(copied), sequence(), (:data,)))),
+        # The result of a kernel.
+        R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
+            sequence(R.ResolvedCall((:data,), box(:twice, x -> 2 .* x), (:other,)))),
+    )
+    for m in writers
+        examples = NamedTuple{m.inputs}(map(n -> n === :flag ? true : zA, m.inputs))
+        @test refusal(() -> prepare_julia(m, examples; data=(:data,))) == said
+        @test refusal(() -> jax_source(m; data=(:data,))) == said
+        # Beside another declared input, the refusal names the one that is written.
+        @test refusal(() -> prepare_julia(m, examples; data=(:other, :data))) == said
+        @test refusal(() -> jax_source(m; data=(:other, :data))) == said
+        # The rule is about declared inputs alone: a module of the same method
+        # is written without the declaration, and with the input declared
+        # that the method reads. (The sets above build the driver of a method
+        # that reads its declared data.)
+        @test jax_source(m) isa String
+        @test jax_source(m; data=(:other,)) isa String
+    end
+
+    # One form is built by the Julia driver and refused for a JAX module: the method assigns the declared
+    # input only by a copy that nothing needs. `data` is no output. It is read before the copy and after
+    # it, and the later read can read `other` in its place: `other` is not declared, the two examples have
+    # one type and the same axes, neither is assigned in between, and the copy has run on every way to the
+    # read. The driver drops such a copy before it asks. A JAX module is asked with the copy.
+    twice(to) = R.ResolvedCall((to,), box(:twice, x -> 2 .* x), (:data,))
+    needless = R.ResolvedMethod(sources(:data, :other, :before, :after), (:data, :other), (:before, :after),
+        sequence(twice(:before), copied, twice(:after)))
+    examples = (; data=zA, other=zA, before=zA, after=zA)
+    @test refusal(() -> prepare_julia(needless, examples; data=(:data,))) === nothing
+    @test refusal(() -> jax_source(needless; data=(:data,))) == said
+    # The driver reads the caller's `data` before the copy and `other` after it.
+    other = [3.0, 4.0, 5.0]
+    ws = prepare_julia(needless, examples; data=(:data,))
+    @test Tuple(transition!(ws, (similar(zA), similar(zA)), nothing, zA, other)) == (2 .* zA, 2 .* other)
+    # The same copy in one arm of a branch has not run on every way to the read after the branch. The read
+    # stays a read of `data`, so the copy stays, and both routes refuse the method.
+    branched = R.ResolvedMethod(sources(:flag, :data, :other, :after), (:flag, :data, :other), (:after,),
+        sequence(R.ResolvedIf(:flag, sequence(copied), sequence(), (:data,)), twice(:after)))
+    examples = (; flag=true, data=zA, other=zA, after=zA)
+    @test refusal(() -> prepare_julia(branched, examples; data=(:data,))) == said
+    @test refusal(() -> jax_source(branched; data=(:data,))) == said
 end
 
 value_of(x, fc) = -sum(abs2, fc.data.z .- x[1]) / 2 - fc.control[1] * x[2]^2
@@ -155,6 +236,12 @@ end
     end
     bound = bind_julia_oracle(wsA, oracle!)
     @test warmbytes(wsA, out, bound, (x, control, dataB)) == 0
+    # The oracle writes the gradient into its storage, so the store of its two results asks no input
+    # for it and has the three arguments it has without such inputs. The store of `fc` asks: `control`
+    # is an input that nothing writes.
+    @test !isempty(driver_calls(wsA, :_julia_keep!))
+    results = driver_calls(wsA, :_julia_results!)
+    @test !isempty(results) && all(call -> length(call.args) == 4, results)
 end
 
 # A sampler authored as a free update, as PreWarmupHMC writes its entries: the
@@ -245,6 +332,502 @@ end
         result = transition!(ws, out, nothing, data, x, y)
         @test last(result) && result == run_resolved(m, data, x, y)
         @test warmbytes(ws, out, nothing, (data, x, y)) == 0
+    end
+end
+
+# ---- An entry input that no instruction writes -------------------------------
+#
+# Without a declaration too, a store keeps the array of an input that the
+# method reads and never writes, where it would copy it into the storage of
+# the name that takes it: a record of the input, a field read of that record, a
+# copy. The input keeps the axes of its prototype, and a result owns its array.
+
+# `held` is a record of two inputs, `again` its first field, `kept` a copy of
+# that field which then takes a column. Nothing writes `rows`. The record is
+# read by a function that the driver answers for (`R._READS_ONLY`):
+# `_nuts_injected_momentum` returns the first field of its first argument, and
+# that argument. So the record is handed over with the input's own arrays.
+function held_method()
+    names = (:rows, :x, :i, :held, :again, :whole, :kept)
+    R.ResolvedMethod(sources(names...), (:rows, :x, :i), (:kept, :again), sequence(
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)),
+        R.ResolvedCall((:again, :whole), box(:first_of, R._nuts_injected_momentum), (:held, :x, :rows)),
+        R.ResolvedPublish((:kept,), (:again,)),
+        R.ResolvedCall((:kept,), R._ReplaceSlice{2}(1), (:kept, :i, :x))))
+end
+# The same record, given to a binding that breaks the contract of a binding and
+# writes the array of its argument, and read back after it.
+function scribbled_method()
+    names = (:rows, :x, :held, :total, :again)
+    R.ResolvedMethod(sources(names...), (:rows, :x), (:total, :again), sequence(
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)),
+        R.ResolvedCall((:total,), box(:scribble, held -> (held.rows[1] = -1.0; sum(held.rows))), (:held,)),
+        R.ResolvedCall((:again,), box(:rows_of, held -> held.rows), (:held,))))
+end
+# The same binding, given a record that is the record of the inputs by one arm
+# of a branch only. By the other arm it is a record that `make` builds from a
+# number, which holds no array of an input. `kept_first` says which arm is which.
+function scribbled_after_branch(kept_first::Bool)
+    names = (:rows, :x, :n, :flag, :held, :total, :again)
+    kept = sequence(R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)))
+    made = sequence(R.ResolvedCall((:held,), box(:make, n -> (; rows=fill(n, 2, 2), x=fill(n, 2))), (:n,)))
+    R.ResolvedMethod(sources(names...), (:rows, :x, :n, :flag), (:total, :again), sequence(
+        kept_first ? R.ResolvedIf(:flag, kept, made, (:held,)) : R.ResolvedIf(:flag, made, kept, (:held,)),
+        R.ResolvedCall((:total,), box(:scribble, held -> (held.rows[1] = -1.0; sum(held.rows))), (:held,)),
+        R.ResolvedCall((:again,), box(:rows_of, held -> held.rows), (:held,))))
+end
+# The first field of the record is read into `part` by a function that the
+# driver answers for (`_nuts_injected_momentum`, as in `held_method`), so
+# `part` is the caller's array under a third name. The binding that writes is
+# given `part`, and the record is read after it.
+function scribbled_part_method()
+    names = (:rows, :x, :held, :part, :whole, :total, :again)
+    R.ResolvedMethod(sources(names...), (:rows, :x), (:total, :part, :again), sequence(
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)),
+        R.ResolvedCall((:part, :whole), box(:first_of, R._nuts_injected_momentum), (:held, :x, :rows)),
+        R.ResolvedCall((:total,), box(:scribble_array, part -> (part[1] = -1.0; sum(part))), (:part,)),
+        R.ResolvedCall((:again,), box(:rows_of, held -> held.rows), (:held,))))
+end
+
+@testset "a store keeps the array of an input that no instruction writes" begin
+    # The store itself: the input's own array is kept, and any other array is stored as before.
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    bank, other = zeros(2, 2), [7.0 8.0; 9.0 0.5]
+    @test R._julia_keep!(bank, rows, (rows, x), ()) === rows && iszero(bank)
+    @test R._julia_keep!(bank, other, (rows, x), ()) === bank && bank == other
+    @test R._julia_keep!((; rows=bank, x=zeros(2), n=nothing), (; rows, x, n=3), (rows, x), ()) === (; rows, x, n=3)
+    # Unlike a data array, it is kept only with the axes of the storage it stands for.
+    @test_throws DimensionMismatch R._julia_keep!(zeros(3, 2), rows, (rows, x), ())
+    # An array of another type than the storage is never the storage's value.
+    @test R._julia_keep!(zeros(2), view(x, 1:2), (view(x, 1:2),), ()) == x
+    # With declared data as well: the data's array with any axes, the input's with its own.
+    long = [1.0, 2.0, 3.0]
+    @test R._julia_keep!(zeros(2), long, (x,), (long,)) === long
+    @test R._julia_keep!(zeros(2), x, (x,), (long,)) === x
+
+    @test R._reads_only(R._nuts_injected_momentum)
+    m = held_method()
+    protos = (; rows, x, i=1, held=(; rows, x), again=rows, whole=(; rows, x), kept=rows)
+    ws = prepare_julia(m, protos)
+    out = (similar(rows), similar(rows))
+    for (given, column, i) in ((rows, x, 2), ([0.5 1.5; 2.5 3.5], [9.0, 8.0], 1), (rows, x, 1))
+        before = (copy(given), copy(column))
+        result = transition!(ws, out, nothing, given, column, i)
+        @test result == run_resolved(m, given, column, i)
+        @test result[1][:, i] == column && result[2] == given
+        # No input is changed, and a result is the caller's destination, not the input's array.
+        @test (given, column) == before
+        @test result[1] === out[1] && result[2] === out[2]
+    end
+    # The slice write fills the storage of `kept` itself, so its store asks no input: the value of a
+    # store that asks is what a binding returned or what another name holds.
+    fills(call) = Meta.isexpr(call.args[3], :block) && last(call.args[3].args) === call.args[2]
+    @test !isempty(driver_calls(ws, :_julia_keep!)) && !any(fills, driver_calls(ws, :_julia_keep!))
+    @test any(fills, driver_calls(ws, :_julia_store!))
+    # No call of this method is given a copy: `hold` reads the inputs themselves, and the driver
+    # answers for the two that read a name which holds them.
+    @test isempty(driver_calls(ws, :_julia_own!))
+    # The storage of `again` was never filled: its value was the input's own array throughout.
+    stored = getproperty(ws.banks, :again_buffer)
+    fill!(stored, -1.0)
+    transition!(ws, out, nothing, rows, x, 2)
+    @test all(==(-1.0), stored)
+    # The input keeps the axes of its prototype.
+    @test_throws DimensionMismatch transition!(ws, out, nothing, zeros(3, 2), x, 1)
+    # A destination stays apart from an input that is read.
+    @test_throws ArgumentError transition!(ws, (rows, similar(rows)), nothing, rows, x, 1)
+    # An input that the method writes is stored as before, and its argument is left as it was.
+    names = (:rows, :x, :i, :held)
+    writing = R.ResolvedMethod(sources(names...), (:rows, :x, :i), (:rows, :held), sequence(
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)),
+        R.ResolvedCall((:rows,), R._ReplaceSlice{2}(1), (:rows, :i, :x))))
+    written = prepare_julia(writing, (; rows, x, i=1, held=(; rows, x)))
+    target = (similar(rows), (; rows=similar(rows), x=similar(x)))
+    result = transition!(written, target, nothing, rows, x, 2)
+    @test result == run_resolved(writing, rows, x, 2)
+    @test result[2].rows == rows && result[1] == [1.0 5.0; 3.0 6.0] && rows == [1.0 2.0; 3.0 4.0]
+end
+
+# A kernel is handed the values of its arguments as they are, and whoever
+# writes a binding is asked to write none of them. Nothing checks that. So a
+# kernel that the driver does not answer for is given a name that holds an
+# input's array in the name's own storage, which is filled before the call: it
+# cannot write the caller's array through that name. This is what a caller had
+# at 0.1.93, where the store of the record made the copy. The input itself,
+# and a plain copy of it, was the caller's array for a kernel then as now.
+@testset "a binding that writes its argument does not write the caller's array through another name" begin
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    m = scribbled_method()
+    ws = prepare_julia(m, (; rows, x, held=(; rows, x), total=0.0, again=rows))
+    scribbled = copy(rows)
+    scribbled[1] = -1.0
+    out = (nothing, similar(rows))
+    for _ in 1:2
+        before = (copy(rows), copy(x))
+        total, again = transition!(ws, out, nothing, rows, x)
+        # The caller's arrays are as they were.
+        @test (rows, x) == before
+        # The binding wrote the storage of `held`, and the next reader of `held` reads that storage.
+        @test total == sum(scribbled) && again == scribbled && again === out[2]
+    end
+    # One copy, before the first of the two calls that are given `held`: from there on `held` is in
+    # its own storage, so the second call needs none, and the store of what it returns asks no input.
+    # None before `hold`, which is given the inputs themselves.
+    @test length(driver_calls(ws, :_julia_own!)) == 1
+    @test length(driver_calls(ws, :_julia_keep!)) == 1
+    @test any(call -> call.args[2] === :again_buffer, driver_calls(ws, :_julia_store!))
+end
+
+# The copy before such a call is the one place where the driver may not be
+# wrong about a name (julia_lent.jl): dropped for a name that holds the
+# caller's array, it lets the binding write that array. The two tests of the
+# stores cannot see that, and the one above has the record in a straight line.
+# Here the record reaches the binding by one arm of a branch only, and by a
+# field that is read into another name.
+@testset "a binding that writes is given a copy where its argument may be the caller's array by one path" begin
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    scribbled = copy(rows)
+    scribbled[1] = -1.0
+    made = fill(2.0, 2, 2)
+    made[1] = -1.0
+    for kept_first in (true, false)
+        m = scribbled_after_branch(kept_first)
+        ws = prepare_julia(m, (; rows, x, n=2.0, flag=true, held=(; rows, x), total=0.0, again=rows))
+        out = (nothing, similar(rows))
+        for flag in (true, false, true)
+            before = (copy(rows), copy(x))
+            total, again = transition!(ws, out, nothing, rows, x, 2.0, flag)
+            # The caller's arrays are as they were, by whichever arm the record came.
+            @test (rows, x) == before
+            # The binding wrote the storage of `held`: the copy of the inputs, or the record that `make` built.
+            expected = flag == kept_first ? scribbled : made
+            @test total == sum(expected) && again == expected && again === out[2]
+        end
+        # The store of the arm with the inputs asks and the other does not. After the branch `held`
+        # may hold the caller's arrays, so the copy before the first call that is given it stays.
+        @test length(driver_calls(ws, :_julia_keep!)) == 1
+        @test any(call -> call.args[2] === :held_buffer, driver_calls(ws, :_julia_own!))
+    end
+
+    m = scribbled_part_method()
+    ws = prepare_julia(m, (; rows, x, held=(; rows, x), part=rows, whole=(; rows, x), total=0.0, again=rows))
+    out = (nothing, similar(rows), similar(rows))
+    for _ in 1:2
+        before = (copy(rows), copy(x))
+        total, part, again = transition!(ws, out, nothing, rows, x)
+        @test (rows, x) == before
+        # The binding wrote the storage of `part`. The record never held that storage: it is read
+        # after the call and has the rows as the caller gave them.
+        @test total == sum(scribbled) && part == scribbled && part === out[2]
+        @test again == rows && again === out[3]
+    end
+    # `part` is given its copy before the call that writes, and the record its own before `rows_of`.
+    @test any(call -> call.args[2] === :part_buffer, driver_calls(ws, :_julia_own!))
+    @test any(call -> call.args[2] === :held_buffer, driver_calls(ws, :_julia_own!))
+end
+
+# A store asks for an input only where its value may be one of the lent arrays
+# (julia_lent.jl): where a name that may hold one stands in the value. Every
+# other store is the store of 0.1.94, from before an input was lent: a copy
+# into the quantity's storage, or with declared data the data's own array. So
+# a store that does not ask is right whatever its value is, and a kernel that
+# returns the caller's array without an argument that holds it by name has it
+# copied.
+
+# The code of a driver as the emitter writes it, and what remains of it.
+function asked_less(code, lent...)
+    asks = R._julia_lent_only!(code, Set{Symbol}(lent), :input_leaves)
+    R._julia_compact(code), asks
+end
+compact(code) = R._julia_compact(code)
+
+@testset "a store asks for an input only where a name that may hold one stands in its value" begin
+    # By name: a call that is given a lent input, a field of what it returned, a copy. Anything else
+    # is stored, with the declared data if there are any.
+    @test asked_less(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+        again = _julia_keep!(again_buffer, held.rows, input_leaves, ())
+        copied = _julia_keep!(copied_buffer, other, input_leaves, data_leaves)
+        total = _julia_keep!(nothing, sum(again), input_leaves, ())
+    end, :rows) == (compact(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        other = _julia_store!(other_buffer, ws.kernels.make(n))
+        again = _julia_keep!(again_buffer, held.rows, input_leaves, ())
+        copied = _julia_store!(copied_buffer, other, data_leaves)
+        total = _julia_store!(nothing, sum(again))
+    end), true)
+    # A fill is its destination. After the copy before a call the name holds its own storage, and a
+    # name that holds no lent array is given no copy.
+    @test asked_less(quote
+        a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        b = (b_buffer .= a .+ 1)
+        c = _julia_gather_last!(c_buffer, a, index)
+        d = LinearAlgebra.mul!(d_buffer, a, b)
+        a = _julia_own!(a_buffer, a, input_leaves)
+        b = _julia_own!(b_buffer, b, input_leaves)
+        e = _julia_keep!(e_buffer, ws.kernels.g(a, b, c, d), input_leaves, ())
+    end, :rows) == (compact(quote
+        a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        b = (b_buffer .= a .+ 1)
+        c = _julia_gather_last!(c_buffer, a, index)
+        d = LinearAlgebra.mul!(d_buffer, a, b)
+        a = _julia_own!(a_buffer, a, input_leaves)
+        e = _julia_store!(e_buffer, ws.kernels.g(a, b, c, d))
+    end), true)
+    # Several results: one with a slot is in its slot unless the store asks.
+    @test asked_less(quote
+        (p, q, r) = _julia_results!((p_buffer, nothing, r_buffer), ws.kernels.three(rows), input_leaves, ())
+        (u, v) = _julia_results!((u_buffer, v_buffer), ws.kernels.two(n), input_leaves, data_leaves)
+        (s, t) = (_julia_keep!(s_buffer, v, input_leaves, ()), _julia_keep!(t_buffer, r, input_leaves, ()))
+    end, :rows) == (compact(quote
+        (p, q, r) = _julia_results!((p_buffer, nothing, r_buffer), ws.kernels.three(rows), input_leaves, ())
+        (u, v) = _julia_results!((u_buffer, v_buffer), ws.kernels.two(n), data_leaves)
+        (s, t) = (_julia_store!(s_buffer, v), _julia_keep!(t_buffer, r, input_leaves, ()))
+    end), true)
+    # A branch gives the union of its arms. A loop gives the union over its passes: `c` holds an
+    # input from the second pass on, and `d` where the loop is left.
+    @test asked_less(quote
+        if flag
+            a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        else
+            a = (a_buffer .= x)
+        end
+        b = _julia_keep!(b_buffer, a, input_leaves, ())
+        c = (c_buffer .= x)
+        d = (d_buffer .= x)
+        while true
+            go = check(c)
+            go || break
+            d = _julia_keep!(d_buffer, c, input_leaves, ())
+            c = _julia_keep!(c_buffer, ws.kernels.f(rows), input_leaves, ())
+            f = _julia_keep!(f_buffer, ws.kernels.g(x), input_leaves, ())
+        end
+        e = _julia_keep!(e_buffer, d, input_leaves, ())
+        for i in 1:n
+            g = _julia_keep!(g_buffer, f, input_leaves, ())
+        end
+    end, :rows) == (compact(quote
+        if flag
+            a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        else
+            a = (a_buffer .= x)
+        end
+        b = _julia_keep!(b_buffer, a, input_leaves, ())
+        c = (c_buffer .= x)
+        d = (d_buffer .= x)
+        while true
+            go = check(c)
+            go || break
+            d = _julia_keep!(d_buffer, c, input_leaves, ())
+            c = _julia_keep!(c_buffer, ws.kernels.f(rows), input_leaves, ())
+            f = _julia_store!(f_buffer, ws.kernels.g(x))
+        end
+        e = _julia_keep!(e_buffer, d, input_leaves, ())
+        for i in 1:n
+            g = _julia_store!(g_buffer, f)
+        end
+    end), true)
+    # The copy before a call stays wherever its name may hold a lent array by some path: behind a
+    # branch of which one arm keeps (`a`), for a name that takes a field of one of several kept
+    # results (`d`), at the top of a loop whose end keeps (`e`), and behind a loop that is left
+    # after a keep (`g`). Once made it is not made again (`a` at the end).
+    @test asked_less(quote
+        if flag
+            a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        else
+            a = _julia_keep!(a_buffer, ws.kernels.make(n), input_leaves, ())
+        end
+        a = _julia_own!(a_buffer, a, input_leaves)
+        (b, c) = _julia_results!((b_buffer, c_buffer), ws.kernels.two(rows), input_leaves, ())
+        d = _julia_keep!(d_buffer, b.rows, input_leaves, ())
+        d = _julia_own!(d_buffer, d, input_leaves)
+        e = _julia_keep!(e_buffer, ws.kernels.make(n), input_leaves, ())
+        g = _julia_keep!(g_buffer, ws.kernels.make(n), input_leaves, ())
+        while true
+            e = _julia_own!(e_buffer, e, input_leaves)
+            go = ws.kernels.check(e)
+            g = _julia_keep!(g_buffer, c, input_leaves, ())
+            go || break
+            e = _julia_keep!(e_buffer, ws.kernels.f(rows), input_leaves, ())
+            g = _julia_keep!(g_buffer, ws.kernels.make(n), input_leaves, ())
+        end
+        g = _julia_own!(g_buffer, g, input_leaves)
+        a = _julia_own!(a_buffer, a, input_leaves)
+    end, :rows) == (compact(quote
+        if flag
+            a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        else
+            a = _julia_store!(a_buffer, ws.kernels.make(n))
+        end
+        a = _julia_own!(a_buffer, a, input_leaves)
+        (b, c) = _julia_results!((b_buffer, c_buffer), ws.kernels.two(rows), input_leaves, ())
+        d = _julia_keep!(d_buffer, b.rows, input_leaves, ())
+        d = _julia_own!(d_buffer, d, input_leaves)
+        e = _julia_store!(e_buffer, ws.kernels.make(n))
+        g = _julia_store!(g_buffer, ws.kernels.make(n))
+        while true
+            e = _julia_own!(e_buffer, e, input_leaves)
+            go = ws.kernels.check(e)
+            g = _julia_keep!(g_buffer, c, input_leaves, ())
+            go || break
+            e = _julia_keep!(e_buffer, ws.kernels.f(rows), input_leaves, ())
+            g = _julia_store!(g_buffer, ws.kernels.make(n))
+        end
+        g = _julia_own!(g_buffer, g, input_leaves)
+    end), true)
+    # The locals of written-out arithmetic end with their `let`.
+    @test asked_less(quote
+        a = let t = rows .* 2
+            a_buffer .= t .+ 1
+        end
+        let s = ws.kernels.f(rows)
+            b = _julia_keep!(b_buffer, s, input_leaves, ())
+        end
+        c = _julia_keep!(c_buffer, a, input_leaves, ())
+    end, :rows) == (compact(quote
+        a = let t = rows .* 2
+            a_buffer .= t .+ 1
+        end
+        let s = ws.kernels.f(rows)
+            b = _julia_keep!(b_buffer, s, input_leaves, ())
+        end
+        c = _julia_store!(c_buffer, a)
+    end), true)
+    # Where no place asks, the driver needs no list of the lent arrays.
+    @test asked_less(quote
+        other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+        other = _julia_own!(other_buffer, other, input_leaves)
+    end, :rows) == (compact(quote
+        other = _julia_store!(other_buffer, ws.kernels.make(n))
+    end), false)
+    # Code with a form that the pass does not read is left as it is: every store asks, as the
+    # emitter wrote it. The last form is a loop over something else than a range of numbers. Its
+    # own name could be one of the lent arrays, and the copy before a call of it has to stay.
+    for unread in (:(i == 2 && continue), :(local late = 1), :(make = n -> n), :(n += 1), :((other[1], n) = (1, 2)),
+            :(for a in (rows, x); a = _julia_own!(a_buffer, a, input_leaves); end))
+        code = quote
+            other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+            for i in 1:3
+                $unread
+                other = _julia_own!(other_buffer, other, input_leaves)
+            end
+        end
+        @test asked_less(code, :rows) == (compact(quote
+            other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+            for i in 1:3
+                $unread
+                other = _julia_own!(other_buffer, other, input_leaves)
+            end
+        end), true)
+    end
+    # A store that asks, in a place where the pass does not decide it, may keep what no name holds.
+    @test asked_less(quote
+        other = wrap(_julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ()))
+        other = _julia_own!(other_buffer, other, input_leaves)
+    end, :rows) == (compact(quote
+        other = wrap(_julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ()))
+        other = _julia_own!(other_buffer, other, input_leaves)
+    end), true)
+end
+
+@testset "a kernel that returns the caller's array without an argument that holds it has it copied" begin
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    # `borrow` has the caller's array from elsewhere: its one argument is a number. `hold` is given it.
+    names = (:rows, :x, :n, :taken, :held)
+    m = R.ResolvedMethod(sources(names...), (:rows, :x, :n), (:taken, :held), sequence(
+        R.ResolvedCall((:taken,), box(:borrow, n -> rows), (:n,)),
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x))))
+    ws = prepare_julia(m, (; rows, x, n=1, taken=rows, held=(; rows, x)))
+    # The store of `held` asks and the store of `taken` does not.
+    kept = driver_calls(ws, :_julia_keep!)
+    @test length(kept) == 1 && only(kept).args[2] === :held_buffer
+    @test any(call -> call.args[2] === :taken_buffer, driver_calls(ws, :_julia_store!))
+    out = (similar(rows), (; rows=similar(rows), x=similar(x)))
+    taken, held = getproperty(ws.banks, :taken_buffer), getproperty(ws.banks, :held_buffer)
+    for _ in 1:2
+        fill!(taken, -1.0)
+        fill!(held.rows, -1.0)
+        before = (copy(rows), copy(x))
+        result = transition!(ws, out, nothing, rows, x, 1)
+        @test result == run_resolved(m, rows, x, 1) && result[1] == rows && result[1] === out[1]
+        @test (rows, x) == before
+        # The copy was made into the storage of `taken`. The storage of `held` was not filled: its
+        # value was the caller's own array.
+        @test taken == rows && all(==(-1.0), held.rows)
+    end
+end
+
+# ---- The kernels that the driver answers for ---------------------------------
+#
+# `R._READS_ONLY` (filled in src/nuts_segment.jl) holds the kernels and
+# functions that are handed a caller's own array under another name. An entry
+# promises that no function its call runs writes an argument. Each entry is
+# called here on fresh arrays, in every form in which a method calls it, and
+# every argument is then compared with its copy bit for bit. An entry without a
+# call fails the first assertion.
+
+same_bits(a, b) = a === b
+same_bits(a::AbstractArray, b::AbstractArray) =
+    typeof(a) === typeof(b) && axes(a) == axes(b) && all(i -> a[i] === b[i], eachindex(a))
+same_bits(a::Union{Tuple,NamedTuple}, b::Union{Tuple,NamedTuple}) =
+    typeof(a) === typeof(b) && all(i -> same_bits(a[i], b[i]), 1:length(a))
+
+# Variates of a segment of 4 transitions at 3 dimensions and depth 2 (normals, directions, leaf
+# uniforms, doubling uniforms, one column a transition), and of one transition.
+segment_variates() = (reshape(collect(1.0:12.0), 3, 4) ./ 8, [true false true false; false true false true],
+    reshape(collect(1.0:12.0), 3, 4) ./ 16, reshape(collect(1.0:8.0), 2, 4) ./ 16)
+transition_variates() = ([0.5, -1.5, 2.5], [true, false], [0.125, 0.5, 0.75], [0.25, 0.625])
+lowrank_metric() = ([1.5, 0.5, 2.0], reshape([1.0, 0.0, 0.0], 3, 1), [4.0])
+momentum_ports = (; have=(:key, :position, :inverse_mass), want=(:momentum, :tree_key))
+doubling_ports = (; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key))
+leaf_ports = (; have=(:key, :leaf, :probability), want=:take)
+# An entry, the ports a method gives it (a function has none), and fresh arguments.
+const READS_ONLY_CALLS = (
+    (R._segment_key, (; have=(:variates, :transition), want=:key), () -> (segment_variates(), 2)),
+    (R._segment_momentum, momentum_ports, () -> ((segment_variates(), 2), [0.1, 0.2, 0.3], [1.0, 4.0, 0.25])),
+    (R._segment_lowrank_momentum, momentum_ports, () -> ((segment_variates(), 2), [0.1, 0.2, 0.3], lowrank_metric())),
+    (R._segment_doubling, doubling_ports, () -> ((segment_variates(), 2), 1)),
+    (R._segment_leaf, leaf_ports, () -> ((segment_variates()[3], 2, 2), 1, 0.5)),
+    (R._nuts_graph_momentum, momentum_ports, () -> (transition_variates(), [0.1, 0.2, 0.3], [1.0, 4.0, 0.25])),
+    (R._nuts_graph_doubling, doubling_ports, () -> (transition_variates(), 1)),
+    (R._nuts_graph_leaf, leaf_ports, () -> ((transition_variates()[3], 1), 1, 0.5)),
+    (R._nuts_injected_momentum, nothing, () -> (transition_variates(), [0.1, 0.2, 0.3], [1.0, 4.0, 0.25])),
+    (R._nuts_injected_doubling, nothing, () -> (transition_variates(), 1)),
+    (R._nuts_injected_leaf, nothing, () -> ((transition_variates()[3], 1), 1, 0.5)),
+)
+# The forms in which a method calls an entry. A function of a black box is called as it is. A
+# kernel is called by the interpreter as it was prepared, and by the Julia driver as ReactiveKernels'
+# kernel for the arguments' types (`_julia_call!`).
+function call_forms(entry, ports)
+    isnothing(ports) && return (; called=entry)
+    kernel = R.PureKernel(entry; ports...)
+    plan = R._julia_source_plan(getfield(kernel, :prepared))
+    (; interpreted=(args...) -> R.invoke_kernel(kernel, args...),
+       driven=(args...) -> Base.invokelatest(ReactiveKernels.prepare_nonallocating(plan, args...), args...))
+end
+
+@testset "a kernel that the driver answers for writes no argument" begin
+    without_call = [i for (i, entry) in enumerate(R._READS_ONLY) if !any(c -> first(c) === entry, READS_ONLY_CALLS)]
+    @test without_call == []
+    @test all(c -> R._reads_only(first(c)), READS_ONLY_CALLS)
+    @test !R._reads_only(sum) && !R._reads_only(R._nuts_momentum)
+    # A stream has six draws: the four of a transition, and for the warm-ups the transition's key and the
+    # halo's uniform number. Five of them are left off the list because they are given no array: keys,
+    # counts and a probability. A seventh draw, or one that gains an array argument, is to be read again
+    # for the list. The sixth is the momentum's, which the list's comment speaks of.
+    stream = R._WHMC_STREAM_DRAWS
+    @test keys(stream) == (:momentum_and_tree, :doubling, :choose_leaf, :choose_doubling, :transition_key, :halo_uniform)
+    @test all(name -> all(isbitstype, values(stream[name].types(Float64))), filter(!=(:momentum_and_tree), keys(stream)))
+    # The probe tells a written argument from one that was left alone.
+    probe = ([1.0, NaN], (; n=2, flags=[true, false]))
+    @test same_bits(probe, deepcopy(probe))
+    @test !same_bits(([1.0, NaN], 2), ([1.0, 0.0], 2)) && !same_bits(([0.0],), ([-0.0],))
+    for (i, (entry, ports, fresh)) in enumerate(READS_ONLY_CALLS), (form, call) in pairs(call_forms(entry, ports))
+        args = fresh()
+        kept = deepcopy(args)
+        call(args...)
+        @test (i, form, same_bits(args, kept)) == (i, form, true)
     end
 end
 

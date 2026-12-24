@@ -1,26 +1,30 @@
-# Reference values for the ESS and R-hat of src/diagnostics.jl: numpyro 0.22.0's `effective_sample_size` and
-# `split_gelman_rubin` (with numpy 2.5.5 and scipy 1.18.1), recorded on 22 December 2026 in 64-bit arithmetic, on the draws
-# `reference_draws` makes. For one coordinate `v` of `m` chains of `n` draws:
+# The draws that the ESS and R-hat of src/diagnostics.jl are tested on (`reference_draws`), and numpyro 0.22.0's
+# values for nine cases of them (`DIAGNOSTICS_REFERENCE`). The values that test/diagnostics.jl holds the package to
+# are MCMCDiagnosticTools', in test/diagnostics_reference_values.jl, for these nine cases and eight more.
+#
+# The draws are synthetic and are made here, so that the same numbers can be made in any language: whole numbers from
+# Park and Miller's generator (48271 modulo 2^31 - 1), and sums and products that a Float64 holds exactly. Only
+# `:heavy` rounds, once a draw, in a division, and `:still` is the Float64 nearest to 0.3 every time. No library's
+# random numbers and no `log` or `cos` are involved.
+#
+# numpyro's values: its `effective_sample_size` and `split_gelman_rubin` (with numpy 2.5.5 and scipy 1.18.1), recorded
+# on 22 December 2026 in 64-bit arithmetic. For one coordinate `v` of `m` chains of `n` draws:
 #
 #   scores(v) = the standard normal quantiles of (r - 3/8) / (m n + 1/4), `r` the average ranks of all of `v`
 #   bulk      = effective_sample_size(scores(v))
 #   tail      = the smaller effective_sample_size of the indicators `v <= q05` and `v >= q95` (numpy's `quantile`)
 #   rhat      = the larger split_gelman_rubin of scores(v) and of scores(|v - median(v)|); NaN if either is
 #
-# The draws are synthetic and are made here, so that the same numbers can be made in any language: whole numbers from
-# Park and Miller's generator (48271 modulo 2^31 - 1), and sums and products that a Float64 holds exactly. Only
-# `:heavy` rounds, once a draw, in a division. No library's random numbers and no `log` or `cos` are involved.
+# Recorded by PreWarmupHMC and taken from its `test/diagnostics_reference.jl` at commit `b5d14f1`. numpyro, numpy and
+# scipy are named in THIRD_PARTY_NOTICES.md.
 #
-# Recorded by PreWarmupHMC and taken from its `test/diagnostics_reference.jl` at commit `b5d14f1`, with only this
-# header's first line changed. numpyro, numpy and scipy are named in THIRD_PARTY_NOTICES.md.
-#
-# The numbers are numpyro's as it gave them. Since 0.1.95 `effective_sample_size` has the lower bound of Stan's
-# estimator, so its result is at most `m n log10(m n)`, and numpyro's has none. Two recorded numbers lie above the
-# bound: the tail values of `shortest`, `42.35` and `34.29` for 3 chains of 8 draws. test/diagnostics.jl holds every
-# recorded ESS under the bound (`bounded`, `DIAGNOSTICS_HELD`), so those two are met at `24 log10(24) = 33.125` and
-# every other number as it is recorded here.
+# Through 0.1.95 the package's ESS followed numpyro's rule and was held to these numbers. It follows
+# MCMCDiagnosticTools' since, which cuts each chain in two, so the two ESS here are the record of the earlier rule:
+# test/diagnostics_reference/make_library_reference.jl prints them beside the library's. The R-hat did not change,
+# and test/diagnostics.jl holds the library's R-hat to these nine as well.
 
 # Coordinate `kind` of `m` chains of `n` draws, chain by chain. `seed` is a whole number from 1 to 2^31 - 2.
+const FIVE = (1.0, -13 / 16, 5 / 16, 5 / 16, -13 / 16)       # its values over one period have mean 0
 function reference_draws(kind::Symbol, m, n, seed)
     state = seed
     uniform() = (state = mod(48271 * state, 2147483647); state / 2147483648)
@@ -49,6 +53,20 @@ function reference_draws(kind::Symbol, m, n, seed)
                 elseif kind === :heavy                       # tails like a Cauchy distribution's
                     u = 2 * uniform() - 1
                     u / (1 - abs(u))
+                elseif kind === :moving                      # every chain's mean moves by one, halfway
+                    normal() + (2 * i > n ? 1.0 : 0.0)
+                elseif kind === :alternating                 # back and forth around the mean, a quarter of the noise
+                    (isodd(i) ? 1.0 : -1.0) + normal() / 4
+                elseif kind === :slower                      # x = 127 x / 128 + noise, cut to 20 binary places
+                    walk = floor((walk * 127 / 128 + normal()) * 1048576) / 1048576
+                elseif kind === :slowest                     # x = 255 x / 256 + noise, likewise
+                    walk = floor((walk * 255 / 256 + normal()) * 1048576) / 1048576
+                elseif kind === :five_tight                  # a pattern of period five, an eighth of the noise
+                    FIVE[mod(i, 5) + 1] + normal() / 8
+                elseif kind === :five_loose                  # the same pattern, five sixteenths of the noise
+                    FIVE[mod(i, 5) + 1] + normal() * 5 / 16
+                elseif kind === :still                       # the same number every time: its mean is not exact
+                    0.3
                 else
                     throw(ArgumentError("no such kind of draws: $kind"))
                 end

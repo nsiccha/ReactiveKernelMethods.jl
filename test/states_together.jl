@@ -59,7 +59,132 @@ end
     end
 end
 
+# ---- A call of a name that nothing defines ---------------------------------
+# A function without `!` that a state's text defines is a name of that text alone.
+@kernel ring(newest, history) = begin
+    place(j) = ifelse(newest < j, newest - j + 1 + history, newest - j + 1)
+    turn!(j) = begin
+        at = place(j)
+    end
+end
+# The same call in the text of another state. `at` has its layout from `ring`, so nothing asks for a hint.
+@kernel reader(rank) = begin
+    read!() = begin
+        turn!(rank)
+        at = place(rank - 1)
+    end
+end
+# A state that holds `ring`, and hands it to its function as the first argument.
+@kernel keeper(newest, history, rank) = begin
+    held = ring(newest, history)
+    keep!() = begin
+        at = place(held, rank)
+    end
+end
+halved(x) = x / 2
+module Shelf
+taken(x) = 2x
+end
+# The forms of a call. `halvd` is one letter from `halved`, and nothing defines `nowhere`.
+@kernel asks(x, xs, y, ys) = begin
+    misspelt!() = begin
+        y = halvd(x)
+    end
+    inside!() = begin
+        y = 2 * nowhere(x)
+    end
+    dotted!() = begin
+        ys = nowhere.(xs)
+    end
+    condition!() = begin
+        if nowhere(x) > 0
+            y = x
+        end
+    end
+    # The default of an argument is of the text of its update, and not of the one that calls it.
+    rated!(; rate=nowhere(x)) = begin
+        y = rate
+    end
+    leaves_out!() = begin
+        rated!()
+    end
+    # The name is an argument, and the call gives a value for it.
+    applied!(g) = begin
+        y = g(x)
+    end
+    hands_a_value!() = begin
+        applied!(x)
+    end
+    shelved!() = begin
+        y = Shelf.takn(x)
+    end
+end
+@kernel asks_in_equation(x) = begin
+    y = nowhere(x) + 1
+    read_it!() = begin
+        z = y
+    end
+end
+# An equation that calls a function of the state's own text, which only the statements of its updates call.
+@kernel own_in_equation(x) = begin
+    raised(v) = v + 1
+    y = raised(x)
+    read_it!() = begin
+        z = y
+    end
+end
+# An equation that the method does not read is built with the state all the same.
+@kernel unread_equation(x) = begin
+    y = nowhere(x) + 1
+    go!() = begin
+        z = 2x
+    end
+end
+# What must keep building. A function that the module defines below the text and above the build.
+@kernel forward(x) = begin
+    lift!() = begin
+        y = defined_below(x) + 1
+    end
+end
+defined_below(x) = 3x
+# A call in an arm that the build cuts: with `plain` nothing asks for `never_bound`.
+@kernel armed(x) = begin
+    go!() = begin
+        if plain
+            y = x + 1
+        else
+            y = never_bound(x) + 1
+        end
+    end
+end
+# A free update that assigns a name and calls the function of `bindings` with that name.
+@kernel doubles_as!(state) = begin
+    double = double(state.x)
+    state.y = double
+end
+@kernel gives_double(x, y) = begin
+    go!() = begin
+        doubles_as!(__self__)
+    end
+end
+# A helper of the enclosing block, which is no name of the module.
+enclosed = let helper = x -> 2x
+    @kernel wrapped(x) = begin
+        lift!() = begin
+            y = helper(x) + 1
+        end
+    end
+    wrapped
+end
+
 both(run) = (values(run!(run)), values(transition!(prepare_julia(run))))
+# The words of a refusal, or nothing where the call returns.
+refused(build) = try
+    build()
+    nothing
+catch err
+    sprint(showerror, err)
+end
 
 @testset "an entry of one state calls the method of another and reads its fields" begin
     xs = [1.0, 2.0, 4.0]
@@ -106,6 +231,110 @@ end
         (; inputs..., x=1.0); outputs=(:amount,))
     @test_throws "unknown reactive method add_doubled!" compile_state_transition((tally, restarted), :add_doubled!,
         (; inputs..., start=1.0); outputs=(:centre,))
+end
+
+@testset "a called name that nothing defines is refused where the method is built" begin
+    first_line(text) = first(split(text, '\n'))
+    said(update, name, statement) = "ArgumentError: `$update` calls `$name` in `$statement`, and nothing in its reach defines `$name`"
+
+    @testset "the helper of another state's text" begin
+        # `place` is a function of `ring` alone. Before this refusal the method was built, and its first run
+        # threw `UndefVarError`.
+        text = refused(() -> compile_state_transition((ring, reader), :read!, (; newest=2, history=5, rank=3);
+            outputs=(:at,)))
+        @test !isnothing(text)
+        text = something(text, "")
+        @test first_line(text) == said("read!", "place", "at = place(rank - 1)")
+        @test occursin("states_together.jl:", text)
+        @test occursin("`place` is a function of the state `ring`. A function without `!` that a state's text " *
+            "defines is a name of that text alone.", text)
+    end
+
+    @testset "a function of a state that the method holds, called with that state" begin
+        text = something(refused(() -> compile_state_transition(keeper, :keep!, (; newest=2, history=5, rank=3);
+            outputs=(:at,))), "")
+        @test first_line(text) == said("keep!", "place", "at = place(held, rank)")
+        @test occursin("`place` is a function of the state `held`, and the call hands it that state as its first " *
+            "argument. A call of a function without `!` of a state that a method holds is not built in this version. " *
+            "Until it is, make it a function of the module that takes the values it reads, as in " *
+            "`place(held.newest, held.history, rank)`, and call that from both.", text)
+    end
+
+    inputs = (; x=1.0, xs=[1.0, 2.0], y=0.0, ys=[0.0, 0.0])
+    asked(update, outputs=(:y,)) = something(refused(() -> compile_state_transition(asks, update, inputs; outputs)), "")
+    @testset "a misspelt name, with the nearest" begin
+        text = asked(:misspelt!)
+        @test first_line(text) == said("misspelt!", "halvd", "y = halvd(x)")
+        # The place and the nearest name stand below the first line.
+        @test occursin("\n", text) && occursin("The nearest name in reach is `halved`.", text)
+        @test occursin("give one as `bindings=(; halvd=...)`", text)
+    end
+    @testset "inside an expression" begin
+        text = asked(:inside!)
+        @test first_line(text) == said("inside!", "nowhere", "y = 2 * nowhere(x)")
+        @test !occursin("The nearest name in reach", text)
+    end
+    @testset "a dotted call" begin
+        @test first_line(asked(:dotted!, (:ys,))) == said("dotted!", "nowhere", "ys = nowhere.(xs)")
+    end
+    @testset "in the condition of a branch" begin
+        # The condition has a name of the build's making, so the statement is said without a left side.
+        text = first_line(asked(:condition!))
+        @test startswith(text, "ArgumentError: `condition!` calls `nowhere` in `")
+        @test endswith(text, ", and nothing in its reach defines `nowhere`")
+    end
+    @testset "the default of an argument" begin
+        @test first_line(asked(:leaves_out!)) == said("rated!", "nowhere", "rate = nowhere(x)")
+    end
+    @testset "an argument that was given a value" begin
+        text = asked(:hands_a_value!)
+        @test first_line(text) == said("applied!", "g", "y = g(x)")
+        @test occursin("`g` is an argument of `applied!`, and what the call gave it is no function of `bindings`.", text)
+    end
+    @testset "a name of a module" begin
+        text = asked(:shelved!)
+        @test first_line(text) == said("shelved!", "Shelf.takn", "y = Shelf.takn(x)")
+        @test occursin("Define `takn` in `", text) && occursin("The nearest name in reach is `taken`.", text)
+    end
+    @testset "among the equations of a state" begin
+        text = something(refused(() -> compile_state_transition(asks_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`, " *
+            "and nothing in its reach defines `nowhere`"
+        text = something(refused(() -> compile_state_transition(own_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `raised` in `y = raised(x)`, " *
+            "and nothing in its reach defines `raised`"
+        @test occursin("`raised` is a function of the state `own_in_equation`. The statements of that state's updates " *
+            "call it, and an equation or an anonymous function does not.", text)
+        # The method does not read `y`, and the hint gives its layout, so nothing else refuses it.
+        text = something(refused(() -> compile_state_transition(unread_equation, :go!, (; x=1.0); hints=(; y=0.0),
+            outputs=(:z,))), "")
+        @test startswith(text, "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`")
+    end
+end
+
+@testset "a name that is defined when the method is built is not refused" begin
+    @testset "a function defined below the text and above the build" begin
+        run = compile_state_transition(forward, :lift!, (; x=2.0); outputs=(:y,))
+        @test both(run) == ((7.0,), (7.0,))
+    end
+    @testset "a call in an arm that the build cuts" begin
+        run = compile_state_transition(armed, :go!, (; x=1.0); constants=(; plain=true), outputs=(:y,))
+        @test both(run) == ((2.0,), (2.0,))
+        # The arm that is built is asked.
+        text = something(refused(() -> compile_state_transition(armed, :go!, (; x=1.0); constants=(; plain=false),
+            outputs=(:y,))), "")
+        @test startswith(text, "ArgumentError: `go!` calls `never_bound` in `y = never_bound(x) + 1`")
+    end
+    @testset "a function of `bindings` under a name that the update assigns" begin
+        run = compile_state_transition(gives_double, :go!, (; x=1.5, y=0.0); bindings=(; double=v -> 2v),
+            hints=(; double=0.0), outputs=(:y,))
+        @test both(run) == ((3.0,), (3.0,))
+    end
+    @testset "a helper of the enclosing block" begin
+        # No rule gives the result of a function that the module does not have its layout, so the hint does.
+        run = compile_state_transition(enclosed, :lift!, (; x=2.0); hints=(; y=0.0), outputs=(:y,))
+        @test both(run) == ((5.0,), (5.0,))
+    end
 end
 
 end

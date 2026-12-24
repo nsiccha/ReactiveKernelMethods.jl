@@ -225,9 +225,10 @@ end
         density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
         previous_window_step)
-    # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
-    # (`fit!`): a restart is iteration one, and the average takes the step each
-    # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
+    # Dual averaging of the step size with the count of DynamicHMC and WarmupHMC
+    # (`fit!`): a restart is iteration one, where Stan's first update is, and the
+    # average takes the step each update proposes, as Stan's does. BlackJAX's
+    # warm-up in `fixed.jl` differs in both (`fit_used!`).
     da = dual_averaging(; target=target_acceptance)
     # The halo: the leaves the metric is fitted to.
     halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,
@@ -728,9 +729,12 @@ transition, its purpose and its position under the chain's key, so compiled
 Julia, the interpreter and JAX compute it from one definition. For `Float64`
 the directions and the uniform numbers have the same bits on every target,
 and the normal numbers agree to the last places. For `Float32` a chain in
-Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform
-numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`.
-The draws are not those of `:native`.
+Julia takes the 64-bit normal numbers rounded. Its choices of a leaf and of a
+doubling compare the 64-bit uniform number, and the halo's choice of a leaf
+compares that number rounded to the nearest `Float32`. A 32-bit JAX module
+draws the uniform numbers cut to `Float32`, which decides a leaf and a
+doubling as Julia does and can decide the halo's leaf differently, at most once
+in 2^25 leaves. The draws are not those of `:native`.
 
 `fixed_dense_method` takes two keys for a chain, `key` for its warm-up and
 `sampling_key` for its draws. Transition `t` of either part draws under
@@ -738,6 +742,9 @@ The draws are not those of `:native`.
 integer for both would give the draws the random numbers of the warm-up. Take
 `sampling_key = random_fold(key, 0)`, which no transition of the warm-up
 uses: `fixed_dense_state(method, prototype; key=17, sampling_key=ReactiveKernels.random_fold(17, 0), ...)`.
+Python's `rkm_warmuphmc.warmuphmc_state` takes the same two keys, with
+`sampling_key=rkm_warmuphmc.stream_fold(17, 0)`, and refuses a dense chain from
+one key in every mode.
 """
 function warmuphmc_randomness(mode=:native)
     mode === :stream && return _WHMC_STREAM_DRAWS
@@ -828,6 +835,25 @@ picked leaves, two `recording_target × dimension` matrices per chain. Both pick
 the same leaves; the statistics differ from WarmupHMC's only when a window picks
 more or fewer than `recording_target`. The default is `:online`, and `:ring`
 under `centering=:adapt`, which moves the halo's rows into a new centring frame.
+
+`stepsize_adaptation_limit` (50) is the number of the transition, counted from
+each restart, at whose end the chain fixes its step size. The transitions
+before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging.
+With few updates the step size kept is nearer to 1 than the adapted steps,
+because the average of DynamicHMC's count still has weight on its start: where
+the adapted steps are 0.01, a limit of 2 keeps 0.065, a limit of 5 keeps 0.016
+and the default keeps 0.0100 ([`dual_averaging_update`](@ref) has the weights).
+
+A limit of 0 or 1 adapts no step size, and whatever the search found, the chain
+samples at a step size of 1: with 1 from the second transition on, with 0 from
+the first restart on. With 0 a chain whose windows need no restart never has
+one, and returns all its draws at the step size of the search. WarmupHMC does
+the same. Neither step size is a calibrated one. One of 1 suits a target whose
+metric is fitted; with a badly scaled metric that no restart refits it does not,
+and in WarmupHMC a limit of 1 gave only divergent draws there in three runs of
+three. That of the search is a start for adaptation: where the search doubles,
+it is the first step size to fail its test. In WarmupHMC, chains from its default
+start that were kept at it were stuck in 8 runs of 12. Give 2 or more to adapt.
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the
@@ -1001,8 +1027,12 @@ function _whmc_randomness(randomness::NamedTuple, prototype::NamedTuple)
     _typed_randomness(randomness, eltype(prototype.position))
 end
 # A chain's root key as its prototype holds it: a stream's key is the `Int64`
-# with the bits of the integer given, as `random_stream` reads it.
+# with the bits of the integer given, as `random_stream` reads it, and nothing
+# but an integer is one.
 _whmc_root_key(::Int64, key::Integer) = key % Int64
+_whmc_root_key(::Int64, key) = throw(ArgumentError(
+    "a chain that draws from a stream (`warmuphmc_randomness(:stream)`) takes an integer for a key, and the one " *
+    "given is a $(typeof(key)): pass an integer, as in `key=17`"))
 _whmc_root_key(_, key) = key
 
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`
@@ -1043,6 +1073,56 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
        level=isnothing(level) || isempty(level.effect) ? nothing : level)
 end
 
+# A kernel whose text ends in `return -dot(q, q) / 2, -q` has one result, the tuple, under the name `__return__` that
+# ReactiveKernels gives it. A method counts the results of a kernel by their names, so the two parts get one each,
+# by their place. What the tuple holds is known when the kernel runs, as with a function.
+@kernel _returned_parts(returned) = begin
+    logdensity = returned[1]
+    gradient = returned[2]
+end
+Base.@nospecializeinfer function _name_returned(@nospecialize(kernel::PureKernel))
+    spec, whole = getfield(kernel, :spec), :__return__
+    getfield(kernel, :want) === whole && spec isa ReactiveKernels.KernelSpec &&
+        _port_type(getfield(spec, :ports)[whole]) === Any || return kernel
+    want = (Symbol(whole, 1), Symbol(whole, 2))
+    parts = ReactiveKernels.rename(_returned_parts, :returned => whole, :logdensity => want[1], :gradient => want[2])
+    PureKernel(ReactiveKernels.compose(spec, parts); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
+end
+
+# The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`.
+# A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
+# the method, so it is checked here: two inputs, which take a chain's position and its centring controls, and two
+# results. Names in the other order are refused, because both inputs are vectors and nothing later would tell.
+# A kernel without a `PureKernel` around it has the inputs and the results of its text, as in every method.
+# A kernel that names its results gives them in the order it names them, as every method takes them.
+# A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
+# slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
+Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}) where {T}
+    target isa ReactiveKernels.KernelSpec && (target = _sampler_binding(:value_and_gradient, target))
+    target isa PureKernel || return target
+    target = _name_returned(target)
+    given = getfield(target, :want)
+    results = given isa NamedTuple ? keys(given) : given
+    _names_results(target) && (target = _by_position(target))
+    have, want = getfield(target, :have), getfield(target, :want)
+    names, swapped = _symbol_names(have), (:gradient, :logdensity)
+    !isnothing(names) && length(names) == 2 && want isa Tuple && length(want) == 2 &&
+        have != (:control, :position) && want != swapped && results != swapped || throw(ArgumentError(
+        "a kernel given as `value_and_gradient` takes the position and the centring controls and returns the log " *
+        "density and its gradient, each in this order; this one takes $have and returns $given"))
+    V = Vector{T}
+    types = NamedTuple{(names...,)}((V, V))
+    declared, spec = _port_types(getfield(target, :types)), getfield(target, :spec)
+    declared == types && return target
+    for name in names
+        P = declared isa NamedTuple && haskey(declared, name) ? declared[name] :
+            spec isa ReactiveKernels.KernelSpec && haskey(spec.ports, name) ? _port_type(spec.ports[name]) : Any
+        V <: P || throw(ArgumentError("a kernel given as `value_and_gradient` declares its input `$name` as $P, " *
+            "and a chain of this prototype gives it a $V"))
+    end
+    PureKernel(spec, getfield(target, :prepared), have, want, types, getfield(target, :callee))
+end
+
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
         randomness=warmuphmc_randomness(), observers=(), inputs=(;), step_size_rule=dual_averaging)
@@ -1051,8 +1131,13 @@ The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose round
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
 chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
 its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
-is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
-exemplar state.
+is the sampler-frame target: a [`BlackBoxKernel`](@ref), which every form of the
+method calls from outside, or a kernel with those two inputs and two results,
+which every form has inside, so that no caller supplies it: a [`PureKernel`](@ref),
+or what `@kernel` defines, with the inputs and results of its text. The builder
+declares the kernel's inputs as vectors of the prototype's element type, and
+refuses a kernel whose own declaration does not hold them.
+`prototype` is [`warmuphmc_prototype`](@ref)'s exemplar state.
 
 With centring cells and fixed controls, `to_model(position, control) ->
 (model_position, log_jacobian)` maps retained draws to the model frame: the
@@ -1126,6 +1211,10 @@ keeps an observer's fields in its state: zero in a new state, and kept from one 
 to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
 and a setting of the prototype.
 
+`pieces` are the texts of [`nuts_pieces`](@ref) in place of the chain's own. The warm-up has no `rule`:
+it tests a turn by the rule that its pieces are of, which is DynamicHMC's or Stan's, as in
+`pieces=nuts_pieces(:stan, :diagonal)`. Pieces of BlackJAX's rule are refused.
+
 `step_size_rule` has another state held in place of the chain's dual averaging (manual: "Adding code to
 a sampler"). A rule gives the input `target`, the updates `restart!(step_size)` and `fit!(acceptance)`,
 and the values `step` and `average`; its header may also name `epoch_transitions` and `restarts`. The
@@ -1133,7 +1222,8 @@ prototype is built with the same rule, which carries the rule's other inputs as 
 ([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
-function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
+function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec},
+        prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
@@ -1165,13 +1255,13 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
-    # rule (not public yet) is bound under that name, and the prototype carries
+    # rule (`step_size_rule`) is bound under that name, and the prototype carries
     # its inputs as `da_<name>` (`warmuphmc_prototype(...; step_size_rule, step_size_start)`).
     # The prototype is the one of this rule, whichever rule it is.
     _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule")
@@ -1237,10 +1327,12 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added))
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added), ruled=false)
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
-    constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
+    # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
+    constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
+            zero_turns=_zero_turns(specs, :dynamichmc))...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the

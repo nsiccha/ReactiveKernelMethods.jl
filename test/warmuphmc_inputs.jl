@@ -1,6 +1,7 @@
 module WarmupHMCInputs
 
 using Test, Random, ReactiveKernelMethods
+import ReactiveKernelMethods as RKM
 include("warmuphmc_bundle.jl")
 
 @testset "warm-up vectors match their prototype" begin
@@ -142,6 +143,60 @@ end
     @test size(alone[1][0]) == (2, 6)
     @test alone[1] == together[1]
     @test together[1] != together[2]
+end
+
+# `stepsize_adaptation_limit` at its two smallest values. A chain reads the step size that dual averaging
+# keeps in two places: at the end of the transition whose number in its epoch is the limit
+# (`transition_end!`), and at every restart (`restart_epoch!`). With a limit of 1 the first transition of
+# an epoch is that transition, and with a limit of 0 no transition is, so the first such read is the one
+# of the first restart. Either way no transition has adapted the step size before the read, and none does
+# later: the transitions that adapt are those with a number below the limit. The average is then over no
+# step, `exp(0) = 1`, and the chain goes on with a step size of 1 whatever the search had found, as
+# WarmupHMC does and as the docstring of `warmuphmc_method` says.
+#
+# The settings make the two reads come early. A tree of depth 3 has at most 7 leaves, so the first
+# transition does not end a window of 20 evaluations. A ring of one row holds fewer than two leaves, so
+# the first window restarts (warmuphmc_rules.jl), long before the chain has its 1000 draws.
+@testset "adaptation limits of 1 and 0 adapt nothing, and the chain goes on with a step size of 1" begin
+    d = 3
+    target = gaussian_target(ScaledGaussian(exp.(range(-1, 1; length=d))))
+    prototype(limit) = warmuphmc_prototype(Float64, d; segment_evaluations=1, max_tree_depth=3, halo=:ring,
+        recording_target=1, n_evaluations=20, stepsize_adaptation_limit=limit)
+    # One method for both chains: the limit is a setting, which a chain's state takes from its prototype.
+    method = warmuphmc_method(; value_and_gradient=target, prototype=prototype(0))
+    chain(limit) = warmuphmc_state(method, prototype(limit); key=UInt64(7), position=randn(Xoshiro(7), d),
+        inverse_mass=ones(d))
+    # Rounds of one evaluation until `reached` holds, and whether it came to hold.
+    function advance!(reached, state)
+        for _ in 1:5_000
+            reached(state) && break
+            RKM._run!(state, method.method.body)
+            RKM._between!(state, method)
+        end
+        reached(state)
+    end
+    first_transition_ended(state) = read!(state, :transitions) == 1 && !read!(state, :in_transition)
+
+    for limit in (1, 0)
+        state = chain(limit)
+        @test read!(state, :stepsize_adaptation_limit) == limit
+        @test advance!(first_transition_ended, state)
+        searched = read!(state, :initial_step)
+        @test read!(state, :phase) != 5
+        # The search doubles or halves 0.1, so it does not end at 1: a step size of 1 is not its result.
+        @test searched != 1
+        # With a limit of 1 this transition read the step size to keep. With 0 it kept a draw, and the chain
+        # has the searched step size until its first restart.
+        @test read!(state, :restarts) == 0
+        @test read!(state, :draw_index) == (limit == 0 ? 1 : 0)
+        @test read!(state, :da_m) == 1
+        @test read!(state, :step_size) == (limit == 1 ? 1 : searched)
+        # The first window's restart reads it with either limit, and dual averaging starts again from it.
+        @test advance!(state -> read!(state, :restarts) >= 1, state)
+        @test read!(state, :restarts) == 1
+        @test read!(state, :step_size) == 1
+        @test read!(state, :da_log_step) == 0
+    end
 end
 
 @testset "exported warm-up loader checks the same vector shapes" begin

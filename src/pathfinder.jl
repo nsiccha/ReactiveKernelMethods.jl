@@ -125,7 +125,7 @@
 
     # The path, the Gaussian of every iterate after the first point with its ELBO, and draws from the best one.
     # Before any iterate the best Gaussian is the one at the first point, N(θ + g, I), with the ELBO -∞, so a path
-    # that could not leave its first point still returns draws, and says so with `best_iteration = 0`.
+    # with no iterate after its first point still returns draws, and says so with `best_iteration = 0`.
     approximate!() = begin
         start!()
         direction!()
@@ -160,7 +160,20 @@ end
 # (`prepare_nonallocating requires single-output recipes`), and prepares a function that takes one apart inside
 # itself. So the smoothing runs once for each of the two; one call with both results serves again when
 # ReactiveKernels prepares it.
+#
+# No weight is made of ratios that are no ratios. A NaN or +Inf is none, and of ratios that are all -Inf every
+# weight would be 0 / 0; a -Inf among finite ratios is a weight of zero. The largest ratio says which it is: `max`
+# gives NaN where one ratio is NaN, +Inf where one is +Inf, and -Inf where all are. The refusal is an
+# `ArgumentError` on the interpreter and in compiled Julia; the JAX module raises it as its runtime checks do, and
+# the C++ function returns the status 1, as for any argument it refuses. It stands in the function of the weights,
+# which every form computes.
 @traceable function _smoothed_log_weights(log_ratios, n)
+    top = -Inf
+    for i in 1:n
+        top = max(top, log_ratios[i])
+    end
+    top < Inf || throw(ArgumentError("log_ratios holds a NaN or +Inf; a log ratio is a number below +Inf"))
+    top != -Inf || throw(ArgumentError("log_ratios are all -Inf, so no draw has a weight; one must be finite"))
     log_weights, pareto_shape = psis_log_weights(log_ratios, n)
     log_weights
 end
@@ -172,6 +185,26 @@ end
 # Pareto-smoothed log weights of log ratios, their Pareto shape and the Kish effective size of the weights.
 @kernel _importance_weights(log_ratios) = begin
     log_weights = _smoothed_log_weights(log_ratios, length(log_ratios))
+    pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
+    effective_size = kish_effective_size(log_weights, length(log_ratios))
+    return log_weights, pareto_shape, effective_size
+end
+
+# The same for Pathfinder, whose caller gave no `log_ratios`: the refusals say what Pathfinder found. Its ratios are
+# finite or -Inf where the kept Gaussian has a finite log density at every draw (`keep!`), so they are all -Inf
+# where no draw has a finite log density of the target.
+@traceable function _pathfinder_log_weights(log_ratios, n)
+    top = -Inf
+    for i in 1:n
+        top = max(top, log_ratios[i])
+    end
+    top < Inf || throw(ArgumentError("the kept Gaussian has no finite log density at one of its draws"))
+    top != -Inf || throw(ArgumentError("no draw of the kept Gaussian has a finite log density"))
+    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
+    log_weights
+end
+@kernel _pathfinder_weights(log_ratios) = begin
+    log_weights = _pathfinder_log_weights(log_ratios, length(log_ratios))
     pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
     effective_size = kish_effective_size(log_weights, length(log_ratios))
     return log_weights, pareto_shape, effective_size
@@ -233,19 +266,45 @@ The results are
 - `elbo` of the best Gaussian, `best_iteration`, its `mean` and `spread`. `spread` is the diagonal of the first
   inverse Hessian there, in the unit of a variance: the Gaussian's variances where no pair is stored, and with
   pairs the diagonal that their rank-one factors act on;
-- `position`, `logdensity`, `converged`, `iterations` and `evaluations` of the path, as [`lbfgs_method`](@ref)
-  gives them, with `finite` and `tries` after a start that was drawn; the Gaussians call the model
+- `position`, `logdensity`, `converged`, `iterations`, `evaluations` and `finite` of the path, as
+  [`lbfgs_method`](@ref) gives them, with `tries` after a start that was drawn; the Gaussians call the model
   `iterations * n_draws_elbo + n_draws` times more, which `evaluations` does not count;
 - `rng`, the stream after the draws.
 
-`best_iteration` is 0 and `elbo` is `-Inf` when the path could not leave its first point; the draws are then from
-the Gaussian with the mean `position .+ gradient` and the unit covariance.
+`best_iteration` is 0 and `elbo` is `-Inf` where the path has no iterate after its first point: the first point
+meets the gradient test already, as the maximum does (`converged` is true), or `max_iterations` is 0, or the first
+search found no step, or the first point is not finite (`finite` is false). The draws are then from the Gaussian
+with the mean `position .+ gradient` and the unit covariance, whatever the scale of the target: start Pathfinder
+away from the maximum, not where an optimizer ended. Where the first gradient is not finite, neither is any draw,
+and the call is refused as below, unless the target has a finite value at such a draw.
+
+A draw at which the log density is not finite has the log ratio `-Inf` and the weight zero. Where no draw has a
+finite log density there are no weights, and the call is refused after the path and the draws, with the
+`ArgumentError` "no draw of the kept Gaussian has a finite log density": with few draws, give more, or catch the
+refusal and take another start. The JAX module raises the same words as its runtime checks do (`runtime_checks`);
+with the default `:raise`, a raise in one lane of `jax.vmap` ends the call for every lane. The C++ function returns
+the status 1 and no message ([`cpp_source`](@ref)).
+
+`pareto_shape` is a number only where the largest ratios were fitted and smoothed ([`psis_log_weights`](@ref)).
+It is `Inf` with fewer than 25 draws, where the largest ratios are all equal, and where fewer draws have a finite
+log density than the smoothed tail is long; otherwise it is `NaN` with 25 to 29 draws, and with more where the fit
+gives no shape. Both say that no shape was estimated and that the weights are the plain normalized ratios, and
+neither says how good the sample is; `effective_size` says what the weights are worth. Hold the shape to a
+threshold as `pareto_shape <= 0.7`, which is false for both, and not as `pareto_shape > 0.7`, which is false for a
+`NaN` too. Pathfinder comes to `Inf` by itself on a target with a bounded support in which few of its draws fall.
 
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
-of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
-are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
+of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path are inputs of the
+transition; `history_length`, `first_inverse_hessian` and `scalar_path` are fixed when the method is built, and
+are no inputs of a call, of the JAX module or of the C++ entry.
+A prepared call lends its result arrays, as that of [`lbfgs_method`](@ref) does: `transition!` writes them into one
+of two buffers in turn, so the second call after it overwrites them. Copy what you keep of several paths, as
+`[deepcopy(transition!(prepared; rng = random_stream(k))) for k in 1:4]`; `draws[:, resampled]` is a copy.
 `n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
+`run!` and `transition!` hold an input of a call to what this constructor asks of it, as [`lbfgs_method`](@ref)
+does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
+method was built with. `control` is not held to the build, as there.
 """
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
@@ -260,20 +319,22 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
     _check_stream(T, rng, "Pathfinder")
     n_draws >= 1 || throw(ArgumentError("n_draws must be at least one"))
-    n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
+    _check_settings((; n_draws_elbo))
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     inputs = (; position=q, control, settings..., start..., rng, n_draws_elbo=Int(n_draws_elbo),
         draws=zeros(T, length(q), n_draws), log_ratios=zeros(T, n_draws), resampled=zeros(Int, n_draws))
     outputs = (:draws, :log_ratios, :resampled, :log_weights, :pareto_shape, :effective_size, :elbo, :best_iteration,
-        :mean, :spread, :position, :logdensity, :converged, :iterations, :evaluations)
+        :mean, :spread, :position, :logdensity, :converged, :iterations, :evaluations, :finite)
     path = compile_state_transition((_lbfgs_path, _pathfinder, _importance_resampling, starts...), :approximate!,
         inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
-            importance_weights=_importance_weights),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
+            importance_weights=_pathfinder_weights),
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
+            drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
-        outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
-    draws_from(path, :rng)
+        outputs=drawn.random_start ? (outputs..., :tries, :rng) : (outputs..., :rng))
+    draws_from(_checks_entry(path, _check_settings; sized=(:position, :draws, :log_ratios, :resampled),
+        numbers=(_settings_of(settings, start)..., :n_draws_elbo)), :rng)
 end
 
 """
@@ -284,12 +345,32 @@ proposal's at draw `m`, up to a constant, and `rng = random_stream(key)` is the 
 that the resampling takes. A call takes its stream as `rng = random_stream(key)` or one key from a Julia
 generator, `transition!(prepared, generator)`.
 
+The number of draws is fixed when the method is built: it is the length of the `log_ratios` given there, and
+`run!` and `transition!` refuse `log_ratios` of another length with a `DimensionMismatch` that names the input.
+Build one method for each number of draws.
+
 The results are `resampled`, `log_weights`, `pareto_shape`, `effective_size` and the stream `rng` after the draw.
 `log_weights`, with their Pareto shape, are those of [`psis_log_weights`](@ref), and `effective_size` is their
 [`kish_effective_size`](@ref). `resampled` holds as many draw numbers as there are draws, in increasing order:
 systematic resampling takes draw `m` either `floor(M * w[m])` or that plus one times, for its weight `w[m]` and
 `M` draws, so `draws[:, resampled]` is an equally weighted sample. One draw of it is a column chosen uniformly
 from `resampled`.
+
+`pareto_shape` is a number only where the largest ratios were fitted and smoothed ([`psis_log_weights`](@ref)).
+It is `Inf` with fewer than 25 draws, where the largest ratios are all equal, and where fewer ratios are finite
+than the smoothed tail is long; otherwise it is `NaN` with 25 to 29 draws, and with more where the fit gives no
+shape. Both say that no shape was estimated and that the weights are the plain normalized ratios, and neither says
+how good the sample is; `effective_size` says what the weights are worth. Hold the shape to a threshold as
+`pareto_shape <= 0.7`, which is false for both, and not as `pareto_shape > 0.7`, which is false for a `NaN` too.
+
+A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken: where the
+smoothed tail would reach such a draw, nothing is smoothed. Ratios with a `NaN` or `+Inf` among them, and ratios
+that are all `-Inf`, have no weights: a call with them is refused with an `ArgumentError` that names `log_ratios`,
+and returns nothing. The JAX module raises the same words as its runtime checks do (`runtime_checks`), and the
+C++ function returns the status 1 and no message ([`cpp_source`](@ref)).
+
+A prepared call lends its result arrays, as that of [`lbfgs_method`](@ref) does: copy what you keep past the next
+call.
 """
 function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng)
     isempty(log_ratios) && throw(ArgumentError("log_ratios needs at least one draw"))
@@ -300,5 +381,5 @@ function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng
         bindings=(; importance_weights=_importance_weights),
         hints=(; importance_weights=(zero(ratios), 0.0, 0.0)),
         outputs=(:resampled, :log_weights, :pareto_shape, :effective_size, :rng))
-    draws_from(again, :rng)
+    draws_from(_checks_entry(again; sized=(:log_ratios, :resampled)), :rng)
 end
