@@ -634,8 +634,9 @@ which is numpyro 0.22's `split_gelman_rubin` of the same scores. PSIS follows
 arviz-stats 1.3's `psislw`. `test/diagnostics.jl` holds them to those
 libraries' recorded outputs: ESS and R-hat within 1e-9 of the larger of the
 value and 1, PSIS within 1e-12. The ESS and R-hat are held natively on
-seventeen cases of synthetic draws, and on each target on the sixteen of them
-with at most 257 draws a chain.
+eighteen cases of synthetic draws and on three more for the upper tail at a
+draw, and on each target on the sixteen of them with at most 257 draws a
+chain.
 
 ```julia
 using ReactiveKernelMethods
@@ -688,12 +689,31 @@ effective = kish_effective_size(log_weights, n)
   library's, which sums to lag 250 at most:
   `coordinate_ess_rhat(v, m, n; maxlag = 250)` gives the library's default.
   For chains of at most 509 draws the two are the same.
-- One answer is not the library's. A coordinate that never changes has no ESS
-  and no R-hat (NaN), which is asked of the values before any arithmetic. The
-  library gives NaN there too, unless rounding gives the copies a variance:
-  for four chains of sixty copies of 0.3 its ESS of the values
-  (`kind = :basic`) came out as 8.66 with each chain cut in two and as 4.15
-  without, on the processor that recorded them.
+- Two answers are not the library's.
+  - A coordinate that never changes has no ESS and no R-hat (NaN), which is
+    asked of the values before any arithmetic. The library gives NaN there
+    too, unless rounding gives the copies a variance: for four chains of
+    sixty copies of 0.3 its ESS of the values (`kind = :basic`) came out as
+    8.66 with each chain cut in two and as 4.15 without, on the processor
+    that recorded them.
+  - Where the 95% quantile of all draws is itself a draw, that draw is at or
+    below the quantile and counts for the upper tail. The library can leave
+    it out. The quantile is a draw where the number of all draws less one is
+    a multiple of 20, which takes an odd number of chains with an odd number
+    of draws each: four chains never have it. The library marks a draw with
+    Julia's `quantile`. In Julia 1.10 its position comes out a last place
+    below the whole number at 55 of the 100 such totals up to 2001, 41 and
+    61 among them, and its value is then mostly just below the draw.
+    The lower tail is the same in both.
+    The tail ESS is then that of another indicator. By a calculation over
+    many series of normal draws the two lie a few percent apart in the
+    median, and further in single series. Recorded with the library under
+    Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one chain of 41
+    draws; 558 and 540, and 554 and 568, for three chains of 187.
+    The difference is that of Julia 1.10. A later `quantile` (Statistics
+    1.11.5) takes the position in one rounding, which gives the whole
+    number, so the library marks the draw there as this package does; that
+    was read and not run.
 - arviz-stats 1.3.3 gives the same numbers within the test's tolerance where
   four things hold: ten draws or more a chain and an even number of them, a
   sum that ends by itself before the last lag, a coordinate that changes, and

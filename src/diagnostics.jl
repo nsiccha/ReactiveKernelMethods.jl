@@ -1,8 +1,10 @@
 # Convergence diagnostics of saved draws: bulk and tail effective sample size (ESS) and rank-normalized split R-hat.
 # The ESS is the rule of MCMCDiagnosticTools 0.3.20 (`ess`), with every lag summed, written out here on single
-# elements; test/diagnostics.jl holds it to the library's recorded values. One answer is not the library's: a
+# elements; test/diagnostics.jl holds it to the library's recorded values. Two answers are not the library's. A
 # series that never changes has no ESS here, asked of its values before any arithmetic, where the library's
-# arithmetic gives a number if the mean of the values is not exact. The R-hat is on the definition of numpyro
+# arithmetic gives a number if the mean of the values is not exact. And where the 95% quantile of all draws is one
+# of them, that draw counts for the upper tail here, where the library leaves it out if Julia's `quantile` comes
+# out just below it (`coordinate_ess_rhat`). The R-hat is on the definition of numpyro
 # 0.22's `split_gelman_rubin`, and the library's values for it are the same. The parts came from PreWarmupHMC
 # (`ext/online_ess.jl` and `online_normal_quantile`).
 #
@@ -335,10 +337,10 @@ Which estimator this is:
 The result is NaN, for no number:
 
 - for `n` below 5, where the library gives none, and for `maxlag` below 1, which the library refuses;
-- for values that never change ([`values_change`](@ref)). This is the one answer that is not the library's. The
-  library asks nothing and leaves it to its arithmetic, which gives NaN where the mean of the values is exact and
-  a number where it is not: 4.15 for 4 chains of 60 copies of `0.3`, on the processor that recorded
-  test/diagnostics_reference_values.jl;
+- for values that never change ([`values_change`](@ref)). This is the one answer of this function that is not
+  the library's. The library asks nothing and leaves it to its arithmetic, which gives NaN where the mean of the
+  values is exact and a number where it is not: 4.15 for 4 chains of 60 copies of `0.3`, on the processor that
+  recorded test/diagnostics_reference_values.jl;
 - where a value is NaN.
 
 Chains that are each constant and differ from one another are not such a case. Every autocorrelation is 1 there,
@@ -457,7 +459,7 @@ end
 `(bulk, tail, rhat)` of one coordinate of `m` chains of `n` draws, `V[1:m n]` chain by chain; entries of `V` after
 those are not read, and one chain alone (`m = 1`) is allowed. The two ESS are those of MCMCDiagnosticTools 0.3.20
 (`ess` with `kind = :bulk` and `kind = :tail`) with every lag summed, and the R-hat is its `rhat` with
-`kind = :rank`.
+`kind = :rank`, apart from the two answers named below.
 
 - `bulk`: the [`effective_sample_size`](@ref) of the normal scores of the draws ([`rank_normal_scores`](@ref)),
   each chain cut in two ([`chain_halves`](@ref)). The ranks are of all draws and the cut comes after them, so the
@@ -473,6 +475,20 @@ summed. The library's default is 250.
 The two ESS are NaN for fewer than ten draws a chain: a half must have five. Each of the three is NaN where its
 parts are, as for a coordinate that never changes, which is asked of its values ([`values_change`](@ref)). The
 values of `V[1:m n]` must be finite; see [`worst_ess_rhat`](@ref) for input that may not be.
+
+Two answers are not the library's:
+
+- A coordinate that never changes gives NaN, where the library's arithmetic can give a number
+  ([`effective_sample_size`](@ref)).
+- Where the 95% quantile of all draws is one of the draws, that draw is at or below the quantile and counts for
+  the upper tail. The quantile is a draw where `m n - 1` is a multiple of 20, which needs an odd `m` and an odd
+  `n`. The library marks a draw with Julia's `quantile`, whose position `m n * 0.95 + (1 - 0.95)` comes out a
+  last place below the whole number for some of these totals, 41 and 61 among them (Julia 1.10). Its quantile is
+  then mixed from the draw and the one below it and mostly comes out just below the draw, the draw is not
+  marked, and its tail ESS is that of another indicator. The lower tail is the same in both.
+  test/diagnostics_reference_values_more.jl has the library's numbers for six such coordinates. The difference
+  is that of Julia 1.10: a later `quantile` takes the position in one rounding (`fma`, Statistics 1.11.5), which
+  gives the whole number, and the draw is then marked there too. That was read and not run.
 
 `V` holds `Float64` or `Float32` values. The arithmetic is `Float64` for both, so `Float32` values give the result
 of the same values as `Float64`.
@@ -498,10 +514,11 @@ of the same values as `Float64`.
     tail_lo = effective_sample_size(lower_halves, 2 * m, h; maxlag)
     tail_hi = effective_sample_size(upper_halves, 2 * m, h; maxlag)
     tail = ifelse(isnan(tail_lo) | isnan(tail_hi), NaN, min(tail_lo, tail_hi))
-    h = div(N, 2)
-    a = 1.0 * V[o[max(h, 1)]]
-    b = 1.0 * V[o[h + 1]]
-    middle = ifelse(2 * h == N, (a + b) / 2, b)
+    # The median of all draws, for the folded scores of the R-hat.
+    half = div(N, 2)
+    a = 1.0 * V[o[max(half, 1)]]
+    b = 1.0 * V[o[half + 1]]
+    middle = ifelse(2 * half == N, (a + b) / 2, b)
     folded = zeros(length(V))
     for i in 1:N
         folded[i] = abs(V[i] - middle)
@@ -592,7 +609,7 @@ end
 
 [`worst_ess_rhat`](@ref) as a kernel: saved draws as a state, with the inputs `draws`, `counted` and `n` as that
 function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` that it gives for them. Every
-lag is summed; a state that wants another last lag calls the function with `maxlag` in an equation of its own.
+lag is summed: the kernel has no input for `maxlag`.
 
 - [`ess_rhat_method`](@ref) is the method on it.
 - ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of

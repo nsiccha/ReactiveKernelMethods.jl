@@ -32,12 +32,28 @@ this file. An entry that breaks something a dependant relies on says
     gave a number.
   - The upper tail's indicator is of a draw at or below the 95% quantile,
     where it was of a draw at or above it.
-  - A coordinate that never changes has no ESS and no R-hat (NaN), which is
-    asked of the values before any arithmetic. This is the one answer that
-    is not the library's: for four chains of sixty copies of 0.3 the
+  - Two answers are not the library's. The first: a coordinate that never
+    changes has no ESS and no R-hat (NaN), which is asked of the values
+    before any arithmetic. For four chains of sixty copies of 0.3 the
     library's ESS of the values came out as 8.66 with each chain cut in two
     and as 4.15 without, from the rounding of the mean, on the processor
     that recorded them.
+  - The second: where the 95% quantile of all draws is itself a draw, that
+    draw counts for the upper tail, and the library can leave it out. This
+    is where the number of all draws less one is a multiple of 20, which
+    takes an odd number of chains with an odd number of draws each. The
+    library marks a draw with Julia's `quantile`. In Julia 1.10 its position
+    comes out a last place below the whole number at 55 of the 100 such
+    totals up to 2001, 41 and 61 among them, and its value is then mostly
+    just below the draw. The lower tail is the same in both.
+    The tail ESS is then that of another indicator: a few percent from the
+    library's in the median of many series of normal draws, by a
+    calculation, and further in single series. Recorded with the library
+    under Julia 1.10.12: 51 here and 27 there for one chain of 41 draws,
+    558 and 540 for three chains of 187.
+    The difference is that of Julia 1.10: a later `quantile` (Statistics
+    1.11.5) takes the position in one rounding, which gives the whole
+    number; that was read and not run.
   - What to change: a number that an ESS of this package is compared with,
     if it was chosen for the earlier rule. Vehtari, Gelman, Simpson,
     Carpenter and Bürkner (2021) recommend an ESS above 400 for four chains,
@@ -56,16 +72,23 @@ this file. An entry that breaks something a dependant relies on says
 - **New: `maxlag`.** `coordinate_ess_rhat`, `worst_ess_rhat` and
   `effective_sample_size` take the last lag of the sum as a keyword. By
   default every lag is summed. The library's own default is
-  `maxlag = 250`, which gives another number only for chains of more than
-  509 draws. The kernel and the method sum every lag.
+  `maxlag = 250`. That gives another number only for chains of more than
+  509 draws in the two functions that cut each chain in two, and of more
+  than 254 draws in `effective_sample_size`, which takes the chains as they
+  are given. The kernel and the method sum every lag.
 - **New, documented and not exported:** `chain_halves`, which cuts each chain
   in two, and `values_change`.
 - **What the test holds.** `test/diagnostics_reference_values.jl` has the
   library's numbers for seventeen cases of synthetic draws, and those of
-  arviz-stats 1.3.3 beside them. The two scripts that recorded them are in
+  arviz-stats 1.3.3 beside them. The scripts that recorded them are in
   `test/diagnostics_reference/`. The package is held to the library's within
-  1e-9 of the larger of the value and 1. Where ArviZ gives another number is
-  a table of six causes in `test/diagnostics.jl`. numpyro's recorded numbers
+  1e-9 of the larger of the value and 1. A second record,
+  `test/diagnostics_reference_values_more.jl`, has one long chain and three
+  cases of the upper tail at a draw: there the package is held to the
+  library's ESS of the indicator with the draw in it, and the library's own
+  tail ESS stands beside it as the other answer. Where ArviZ gives another
+  number is a table of six causes in `test/diagnostics.jl`. numpyro's
+  recorded numbers
   stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
   to them on the nine cases they cover.
 

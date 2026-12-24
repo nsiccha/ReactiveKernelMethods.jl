@@ -1,5 +1,6 @@
 # Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
-# recorded values of MCMCDiagnosticTools (diagnostics_reference_values.jl, on the draws of diagnostics_reference.jl)
+# recorded values of MCMCDiagnosticTools (diagnostics_reference_values.jl and diagnostics_reference_values_more.jl,
+# on the draws of diagnostics_reference.jl)
 # and arviz-stats (psis_reference.jl, and psis_ties_reference.jl for ratios with ties): natively, and as the JAX,
 # portable C++ and wasm32 programs ReactiveKernels emits. The ESS is the library's with every lag summed
 # (`DIAGNOSTICS_ALL`, below), and the emitted programs run the cases of at most 257 draws a chain
@@ -32,6 +33,7 @@ include("portable_c_host.jl")
 ctype(::Type{Float32}) = "float"
 include("diagnostics_reference.jl")
 include("diagnostics_reference_values.jl")
+include("diagnostics_reference_values_more.jl")
 include("psis_reference.jl")
 include("psis_ties_reference.jl")
 
@@ -70,10 +72,15 @@ near(a, b; tolerance=1e-9) = length(a) == length(b) && all(distance(x, y) <= tol
 #   bulk_250, tail_250    the library's own default, lags to 250 at most
 #   basic                 the ESS of the values, each chain cut in two, lags to 250 at most
 #   basic_whole           the same on the chains as given, every lag summed
-# One answer is not the library's. `still` is four chains of sixty copies of 0.3, whose mean is not exact, and the
+# Two answers are not the library's. `still` is four chains of sixty copies of 0.3, whose mean is not exact, and the
 # library's last two numbers for it come from that rounding (`STILL_IN_THE_LIBRARY`, 8.66 and 4.15 on the processor
-# that recorded them). The package asks whether the values change before any arithmetic and gives NaN.
-const DIAGNOSTICS_ALL = map(DIAGNOSTICS_LIBRARY) do case
+# that recorded them). The package asks whether the values change before any arithmetic and gives NaN. The other
+# is the upper tail where the 95% quantile of all draws is one of them: `DIAGNOSTICS_TAIL_AT_A_DRAW`, in a test set
+# of its own below. No case of this table has it: its one case with such a total, `tail at a draw` with 81 draws,
+# is one where Julia's `quantile` gives the draw, and there the two agree.
+# `DIAGNOSTICS_LONG_CHAIN`, of the second record, has the same seven numbers for one chain of 2000 draws: the sum on
+# one chain as given with lags beyond 250, which is the call of MCLMC's third stage.
+const DIAGNOSTICS_ALL = map(vcat(DIAGNOSTICS_LIBRARY, DIAGNOSTICS_LONG_CHAIN)) do case
     coordinates = map(case.coordinates) do c
         still = c.kind === :still
         (; c.kind, c.seed, bulk=c.bulk_all, tail=c.tail_all, c.rhat, bulk_250=c.bulk, tail_250=c.tail,
@@ -86,7 +93,8 @@ const STILL_IN_THE_LIBRARY =
         (; c.basic, c.basic_whole)
     end
 # The cases that the emitted programs and the method run: every one of at most 257 draws a chain. `slow`, four
-# chains of 2000 draws, is held natively. JAX compiles a program for one shape of its arguments, so every case would
+# chains of 2000 draws, and `one long chain` are held natively. JAX compiles a program for one shape of its
+# arguments, so every case would
 # run in the shape of that one, and its sums are the text that the other cases run.
 const DIAGNOSTICS_HELD = filter(case -> case.draws <= 257, DIAGNOSTICS_ALL)
 
@@ -283,6 +291,42 @@ end
     # The kernel gives the function's numbers.
     point_bulk, point_tail, point_rhat, point_finite = ESS_NATIVE(saved.draws, saved.counted, n)
     @test all(held.((point_bulk, point_tail, point_rhat), (bulk, tail, rhat))) && point_finite == finite
+end
+
+# The upper tail where the 95% quantile of all draws is one of them, which is where their number less one is a
+# multiple of 20. The package marks that draw: it is at or below the quantile. The library asks Julia's `quantile`,
+# whose position comes out a last place below the whole number at these totals in Julia 1.10, and whose value is
+# then just below the draw (`quantile`, `draw`): the library leaves the draw out (`marked`, `at_draw`).
+#   tail                         the library's tail ESS: the other answer, which the package does not give
+#   lower, upper                 the library's ESS of the values for the two indicators with the draw marked: the
+#                                package's tail ESS is held to the smaller of them
+#   lower_library, upper_library the same for the indicators that the library makes
+@testset "ESS, native: the upper tail at a draw: $(case.name)" for case in DIAGNOSTICS_TAIL_AT_A_DRAW
+    m, n = case.chains, case.draws
+    N = m * n
+    h = n ÷ 2
+    for c in case.coordinates
+        v = reference_draws(c.kind, m, n, c.seed)
+        o = prefix_sortperm(v, N)
+        lo, hi = linear_quantile(v, o, 0.05, N), linear_quantile(v, o, 0.95, N)
+        # What the record says of the library: its quantile is below the draw, and one draw fewer is marked.
+        @test hi == c.draw == sort(v)[1+19*(N-1)÷20]
+        @test c.quantile < c.draw && count(v .<= c.quantile) == c.marked == c.at_draw - 1
+        @test count(v .<= hi) == c.at_draw
+        @test held(c.tail, min(c.lower_library, c.upper_library)) && held(c.lower, c.lower_library)
+        # The package's answer: the smaller ESS of the two indicators with the draw marked. It is not the library's.
+        bulk, tail, rhat = coordinate_ess_rhat(v, m, n)
+        @test held(tail, min(c.lower, c.upper))
+        @test !held(tail, c.tail)
+        @test held(effective_sample_size(chain_halves(Float64.(v .<= lo), m, n), 2 * m, h), c.lower)
+        @test held(effective_sample_size(chain_halves(Float64.(v .<= hi), m, n), 2 * m, h), c.upper)
+        # With the draw left out, the package's sum gives the library's number for the library's indicator.
+        @test held(effective_sample_size(chain_halves(Float64.(v .< hi), m, n), 2 * m, h), c.upper_library)
+        # Everything else is the library's here too.
+        @test held(bulk, c.bulk) && held(rhat, c.rhat)
+        @test held(effective_sample_size(chain_halves(v, m, n), 2 * m, h; maxlag=250), c.basic)
+        @test held(effective_sample_size(v, m, n), c.basic_whole)
+    end
 end
 
 @testset "ESS and R-hat, native: a run-time number of draws, and input that is not finite" begin
