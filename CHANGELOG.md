@@ -35,8 +35,22 @@ this file. An entry that breaks something a dependant relies on says
   does. A branch `if e isa Number` on the product took the other arm in the
   interpreter.
   - Write `dot(x, y)`, or the product in one equation, `transpose(x) * y`.
+  - The same holds where `r` has an example already: from an earlier line, as
+    `r = zero(M)` for an input `M` of one row, or from `hints`, also for a
+    function that returns a transposed vector. And it holds for an input whose
+    example is one.
   - What has one shape for both is built as before: `r .* c`, `r * A`,
     `sum(r)`.
+  - Two cases are built and not compared: a function of Julia returns a
+    transposed vector for a name whose example is a matrix of one row, and an
+    equation reads `r` whose shape the build does not know, while its result
+    has an example.
+- **New: `x'` and a product of more than two factors have a shape**, as in
+  `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
+  `cannot infer sampler layout for`, unless another equation or an example in
+  `hints` gave its shape. The build asks for them only where a value would be
+  left without one, as for the three forms of 0.1.96. `map` over several
+  transposed vectors of one kind is a transposed vector, as in Julia.
 
 ## 0.1.96
 
