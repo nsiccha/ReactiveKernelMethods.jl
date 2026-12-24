@@ -110,9 +110,20 @@ propagates to the caller. Supply a fresh or recomputed cache on model changes.
 Concurrent transitions require separate workspaces.
 """
 function bind_julia_oracle(ws::JuliaWorkspace, oracle!)
-    isempty(ws.oracle_frames) && throw(ArgumentError("no reachable gradient call in this workspace"))
+    isempty(ws.oracle_frames) && _refuse_julia_target()
     _BoundJuliaOracle(oracle!)
 end
+# The refusal of a target by a workspace that calls none, in one place for the
+# handle and for `transition!`.
+@noinline _refuse_julia_target() = throw(ArgumentError("no reachable gradient call in this workspace"))
+
+# What a transition runs with in the target's place. A workspace without a
+# gradient call calls no target: `nothing` is its argument, and anything else
+# is refused, since the transition would run the kernels' own bindings and
+# return without having called it.
+@inline _julia_target(ws::JuliaWorkspace, oracle) = oracle
+@inline _julia_target(ws::JuliaWorkspace{F,B,K,I,O,Tuple{}}, ::Nothing) where {F,B,K,I,O} = nothing
+_julia_target(ws::JuliaWorkspace{F,B,K,I,O,Tuple{}}, @nospecialize(oracle)) where {F,B,K,I,O} = _refuse_julia_target()
 
 struct _JuliaArray{T,A}
     axes::A
@@ -1001,7 +1012,8 @@ Compile a resolved schedule and allocate workspace-owned storage. `prototypes`
 is a named tuple of fixed-shape arrays, dense real Cholesky factorizations,
 isbits scalars and (possibly nested) tuples. Preparation never invokes the gradient.
 Set `gradient` to the joint black-box binding's name to supply its callable at
-execution time. Each concurrent caller needs its own preparation.
+execution time. A name that no call of the method has is refused, since the
+callable would never be called. Each concurrent caller needs its own preparation.
 
 `data` names entry inputs that stay the same for every call of a run, such as
 the model's data record, as in `jax_source(program; data)`. Their arrays may
@@ -1123,6 +1135,12 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         return $(isempty(data) ? :(_julia_outputs!(ws.outputs,out,($(results...),))) :
             :(_julia_outputs!(ws.outputs,out,($(results...),),$(p.data_leaves))))
     end)
+    # The body is written, so every call of the method has been seen. With a
+    # name that none of them has, a target would be taken and never called.
+    isnothing(gradient) || !isempty(p.oracle_frames) || throw(ArgumentError(string(
+        "`gradient = :", gradient, "` names no call of this method: no black-box kernel of that name is called ",
+        "anywhere in it, so a target handed to `transition!` would never be called. Name the kernel whose call ",
+        "the target takes the place of, or leave `gradient` out.")))
     f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(_julia_compact(driver))
     check = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
@@ -1144,8 +1162,9 @@ disjoint from each other and from every input that the method reads. The
 returned tuple contains the scalar results and caller-owned arrays, which
 remain valid across workspace reuse. With a gradient binding,
 `oracle!(gdest, args...)` fills the gradient and returns the scalar log
-density. Otherwise pass `nothing`. The caller owns the validity of any cached
-value/gradient supplied as an entry input.
+density. Otherwise pass `nothing`: a workspace prepared without `gradient`
+calls no target, and refuses anything else in its place. The caller owns the
+validity of any cached value/gradient supplied as an entry input.
 
 Julia compiles the transition for the type of what it is handed as `oracle!`,
 and every function is a type of its own. `bind_julia_oracle(workspace, oracle!)`
@@ -1157,7 +1176,7 @@ and the transition is compiled once for a workspace's types.
 end
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F; inputs::Tuple=()) where F
     ws.validate(ws, out, inputs)
-    ws.driver(ws, out, oracle, inputs)
+    ws.driver(ws, out, _julia_target(ws, oracle), inputs)
 end
 
 """The executable Julia expression for inspecting a prepared resolved method."""

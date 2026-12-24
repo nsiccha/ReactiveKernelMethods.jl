@@ -308,6 +308,37 @@ end
     @test w1.oracle_frames[1] !== w2.oracle_frames[1]
 end
 
+@testset "a target is refused where no call of the method would run it" begin
+    calls = Ref(0)
+    own(q, c) = (c * sum(q), c .* q)                 # the kernel's own binding
+    target!(g, q, c) = (calls[] += 1; copyto!(g, q); 7.)
+    method = R.ResolvedMethod(sources(:q,:c,:v,:g), (:q,:c), (:v,:g),
+        sequence(R.ResolvedCall((:v,:g), box(:value_gradient, own), (:q,:c))))
+    proto = (q=zeros(2), c=1., v=0., g=zeros(2))
+    q = [1., 2.]
+    # A name that no call of the method has is refused at preparation, by the name.
+    @test_throws ArgumentError prepare_julia(method, proto; gradient=:value_gradien)
+    @test_throws "gradient = :value_gradien" prepare_julia(method, proto; gradient=:value_gradien)
+    # A workspace without a gradient call is handed `nothing` and runs the kernel's own binding.
+    without = prepare_julia(method, proto)
+    out = (nothing, [-1., -1.])
+    @test transition!(without, out, nothing, q, 3.) == (9., [3., 6.])
+    @test transition!(without, out, nothing; inputs=(q, 3.)) == (9., [3., 6.])
+    # A function would never be called there. Both forms of the call refuse it, in the words of the bind.
+    refusal = "no reachable gradient call in this workspace"
+    out[2] .= -1
+    @test_throws ArgumentError transition!(without, out, target!, q, 3.)
+    @test_throws refusal transition!(without, out, target!, q, 3.)
+    @test_throws refusal transition!(without, out, target!; inputs=(q, 3.))
+    @test_throws refusal bind_julia_oracle(without, target!)
+    # A handle of another workspace is no more called than a function.
+    with = prepare_julia(method, proto; gradient=:value_gradient)
+    @test_throws refusal transition!(without, out, bind_julia_oracle(with, target!), q, 3.)
+    @test calls[] == 0 && out[2] == [-1., -1.]
+    # With the name, the same function is called.
+    @test transition!(with, out, target!, q, 3.) == (7., q) && calls[] == 1
+end
+
 @testset "bound oracle rejects changed intermediate types before calling the model" begin
     kernel = box(:eval, identity)
     q = [3.]
