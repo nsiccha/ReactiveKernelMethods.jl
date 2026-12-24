@@ -129,8 +129,11 @@ this file. An entry that breaks something a dependant relies on says
 - **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
   no draw of the kept Gaussian has a finite log density: with a single draw
   outside the support, or from a start at which the gradient is not finite.
-  That call is refused in the same words, after the path and the draws. With
-  few draws, give more; or catch the refusal and take another start.
+  That call is refused after the path and the draws, with the `ArgumentError`
+  "no draw of the kept Gaussian has a finite log density". With few draws,
+  give more; or catch the refusal and take another start. In the JAX module
+  with the default `runtime_checks = :raise`, a raise in one lane of
+  `jax.vmap` ends the call for every lane.
 - `psis_log_weights` checks nothing, as before. Its docstring now says that it
   returns weights that are all `NaN` for such ratios.
 - Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
