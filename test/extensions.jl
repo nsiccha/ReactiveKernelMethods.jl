@@ -966,6 +966,62 @@ end
     @test out.shown == 3
     @test out.copied == 7
     @test out.filler_filled == 1
+    # Still open: the field of the copy that no update writes, `kept_left`, is no quantity of the method.
+    # It is one quantity with the value it was copied from, `u`. An entry that is asked for it by name
+    # stops, in words that name neither the copy nor the way out, which is `copied = kept.left` above.
+    text = try
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), (:at, :kept_left)))
+        "run"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("method names unknown quantity kept_left", text)
+end
+
+# What a caller of the five builders can copy. A header of theirs names no record: `point` stands for
+# values that the method computes, and the `inverse_mass` of a low-rank metric stands for one quantity,
+# the three parts of the metric in one value (`_metric_groups`). A point passes a record, the phase point.
+@kernel copies_metric(inverse_mass) = begin
+    kept = copy(inverse_mass)
+    observe_initial!() = begin
+        asked = 1
+    end
+end
+@kernel copies_point() = begin
+    observe_leaf!(; z) = begin
+        held = copy(z)
+        seen = held.logdensity
+    end
+end
+
+# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
+# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
+# an error that is no refusal, which would be a fault. A probe becomes a test when its outcome is known.
+ext_probe(f) = try
+    f()
+catch err
+    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 600)
+end
+
+@testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin
+    owned(method, stem) = join(sort!([String(n) for n in keys(method.graph.index) if startswith(String(n), stem)]), ", ")
+    metric = ext_probe() do
+        method = nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(copies_metric,))
+        "built, with the quantities under `kept`: (" * owned(method, "kept") * ")"
+    end
+    copied = Ref{Any}(nothing)
+    point = ext_probe() do
+        copied[] = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(copies_point,))
+        "built, with the quantities under `held`: (" * owned(copied[], "held") * ")"
+    end
+    # An entry that is asked by name for a field of the copy of the phase point which the observer does not write.
+    named = isnothing(copied[]) ? "not asked: the method was not built" : ext_probe() do
+        method = copied[]
+        resolve_method(method; valid=nuts_inputs(method), outputs=(nuts_outputs(method)..., :seen, :held_position))
+        "an entry with the outputs `seen` and `held_position` is made"
+    end
+    @info "probe: what a copy in an observer's text meets on a builder that a caller has" metric point named
+    @test all(outcome -> outcome isa String, (metric, point, named))
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----
