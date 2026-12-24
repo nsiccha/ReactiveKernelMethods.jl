@@ -92,6 +92,39 @@ this file. An entry that breaks something a dependant relies on says
   stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
   to them on the nine cases they cover.
 
+### A build for a new target: Riemannian HMC, and a state with its own methods
+
+- **`riemannian_hmc` is built for a new target by the code Julia already
+  has.** 0.1.95 did that for `hamiltonian_monte_carlo` and
+  `metropolis_hastings` ("A build for a new target", below) and said that
+  this builder still held the types of its functions. It takes its two
+  functions, and `metric_only`, as values whose type Julia does not compile
+  for (`@nospecialize`), and gathers its kernels as lists, where it joined
+  named tuples by a `merge` that Julia compiled for the types of both sides.
+  `metric_only` comes by keyword, so Julia still makes the method that sorts
+  the keywords of a call for its type.
+- **So is a state with its own methods,**
+  `compile_state_transition(states, :method!, inputs; bindings)`. Its
+  functions come by keyword, so Julia makes the public method for each new
+  target. That method only makes a named tuple of the bindings and hands it
+  on; the text that builds the method takes it as `@nospecialize`.
+- **Nothing in what is built changes.** The named tuple of bindings that
+  `riemannian_hmc` hands on has the names, the order and the types it had.
+- **One wrong call ends in another error.** `compile_state_transition` of a
+  state with methods still takes a dictionary of bindings. One whose keys
+  are not names, `bindings=Dict("abs" => f)` for a state that reads `abs`,
+  ended in `ArgumentError: missing state input abs` and ends in a
+  `TypeError` on the key now: the keys are read before the inputs are
+  checked. Every other error from this builder has `_state_transition` in
+  its trace.
+- **Tested** in `test/builder_new_target.jl`, a fourth part: Riemannian HMC
+  for two pairs of functions, one with `metric_only`, and a state's method
+  for a function given as a named tuple and for another given as a
+  dictionary. No signature that Julia has made of `riemannian_hmc`, or of the
+  functions that `riemannian_hmc` and `_state_transition` build with, holds
+  one of their types, the method that sorts the keywords for `metric_only`
+  apart. The public method of a state holds them, as said above.
+
 ### Compiled Julia: a method keeps the arrays of an input that it only reads
 
 - **`prepare_julia` no longer copies an entry input that the method reads and
