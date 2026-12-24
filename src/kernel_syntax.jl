@@ -15,6 +15,7 @@ struct _SyntaxScope
     formals::Set{Symbol}
     methods::Set{Symbol}          # methods of the enclosing state
     pure::Set{Symbol}             # those among them that write nothing
+    idle::Set{Symbol}             # those among `pure` whose call does nothing where no name takes its value (`_idle_methods`)
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     results::Vector{Symbol}       # where `return` leaves its values
@@ -673,6 +674,11 @@ function _lower_statement!(s, out, x, loop)
         _leave_by_return!(s, out, loop)
         return _Exits(false, true, true)
     elseif x.head === :call
+        # Up to 0.1.96 a name that such a method assigns was a field of the state, and this call set it.
+        first(x.args) in s.idle && throw(ArgumentError(
+            "`$x` stands alone as a statement and changes nothing: a method without `!` owns every name that it assigns, " *
+            "and what this call computes is lost. Name the method `$(first(x.args))!` if it is to change the state. Or let " *
+            "it return what it computes, and give that a name, as in `value = $x`"))
         push!(out, _method_call!(s, out, x))
         return _FALLS
     elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
@@ -1030,16 +1036,42 @@ function _pure_methods(defs, layered=())
     end
 end
 
+# The routines that a builder of this package opens to a layer. A state's text cannot say that a builder opens one of its
+# methods, so the text is asked for the name.
+const _OPEN_ROUTINES = (:turns,)
+# The methods of `pure` (`_pure_methods`) whose call does nothing where no name takes its value. The others can do something
+# that the text of the state does not show, so a call of them that stands alone is left as it is:
+# - One that a layer may replace, or that calls such a one: the layer's routine writes fields of the layer.
+# - One that calls a name which the module does not have and which is no method of the state. The name can stand for a
+#   method of a state that this one holds, and that method may draw (`noise(inner)`), or for an argument that is an update.
+# A method that draws, or that calls a routine with `!`, as every point for a listener is, is none of `pure`.
+function _idle_methods(defs, pure, caller)
+    name(d) = first(first(d.args).args)
+    names = Set{Symbol}(name(d) for d in defs)
+    idle = setdiff(pure, _OPEN_ROUTINES)
+    called(x) = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple)) ? first(x.args) : nothing
+    reaches(f) = false
+    reaches(f::Symbol) = f in names ? f ∉ idle : !isdefined(caller, f)
+    # `Module.f(x)`: the name that it begins with.
+    reaches(f::Expr) = Meta.isexpr(f, :., 2) && reaches(first(f.args))
+    opens(x) = x isa Expr && (reaches(called(x)) || any(opens, x.args))
+    while true
+        opened = [name(d) for d in defs if name(d) in idle && any(opens, d.args)]
+        isempty(opened) && return idle
+        setdiff!(idle, opened)
+    end
+end
+
 """
-    _lower_method(caller, name, formals, body; methods, pure)
+    _lower_method(caller, name, formals, body; methods, pure, idle)
 
 Rewrite an update body. Returns the new body, the names it returns, and the
 private names it added. `reserved` holds names the pass must not add again:
 those of the same update's other parts, such as the defaults of its arguments.
 """
-function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), idle=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, idle, used, Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
     body = _mark_draws(s, body)

@@ -2868,6 +2868,27 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     a = raised()
                 end
             end)),
+        # Up to the version before, `best` was the state's and this call set it.
+        "a call that does nothing" => ("`reset()` stands alone as a statement and changes nothing: a method without `!` owns " *
+            "every name that it assigns, and what this call computes is lost. Name the method `reset!` if it is to change " *
+            "the state. Or let it return what it computes, and give that a name, as in `value = reset()`",
+            :(@kernel tracker(x, best) = begin
+                reset() = begin
+                    best = x
+                end
+                step!() = begin
+                    reset()
+                    x = x + best
+                end
+            end)),
+        "such a call in the short form of an `if`, last in the text" => ("`doubled(x)` stands alone as a statement and changes nothing",
+            :(@kernel tracker(x, best) = begin
+                doubled(y) = 2 * dot(y, y)
+                step!() = begin
+                    x = x + best
+                    x > 1 && doubled(x)
+                end
+            end)),
         "a count kept by a method without `!`" => ("the method `counted` reads `n` before it assigns it. A method without `!` owns every name",
             :(@kernel counts(n) = begin
                 counted() = begin
@@ -2878,6 +2899,23 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     )
         @test_throws text macroexpand(S, definition)
     end
+    # A call that stands alone is taken where it can do something that the text of the state does not show: the method
+    # draws, it calls a point for a listener, a layer may replace it or a routine that it calls, or it calls a name that
+    # can stand for a method of a held state. The package opens no routine under another name.
+    @testset "a call of `$(first(m.args[1].args))` that stands alone is taken" for m in (:(moved(r) = randn(r)), :(told(z) = observe!(z)),
+            :(turns(u) = dot(u, u) < 0), :(turned(u) = turns(2 .* u)), :(jittered(u) = noise(inner) * u))
+        opened = m.args[1].args[1] === :turned ? [:(turns(u) = dot(u, u) < 0)] : []
+        call = Expr(:call, m.args[1].args...)
+        @test macroexpand(S, :(@kernel tracker(x, z, u, r, inner) = begin
+            $(opened...)
+            $m
+            step!() = begin
+                $call
+                x = x + 1
+            end
+        end)) isa Expr
+    end
+    @test ReactiveKernelMethods._NUTS_OPEN === ReactiveKernelMethods._OPEN_ROUTINES
     # `(r=2.0, b=3.0)` is a named tuple and assigns neither `r` nor `b`: the method reads the state's `r`.
     @testset "a named tuple without `;` assigns nothing" for parts in (:((r=2.0, b=3.0)), :((; r=2.0, b=3.0)))
         state = Core.eval(S, :(@kernel named_parts(y, r) = begin

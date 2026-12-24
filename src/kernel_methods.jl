@@ -2254,7 +2254,8 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
     nothing
 end
 
-function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
+function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), idle=Set{Symbol}(),
+        single=Set{Symbol}())
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -2262,7 +2263,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         "the name marks statements that only save work (`if only_saves_work(c) ... end`); give the routine another name")
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
-    body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure,idle)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -2350,7 +2351,8 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
     writes a field of the state, an entry of an argument or a field of a
     stream is refused, also where a routine that it calls does it, and so is
     one that assigns the name of an argument that holds a stream or another
-    named tuple.
+    named tuple. A call of it that stands alone as a statement and can change
+    nothing is refused too.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
 - **Any other definition is a kernel of ReactiveKernels**, as under
@@ -2406,6 +2408,7 @@ macro kernel(given)
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(defs,first.(replaces))
+    idle = _idle_methods(defs,pure_methods,__module__)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
     env = gensym(:scope)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
@@ -2416,7 +2419,8 @@ macro kernel(given)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?
-        (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,))) : (; methods, pure=pure_methods)
+        (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,)), idle=setdiff(idle,(:next,))) :
+        (; methods, pure=pure_methods, idle)
     layered = first.(replaces)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; named(x)...,single,own=_kr_owns(x,layered))) for x in defs)...))
