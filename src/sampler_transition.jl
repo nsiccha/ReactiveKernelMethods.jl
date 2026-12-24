@@ -241,11 +241,16 @@ _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Nam
     rng
 end
 
+# A draw that names no stream of the entry takes the generator as it is given (random_draws.jl has the other).
+@inline _one_stream(draw, updates, rng) = rng
+
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
     entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
     isnothing(s.check) || s.check(entry)
-    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`).
-    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? rng : _sampler_rng(s.random_inputs, updates, rng)
+    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`), and
+    # not beside the stream that the key would replace (`_one_stream`).
+    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? _one_stream(s.draw, updates, rng) :
+        _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
     # Validate the layout and buffer disjointness with the variate placeholders.
     # Fresh draws replace only those slots and cannot alias a destination.

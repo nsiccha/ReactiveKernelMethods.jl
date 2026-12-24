@@ -240,7 +240,8 @@ end
 @testset "a path from a start that is drawn" begin
     control = spherical(4.0, MODE)
     ascent = lbfgs(gaussian; position=zeros(N), control, rng=random_stream(0), init_radius=2)
-    both = ways(ascent)
+    prepared = prepare_julia(ascent)
+    both = ways(ascent, prepared)
     for run in both, seed in (3, 4)
         out = run((; rng=random_stream(seed)))
         @test out.finite && out.tries == 1 && out.rng == (; key=seed, counter=N)
@@ -267,6 +268,13 @@ end
     end
     # A refused call takes no key from a generator and leaves the method as it was.
     @test_throws "max_trials must be at least one" run!(ascent, generator; max_trials=0)
+    @test generator == reference
+    # A generator and a stream in one call: the generator's key would replace the stream, and until 0.1.95 it
+    # did, without a word. Both ways refuse the call and take no key.
+    together = ArgumentError("a Julia generator and `rng = random_stream(key)` were both given, and the " *
+        "generator's key would replace the stream; give one of the two")
+    @test_throws together run!(ascent, generator; rng=random_stream(7))
+    @test_throws together transition!(prepared, generator; rng=random_stream(7))
     @test generator == reference
     for run in both
         @test run((; rng=random_stream(3))).converged

@@ -247,6 +247,23 @@ this file. An entry that breaks something a dependant relies on says
   compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
   start that is drawn, and what the constructor refuses".
 
+### A call with a Julia generator and the stream it would replace is refused
+
+- **Breaking: `transition!(prepared, generator; rng = random_stream(key))` and
+  the same call of `run!` are refused** for every transition of `draws_from`:
+  `lbfgs_method` and `pathfinder_method` with a start that is drawn,
+  `finite_start_method`, `importance_resampling_method`, `mclmc_method`,
+  `mclmc_tuning_method`, and a transition that a caller gave to `draws_from`.
+  Until now the call ran on a key from the generator and dropped the stream of
+  the keyword without a word. Give one of the two.
+- The refusal is an `ArgumentError` that names the input: "a Julia generator
+  and `rng = random_stream(key)` were both given, and the generator's key
+  would replace the stream; give one of the two". It comes before a key is
+  taken, so the generator is as it was.
+- The built-in samplers that draw from variates or from a stream refused the
+  pair already, with "supply either an RNG or its random variates".
+- Test: `test/lbfgs_method.jl`, "a path from a start that is drawn".
+
 ## 0.1.95
 
 ### What changes for a text that built before
