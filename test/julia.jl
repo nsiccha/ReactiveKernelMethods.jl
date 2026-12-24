@@ -357,26 +357,74 @@ end
     @test_throws "no reachable gradient call in this workspace" bind_julia_oracle(prepare_julia(method, proto), bound)
 end
 
-@testset "bound oracle rejects changed intermediate types before calling the model" begin
+@testset "the target is handed each scalar in its prototype's type, as a function and bound" begin
     kernel = box(:eval, identity)
     q = [3.]
-    proto = (; q, c=0., v=0., g=zeros(1))
-    method = MethodSpec(sources(keys(proto)...), Sequence(SetValue(:c, 2),
-        Transition((:v, :g), kernel, (:q, :c))))
-    program = resolve_method(method; valid=keys(proto), outputs=(:v, :g))
-    ws = prepare_julia(program, proto; gradient=:eval)
-    calls = Ref(0)
+    seen = Any[]
     function oracle!(g, x, c)
-        calls[] += 1
+        push!(seen, c)
         copyto!(g, x)
-        c isa Int ? 9.0 : 7.0
+        c isa Float64 ? 7. : 9.
     end
+    function prepared(proto, constant)
+        method = MethodSpec(sources(keys(proto)...), Sequence(SetValue(:c, constant),
+            Transition((:v, :g), kernel, (:q, :c))))
+        prepare_julia(resolve_method(method; valid=keys(proto), outputs=(:v, :g)), proto; gradient=:eval)
+    end
+    # The method writes the constant 2 for a quantity whose prototype is a `Float64`. The target gets 2.0
+    # in both forms. Up to 0.1.95 the function got the `Int` and the handle was refused with a `TypeError`.
+    proto = (; q, c=0., v=0., g=zeros(1))
+    ws = prepared(proto, 2)
     dest = (nothing, [-1.])
-    @test transition!(ws, dest, oracle!, values(proto)...) == (9., q)
-    dest[2] .= -1
-    @test_throws TypeError transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...)
-    @test calls[] == 1 && dest[2] == [-1.]
+    @test transition!(ws, dest, oracle!, values(proto)...) == (7., q)
+    bound = bind_julia_oracle(ws, oracle!)
+    @test transition!(ws, dest, bound, values(proto)...) == (7., q)
+    @test seen == [2., 2.] && all(c -> c isa Float64, seen)
     @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+    # A value that does not convert is refused before the target is called, by the quantity's name and
+    # both types, and in both forms alike.
+    proto = (; q, c=0, v=0., g=zeros(1))
+    ws = prepared(proto, .5)
+    empty!(seen)
+    for target in (oracle!, bind_julia_oracle(ws, oracle!))
+        dest[2] .= -1
+        err = try
+            transition!(ws, dest, target, values(proto)...)
+            nothing
+        catch caught
+            caught
+        end
+        @test err isa ArgumentError
+        @test err isa ArgumentError && all(part -> occursin(part, err.msg), ("`c`", "0.5", "Float64", "Int64"))
+        @test isempty(seen) && dest[2] == [-1.]
+        @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+    end
+    # The same constant where it converts: 2.0 for an `Int` is 2.
+    ws = prepared(proto, 2.)
+    @test transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...) == (9., q)
+    @test seen == Any[2] && only(seen) isa Int
+end
+
+@testset "a scalar inside a tuple control is held to its prototype's type too" begin
+    # The control is a tuple that a binding makes, with an `Int` where its prototype has a `Float64`.
+    make = box(:make, q -> (2, q))
+    target = box(:eval, identity)
+    graph = MethodGraph([Quantity(:q), Quantity(:v), Quantity(:g), Quantity(:c, (:q,), make)])
+    method = MethodSpec(graph, Sequence(Materialize(:c), Transition((:v, :g), target, (:q, :c))))
+    program = resolve_method(method; valid=(:q, :v, :g), outputs=(:v, :g))
+    q = [2., 3.]
+    proto = (; q, c=(0., q), v=0., g=q)
+    ws = prepare_julia(program, proto; gradient=:eval)
+    args = map(n -> proto[n], program.inputs)
+    seen = Any[]
+    oracle!(g, x, c) = (push!(seen, c[1]); g .= x .* c[1]; sum(c[2]))
+    dest = (nothing, similar(q))
+    @test transition!(ws, dest, oracle!, args...) == (5., [4., 6.])
+    @test transition!(ws, dest, bind_julia_oracle(ws, oracle!), args...) == (5., [4., 6.])
+    @test seen == [2., 2.] && all(c -> c isa Float64, seen)
+    # The hold allocates nothing, also where it converts at every call.
+    quiet!(g, x, c) = (g .= x .* c[1]; sum(c[2]))
+    @test warmbytes(ws, dest, bind_julia_oracle(ws, quiet!), args) == 0
 end
 
 @testset "bound control retains its declared axes" begin

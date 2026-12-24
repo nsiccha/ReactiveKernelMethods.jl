@@ -85,9 +85,51 @@ function _oracle_args!(frame::_OracleFrame{R,A}, args) where {R,A}
     scratch = map(_oracle_reserve, frame.scratch, args)::A
     frame.scratch = scratch
     # Field assignment converts by default. Check the full ABI before the
-    # model sees the arguments, including scalar leaves inside tuple controls.
+    # model sees the arguments. A scalar no longer arrives here in another type
+    # than its prototype's: the driver holds each one, also inside a tuple
+    # control, before it calls the target (`_oracle_hold`). No road from a
+    # method to this assertion is known since; it stays for what is no scalar.
     (first(args), map(_oracle_arg, Base.tail(scratch), Base.tail(args))...)::A
 end
+
+# A scalar on its way to the target is held to the type of its prototype, where
+# the target is called and for every form of the target: a function, a handle.
+# A method can give a scalar another type than its prototype has (the constant
+# `2` for a quantity prototyped as `0.`, a binding that returns an `Int`), and
+# the driver keeps a scalar as it was made everywhere else. `pattern` is the
+# argument's entry in the frame's scratch, which has the prototype's scalars;
+# a tuple control is held leaf by leaf. Arrays are not touched here.
+struct _OracleHold
+    name::Symbol
+end
+@inline _oracle_hold(name::Symbol, pattern::P, arg::P) where P = arg     # of one type down to every leaf
+@inline _oracle_hold(name::Symbol, pattern, arg) = _OracleHold(name)(pattern, arg)
+@inline (h::_OracleHold)(pattern::NTuple{N,Any}, arg::NTuple{N,Any}) where N = _julia_map(h, pattern, arg)
+@inline (h::_OracleHold)(pattern::NamedTuple{K}, arg::NamedTuple{K}) where K = _julia_map(h, pattern, arg)
+@inline (h::_OracleHold)(pattern::AbstractArray, arg) = arg
+@inline (h::_OracleHold)(pattern::P, arg) where P =
+    arg isa P || !isbitstype(P) ? arg : _oracle_convert(h.name, P, arg)
+# A machine number for a machine float always converts, so no `try` is paid.
+@inline _oracle_convert(name::Symbol, ::Type{P}, value::Union{Bool,Base.BitInteger,Base.IEEEFloat}) where P<:Base.IEEEFloat =
+    convert(P, value)
+# Everything else converts as `convert` does, and what `convert` refuses (0.5
+# for an `Int`) is refused here by the quantity's name, before the target runs.
+@noinline function _oracle_convert(name::Symbol, ::Type{P}, value) where P
+    try
+        held = convert(P, value)
+        held isa P && return held
+    catch err
+        err isa InterruptException && rethrow()
+    end
+    throw(ArgumentError(string("the target's argument `", name, "` is ", repr(value), " in this call, a `",
+        typeof(value), "`, and its prototype is a `", P, "`, to which that value does not convert. The method gave ",
+        "the quantity another type than its prototype has: give the prototype that type, or make the value in the ",
+        "prototype's type.")))
+end
+# Whether an argument has a scalar to hold, by its prototype.
+_oracle_scalars(x::AbstractArray) = false
+_oracle_scalars(x::Union{NamedTuple,Tuple}) = any(_oracle_scalars, values(x))
+_oracle_scalars(x) = isbitstype(typeof(x))
 @inline _oracle_value!(oracle::F, frame, args...) where F = oracle(args...)
 @inline function _oracle_value!(oracle::_BoundJuliaOracle, frame, args...)
     try
@@ -505,7 +547,7 @@ end
 function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
-                :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!,
+                :_julia_store!,:_oracle_value!,:_oracle_hold,:_repeat_count,:_julia_results!,:_julia_outputs!,
                 :_julia_data_argument!,:_julia_data_leaves))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
@@ -712,7 +754,11 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
             push!(p.oracle_frames, _oracle_frame(proto[1], gradient_bank, examples))
             frame = p.preparations[site] = length(p.oracle_frames)
         end
-        call = :(_oracle_value!(oracle, ws.oracle_frames[$frame], $g, $(args...)))
+        # Each argument with a scalar in it is held to its prototype's types (`_oracle_hold`).
+        held = Any[_oracle_scalars(p.prototypes[n]) ?
+            :(_oracle_hold($(QuoteNode(n)), ws.oracle_frames[$frame].scratch[$(i + 1)], $(args[i]))) : args[i]
+            for (i, n) in enumerate(inputs)]
+        call = :(_oracle_value!(oracle, ws.oracle_frames[$frame], $g, $(held...)))
         scalar = :($call::$(typeof(proto[1])))
         result = :(($scalar, $g))
     else
