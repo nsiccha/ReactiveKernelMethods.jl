@@ -45,6 +45,8 @@ end
 # these three: a state's own function without `!` is a name of that state's text alone.
 @traceable _ring_place(newest, j, history_length) = ifelse(newest < j, newest - j + 1 + history_length, newest - j + 1)
 
+# `history_length` is a value of the build, given in `constants`, and no input of a call: the ring's arrays have the
+# rows of the build, and a larger number at a call would index past them.
 @kernel _lbfgs_path(position, control, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) = begin
     # ℓ and g at the first point, H = I, and no pair.
@@ -230,13 +232,14 @@ function _check_settings(x::NamedTuple)
     nothing
 end
 
-# Checks and examples that the constructors of a path share.
+# Checks and examples that the constructors of a path share. `history_length` is checked here and is no setting of
+# a call: the constructors give it in `constants`, since the pairs have the rows of the build in every form.
 function _lbfgs_settings(::Type{T}, position, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) where T
     isempty(position) && throw(ArgumentError("a position without coordinates has no maximum to find"))
     _check_settings((; history_length, max_iterations, max_trials, first_step, sufficient_increase, curvature,
         gradient_tolerance, relative_tolerance))
-    (; history_length=Int(history_length), max_iterations=Int(max_iterations), max_trials=Int(max_trials),
+    (; max_iterations=Int(max_iterations), max_trials=Int(max_trials),
         first_step=T(first_step), sufficient_increase=T(sufficient_increase), curvature=T(curvature),
         gradient_tolerance=T(gradient_tolerance), relative_tolerance=T(relative_tolerance))
 end
@@ -272,8 +275,11 @@ compiles, `jax_source` emits as a JAX module and `cpp_source` with `cpp_header` 
 [`hamiltonian_monte_carlo`](@ref), and a JAX module takes its implementation with
 `module.bind(value_and_gradient = ...)`. `position` is the example and the default start. The settings are inputs
 of the transition, so a call can change them without a new build; `history_length` and `first_inverse_hessian`
-are fixed when the method is built. `run!` and `transition!` hold a setting of a call to what this constructor
-asks of it, and refuse it in the same words. The JAX module and the C++ source take the numbers they are given.
+are fixed when the method is built. They are no inputs of `run!` and `transition!`, which refuse `history_length`
+at a call by name, nor of the JAX module and the C++ entry, whose texts hold the number of pairs as a number: the
+pairs are stored in arrays that have the rows of the build. `run!` and `transition!` hold a setting of a call to
+what this constructor asks of it, and refuse it in the same words. The JAX module and the C++ source take the
+numbers they are given.
 The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`,
 or any other array of a call, whose axes are not those of the build, with a `DimensionMismatch` that names the
 input.
@@ -326,7 +332,8 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
         (; position=q, control, settings..., start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, drawn...),
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false,
+            history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
     # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's

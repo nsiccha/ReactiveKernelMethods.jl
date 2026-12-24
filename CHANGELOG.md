@@ -213,6 +213,40 @@ this file. An entry that breaks something a dependant relies on says
   constructor refuses"; `test/lbfgs_method.jl`, "the search doubles and bisects
   to a step that meets both conditions".
 
+### `history_length` is fixed where `lbfgs_method` and `pathfinder_method` are built, and is no input of a call
+
+- **Breaking: `history_length` is no input of `run!` and `transition!`, of the
+  JAX module or of the C++ entry.** The documents of 0.1.95 said that it is
+  fixed when the method is built, and the method took it at a call all the
+  same. Build the method with the number of pairs you want:
+  `lbfgs_method(; history_length = 20, ...)`.
+- **What a caller sees who still passes it:**
+  - `run!` and `transition!` refuse the call with an `ArgumentError` that
+    names it: "no input of this method: `history_length`. Its inputs are ...".
+  - The JAX module's `INPUTS` no longer holds the name, and `transition` takes
+    its inputs by position in the order of `INPUTS`. A caller who builds the
+    arguments from `INPUTS` is not affected. A caller who wrote the positions
+    out passes one argument too many, which Python refuses with a `TypeError`.
+  - The C++ entry has one parameter less.
+- **A smaller value at a call worked in 0.1.95,** by reading: the path then
+  kept that many pairs. Build the method with the smaller number instead.
+- **Why: the pairs are stored in arrays that have the rows of the build.** In
+  0.1.95 a larger `history_length` at a call was taken, and a path that stored
+  more pairs than were built ended in a `BoundsError` in the middle, on the
+  interpreter and in compiled Julia. In the JAX module under plain `jax.jit`
+  the same call goes on, by reading the emitter: the write of a pair past the
+  rows is dropped and its read is clamped to the last row, so the path uses
+  wrong pairs and says nothing. No run has settled that.
+- The method takes the number as a value of its build (`constants`), so the
+  texts of the JAX module and of the C++ source hold it as a number.
+- **The refusal of a name that is no input names it, for every method.**
+  `resolved_inputs` said "unknown resolved input override"; it now says which
+  name, and which names the method takes. It is an `ArgumentError` as before.
+- Tests: `test/lbfgs_method.jl`, "the search doubles and bisects to a step
+  that meets both conditions" and "the forms of the two methods, and a
+  compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
+  start that is drawn, and what the constructor refuses".
+
 ## 0.1.95
 
 ### What changes for a text that built before

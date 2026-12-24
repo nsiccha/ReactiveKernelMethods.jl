@@ -78,7 +78,13 @@ end
             "for the axes (Base.OneTo($N),); build a method for each size") run((; position=zeros(N + 1), control))
         @test_throws "`position` has the axes (Base.OneTo($(N - 1)),)" run((; position=zeros(N - 1), control))
         @test run((; position=axis, control, max_iterations=1, first_step=8.0)).position == 0 .* axis
+        # The number of pairs is fixed where the method is built, and a call that names it is refused by name.
+        # Until 0.1.95 the call was taken, and a path with more pairs than the build's rows indexed past them.
+        @test_throws ArgumentError("no input of this method: `history_length`. Its inputs are " *
+            join(("`$name`" for name in keys(ascent.inputs)), ", ") * "; what is not among them is fixed where " *
+            "the method is built, or is no name of it") run((; position=axis, control, history_length=20))
     end
+    @test :history_length ∉ keys(ascent.inputs)
 end
 
 @testset "a poor first trial still brackets a Gaussian with a large offset" begin
@@ -280,6 +286,8 @@ end
     start = finite_start(quadratic; position=ones(3), control=P, rng=random_stream(0))
     holds_forms(:lbfgs, ascent)
     holds_forms(:finite_start, start)
+    # The JAX module and the C++ entry take the inputs of the program, and the number of pairs is none of them.
+    @test :history_length ∉ ascent.program.inputs
     # One iteration of the compiled path: the first point, a search, a pair and the two loops over it. A target
     # that is a Julia function allocates what that function allocates.
     allocated(prepared) = @allocated transition!(prepared; max_iterations=1)

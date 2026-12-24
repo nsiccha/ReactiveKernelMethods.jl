@@ -283,8 +283,9 @@ with the default `:raise`, a raise in one lane of `jax.vmap` ends the call for e
 
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
-of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
-are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
+of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path are inputs of the
+transition; `history_length`, `first_inverse_hessian` and `scalar_path` are fixed when the method is built, and
+are no inputs of a call, of the JAX module or of the C++ entry.
 `n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
 `run!` and `transition!` hold an input of a call to what this constructor asks of it, as [`lbfgs_method`](@ref)
 does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
@@ -313,7 +314,8 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
             importance_weights=_pathfinder_weights),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
+            drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
     draws_from(_checks_entry(path, _check_settings), :rng)
