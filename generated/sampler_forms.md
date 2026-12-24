@@ -41,6 +41,9 @@ C++ and the one kernel read them with graph kernels
 functions (`:injected`) and takes the target kernel with its input types
 declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
+NUTS from a stream draws its random numbers itself (`nuts_randomness(:stream)`).
+The kernels of its draws declare their input types, so every form takes the
+same method.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel. Its random draws are kernels of the package
@@ -56,6 +59,7 @@ carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
+| NUTS from a stream | not run | not run | not run | not run | not run | not run | not run | not run |
 | WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | built | matches | not tried [2] | no entry |
 | SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
 

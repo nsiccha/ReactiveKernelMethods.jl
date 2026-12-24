@@ -32,8 +32,8 @@ const PYTHON = get(ENV, "RK_JAX_PYTHON", "")
 const WITH_SVI = haskey(ENV, "RKM_GPU_TESTS")
 WITH_SVI && include("sampler_forms_svi.jl")
 
-const ROWS = ("Metropolis", "HMC", "Riemannian HMC", "replica exchange pair", "NUTS", "WarmupHMC warm-up",
-    "SVI iteration")
+const ROWS = ("Metropolis", "HMC", "Riemannian HMC", "replica exchange pair", "NUTS", "NUTS from a stream",
+    "WarmupHMC warm-up", "SVI iteration")
 const COLUMNS = (:prepared => "Julia, prepared", :jax => "JAX source", :jax_run => "JAX, run",
     :cpp => "C++ source", :kernel => "one kernel", :chains => "many chains, Julia",
     :jax_chains => "many chains, JAX", :evaluation => "one evaluation per call")
@@ -82,6 +82,9 @@ C++ and the one kernel read them with graph kernels
 functions (`:injected`) and takes the target kernel with its input types
 declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
+NUTS from a stream draws its random numbers itself (`nuts_randomness(:stream)`).
+The kernels of its draws declare their input types, so every form takes the
+same method.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel. Its random draws are kernels of the package
@@ -329,6 +332,33 @@ function evaluation_cell()
     also(method, "nuts_advance_kernel", kernel)
 end
 
+# The transition that draws its random numbers from a chain's stream: one method for every form.
+function nuts_stream_row()
+    d, max_depth = 2, 3
+    (; position, control) = start_point(d)
+    logdensity, gradient = gaussian(position, control)
+    randomness = nuts_randomness(:stream)
+    entry = (; chain_key=17, transition=2, position, control, step_size=0.25, inverse_mass=[1.0, 0.5], max_depth,
+        logdensity, gradient)
+    method = reactive_nuts_method(; value_and_gradient=TYPED_TARGET, rule=:dynamichmc, randomness)
+    program = resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))
+    prototypes = reactive_nuts_prototypes(method; entry...)
+    row = program_cells(program, prototypes; jax=() -> (jax_nuts_source(method); jax_source(program; prototypes)),
+        cpp=() -> nuts_cpp_source(method; entry...))
+    # One target evaluation at a time.
+    step = nuts_advance_method(; value_and_gradient=TYPED_TARGET, rule=:dynamichmc, randomness)
+    names = nuts_advance_outputs(step)
+    advance = resolve_method(step; valid=nuts_advance_inputs(step), outputs=names)
+    start = nuts_advance_prototypes(step; entry...)
+    arguments = map(n -> start[n], nuts_advance_inputs(step))
+    reference = run_resolved(advance, arguments...)
+    row.cells[:evaluation] = also(tried(() -> prepare_julia(advance, start),
+        workspace -> transition!(workspace, map(destination, reference), nothing; inputs=arguments),
+        names, reference), "nuts_advance_kernel",
+        tried(() -> nuts_advance_kernel(; value_and_gradient=TYPED_TARGET, rule=:dynamichmc, randomness, entry...)))
+    row
+end
+
 function svi_row()
     case = svi_case()
     program_cells(case.program, case.prototypes; python=SVI_PYTHON)
@@ -417,7 +447,8 @@ function warmup_row()
 end
 
 const BUILDERS = ("Metropolis" => metropolis_row, "HMC" => hmc_row, "Riemannian HMC" => riemannian_row,
-    "replica exchange pair" => replica_row, "NUTS" => nuts_row, "WarmupHMC warm-up" => warmup_row,
+    "replica exchange pair" => replica_row, "NUTS" => nuts_row,
+    "NUTS from a stream" => nuts_stream_row, "WarmupHMC warm-up" => warmup_row,
     "SVI iteration" => svi_row)
 
 # --- Running the emitted modules ------------------------------------------------------
