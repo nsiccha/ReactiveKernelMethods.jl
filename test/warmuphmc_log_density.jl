@@ -189,6 +189,9 @@ struct Span
     start::Float64
     count::Int
 end
+struct Recorded
+    values::AbstractArray{Int}
+end
 @testset "what sets data apart from an example" begin
     fault(example, value) = RKM._data_fault("d", example, value)
     @test isnothing(fault(1.5, 2.5)) && isnothing(fault([1.5], Float64[])) && isnothing(fault("a", "b"))
@@ -217,6 +220,15 @@ end
     # ReactiveKernels casts the fields of a struct as it does those of a named tuple.
     @test kind(Span(0.5, 2)) ==
         "(\"struct\", ((\"start\", (\"numbers\", \"float64\", 0)), (\"count\", (\"numbers\", \"int64\", 0)),))"
+    @test kind([Span(0.5, 2)]) == "(\"rows\", $(kind(Span(0.5, 2))))"
+    # A field declared without its number of axes has numbers of a known type.
+    @test kind(Recorded([1])) == "(\"struct\", ((\"values\", (\"numbers\", \"int64\", None)),))"
+    # A module in single precision holds every other floating-point number as `Float32`, whatever JAX's mode is.
+    single(example) = RKM._data_kind(typeof(example), Float32)
+    @test single([1.5]) == "(\"numbers\", \"float64\", 1, \"float32\")"
+    @test single((; a=1.0im, b=[1])) == "(\"record\", ((\"a\", (\"numbers\", \"complex128\", 0, \"complex64\")), " *
+        "(\"b\", (\"numbers\", \"int64\", 1)),))"
+    @test single([1.5f0]) == kind([1.5f0]) == "(\"numbers\", \"float32\", 1)"
     @test kind(Real[1]) == kind(["a"]) == kind('a') == kind(big"1.0") == "(\"any\",)"
 end
 
@@ -435,6 +447,8 @@ end
     # The module knows the kind of its data: the entries, their types and their numbers of axes.
     @test all(source -> occursin("_check_data(\"data\", data, (\"record\", ((\"x\", (\"numbers\", \"float64\", 2)), " *
         "(\"y\", (\"numbers\", \"float64\", 1)),)))", source), (inside, bound))
+    @test occursin("(\"x\", (\"numbers\", \"float64\", 2, \"float32\"))",
+        jax_source(own.method, warmuphmc_carried(own.method); float_type=Float32))
     # `bind(data=…)` gives the module its data, so a black box has another name.
     @test occursin("`bind` takes the data as `data`", refusal(() ->
         emitted(diagonal(; data, value_and_gradient=black_box(:data)).method)))
@@ -461,9 +475,9 @@ end
         write(joinpath(directory, "counts.json"), JSON.json((; x=[collect(row) for row in eachrow(data.x)], data.counts)))
         # The check alone, for the forms of data that no module here reads.
         example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a",
-            span=Span(0.5, 2))
-        write(joinpath(directory, "check.py"),
-            RKM._JAX_DATA_CHECK * "\nKIND = " * RKM._data_kind(typeof(example)) * "\n")
+            span=Span(0.5, 2), spans=[Span(0.5, 2)], recorded=Recorded([1]))
+        write(joinpath(directory, "check.py"), RKM._JAX_DATA_CHECK * "\nKIND = " * RKM._data_kind(typeof(example)) *
+            "\nSINGLE = " * RKM._data_kind(typeof(data), Float32) * "\n")
     end
 end
 

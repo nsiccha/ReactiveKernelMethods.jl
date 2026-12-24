@@ -160,7 +160,7 @@ def check_alone(directory):
     scope = {}
     exec((directory / "check.py").read_text(), scope)
     good = {"rows": [[1.0], [2.0, 3.0]], "pair": (1, [True]), "records": [{"a": 1.0, "b": 2}], "label": "a",
-            "span": (0.5, 2)}
+            "span": (0.5, 2), "spans": [(0.5, 2)], "recorded": ([[1, 2]],)}
 
     def check(**changed):
         scope["_check_data"]("data", {**good, **changed}, scope["KIND"])
@@ -181,8 +181,18 @@ def check_alone(directory):
             ("`data.span` is of type dict with 2 entries, and a tuple of (start, count)",
              {"span": {"start": 0.5, "count": 2}}),
             ("`data.span` is of type float, and a tuple of (start, count)", {"span": 0.5}),
+            ("`data.spans[0].count` holds float64 values, and int64 values", {"spans": [(0.5, 2.5)]}),
+            ("`data.recorded.values` holds float64 values, and int64 values", {"recorded": ([1.5],)}),
     ):
         refused(words, check, **changed)
+
+    # A module in single precision holds these numbers as `Float32`, also in JAX's 64-bit mode.
+    def single(x):
+        scope["_check_data"]("data", {"x": x, "counts": [3000000000]}, scope["SINGLE"])
+
+    single([[1.5, np.inf]])
+    refused("`data.x` holds 1e+300, which float32 does not hold. This module holds float64 values as float32",
+            single, [[1e300]])
 
 
 def two_fits(directory):
