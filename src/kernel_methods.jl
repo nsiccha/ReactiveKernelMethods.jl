@@ -93,6 +93,17 @@ struct _MemberMethod{S,F}
     scope::S
     routine::F
 end
+# A state handed whole to an update of a state that it holds, as in `absorb!(inner, __self__)`. `:self`
+# stands for the state whose text is being built, and an update of a held state is built in the held
+# state's own scope, where `:self` is the held state. So the holder crosses that line as the scope in
+# which `__self__` was written (`_kernel_handed`). `whole.field` in the held state's text is then the
+# holder's value of the name, as it is in a free update that was given the state whole, and a write
+# through it is asked what the build knows in the holder's scope (`_kernel_field`, `_kernel_known_field`,
+# `_kernel_whole`). It has fields and is no value by itself (`_kernel_slots`).
+struct _KernelWhole
+    scope::Any
+end
+Base.show(io::IO, ::_KernelWhole) = print(io, "a state that was handed whole")
 
 # What the text of an extension may name while it is built: its arguments, its
 # own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
@@ -236,6 +247,10 @@ Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), 
     getfield(x,field)
 end
 _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : _project!(s.source, x, field)
+# A field of the state that handed itself to an update of a state it holds: what the name is in that
+# state's text, whatever the text that reads it has under the same name. The pass that collects what an
+# update can write comes here too (`_kernel_peek`).
+_kernel_field(s, x::_KernelWhole, field::Symbol) = _kernel_own(x.scope, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
 _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
@@ -254,6 +269,9 @@ Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     getfield(x, i)
 end
 _kernel_slots(x::Symbol) = x
+_kernel_slots(::_KernelWhole) = throw(ArgumentError(
+    "a state that was handed whole to an update of a state it holds stands where one value is read or written; " *
+    "it has fields, as in `whole.field`, and is no value by itself. Name the field, or hand the value over"))
 Base.@nospecializeinfer _kernel_slots(@nospecialize(x::Union{Tuple,NamedTuple})) =
     Tuple(Any[_kernel_slots(getfield(x,i)) for i in 1:nfields(x)])
 # Where an equation reads the field. A number fixed at build is then a quantity of the run (kernel_static.jl).
@@ -319,6 +337,8 @@ end
 
 _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
 _kernel_write!(writes, ::_Built) = nothing
+# A write is through a field of it (`_kernel_field`); whole, it is refused where the statement is built.
+_kernel_write!(writes, ::_KernelWhole) = nothing
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
@@ -368,12 +388,27 @@ end
 
 # A member's update runs in the member's scope, on the arguments after the member.
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
+    args, kws = _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws)
     # A state whose text is read as an extension's writes its own in an update (kernel_extensions.jl).
-    isnothing(f.scope.reader) || _check_update(s, f, Base.tail(args), kws)
-    _kernel_expand(f.scope, f.routine, Base.tail(args), kws)
+    isnothing(f.scope.reader) || _check_update(s, f, args, kws)
+    _kernel_expand(f.scope, f.routine, args, kws)
 end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
-    _kernel_writes!(writes, f.scope, f.routine, Base.tail(args), kws)
+    _kernel_writes!(writes, f.scope, f.routine, _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws))
+# The arguments of a call of a held state's update, as that state's text takes them. `s` is the scope of
+# the text that makes the call. The state of that text, handed whole, is `:self` there, and in the held
+# state's scope `:self` would be the held state: up to 0.1.94 `whole.n` in the update was the quantity
+# spelt `n`, and in 0.1.95 it was the held state's own `n`. It is the caller's `n` (`_KernelWhole`).
+# The record is walked by its fields, as everywhere in this file.
+Base.@nospecializeinfer function _kernel_handed(s, @nospecialize(given::Union{Tuple,NamedTuple}))
+    whole = false
+    for i in 1:nfields(given)
+        whole |= getfield(given, i) === :self
+    end
+    whole || return given
+    values = Tuple(Any[getfield(given, i) === :self ? _KernelWhole(s) : getfield(given, i) for i in 1:nfields(given)])
+    given isa NamedTuple ? NamedTuple{fieldnames(typeof(given))}(values) : values
+end
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
 _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 
@@ -459,6 +494,10 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         haskey(formals, name) && _holds_record(formals[name]) && throw(ArgumentError(
             "`$name = ...` in $(f.name) would name another record and leave the caller's as it is; " *
             "write `copy!($name, ...)` to overwrite its fields"))
+        # The state that handed itself to an update of a state it holds has no value to start the name from.
+        haskey(formals, name) && formals[name] isa _KernelWhole && throw(ArgumentError(
+            "`$name = ...` in $(f.name) would give the name a value of its own and leave the state that was handed " *
+            "whole as it is; assign a field of it, as in `$name.field = value`"))
         slot = scope.arguments[name] = Symbol(prefix, name)
         if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
             _record_layout!(s.source,slot,s.source.layouts.values[name])
@@ -509,7 +548,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
     end
     results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
-    all(!=(:self), values(results)) ||
+    all(x -> x !== :self && !(x isa _KernelWhole), values(results)) ||
         throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))
     (isempty(prelude) ? body : Sequence(prelude...,body)), results
 end

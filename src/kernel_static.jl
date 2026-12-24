@@ -59,6 +59,8 @@ end
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
 Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol)
+    # A state that handed itself to an update of a state it holds: its own value of the name (`_KernelWhole`).
+    x isa _KernelWhole && return _kernel_own(x.scope, field)
     if x isa NamedTuple
         return isdefined(x, field) ? getfield(x, field) : _not_built
     elseif x isa Symbol
@@ -592,6 +594,12 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
             fixed = get(member.scope.records, field, nothing)
             _kernel_unfixed(member.scope, Symbol(name, :., field), fixed isa _Built ? fixed : getfield(base, field))
         end
+        return base
+    end
+    # The state that handed itself to an update of a state it holds: the name is asked in the scope in which
+    # `__self__` was written, as the read of the field is (`_KernelWhole`).
+    if base isa _KernelWhole
+        _kernel_unfixed(base.scope, field, _kernel_own(base.scope, field))
         return base
     end
     base isa Symbol || return base

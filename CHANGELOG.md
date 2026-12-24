@@ -9,6 +9,56 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### A state that another state holds
+
+- **Fixed, and a result differs from 0.1.95: a state that hands itself whole
+  to an update of a state it holds.** `__self__` names the state in whose
+  text it is written. Where a state hands itself to an update of a state
+  that it holds, as in `absorb!(inner, __self__)`, the held state's text has
+  the holder under the name of its parameter, `whole` say, and `whole.n` is
+  the holder's value of `n`, by a read and by a write.
+  - **0.1.95 gave the held state's own field there, without a word.** With
+    `absorb!(whole) = begin total += whole.n end` in the held state,
+    `whole.n` was the held state's own `n`, the quantity `inner_n`, and
+    `whole.n = v` wrote that quantity. The method was built, and its result
+    was another than under 0.1.94.
+  - **Up to 0.1.94 it was the quantity spelt `n`.** That is the holder's `n`
+    where the holder is the state that the method is built from, and this
+    version gives it again. Where the holder is itself held, as `outer` say,
+    the quantity spelt `n` was not the holder's, and this version gives the
+    holder's own, `outer_n`.
+  - **The texts that are hit:** an update of a held state that reads or
+    writes a field of one of its parameters, where the call gives
+    `__self__` for that parameter, by position or by keyword. A free update
+    that is given the state whole is not hit: it is built in the text of
+    the state that calls it, and `t.n` there was and is that state's `n`.
+  - A write through such a parameter is asked what the build knows as the
+    holder's own text is: a field that an equation of the holder fixed, or
+    one that stands for a name of `constants`, takes no value of the run.
+  - Whole, such a parameter is no value. Read as one, as in
+    `total += whole`, it is refused where the method is built: "a state
+    that was handed whole to an update of a state it holds stands where one
+    value is read or written; it has fields, as in `whole.field`, and is no
+    value by itself. Name the field, or hand the value over". An
+    assignment to the name, `whole = ...`, is refused too.
+  - **A text can meet a refusal: the holder given whole where the state is
+    held,** as in `inner = part(__self__)`. A state keeps values under its
+    names, and no state. Such a text was built, and a field of that input in
+    the held state's own text was the held state's own value of the name
+    in 0.1.95, and the quantity of that spelling before. It is refused now
+    where the method is built: "inner is given `__self__` as its input
+    whole: a state does not keep the state that holds it. Hand the holder
+    to the update that reads it, as in `update!(inner, __self__)`, where a
+    field of that parameter is the holder's value, or give inner the values
+    that it reads, each by its name".
+
+  No text of the package had the form, and none of its tests. Of the
+  packages that use this one, BayesianRegressionModels and ReactiveKernelsPPL
+  have no update of a state, and WarmupHMC and NUTS.jl have no text of a
+  kernel. Others have not been read for it.
+
 ## 0.1.95
 
 ### What changes for a text that built before

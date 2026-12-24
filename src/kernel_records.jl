@@ -24,6 +24,8 @@ _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)
     x isa _Built && return out
+    # A state that was handed whole is no value of a record, and its one field is a scope (`_KernelWhole`).
+    x isa _KernelWhole && _kernel_slots(x)
     for i in 1:nfields(x)
         _record_slots!(out, getfield(x, i))
     end
@@ -32,6 +34,7 @@ end
 Base.@nospecializeinfer function _map_record(@nospecialize(f), @nospecialize(x))
     x isa Symbol && return f(x)
     x isa _Built && return x
+    x isa _KernelWhole && _kernel_slots(x)
     values = Tuple(Any[_map_record(f, getfield(x, i)) for i in 1:nfields(x)])
     x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
 end
@@ -409,6 +412,15 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
+    # The holder itself, given whole as an input. In the held state's own text `:self` is the held state, so
+    # a field of that input would be the held state's own value of the name. A call of an update can hand
+    # the holder over (`_KernelWhole`); a record that holds a state's names holds no state.
+    for (n, value) in actual
+        value === :self && throw(ArgumentError(
+            "$name is given `__self__` as its input $n: a state does not keep the state that holds it. Hand the " *
+            "holder to the update that reads it, as in `update!($name, __self__)`, where a field of that parameter " *
+            "is the holder's value, or give $name the values that it reads, each by its name"))
+    end
     # A field that the holder offers to a state held in place of this one is given under its own name.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]

@@ -1633,6 +1633,45 @@ end
         by_name!(inner)
     end
 end
+# A state that hands itself whole to an update of a state it holds. `__self__` is the state in whose text
+# it is written, so `whole.seen` in the held state's text is the holder's `seen`, by a read and by a write,
+# and `seen` alone there is the held state's own, here `inner_seen`. Whole, it is no value.
+@kernel takes_holder(seen) = begin
+    absorb!(whole) = begin
+        seen += whole.seen
+    end
+    hand_back!(whole) = begin
+        whole.seen = seen
+    end
+    as_value!(whole) = begin
+        seen += whole
+    end
+end
+@kernel hands_itself(seen) = begin
+    inner = takes_holder()
+    go!() = begin
+        absorb!(inner, __self__)
+    end
+    back!() = begin
+        hand_back!(inner, __self__)
+    end
+    value!() = begin
+        as_value!(inner, __self__)
+    end
+end
+# The holder given whole where the state is held, as one of its inputs: refused, since a state keeps values
+# and no state. In the held state's own text a field of that input was the held state's own.
+@kernel keeps_holder(whole, seen) = begin
+    absorb!() = begin
+        seen += whole.seen
+    end
+end
+@kernel gives_itself(seen) = begin
+    inner = keeps_holder(__self__)
+    go!() = begin
+        absorb!(inner)
+    end
+end
 # A held state that fixed `mode` by its equation, and whose `level` is its holder's quantity `mode`: the
 # spelling of a quantity is no name of the state, so the write to `level` is not asked about `mode`.
 @kernel levelled(level, prior) = begin
@@ -2201,6 +2240,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # The receiver and the name alone give the same count.
         "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
+        # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first gave
+        # (5.0, 2.0) and the second left `seen` at 5.0.
+        "holder_handed_to_held_read" => (owned(S.hands_itself, :go!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
+            (5.0, 6.0), 0),
+        "holder_handed_to_held_write" => (owned(S.hands_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
+            (1.0, 1.0), 0),
         # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
         # the write to `level` was refused up to 0.1.94.
         "held_given_a_quantity_spelt_as_its_fixed_name" => (owned(S.holds_levelled, :go!, (; mode=1.0, prior=nothing), (:mode,)),
@@ -2638,6 +2684,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "as true, fixed when the method is built: the build decides by that value, so no update assigns the name. " *
             "Give the value of the run another name" compile_state_transition(S.holds_switched, :go!, (; a=1.0); outputs=(:a,),
             constants=(; fast=true))
+        # The holder handed whole to an update of the state it holds has fields and is no value by itself.
+        @test_throws "a state that was handed whole to an update of a state it holds stands where one value is read or " *
+            "written; it has fields, as in `whole.field`, and is no value by itself. Name the field, or hand the value over" compile_state_transition(
+            S.hands_itself, :value!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
+        # Nor is the holder kept: given whole where the state is held, it is refused with what to write.
+        @test_throws "inner is given `__self__` as its input whole: a state does not keep the state that holds it. Hand the " *
+            "holder to the update that reads it, as in `update!(inner, __self__)`, where a field of that parameter " *
+            "is the holder's value, or give inner the values that it reads, each by its name" compile_state_transition(
+            S.gives_itself, :go!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
         # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
         # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
         # field of the state handed whole, and a parameter of an update of the state that was handed the
