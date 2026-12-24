@@ -2989,15 +2989,17 @@ end
         fit!(moments, z.position)
     end
 end
-# The same leaves as plain sums, and the number of trees that were begun.
-@kernel run_sums() = begin
+# The same leaves as plain sums, and the number of trees that were begun. The sum of the outer products
+# takes its shape from `eye`, as `run_scatter` does: in this version the build knows no shape for a vector
+# times a matrix of one row. The leaf's line needs none, because the field has its shape where it starts.
+@kernel run_sums(eye) = begin
     observe_initial!(; z) = begin
         if !counting
             counting = true
             trees = 0
             plain_n = 0
             plain_sum = zero(z.position)
-            plain_outer = zero(z.position * transpose(z.position))
+            plain_outer = zero(eye)
         end
         trees += 1
     end
@@ -3219,6 +3221,7 @@ end
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
+    # Both observers take `eye` in their headers: one input of the method, which each of them reads.
     method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
     fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
     # A chain keeps them between its rounds.
@@ -3247,7 +3250,8 @@ end
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
-    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,),
+        inputs=(; eye))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
     @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))
