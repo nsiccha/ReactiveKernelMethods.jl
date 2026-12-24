@@ -96,6 +96,7 @@ function compiled(case, rounds)
 end
 
 const DIAGONAL, DENSE = diagonal(), dense()
+const DIAGONAL32 = diagonal(Float32)
 # Rounds enough for a new metric: the diagonal one from the halo, the dense one at the end of its slow window.
 const ROUNDS = (; diagonal=3, dense=6)
 
@@ -180,7 +181,7 @@ end
 
 @testset "a round in the interpreter and in compiled Julia" begin
     for (label, case, rounds) in (("diagonal", DIAGONAL, ROUNDS.diagonal),
-            ("diagonal, Float32", diagonal(Float32), ROUNDS.diagonal),
+            ("diagonal, Float32", DIAGONAL32, ROUNDS.diagonal),
             ("dense", DENSE, ROUNDS.dense), ("dense, Float32", dense(Float32), ROUNDS.dense))
         @testset "$label" begin
             reference, result = interpreted(case, rounds), compiled(case, rounds)
@@ -281,6 +282,27 @@ dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => rand
     "folds" => [Dict{String,Any}("key" => string(key), "data" => string(data), "bits" => key % Int64,
                     "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
 
+# A `Float32` warm-up that draws from a stream, as a JAX module in JAX's 64-bit
+# mode. Nothing has run this form, and by reading the state that Python's
+# builder gives does not fit the module: a 32-bit module holds what
+# `random_fold` gives as one of JAX's typed keys, and the builder gives the
+# chain's keys as 64-bit integers. So the case is not one of `cases`, which
+# must all agree. Python tries it with the keys held in each of the two ways
+# and writes what happened, and the test reports it.
+function write_float32_case(directory)
+    case = merge(write_case(directory, "diagonal32", DIAGONAL32, ROUNDS.diagonal), loader(DIAGONAL32),
+        Dict{String,Any}("float" => "Float32", "tolerance" => tolerance(DIAGONAL32)))
+    write(joinpath(directory, "float32.json"), JSON.json(case))
+    nothing
+end
+# What became of the case: `agrees`, `differs`, `refused` (by JAX, for the
+# state's types), or `not emitted` where Julia gave no module.
+function float32_answers(directory, emission)
+    emission === nothing || return Dict("integers" => Dict("outcome" => "not emitted", "words" => emission))
+    file = joinpath(directory, "float32_answers.json")
+    isfile(file) ? JSON.parsefile(file) : Dict("integers" => Dict("outcome" => "no answer", "words" => ""))
+end
+
 @testset "a round in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
@@ -288,11 +310,27 @@ dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => rand
                     Dict{String,Any}("native_spec" => native_spec())),
                 merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
+            emission = try
+                write_float32_case(directory)
+            catch error
+                sprint(showerror, error)
+            end
             python = ENV["RK_JAX_PYTHON"]
             script = joinpath(@__DIR__, "warmup_draws.py")
             environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
                 "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
             @test success(pipeline(setenv(`$python $script $directory`, environment); stdout, stderr))
+            answers = float32_answers(directory, emission)
+            for held in ("integers", "typed")
+                haskey(answers, held) && println("diagonal, Float32, in JAX from the builder's state with its keys as ",
+                    held, ": ", answers[held]["outcome"], ". ", answers[held]["words"])
+            end
+            # `integers` is the builder's state as it is. The form holds where
+            # that state agrees with the interpreter, and counts as broken
+            # where it does not, so the answer is in the counts either way.
+            outcome = answers["integers"]["outcome"]
+            @test outcome in ("agrees", "differs", "refused", "not emitted")
+            @test outcome == "agrees" broken=(outcome != "agrees")
         end
     else
         @test_skip "set RK_JAX_PYTHON to run the warm-ups' draw kernels in JAX"
