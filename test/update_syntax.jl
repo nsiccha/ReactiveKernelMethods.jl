@@ -966,6 +966,9 @@ end
     take!() = begin
         scale = width
     end
+    take_more!() = begin
+        scale = width + 1
+    end
 end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
@@ -3396,11 +3399,12 @@ end
     @test_throws "returns its numbers under the names low, high; take them by name, as in `(; low, high) = f(x)`" build(
         :widen_by_place!, (:scale,))
     # The build knows the shape of numbers that a function returns under names, and not of one number that it
-    # makes of a named tuple. An example gives it.
-    equation(; kw...) = compile_state_transition(UpdateSyntax.record_equation, :take!, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
-    @test_throws "the build knows no shape for the result of `gap_of((; low = low, high = high), scale)`" equation()
-    s = equation(hints=(; width=0.0))
-    @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
+    # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
+    equation(name; kw...) = compile_state_transition(UpdateSyntax.record_equation, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
+    @test_throws "the build knows no shape for the result of `width = gap_of(" equation(:take_more!)
+    for (s, expected) in ((equation(:take!), 5.0), (equation(:take_more!; hints=(; width=0.0)), 6.0))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
+    end
     # What is no equation of a state, and the form without a `;`.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
     refused("`ends = (; low, high)`: a state cannot declare a named tuple as an equation; declare its fields, and write the named " *

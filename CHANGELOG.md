@@ -970,8 +970,10 @@ this file. An entry that breaks something a dependant relies on says
   `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
 - `a, b = widened(ends, by)`, which takes such a result by position, is not
   built, as before. The build now says to take the numbers by name.
-- An equation of a state can have such an argument too, with such an example:
-  `width = gap_of((; low, high), scale)` and `hints=(; width=0.0)`.
+- An equation of a state can have such an argument too,
+  `width = gap_of((; low, high), scale)`. It needs such an example,
+  `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
+  gives it the shape of `scale`.
 - **Refused in words,** where the kernel's definition is read:
   - `ends = (; low, high)` as an equation of a state, which was the same
     syntax error up to 0.1.95. Declare the fields, and write the named tuple
