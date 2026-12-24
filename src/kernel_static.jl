@@ -59,6 +59,8 @@ end
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
 Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol)
+    # A state that handed itself to an update of a state it holds: its own value of the name (`_KernelWhole`).
+    x isa _KernelWhole && return _kernel_own(x.scope, field)
     if x isa NamedTuple
         return isdefined(x, field) ? getfield(x, field) : _not_built
     elseif x isa Symbol
@@ -78,6 +80,28 @@ end
 function _constant_value(s, x::Symbol)
     value = _record_get(s.constants, x, _not_built)
     value isa Union{NamedTuple,Tuple} ? _not_built : value
+end
+
+# What the build knows of the name `n` for the whole method, or `nothing`: `n` itself where `constants` gives it one
+# value, and a `_Built` where an equation of a held state fixed the field that has this name in the state's record. No
+# text writes a value of the run to such a name. A name that the caller gives a value is a quantity of the run, and
+# the names that the build makes are none of `constants` (`_free_slot`).
+function _known_name(ctx, n::Symbol)
+    n in ctx.entries && return nothing
+    haskey(ctx.build.constants, n) ? n : get(ctx.build.fixed, n, nothing)
+end
+# The same, and also for the name that a copy made for such a field, `snap.enabled` after `snap = gate`: what the build
+# knew of the field that was copied. That name is the copy's own, and a text can give it another value.
+function _known_origin(ctx, n::Symbol)
+    known = _known_name(ctx, n)
+    isnothing(known) ? get(ctx.build.kept, n, nothing) : known
+end
+_known_value(ctx, @nospecialize(known)) = known isa _Built ? known.value : ctx.build.constants[known]
+# The quantity from which the run reads the name `n`: for a number that the build knows, the one that holds it.
+function _known_quantity(s, n::Symbol)
+    known = _known_name(s.source, n)
+    value = isnothing(known) ? nothing : _known_value(s.source, known)
+    value isa Union{Bool,Integer} ? _built_quantity(s, value) : n
 end
 
 """The value that the build knows `x` to have, or `_not_built`."""
@@ -559,20 +583,21 @@ end
 # parameter that was handed a name of `constants` is asked as that name is. A quantity that is the one of
 # a name which an equation of the state fixed is that equation's, reached by another name of `groups`
 # (`_kernel_fixed_at`). The build's own literal for a name of `constants` does not come here
-# (`_read_quantity`, `_kernel_expand`).
-Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held))
+# (`_read_quantity`, `_kernel_expand`). `more` is what the refusal says after these words where the write
+# is one of several that a single statement makes (`_kernel_copy_asked`).
+Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held), more::String="")
     held isa _Built && throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
-        "give the value of the run another name"))
+        "give the value of the run another name" * more))
     held isa Symbol || return held
     fixed = _kernel_fixed_at(s, held)
-    isnothing(fixed) || _kernel_unfixed(s, name, fixed)
+    isnothing(fixed) || _kernel_unfixed(s, name, fixed, more)
     value = _constant_value(s, held)
     value === _not_built && return held
     throw(ArgumentError(
         "`$name` takes a value of the run here, and `constants` gives " *
         (held === name ? "it" : "`$held`, which it stands for here,") * " as $(repr(value)), fixed when the method is built: " *
-        "the build decides by that value, so no update assigns the name. Give the value of the run another name"))
+        "the build decides by that value, so no update assigns the name. Give the value of the run another name" * more))
 end
 
 # What an equation of the state fixed under a name whose quantity is `slot`, or `nothing`. The records are
@@ -610,6 +635,12 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         end
         return base
     end
+    # The state that handed itself to an update of a state it holds: the name is asked in the scope in which
+    # `__self__` was written, as the read of the field is (`_KernelWhole`).
+    if base isa _KernelWhole
+        _kernel_unfixed(base.scope, field, _kernel_own(base.scope, field))
+        return base
+    end
     base isa Symbol || return base
     if base === :self
         _kernel_unfixed(s, field, _kernel_own(s, field))
@@ -624,13 +655,125 @@ end
 # is held (`_KernelMember`), or `nothing` for a record of another kind. The build keeps every held state of
 # the method (`_BuildFacts`), since a record is handed on: to a free update, and to an update of another
 # held state, whose scope does not hold this one. Two held states with the same names for the same
-# quantities have one record, and the first answers: they own no field, so no equation of theirs fixed
-# one, and what `constants` gives is asked by the quantity.
+# quantities have one record, and this gives the first. For a field that is read, written or copied that
+# is right: they own no field, so no equation of theirs fixed one, and what `constants` gives is asked by
+# the quantity. For the call of an update it is not, and the call is refused where the two states have
+# different texts (`_check_one_held`).
 Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTuple))
     for held in s.source.build.held_states
         last(held).record === record && return held
     end
     nothing
+end
+
+# A copy of a whole record into `dest`, as `copy!(gate, spare)` and `gate = spare` make it, and
+# `copy!(t, other)` in a free update that was handed the records. Where `dest` is the record of a state
+# that another state holds, the copy writes each field that it pairs with one of `src`, and each is asked
+# as the write of that one field is (`_kernel_whole`): the held state's own scope says what an equation of
+# it fixed, and whether the field stands for a name of `constants`. Not asked so, the copy left such a
+# field out without a word, since no quantity of the run stands for it (`_record_lanes`), and the updates
+# of the held state kept the arm that the build had chosen.
+#
+# A field that is the same in both is not written, and neither is one that an equation of each of two
+# held states fixed to the same value: what the build knows there is the same before and after. So two
+# states that were given the same name of `constants` are copied, one into the other. The same where `src` is a copy
+# that was made of such a state, as in `saved = gate` and later `copy!(gate, saved)`: what it kept for the field is
+# what the build knows, unless a statement that runs before the copy gives it another value, which the finished body
+# tells (`_check_returned`).
+#
+# The fields are paired as the copy pairs them (`_kernel_copy_fields!`), and a record inside a record is
+# asked in turn, so a state that a held state holds is asked by its own scope.
+Base.@nospecializeinfer function _kernel_copy_asked(s, @nospecialize(dest), @nospecialize(src))
+    dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} || return
+    named = dest isa NamedTuple && src isa NamedTuple
+    # Two records that cannot be paired are refused where the copy is made.
+    named || nfields(dest) == nfields(src) || return
+    held = dest isa NamedTuple ? _kernel_held(s, dest) : nothing
+    for i in 1:nfields(dest)
+        field = dest isa NamedTuple ? fieldname(typeof(dest), i) : nothing
+        named && !isdefined(src, field) && continue
+        mine, theirs = getfield(dest, i), named ? getfield(src, field) : getfield(src, i)
+        mine === theirs && continue
+        # A field that the record itself holds as fixed is refused where the fields are paired.
+        if !isnothing(held) && !(mine isa _Built)
+            name, member = held
+            said = Symbol(name, :., field)
+            fixed = get(member.scope.records, field, nothing)
+            known = fixed isa _Built ? fixed : mine isa Symbol ? _known_name(s.source, mine) : nothing
+            if isnothing(known) || !(theirs isa Symbol) || !_known_again!(s.source, theirs, known, said)
+                _kernel_unfixed(member.scope, said, fixed isa _Built ? fixed : mine,
+                    ". The copy writes every field of `$name`: assign the fields that the run gives one by one, " *
+                    "as in `$name.field = value`")
+            end
+        end
+        _kernel_copy_asked(s, mine, theirs)
+    end
+    nothing
+end
+
+# A copy gives the target the value of every field. The pairs from `from` on are those of one copy, each
+# the quantity that is written and the name that the source has for the field (`_kernel_copy_fields!`).
+# A field that the build knows has no quantity unless an equation reads it as a number, and a copy takes a
+# quantity from a quantity: `_record_lanes` leaves out a pair in which one of the two names has none. So each
+# pair is asked here what the build knows of its names (`_kernel_copied`). Not asked so, `gate` with a value of
+# the run for `enabled`, copied from a `spare` that was given `fast` of `constants`, kept the value it had.
+function _kernel_copy_known!(s, outputs::Vector{Symbol}, inputs::Vector{Symbol}, from::Int)
+    for i in from:length(inputs)
+        source = _kernel_copied(s, outputs[i], inputs[i])
+        # A pair of one name is no copy (`_record_lanes`).
+        inputs[i] = isnothing(source) ? outputs[i] : source
+    end
+    nothing
+end
+
+# The quantity from which a copy gives `d` the value of the field that its source has as `n`, or `nothing` where
+# `d` has that value already, or no quantity to take it.
+#
+# Where the build knows `d`, `n` has to be known as the same value: any other is one that the updates of the
+# state would not go by. Where it knows `n`, the number is written, from the quantity that holds it
+# (`_built_quantity`). A `Symbol` or `nothing` is no value of the run, so no quantity can take it, and such a
+# copy is refused. A copy under a new name keeps it (`_clone_record!`), for a copy back.
+function _kernel_copied(s, d::Symbol, n::Symbol)
+    ctx = s.source
+    d === n && return n
+    mine = _known_name(ctx, d)
+    if !isnothing(mine)
+        _known_again!(ctx, n, mine, d) || _kernel_unfixed(s, d, mine)
+        return nothing
+    end
+    known = _known_origin(ctx, n)
+    if isnothing(known) || (_declared(ctx, n) && isnothing(_known_name(ctx, n)))
+        # A quantity of the run, or a name that nothing has given a value. The field of a copy that was made
+        # without a quantity takes one here, as where a text assigns it.
+        _declared(ctx, n) && !_declared(ctx, d) && haskey(ctx.build.kept, d) && _slot_like!(ctx, d, n)
+        return n
+    end
+    value = _known_value(ctx, known)
+    if value isa Union{Bool,Integer}
+        source = _built_quantity(s, value)
+        _declared(ctx, d) || _slot_like!(ctx, d, source)
+        return source
+    end
+    _declared(ctx, d) || get(ctx.build.kept, d, known) !== known || return nothing
+    target, name = _local_name(d), _local_name(n)
+    throw(ArgumentError("a copy gives `$target` the value of `$name`, " * (known isa _Built ?
+        "which is $(repr(value)), fixed when the method is built, and no value of the run" :
+        (known === n ? "" : "a copy of `$known`, ") * "and `constants` gives `$known` as $(repr(value)), fixed when the " *
+        "method is built, which is no value of the run") *
+        ". Copy the fields that the run gives one by one, as in `gate.field = spare.field`"))
+end
+
+# Whether the name `n` stands for the value that the build knows as `known`. The two can be known in two ways, as two
+# names of `constants` with one value, or one of them and what an equation of a held state fixed. The build decides by
+# the value, so the value is compared. A name that a copy made can be given another value by any text of the method,
+# also by one that is built later and runs earlier, in a loop. So it is noted here, with `said` for the field that
+# takes the value, the copy leaves a mark where it stands (`_kernel_returned`), and the finished body is asked
+# (`_check_returned`).
+function _known_again!(ctx, n::Symbol, @nospecialize(known), said::Symbol)
+    origin = _known_origin(ctx, n)
+    !isnothing(origin) && _known_value(ctx, origin) === _known_value(ctx, known) || return false
+    isnothing(_known_name(ctx, n)) && push!(ctx.build.returned, (n, known, said))
+    true
 end
 
 # The quantity that an assignment to `name` writes. A name that held `nothing`
@@ -680,11 +823,12 @@ _kernel_slots(::_Built) = throw(ArgumentError(
     "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
     "give the value of the run another name"))
 
-# A quantity where an equation reads it.
+# A quantity where an equation reads it, and one of `constants` where a call is told its name (`_kernel_expand`).
 function _read_quantity(s, x::Symbol)
     ctx = s.source
     if isdefined(s.constants, x)
-        # A number given by name in `constants` that nothing has set is set before the first step.
+        # A number given by name in `constants` is set before the first step, once. The place that reads it can stand in
+        # a branch or a loop that the run does not take, and any other place reads the same quantity.
         value = getfield(s.constants, x)
         value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x) &&
             push!(s.prologue, _source_literal(ctx, x, value))
@@ -704,7 +848,7 @@ function _bind_tables!(s)
     ctx = s.source
     for name in _julia_names(fieldnames(typeof(s.constants)))
         table = getfield(s.constants, name)
-        table isa Union{NamedTuple,Tuple} || continue
+        table isa Union{NamedTuple,Tuple} || (ctx.build.constants[name] = table; continue)
         s.records[name] = _built_record(ctx, name in ctx.entries ? name : nothing, table, String(name))
     end
 end
