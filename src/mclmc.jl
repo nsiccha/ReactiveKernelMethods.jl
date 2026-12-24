@@ -756,9 +756,11 @@ scale, by about 40 times.
   estimates. An energy error is a random number and its square one estimate,
   so after a stage of one step the variance at the returned size can be many
   times the target, or a small part of it.
-- After `n_averaged` steps of the third stage the size is within about 4% of
-  the one at the target, and after many more within about 3%, where the
-  energy errors are close to normal.
+- After `n_averaged` steps of the third stage the size is nearly as close to
+  the one at the target as the rule brings it. On Gaussians of 5 to 300
+  coordinates it varied from run to run by 6% to 11% after 50 steps and by 5%
+  to 10% after 500, as one standard deviation: `n_averaged` sets that spread,
+  and a longer stage does not lower it further.
 
 To sample with the length `sqrt(d)`, give the third stage its steps all the
 same and pass `decoherence_length = sqrt(d)` to the step in place of the one
