@@ -52,9 +52,10 @@
 #   20 % too large 86 times.
 # - What passes all the same, beside a fault below those numbers: the first
 #   case's posterior has no correlation, so the entries of the dense metric
-#   off its diagonal get no work. Of the second case's cells the test holds
-#   that a control left its start in one chain at least, and no more: each
-#   chain's control and its count of centring updates are printed.
+#   off its diagonal get no work. Nothing holds yet that the cells of the
+#   second case adapted: each chain's controls after the warm-up and its
+#   count of centring updates are printed, and the assertion comes with the
+#   first run's numbers.
 # - Chains that are copies of one another would pass most of the time, since
 #   the ESS counts them as separate chains. `hold_draws` holds that no two
 #   chains have the same draws.
