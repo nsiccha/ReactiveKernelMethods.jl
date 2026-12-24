@@ -46,23 +46,37 @@ end
 # and as the driver call it, and compares every argument with its copy bit for
 # bit. It fails for an entry without a call.
 #
-# The draws of a stream (nuts_random.jl) are not here, and none of the four
-# is given a caller's variates: a stream's key is an `Int64`, where the key of
-# a segment or of a replayed transition holds the caller's arrays.
+# The draws of a stream are not here, and none of the six is given a caller's
+# variates: a stream's key is an `Int64`, where the key of a segment or of a
+# replayed transition holds the caller's arrays. A transition has four
+# (nuts_random.jl) and the warm-ups add two (warmuphmc.jl).
 #   * `_stream_doubling`, `_stream_leaf` and `_stream_choice` take a key, a
-#     count and a probability. No argument holds an array, so nothing is
-#     copied before their calls, on the list or off it. The test named above
-#     holds them to those types.
+#     count and a probability, and the warm-ups' `_stream_transition_key` and
+#     `_stream_halo_uniform` a key and a count. No argument holds an array, so
+#     nothing is copied before their calls, on the list or off it. The test
+#     named above holds the five to those types.
 #   * `_stream_momentum` takes the position, of which it reads the `length`,
 #     and a diagonal scale, which it reads entry by entry. It writes neither,
-#     so it would keep an entry's promise. It gains nothing by one: the copy
+#     so it would keep an entry's promise. No copy is saved by one. The copy
 #     before a call is made only of an array that a store kept, under a name
-#     that a write has reached (`_julia_own!`). The two methods that bind
-#     this draw, the warm-up and the fixed dense chain, hand it the position,
-#     an input that the transition writes and that is therefore not lent. The
-#     scale beside it is the warm-up's metric, which a refit writes, or the
-#     dense chain's `unit_mass`, which no write reaches and which is handed
-#     over as the caller gave it in every version.
+#     that a write has reached (`_julia_own!`), and a store keeps only an
+#     array that is itself a lent input (`_julia_lent`, julia.jl). The two
+#     methods that bind this draw, the warm-up and the fixed dense chain,
+#     hand it the position. As an input the position is not lent, since the
+#     transition writes it, and no statement of either method assigns a lent
+#     input to a position, so no store keeps one under its name. The scale
+#     beside it is the warm-up's metric, which a refit writes, or the dense
+#     chain's `unit_mass`, which no write reaches and which is handed over
+#     as the caller gave it in every version.
+#     What an entry would drop is the driver's question before the call,
+#     where the position may hold a lent array by the rule that follows
+#     names (julia_lent.jl). In a warm-up that adapts centring it may: the
+#     lent `centering_candidates` stands in the call that selects a control,
+#     that control in the call that moves the point, and the moved point is
+#     assigned to the position. The question is one comparison a transition
+#     and copies nothing. test/warmup_draws.jl prints the names that the
+#     driver asks about, for that warm-up, for one that adapts no centring
+#     and for the dense chain.
 append!(_READS_ONLY, (_segment_key, _segment_momentum, _segment_lowrank_momentum, _segment_doubling,
     _segment_leaf, _nuts_graph_momentum, _nuts_graph_doubling, _nuts_graph_leaf,
     _nuts_injected_momentum, _nuts_injected_doubling, _nuts_injected_leaf))

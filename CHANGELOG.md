@@ -201,10 +201,13 @@ this file. An entry that breaks something a dependant relies on says
   needs. `prepare_julia` drops such copies first and asks afterwards. It
   drops a copy `d = o` where `d` is no output of the method and every later
   read of `d` can read `o` in its place: `o` is not declared, its example
-  has the type and the axes of `d`'s, and neither is assigned between the
-  copy and the read. The driver then reads the caller's `d` before the copy
-  and `o` after it, which is what the method computes. `jax_source` asks the
-  method with its copies and refuses it.
+  has the type and the axes of `d`'s, neither is assigned between the copy
+  and the read, and the copy has run on every way to the read. A copy in one
+  arm of a branch does not count after the branch, and a copy in the body of
+  a loop counts only later in the same pass: both routes refuse
+  `if c; d = o; end; y = f(d)`. Where a copy is dropped, the driver reads the
+  caller's `d` before it and `o` after it, which is what the method
+  computes. `jax_source` asks the method with its copies and refuses it.
 - **Fixed: a JAX module took an entry input for declared data that the
   method sets it to, also where it was read before that.** Where a method
   copies a declared input under another name (`kk = s.k`), a module takes

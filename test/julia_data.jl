@@ -178,6 +178,29 @@ end
         @test jax_source(m) isa String
         @test jax_source(m; data=(:other,)) isa String
     end
+
+    # One form is built by the Julia driver and refused for a JAX module: the method assigns the declared
+    # input only by a copy that nothing needs. `data` is no output. It is read before the copy and after
+    # it, and the later read can read `other` in its place: `other` is not declared, the two examples have
+    # one type and the same axes, neither is assigned in between, and the copy has run on every way to the
+    # read. The driver drops such a copy before it asks. A JAX module is asked with the copy.
+    twice(to) = R.ResolvedCall((to,), box(:twice, x -> 2 .* x), (:data,))
+    needless = R.ResolvedMethod(sources(:data, :other, :before, :after), (:data, :other), (:before, :after),
+        sequence(twice(:before), copied, twice(:after)))
+    examples = (; data=zA, other=zA, before=zA, after=zA)
+    @test refusal(() -> prepare_julia(needless, examples; data=(:data,))) === nothing
+    @test refusal(() -> jax_source(needless; data=(:data,))) == said
+    # The driver reads the caller's `data` before the copy and `other` after it.
+    other = [3.0, 4.0, 5.0]
+    ws = prepare_julia(needless, examples; data=(:data,))
+    @test Tuple(transition!(ws, (similar(zA), similar(zA)), nothing, zA, other)) == (2 .* zA, 2 .* other)
+    # The same copy in one arm of a branch has not run on every way to the read after the branch. The read
+    # stays a read of `data`, so the copy stays, and both routes refuse the method.
+    branched = R.ResolvedMethod(sources(:flag, :data, :other, :after), (:flag, :data, :other), (:after,),
+        sequence(R.ResolvedIf(:flag, sequence(copied), sequence(), (:data,)), twice(:after)))
+    examples = (; flag=true, data=zA, other=zA, after=zA)
+    @test refusal(() -> prepare_julia(branched, examples; data=(:data,))) == said
+    @test refusal(() -> jax_source(branched; data=(:data,))) == said
 end
 
 value_of(x, fc) = -sum(abs2, fc.data.z .- x[1]) / 2 - fc.control[1] * x[2]^2
@@ -789,11 +812,13 @@ end
     @test without_call == []
     @test all(c -> R._reads_only(first(c)), READS_ONLY_CALLS)
     @test !R._reads_only(sum) && !R._reads_only(R._nuts_momentum)
-    # Three of a stream's draws are left off the list because they are given no array: a key, a
-    # count and a probability. One that gains an array argument is to be read again for the list.
-    stream = R._NUTS_STREAM_DRAWS
-    @test all(draw -> all(isbitstype, values(draw.types(Float64))),
-        (stream.doubling, stream.choose_leaf, stream.choose_doubling))
+    # A stream has six draws: the four of a transition, and for the warm-ups the transition's key and the
+    # halo's uniform number. Five of them are left off the list because they are given no array: keys,
+    # counts and a probability. A seventh draw, or one that gains an array argument, is to be read again
+    # for the list. The sixth is the momentum's, which the list's comment speaks of.
+    stream = R._WHMC_STREAM_DRAWS
+    @test keys(stream) == (:momentum_and_tree, :doubling, :choose_leaf, :choose_doubling, :transition_key, :halo_uniform)
+    @test all(name -> all(isbitstype, values(stream[name].types(Float64))), filter(!=(:momentum_and_tree), keys(stream)))
     # The probe tells a written argument from one that was left alone.
     probe = ([1.0, NaN], (; n=2, flags=[true, false]))
     @test same_bits(probe, deepcopy(probe))
