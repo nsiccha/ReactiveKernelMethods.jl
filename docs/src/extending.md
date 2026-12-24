@@ -104,6 +104,8 @@ code("test/extensions.jl"; from=r"^@kernel leaf_averaging", to=r"^end$", limit=2
 
 `observe_initial!` assigns the five fields, and `restart!` on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer's own text assigns it, and that assignment is its type and its shape.
 
+**The build has to know the shape of the right side of that assignment.** Where it does not, the method is refused with `cannot infer sampler layout for <field>`. In this version it knows none for three forms: a call of a kernel of the module that has one result, alone or inside an expression (`mine(x)`, with `mine` a `@kernel` of the same module); two results of a function of Julia (`half, rest = divrem(k, 2)`); and a vector times a matrix of one row (`x * transpose(x)`). The refusal advises `hints`, which no builder that takes observers passes on: they do not reach an observer's field. Such a field takes its shape from a value whose shape the build knows, as `zero(z.position)` does.
+
 The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:
 
 ```@eval kernels
