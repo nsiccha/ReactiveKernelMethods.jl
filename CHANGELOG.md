@@ -832,9 +832,13 @@ this file. An entry that breaks something a dependant relies on says
 
   The same for `r = other` and `r = f(r)`. A draw before such a line would
   move the caller's stream, and one after it the new one.
+- **One more text is refused with them:** `g((r=1, b=2))`, where `r` is such
+  an argument. A named tuple without a `;` inside a call counts as an
+  assignment to `r` in this version. Write `g((; r=1, b=2))`.
 - **Up to 0.1.95 the line did one of two things, and nothing said which.**
-  - Where an update of the state draws from the stream by its name, or
-    writes a field of it, the line overwrote the caller's stream. After
+  - Where an update of the state draws from the stream by its name, writes
+    a field of it, or hands it to an update with `!`, as in `f!(rng)`, the
+    line overwrote the caller's stream. After
     `restarted(rng)` the caller's `rand(rng)` was the second draw of the
     stream, wherever the stream stood, so the caller drew numbers again
     that it had drawn before.
