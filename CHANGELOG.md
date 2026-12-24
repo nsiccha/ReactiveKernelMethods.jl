@@ -73,21 +73,26 @@ this file. An entry that breaks something a dependant relies on says
 
 ### Declared data in a JAX module
 
-- **Fixed, and a method can meet the refusal: `jax_source(...; data)` of a
-  method that assigns a declared input.** Declared data stays the same for
-  every call of a run, and `prepare_julia(...; data)` has refused a method
-  that assigns a declared input since 0.1.55. `jax_source` took the
-  declaration, and in the module it wrote, a kernel that read the input
-  after the assignment could be given the value that the run was prepared
-  with. It refuses now, with the words of `prepare_julia`, which for an
-  input `x` are "data input x is assigned by the method; data stays the same
-  for every call of a run". The two ask one check, which looks at every
-  instruction of the method, in whichever arm of a branch or pass of a loop
-  it stands. Declare the inputs that the method does not assign.
-  One difference stays. `prepare_julia` first drops the copies that nothing
-  needs. So it builds a method whose only write of the declared input is a
-  copy that every reader can take from the copy's source, where the input is
-  no result of the method. `jax_source` refuses that method.
+- **Breaking: `jax_source(...; data)` refuses a method that assigns a
+  declared input.** Declared data stays the same for every call of a run,
+  and `prepare_julia(...; data)` has refused a method that assigns a
+  declared input since 0.1.55. `jax_source` took the declaration and wrote a
+  module, in which a kernel that read the input after the assignment could
+  be given the value that the run was prepared with. It refuses now, with
+  the words of `prepare_julia`, which for an input `x` are "data input x is
+  assigned by the method; data stays the same for every call of a run". The
+  two ask one check, which looks at every instruction of the method, in
+  whichever arm of a branch or pass of a loop it stands. What to change:
+  declare only inputs that the method does not assign.
+- **One form is built by `prepare_julia` and refused by `jax_source`:** a
+  method that assigns a declared input `d` only by copies that nothing
+  needs. `prepare_julia` drops such copies first and asks afterwards. It
+  drops a copy `d = o` where `d` is no output of the method and every later
+  read of `d` can read `o` in its place: `o` is not declared, its example
+  has the type and the axes of `d`'s, and neither is assigned between the
+  copy and the read. The driver then reads the caller's `d` before the copy
+  and `o` after it, which is what the method computes. `jax_source` asks the
+  method with its copies and refuses it.
 - **Fixed: a JAX module took an entry input for declared data that the
   method sets it to, also where it was read before that.** Where a method
   copies a declared input under another name (`kk = s.k`), a module takes
@@ -102,12 +107,17 @@ this file. An entry that breaks something a dependant relies on says
   `run!` and `prepare_julia` return what it returns for the field's value at
   entry. A kernel without a specification read the field's own value.
   An entry input is now read as the method reads it, whatever is copied into
-  it. One thing goes with that: where a method sets an entry input to a
-  declared input before every read of it, a size that the entry input sets
-  is no longer known while JAX traces, and such a module is refused ("an
-  array whose length depends on data") where it was written before. Copy the
-  declared input under a name that is no entry input, or read the declared
-  input itself.
+  it.
+- **Breaking: an entry input that the method sets to declared data is not
+  taken for the data, also where the method sets it before every read of
+  it.** Up to 0.1.95 a module of such a method was written and was right: a
+  kernel with a specification that read the entry input was given the
+  prepared data, in which a size is known while JAX traces. The entry input
+  is now traced as any other. A kernel that reads it takes it as an argument
+  of every call, and a module in which it sets the length of an array is
+  refused ("an array whose length depends on data"). What to change: copy
+  the declared input under a name that is no entry input, or read the
+  declared input itself.
 
 ## 0.1.95
 
