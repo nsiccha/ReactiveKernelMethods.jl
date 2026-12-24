@@ -1324,6 +1324,16 @@ end
         room = 2 * dimension
     end
 end
+# An observer that branches on a name of `constants` through the receiver.
+@kernel branches_on_self() = begin
+    observe_leaf!() = begin
+        if self.record
+            branched = 1
+        else
+            branched = 2
+        end
+    end
+end
 @testset "an extension reads only what it takes, each refusal with its message" begin
     build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
     message(f) = try
@@ -3074,16 +3084,6 @@ end
     fixed = fixes_mode()
     observe_leaf!() = begin
         choose!(fixed)
-    end
-end
-# An observer that branches on a name of `constants` through the receiver.
-@kernel branches_on_self() = begin
-    observe_leaf!() = begin
-        if self.record
-            branched = 1
-        else
-            branched = 2
-        end
     end
 end
 
