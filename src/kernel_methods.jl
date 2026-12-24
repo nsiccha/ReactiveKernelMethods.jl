@@ -2361,8 +2361,9 @@ inner methods are its endpoints with `ReactiveKernels.@kernel`. Where a state
 is called as a function, or given to `PureKernel`, `invoke_kernel` or
 `bindings`, the error says so.
 """
-macro kernel(def)
-    pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,def))
+macro kernel(given)
+    pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
+    def = _kr_semicolons(given)
     _kr_method(def) || return pure()
     sig,body = def.args
     # The definition itself is `name(inputs) = ...`. A signature with a return
@@ -2426,6 +2427,17 @@ macro kernel(def)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
         _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
         QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
+end
+
+# `(r=1, b=2)` as `(; r=1, b=2)`, which is the same named tuple in Julia. Without the `;` its parts have the form of
+# assignments, and whoever collects the names that a text assigns would take `r` and `b` for two of them
+# (`_kernel_locals!`, `_state_fields`, `_assignments!`). In `(a=1, b=2) -> ...` they are arguments.
+function _kr_semicolons(x)
+    x isa Expr && x.head !== :quote || return x
+    anonymous = x.head in (:->,:function) && Meta.isexpr(first(x.args),:tuple)
+    args = Any[anonymous && i == 1 ? a : _kr_semicolons(a) for (i,a) in enumerate(x.args)]
+    x.head === :tuple && !isempty(args) && all(a -> Meta.isexpr(a,:(=),2),args) || return Expr(x.head,args...)
+    Expr(:tuple,Expr(:parameters,(Expr(:kw,a.args...) for a in args)...))
 end
 
 # `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.

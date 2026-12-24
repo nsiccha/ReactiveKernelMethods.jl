@@ -2878,6 +2878,23 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     )
         @test_throws text macroexpand(S, definition)
     end
+    # `(r=2.0, b=3.0)` is a named tuple and assigns neither `r` nor `b`: the method reads the state's `r`.
+    @testset "a named tuple without `;` assigns nothing" for parts in (:((r=2.0, b=3.0)), :((; r=2.0, b=3.0)))
+        state = Core.eval(S, :(@kernel named_parts(y, r) = begin
+            scaled(x) = begin
+                total = x + r
+                return total * sum($parts)
+            end
+            shift!() = begin
+                y = scaled(y) + sum($parts)
+            end
+        end))
+        @test getfield(state, :methods).scaled.own == (:total,)
+        @test state.fields == ()
+    end
+    # The arguments of an anonymous function with defaults have the same form, and stay arguments.
+    plain = Base.remove_linenums!
+    @test plain(ReactiveKernelMethods._kr_semicolons(:((a=1, b=2) -> (c=a, d=b)))) == plain(:((a=1, b=2) -> (; c=a, d=b)))
     # A name of the method's own that a path has not assigned where it is read. Up to the version before, the read gave
     # what the state held under that name, which an earlier call may have left there.
     @testset "a method's own name is assigned on every path to its read" begin

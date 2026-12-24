@@ -329,6 +329,11 @@ written into) is cut here to what this rule adds.
     field named `rho` or `turned` in a method by DynamicHMC's or Stan's rule,
     and `inner` or `v_a` in one by BlackJAX's. Such a name was refused as
     one of the method's.
+- **Fixed: a named tuple without a `;` inside a call assigns nothing.** In
+  `g((r=1, b=2))` the front end took `r` and `b` for names that the text
+  assigns. It reads `g((; r=1, b=2))` now, which is the same in Julia. Up to
+  0.1.95 a free update that is given a record named `r` was refused for it,
+  in words about `r = ...`, and a state counted both names among its fields.
 - **A NUTS transition no longer takes `half_weight` and `half_accept` at
   entry.** The text that seeds a tree assigns both now, under every rule.
   `nuts_inputs` of a transition by DynamicHMC's rule with a diagonal metric
