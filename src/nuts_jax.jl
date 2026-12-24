@@ -88,8 +88,14 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     taken = isempty(added) ? "" : "\n    rk_added = (" * join(forms, ", ") * (length(added) == 1 ? ",)" : ")")
     for of in _entry_compares(graph, valid, added)
         sizes = map(a -> _jax_axis(a, added), of)
-        taken *= "\n    if not (" * join(sizes, " == ") * "):\n        raise ValueError(" * repr(_one_size_said(of)) * ")"
+        taken *= "\n    if not (" * join(sizes, " == ") * "):\n        raise ValueError(" * repr(_one_size_said(graph, of)) * ")"
     end
+    # The axes that the builder was told to follow the position or the depth, and those whose size at the builder's
+    # example a field keeps, once `d` and `depth` are known.
+    fits = join("\n    if $(_jax_axis(name => i, added)) != $(word === :dimension ? "d" : "max_depth"):" *
+        "\n        raise ValueError(" * repr(_axis_said(name, i, word)) * ")" for (name, i, word) in _said_sizes(graph, added))
+    fits *= join("\n    if $(_jax_axis(h.input => h.axis, added)) not in ($(join((_jax_axis(a, added) for a in allowed), ", ")),):" *
+        "\n        raise ValueError(" * repr(_held_said(graph, h)) * ")" for (h, allowed) in _entry_held(graph, valid, added))
     println(out, """
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
@@ -106,7 +112,7 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     counter = jnp.asarray(0)
     flag = jnp.asarray(False)
     # JAX traces the read in the leaf loop even when no doubling is allowed.
-    depth = max(1, max_depth)
+    depth = max(1, max_depth)$fits
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)

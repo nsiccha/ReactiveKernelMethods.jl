@@ -225,7 +225,7 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
 """
     nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
                         step_size_rule=dual_averaging_rule(float_type), keep_velocities=false,
-                        pieces=nothing, observers=(), inputs=(;))
+                        pieces=nothing, observers=(), inputs=(;), axes=(;))
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`, which
@@ -276,13 +276,14 @@ ends of the runs `path`, `pending`, `half` and `waiting`, which
 name on [`warmuphmc_method`](@ref) takes another thing, a state with the updates `restart!` and `fit!`,
 which a segment refuses.
 
-`pieces`, `observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
+`pieces`, `observers`, `inputs` and `axes` are those of [`reactive_nuts_method`](@ref).
 Leave `rule` out beside pieces of `:stan`: `rule=:dynamichmc` written out is
 refused there.
 """
 function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule=dual_averaging_rule(float_type),
-        keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+        keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;),
+        axes=(;)) where {T<:AbstractFloat}
     # The rule of a segment is a pure kernel. The warm-up's keyword of this name takes a state, so a state
     # is what a caller may bring here: it is refused in words, and not by the type on the keyword, which
     # would print the type of the state.
@@ -304,7 +305,7 @@ function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagona
         entries, (; adaptation=step_size_rule.types.adaptation);
         # An example for an input of an extension takes `float_type` (`_examples`).
         keep_velocities=_segment_keeps_velocities(rule, metric, keep_velocities), pieces, layers, observers,
-        added=_examples(T, inputs), adapt_step_size=step_size_rule)
+        added=_examples(T, inputs), axes, adapt_step_size=step_size_rule)
 end
 
 # The form of a waiting run in a segment. Its tree lives inside one call, so
@@ -330,10 +331,12 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # types of those that only bound functions read. `pieces`, `layers` and `observers`
 # are those of `_nuts_method_pieces`; the driver is a state of the method.
 # `added` are the examples of the inputs that the builder's caller adds for an
-# extension, apart from the driver's own inputs (`_add_inputs!`).
+# extension, apart from the driver's own inputs (`_add_inputs!`), and `axes` says
+# what the axes of the arrays among them follow (`_declared_axes`).
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, entries, types=(;);
         keep_velocities::Bool=_nuts_keeps_velocities(metric), pieces=nothing, layers=(), observers=(), kept=(),
-        added=(;), extra_bindings...) where {T}
+        added=(;), axes=(;), extra_bindings...) where {T}
+    declared = _declared_axes(added, axes)
     family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
@@ -360,7 +363,7 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
     _nuts_from(_NUTSBuild(source, pieces, entry, bindings,
         _nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities,
             zero_turns=_zero_turns(pieces, family)),
-        (; point=_POINT, _metric_groups(metric)...), kept), added, extended)
+        (; point=_POINT, _metric_groups(metric)...), kept), added, extended, declared)
 end
 
 """
@@ -503,7 +506,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
         :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
-    checks = _replay_checks(graph, d, n, cached, _entry_agree(graph, inputs, added))
+    checks = _replay_checks(graph, d, n, cached, _entry_agree(graph, inputs, added, d))
     _portable_entry(:nuts_segment, segment, (entry..., added...), values, defaults, inputs, checks)
 end
 

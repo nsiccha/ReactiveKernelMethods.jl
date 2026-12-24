@@ -437,7 +437,7 @@ function _without_unread_values(method::MethodSpec)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
     MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions,
-        graph.entry_types)
+        graph.entry_types, graph.entry_axes, graph.entry_held)
 end
 
 function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)

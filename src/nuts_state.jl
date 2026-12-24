@@ -77,29 +77,81 @@ function _single_axis(n::Int, ::Int)
     n == 1 ? 1 : isnothing(at) ? _OtherAxis(n, n, nothing) : keys(sizes)[at]
 end
 
+# What a caller says of the axes of an added array, as in
+# `axes=(; eye=(:dimension, :dimension))`: one word for each axis. The first two
+# are sizes of the method, and `:own` is a size of this array's own.
+const _AXIS_WORDS = (:dimension, :max_depth, :own)
+function _declared_axes(added::NamedTuple, @nospecialize(declared))
+    form = "`axes` says what each axis of an array of `inputs` follows, by name, as in " *
+        "`axes=(; eye=(:dimension, :dimension))`"
+    declared isa NamedTuple || throw(ArgumentError("$form; it is a `$(typeof(declared))`"))
+    for name in keys(declared)
+        haskey(added, name) || throw(ArgumentError("`axes` names `$name`, and `inputs` gives no example of it. $form"))
+        example, words = added[name], declared[name]
+        example isa AbstractArray || throw(ArgumentError(
+            "`axes` names `$name`, whose example in `inputs` is a `$(typeof(example))` and no array. $form"))
+        n = ndims(example)
+        words isa Tuple && length(words) == n && all(in(_AXIS_WORDS), words) || throw(ArgumentError(
+            "`axes` gives `$(repr(words))` for `$name`, whose example in `inputs` has $n $(n == 1 ? "axis" : "axes"). It " *
+            "takes a tuple with one word for each axis: `:dimension` for the length of the position, `:max_depth` for " *
+            "the depth limit, or `:own` for a size of the array's own"))
+    end
+    declared
+end
+# An array like `x` with other sizes.
+function _at_sizes(@nospecialize(x::AbstractArray), sizes::Vector{Int})
+    made = similar(x, sizes...)
+    eltype(typeof(x)) <: Number ? fill!(made, zero(eltype(typeof(x)))) : made
+end
+# What the build makes of an axis: the caller's word, or `:example` for one that has the size of the caller's example
+# and counts as one size with every other axis of that number.
+_axis_word(declared::NamedTuple, name::Symbol, i::Int) = haskey(declared, name) ? declared[name][i]::Symbol : :example
+# The examples that a method is built at first. They are the caller's own, but
+# an array that `axes` names has the sizes that the caller says it follows, and
+# on an axis of its own a number that no other axis has. Of the caller's example
+# the type and the number of axes count there, and no size.
+function _first_example(added::NamedTuple, declared::NamedTuple)
+    isempty(declared) && return added
+    taken, last_own = Set{Int}(values(_with_tape(_NUTS_EXAMPLE))), Ref(10)
+    for name in keys(added)
+        added[name] isa AbstractArray && !haskey(declared, name) && union!(taken, size(added[name]))
+    end
+    function own()
+        last_own[] += 1
+        last_own[] in taken ? own() : last_own[]
+    end
+    NamedTuple{keys(added)}(Tuple(Any[haskey(declared, name) ?
+        _at_sizes(added[name], Int[word === :own ? own() : word === :example ? size(added[name], i) : _NUTS_EXAMPLE[word]
+            for (i, word) in enumerate(declared[name])]) : added[name]
+        for name in keys(added)]))
+end
+
 # The second examples of a caller's inputs, and what each pair of numbers
-# stands for. The first examples are the caller's own. An array
+# stands for. `added` are the first ones (`_first_example`). An array
 # or an integer inside a tuple is moved too, and nothing follows it: its steps
 # are its own, also where a named array has as many entries.
 #
 # Axes of the caller's arrays that have one number in the first example have one
 # in the second: a text may multiply a 3 x 3 matrix by a vector of 3. An axis of
-# one entry stays one, since Julia repeats it beside any other.
-function _second_example(added::NamedTuple)
+# one entry stays one, since Julia repeats it beside any other. An array that
+# `axes` names (`declared`) follows what it says there. With `held` the others
+# keep the sizes that the caller's examples have.
+function _second_example(added::NamedTuple, declared::NamedTuple=(;), held::Bool=false)
     here, there = _with_tape(_NUTS_EXAMPLE), _with_tape(_NUTS_SECOND)
     pairs = Dict{Pair{Int,Int},Any}((here[n] => there[n]) => n for n in keys(here))
     taken, steps = Ref(0), Dict{Tuple{Bool,Int},Int}()
     step() = _own_step(taken[] += 1)
     function axis(n::Int, name, i::Int)
-        n == 1 && return 1
-        m = n + get!(step, steps, (isnothing(name), n))
+        word = isnothing(name) ? :example : _axis_word(declared, name, i)
+        word in (:dimension, :max_depth) && return there[word]
+        word === :example && (n == 1 || held && !isnothing(name)) && return n
+        m = n + (word === :own ? step() : get!(step, steps, (isnothing(name), n)))
         isnothing(name) || push!(get!(() -> _ArgumentAxis(Pair{Symbol,Int}[]), pairs, n => m).of, name => i)
         m
     end
     function moved(@nospecialize(x), name)
         if x isa AbstractArray
-            larger = similar(x, Int[axis(size(x, i), name, i) for i in 1:ndims(x)]...)
-            return eltype(typeof(x)) <: Number ? fill!(larger, zero(eltype(typeof(x)))) : larger
+            return _at_sizes(x, Int[axis(size(x, i), name, i) for i in 1:ndims(x)])
         elseif x isa Base.BitInteger
             y = (x + step()) % typeof(x)
             isnothing(name) || !(0 <= x < y <= typemax(Int)) || (pairs[Int(x) => Int(y)] = _OtherAxis(Int(x), Int(y), name))
@@ -130,9 +182,28 @@ end
 # The source of the method at an example, and the method built from it.
 Base.@nospecializeinfer function _nuts_built(b::_NUTSBuild, example::NamedTuple, @nospecialize(added::NamedTuple))
     source = b.source(example, added)::MethodSource
-    source, only(_pieces_method(source, b.pieces, (b.entry,), b.bindings; b.constants, b.groups,
-        phases=(; z=euclidean_phasepoint), b.kept))::MethodSpec
+    source, _nuts_built(b, source)
 end
+# The first of them, `here`, and what the build makes of the axes there, `words`. A text can combine two axes that
+# `axes` calls `:own`, as `y .- X * z.position` does for `X` given as `(:own, :dimension)`. It does not fit numbers that
+# no other axis has, so these axes then have the numbers of the caller's example, as an array without `axes` has them.
+Base.@nospecializeinfer function _first_built(b::_NUTSBuild, @nospecialize(added::NamedTuple),
+        @nospecialize(declared::NamedTuple))
+    tied = map(words -> map(word -> word === :own ? :example : word, words), declared)
+    for words in (tied == declared ? (declared,) : (declared, tied))
+        here = _first_example(added, words)
+        source = b.source(_NUTS_EXAMPLE, here)::MethodSource
+        try
+            return source, _nuts_built(b, source), here, words
+        catch err
+            err isa Union{ArgumentError,DimensionMismatch} && words != tied && continue
+            err isa DimensionMismatch && any(x -> x isa AbstractArray, values(added)) || rethrow()
+            throw(ArgumentError(_sizes_apart(_unfit_said(source.layouts.rules, source, err.msg), added, declared)))
+        end
+    end
+end
+_nuts_built(b::_NUTSBuild, source::MethodSource) = only(_pieces_method(source, b.pieces, (b.entry,), b.bindings; b.constants,
+    b.groups, phases=(; z=euclidean_phasepoint), b.kept))::MethodSpec
 
 # Whether a method has a text that this package did not write.
 _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize(observers), @nospecialize(added)) =
@@ -141,17 +212,16 @@ _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize
 # The method of a NUTS builder. The package's own texts keep arrays of the
 # method's sizes alone, and one number says which. With another text the build's
 # shapes are asked a second time, at the second example (`_layouts_at`), and the
-# graph keeps what each axis follows.
-Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool)
-    source, method = _nuts_built(b, _NUTS_EXAMPLE, added)
+# graph keeps what each axis follows. `declared` is what the caller says of the
+# axes of the added arrays (`_declared_axes`), and the graph keeps it for the
+# values that are given later (`_said_sizes`).
+Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool,
+        @nospecialize(declared::NamedTuple))
+    source, method, here, words = _first_built(b, added, declared)
     extended || return method
-    larger, pairs = _second_example(added)
-    others = try
-        _layouts_at(source, b.source(_NUTS_SECOND, larger)::MethodSource)
-    catch err
-        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
-        throw(ArgumentError(_one_size_only(err.msg)))
-    end
+    others, pairs, held = _second_layouts(b, source, here, words)
+    foreach(name -> method.graph.entry_axes[name] = declared[name], keys(declared))
+    append!(method.graph.entry_held, _held_sizes(source, here, words, held))
     read(m::Int, n::Int) = m == n ? m : get(() -> _OtherAxis(m, n, nothing), pairs, m => n)
     layouts = method.graph.layouts
     for name in collect(keys(layouts))
@@ -159,10 +229,82 @@ Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::
     end
     method
 end
-_one_size_only(said) = "a text of an extension fits the sizes of the example this NUTS method was built at, and no " *
-    "other: $said. An array given in `inputs` has a size of its own, which a state takes from the value that is " *
-    "given there. The text cannot combine it, entry by entry, with an array that has the size of the position or " *
-    "of the depth, and a fixed number of entries cannot stand for one of these either"
+# The layouts of the source at the second example, what the pairs of numbers stand for there, and whether the
+# caller's arrays kept their sizes (`held`). `declared` says what the build makes of each axis (`_axis_word`). They do where a text ties two of them other than by one number, as
+# `vec(table) .+ offsets` does: no second example made here fits it, and the caller's own sizes do.
+function _second_layouts(b::_NUTSBuild, source::MethodSource, here::NamedTuple, declared::NamedTuple)
+    refused = nothing
+    for held in (false, true)
+        larger, pairs = _second_example(here, declared, held)
+        other = b.source(_NUTS_SECOND, larger)::MethodSource
+        try
+            return _layouts_at(source, other), pairs, held
+        catch err
+            err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+            isnothing(refused) && (refused = _unfit_said(source.layouts.asked, other, err.msg))
+        end
+    end
+    throw(ArgumentError(_one_size_only(refused, here, declared)))
+end
+# The fields that keep a size of the caller's examples: for each axis of an added array with one entry there, and with
+# `held` for every axis, those that have another size where the array has one entry more. Arrays with one number of
+# entries are also moved together, as `edges + weights` needs it. A field whose equation fits neither way is told too:
+# it can be right for a size that the field has in a state.
+function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
+    found = _HeldSize[]
+    axes_kept = Tuple{Symbol,Int,Int}[(name, i, size(here[name], i)) for name in keys(here)
+        if here[name] isa AbstractArray
+        for i in 1:ndims(here[name]) if _axis_word(declared, name, i) === :example && (held || size(here[name], i) == 1)]
+    one_more(these) = Dict{Symbol,Any}(name => _at_sizes(here[name],
+        Int[n + ((name, i, n) in these) for (i, n) in enumerate(size(here[name]))]) for name in unique(map(first, these)))
+    fields = [q.name for q in source.quantities if q.name ∉ source.entries && _has_array(source.layouts.values[q.name])]
+    for number in unique(map(last, axes_kept))
+        these = filter(a -> last(a) == number, axes_kept)
+        alone = [_moved_layouts(source, one_more([a])) for a in these]
+        together, apart = _moved_layouts(source, one_more(these))
+        for ((name, i, _), (from, unfit)) in zip(these, alone), field in fields
+            follows = haskey(from, field) || haskey(together, field) && name in together[field] &&
+                !any(other -> haskey(first(other), field), alone)
+            follows || field in unfit && field in apart || continue
+            push!(found, _HeldSize(field, name, i, number, follows))
+        end
+    end
+    found
+end
+_has_array(@nospecialize(x)) = x isa AbstractArray || x isa Union{Tuple,NamedTuple} && any(_has_array, Tuple(x))
+
+# The equation that does not fit, for a refusal. Where none shows its text, `said` is what stopped the build.
+function _unfit_said(rules, source, said)
+    text = _unfit_equation(rules, source.layouts.values)
+    isnothing(text) ? "a text of an extension ($said)" : "`$text`"
+end
+# The example that a NUTS method is built at, with the numbers that the caller gave and what `axes` says.
+function _example_said(here::NamedTuple, declared::NamedTuple)
+    counted(sizes) = join(sizes, " x ") * (sizes == (1,) ? " entry" : " entries")
+    arrays = ["`$name` " * (haskey(declared, name) ? "is given as `$(repr(declared[name]))`" : "has $(counted(size(here[name])))")
+        for name in keys(here) if here[name] isa AbstractArray && ndims(here[name]) > 0]
+    "It has $(_NUTS_EXAMPLE.dimension) coordinates and a depth of $(_NUTS_EXAMPLE.max_depth)" *
+        (isempty(arrays) ? "" : ", and " * join(arrays, ", ", " and ") * " in `inputs`")
+end
+# `axes=(; ...)` as a caller writes it.
+_axes_text(said) = "`axes=(; " * join(("$name=$(repr(words))" for (name, words) in said), ", ") * ")`"
+# A text that fits the first example and not the second. An array of 5 or 7 entries is most likely meant to
+# follow the position or the depth, so the refusal says how to write that.
+function _one_size_only(equation, here::NamedTuple, declared::NamedTuple)
+    word(n) = n == _NUTS_EXAMPLE.dimension ? :dimension : n == _NUTS_EXAMPLE.max_depth ? :max_depth : :own
+    meant = Pair{Symbol,Tuple}[name => map(word, size(here[name])) for name in keys(here) if here[name] isa AbstractArray &&
+        all(i -> _axis_word(declared, name, i) === :example, 1:ndims(here[name])) && any(n -> word(n) !== :own, size(here[name]))]
+    "$equation fits the sizes of the example this NUTS method was built at, and no other. " *
+        "$(_example_said(here, declared)). An array given in `inputs` has a size of its own, which " *
+        "a state takes from the value that is given there. Where an axis of it has the size of the position or of the " *
+        "depth, say so when the method is built" * (isempty(meant) ? ", with `axes`" : ", as $(_axes_text(meant))") *
+        ". A fixed number of entries cannot stand for one of these"
+end
+# A text that does not fit the first example.
+_sizes_apart(equation, here::NamedTuple, declared::NamedTuple) = "$equation does not fit the sizes of the example this " *
+    "NUTS method is built at. $(_example_said(here, declared)). Where an axis of an array has the size of the position " *
+    "or of the depth, say so with `axes`, as in `axes=(; eye=(:dimension, :dimension))`. Two other axes that a text " *
+    "combines have one number of entries in the examples"
 
 # Values that only the bound functions read: the key and what the randomness
 # makes of it, and the target's control. They have no layout of their own.
@@ -285,19 +427,62 @@ function _nuts_workspace(graph::MethodGraph, d, depth; more::NamedTuple=(;), inp
         given = filter(a -> haskey(inputs, first(a)), axis.of)
         isempty(given) && throw(_added_missing(first(first(axis.of))))
         found = Int[size(_added_value(graph, name, inputs[name]), i) for (name, i) in given]
-        allequal(found) || throw(DimensionMismatch(_one_size_said(given, join(found, ", ", " and "))))
+        allequal(found) || throw(DimensionMismatch(_one_size_said(graph, given, join(found, ", ", " and "))))
         first(found)
     end
+    for (name, i, word) in _said_sizes(graph, keys(inputs))
+        n = size(_added_value(graph, name, inputs[name]), i)
+        n == sizes[word] || throw(DimensionMismatch(_axis_said(name, i, word, "$n there and not $(sizes[word])")))
+    end
     made = Dict{Any,Any}()
-    Dict{Symbol,Any}(n => _nuts_sized(x, size_of, made) for (n, x) in _nuts_kept(graph)
+    values = Dict{Symbol,Any}(n => _nuts_sized(x, size_of, made) for (n, x) in _nuts_kept(graph)
         if isnothing(only) || n in only)
+    for h in graph.entry_held
+        haskey(values, h.field) && haskey(inputs, h.input) || continue
+        n = size(_added_value(graph, h.input, inputs[h.input]), h.axis)
+        n == h.number || !h.follows && n in _sizes_in(values[h.field]) ||
+            throw(DimensionMismatch(_held_said(graph, h, string(n))))
+    end
+    values
 end
+_sizes_in(@nospecialize(x)) = x isa AbstractArray ? collect(Int, size(x)) :
+    x isa Union{Tuple,NamedTuple} ? reduce(vcat, map(_sizes_in, Tuple(x)); init=Int[]) : Int[]
+# The refusal of an array that has another size than a field which keeps the size of the example.
+function _held_said(graph::MethodGraph, h::_HeldSize, found="another number")
+    own = haskey(graph.entry_axes, h.input) ? "" :
+        "$(_axes_text([h.input => ntuple(_ -> :own, ndims(_input_type(graph, h.input)))])), or with "
+    "the field `$(h.field)` of this NUTS method keeps the size that it had at the examples given to its builder, where " *
+        "axis $(h.axis) of the input `$(h.input)` had $(h.number) $(h.number == 1 ? "entry" : "entries"). The value given " *
+        "here has $found there. " * (h.number != 1 ? "Build the method with examples of the sizes that are given here" :
+        h.follows ? "Build the method with $(own)an example that has more entries there, and the field has the " *
+            "size of the array that a state is given" : "Give it one entry there, or as many as the field has")
+end
+# The checks of an entry for those of its arrays `names` that keep such a size: the refusal's words, and the numbers
+# of which the axis of the argument has to have one. A number is an integer or one of `_entry_follows`.
+function _entry_held(graph::MethodGraph, names, read)
+    kept = Dict{Symbol,Any}(_nuts_kept(graph))
+    allowed(h) = h.follows ? Any[h.number] : unique(Any[h.number; [_entry_follows(a, read) for a in _axes_in(kept[h.field])]])
+    [(h, allowed(h)) for h in graph.entry_held if h.field in names && h.input in read]
+end
+_axes_in(@nospecialize(x)) = x isa _AxesLayout ? collect(Any, x.axes) :
+    x isa Union{Tuple,NamedTuple} ? reduce(vcat, map(_axes_in, Tuple(x)); init=Any[]) : Any[]
 # Of axes that a method takes for one size, for the refusal of values that have
 # several there.
-_one_size_said(of, found="different numbers") = "a value that this NUTS method keeps has the size of " *
-    "$(join(("axis $i of `$name`" for (name, i) in of), ", ", " and ")): the examples that its builder was given have " *
-    "one number of entries there. The values given here have $found. Give them one size, or build the method with " *
-    "examples that differ there"
+function _one_size_said(graph::MethodGraph, of, found="different numbers")
+    axes_of(name) = ntuple(_ -> :own, ndims(_input_type(graph, name)))
+    "a value that this NUTS method keeps has the size of " *
+        "$(join(("axis $i of `$name`" for (name, i) in of), ", ", " and ")): the examples that its builder was given have " *
+        "one number of entries there. The values given here have $found. Give them one size. If no text combines them, " *
+        "give each a size of its own when the method is built, as " *
+        _axes_text(Pair{Symbol,Tuple}[name => axes_of(name) for name in unique(map(first, of))])
+end
+# The axes of the added inputs `names` that follow a size of the method because the caller of the builder said
+# so (`axes=`): the name, the axis and the word. A value that is given later has to have that size.
+_said_sizes(graph::MethodGraph, names) = Tuple{Symbol,Int,Symbol}[(name, i, word) for name in names
+    for (i, word) in enumerate(get(graph.entry_axes, name, ())) if word !== :own]
+_axis_said(name::Symbol, i::Int, word::Symbol, found="another number there") = "axis $i of the input `$name` has as many " *
+    "entries as $(word === :dimension ? "the position" : "`max_depth` says"), as `axes` told the builder of this " *
+    "method. The value given here has $found"
 # What an axis follows, for an entry that makes the arrays itself: an integer,
 # a size of one transition, or an axis of an argument. `read` are the added
 # inputs that the entry has as arguments.

@@ -450,6 +450,53 @@ function _layouts_at(s, other)
     method_layouts(other)
 end
 
+# What changes in the built source `s` where the inputs `moved`, `name => example`, have other sizes: for each name
+# that gets another layout then, the ones of `moved` that it has it from; and the names of the equations that do not
+# fit the new sizes. Such an equation keeps the layout of its result.
+function _moved_layouts(s, moved::Dict{Symbol,Any})
+    values, there = s.layouts.values, merge(s.layouts.values, moved)
+    from = Dict{Symbol,Set{Symbol}}(n => Set((n,)) for n in keys(moved))
+    open() = [rule for rule in s.layouts.asked
+        if any(n -> haskey(from, n), rule.inputs) && !all(n -> haskey(from, n), rule.outputs)]
+    more = true
+    while more
+        more = false
+        for rule in open()
+            result = _shapes_or_nothing(rule, there)
+            isnothing(result) && continue
+            for (n, value) in zip(rule.outputs, result)
+                _layout_known(value) && !haskey(from, n) || continue
+                other = _kept_example(value)
+                _same_layout(other, values[n]) && continue
+                there[n], more = other, true
+                from[n] = reduce(union, [from[i] for i in rule.inputs if haskey(from, i)])
+            end
+        end
+    end
+    from, Set{Symbol}(n for rule in open() if isnothing(_shapes_or_nothing(rule, there)) for n in rule.outputs if !haskey(from, n))
+end
+# The shapes that a rule gives, or nothing where its operands do not fit each other.
+function _shapes_or_nothing(rule::_LayoutRule, values::Dict{Symbol,Any})
+    try
+        _shapes_asked(rule, _operands(rule, values))
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        nothing
+    end
+end
+# The first equation of `rules` that does not fit the examples `values`, as its text has it; nothing where none shows it.
+function _unfit_equation(rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
+    for rule in rules
+        all(n -> haskey(values, n), rule.inputs) || continue
+        result = _shapes_or_nothing(rule, values)
+        fits = !isnothing(result) && all(zip(rule.outputs, result)) do (n, value)
+            !_layout_known(value) || !haskey(values, n) || _same_layout(_kept_example(value), values[n])
+        end
+        fits || return _equation_text(rule.infer, rule.inputs, rule.outputs)
+    end
+    nothing
+end
+
 # The type of every entry input of an input-based source at its example. The
 # source has it from the example itself (`_record_layout!`), for the inputs
 # that the builder's caller added too (`_add_inputs!`), so it is there for an

@@ -145,6 +145,18 @@ _entry_expr(c::_EntryKind, access) = :(typeof($(_entry_expr(c.value, access))) =
 _entry_check(c::_EntryCondition, access) =
     :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
 
+# A field of a NUTS method that keeps the size which it had at the examples of
+# its builder: `axis` of the added array `input` had `number` entries there. The
+# field has the size of that axis (`follows`), or the text combines the two
+# where they agree (`_held_sizes`, nuts_state.jl).
+struct _HeldSize
+    field::Symbol
+    input::Symbol
+    axis::Int
+    number::Int
+    follows::Bool
+end
+
 struct MethodGraph
     quantities::Vector{Quantity}
     index::Dict{Symbol, Int}
@@ -162,10 +174,15 @@ struct MethodGraph
     # was built at (`method_entry_types`): what a value given for the entry
     # later is taken as, whether or not a kernel takes the entry.
     entry_types::Union{Nothing,Dict{Symbol,Any}}
+    # What each axis of an array entry follows, where the caller of a NUTS
+    # builder said it (`axes=`, nuts_state.jl).
+    entry_axes::Dict{Symbol,Tuple}
+    entry_held::Vector{_HeldSize}
 end
 
 function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
-        layouts=nothing, conditions=_EntryCondition[], entry_types=nothing)
+        layouts=nothing, conditions=_EntryCondition[], entry_types=nothing, entry_axes=Dict{Symbol,Tuple}(),
+        entry_held=_HeldSize[])
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -190,7 +207,8 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types)
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types, entry_axes,
+        entry_held)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies

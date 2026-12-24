@@ -29,14 +29,31 @@ end
 # `d` is the entry's name for the dimension (`_entry_own`).
 _entry_axis(n, d) = n === :tape ? :(1 << max_depth) : n === :dimension ? d :
     n isa _ArgumentAxis ? :(size($(first(first(n.of))), $(last(first(n.of))))) : n
-# The checks of an entry that takes several axes for one size (`_entry_compares`).
-function _entry_agree(graph, names, read)
+# The checks of an entry that takes several axes for one size (`_entry_compares`), and of the axes that the
+# builder was told to follow the position or the depth (`_said_sizes`), and of those whose size at the builder's
+# example a field keeps (`_entry_held`).
+function _entry_agree(graph, names, read, d)
     checks = Expr[]
     for of in _entry_compares(graph, names, read), (name, i) in of[2:end]
         (first_name, first_axis) = first(of)
         push!(checks, quote
             if size($name, $i) != size($first_name, $first_axis)
-                throw(DimensionMismatch($(_one_size_said(of))))
+                throw(DimensionMismatch($(_one_size_said(graph, of))))
+            end
+        end)
+    end
+    for (name, i, word) in _said_sizes(graph, read)
+        push!(checks, quote
+            if size($name, $i) != $(_entry_axis(word, d))
+                throw(DimensionMismatch($(_axis_said(name, i, word))))
+            end
+        end)
+    end
+    for (h, allowed) in _entry_held(graph, names, read)
+        others = [:(size($(h.input), $(h.axis)) != $(_entry_axis(a, d))) for a in allowed]
+        push!(checks, quote
+            if $(foldr((a, b) -> :($a && $b), others))
+                throw(DimensionMismatch($(_held_said(graph, h))))
             end
         end)
     end
@@ -85,7 +102,7 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
                 length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
             throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))
         end
-        $(_entry_agree(graph, inputs, _nuts_added(graph, inputs))...)
+        $(_entry_agree(graph, inputs, _nuts_added(graph, inputs), d)...)
     end)
     _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
 end
