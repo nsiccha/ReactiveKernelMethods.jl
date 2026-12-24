@@ -194,7 +194,8 @@ and a method's name says what the method does:
   the new value a name of its own. It may draw, `noise(rng) = randn(rng)`:
   `randn(rng)` has no `!` either. A call of such a method that stands alone
   as a statement and changes nothing, no stream either, is refused: use what
-  it returns, or give the method a name with `!`.
+  it returns, or give the method a name with `!`. So is one that stands alone
+  while the method assigns a name that the state has.
 - A method without `!` can be the entry of `compile_state_transition`. Its
   outputs are what it returns and the values that the state has. A name that
   it assigns and does not return is no output.

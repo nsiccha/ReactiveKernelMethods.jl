@@ -178,10 +178,9 @@ mutable struct _BuildFacts
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
     unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
-    outside::Int                     # how many calls of a function of `bindings` that is no kernel the updates have made so far (`_kernel_alone`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[], Dict{Symbol,String}(), 0)
+    Set{Symbol}(), Any[], Dict{Symbol,String}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -344,12 +343,28 @@ struct _BesideDraws
 end
 Base.push!(writes::_BesideDraws, slot::Symbol) = (push!(writes.slots, slot); writes)
 # Whether a routine can change anything, for a call that stands alone (`_kernel_alone`). A draw is a change, since it moves
-# its stream. So are the two that write nothing in one build and something in another: a point, which a listener may
-# hear, and a routine that a builder opens to a layer.
+# its stream. One text is not to be refused in one build and taken in another, so these count too, whatever they come to
+# in this build:
+# - a point, where nothing may listen, and a routine that a builder opens to a layer;
+# - a draw or the call of an update under a test that the build may know, as `noise && ...` with `noise` in `constants`
+#   (`_kernel_may_change!`);
+# - a call of a function given in `bindings` (`_kernel_calls!`).
 mutable struct _Changes
     any::Bool
 end
 Base.push!(changes::_Changes, ::Symbol) = (changes.any = true; changes)
+_kernel_may_change!(writes) = (writes isa _Changes && (writes.any = true); nothing)
+# `names` are those that the text of a routine calls or hands to a call. A function given in `bindings` runs each time the
+# line runs. What it does besides its result the build does not see: it may print, or keep something. A kernel is pure,
+# and so is any other function that an equation names. The text of an extension names nothing of `bindings`.
+Base.@nospecializeinfer function _kernel_calls!(writes, s, @nospecialize(names::Tuple))
+    writes isa _Changes && isnothing(s.reader) || return
+    for name in _julia_names(names)
+        actual = _kernel_ref(s,name)
+        actual isa Symbol && isdefined(s.bindings,actual) || continue
+        getfield(s.bindings,actual) isa Union{PureKernel,ReactiveKernels.KernelSpec,_KernelRoutine} || (writes.any = true)
+    end
+end
 # The routines that a builder of this package opens to a layer. A state does not say that a builder opens one of its
 # methods, so the name is asked.
 const _OPEN_ROUTINES = (:turns,)
@@ -695,27 +710,42 @@ Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,
     first(_kernel_expand(s,f,args,kws))
 
 # The call of `name`, which has no `!`, that stands alone as a statement; `place` is its line. A method without `!` owns
-# every name that it assigns, so a call that can change nothing is lost. Up to 0.1.96 it set the state's value of such
-# a name, and the text would go on without it and say nothing.
+# every name that it assigns. Up to 0.1.96 such a name was the state's where the state has one, and the call set it. So a
+# call is refused that can change nothing (`_Changes`), and one whose method assigns a name of the state, whatever else
+# it does: the text would go on with another value and say nothing.
 #
-# What the call can change is collected as before every call. One thing the build does not see: what a function of
-# `bindings` does besides its result. It is called each time the line runs, and it may print, or keep something, so a
-# method that calls one is built. A kernel is pure, and so is any other function that an equation names.
-#
-# An update that calls its argument, as `go!(t, f) = f(t.x)`, may be handed another one that changes something.
+# An update that calls its argument, as `go!(t, f) = f(t.x)`, does not know what it is handed, and is built.
 Base.@nospecializeinfer function _kernel_alone(s, name::Symbol, place::String, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
     f isa Union{_KernelRoutine,_MemberMethod} && !isnothing(_kernel_routine(f).own) && !haskey(s.arguments,name) ||
         return _kernel_invoke(s,f,args,kws)
     changes = _Changes(false)
     _kernel_writes!(changes,s,f,args,kws)
-    facts = s.source.build
-    before = facts.outside
-    body = _kernel_invoke(s,f,args,kws)
-    changes.any || facts.outside > before || throw(ArgumentError(
-        "`$name(...)` stands alone as a statement$(isempty(place) ? "" : " (at $place)") and changes nothing: a method " *
-        "without `!` owns every name that it assigns, and what this call computes is lost. Name the method `$(name)!` if " *
-        "it is to change the state. Or let it return what it computes, and give that a name, as in `value = $name(...)`"))
-    body
+    said = "`$name(...)` stands alone as a statement$(isempty(place) ? "" : " (at $place)")"
+    changes.any || throw(ArgumentError("$said and changes nothing: a method without `!` owns every name that it assigns, " *
+        "and what this call computes is lost. Name the method `$(name)!` if it is to change the state. Or let it return " *
+        "what it computes, and give that a name, as in `value = $name(...)`"))
+    shared = _own_of_state(f isa _MemberMethod ? f.scope : s,_kernel_routine(f))
+    isnothing(shared) || throw(ArgumentError("$said, and `$name` assigns `$shared`, which is also the name of a value of the " *
+        "state. A method without `!` owns every name that it assigns, so the state's `$shared` stays as it is. Name the " *
+        "method `$(name)!` if it is to set that one. Or give the method's own value another name"))
+    _kernel_invoke(s,f,args,kws)
+end
+# The first name that the method `f` assigns and that its state has too, or `nothing`. An argument is no such name.
+function _own_of_state(s, @nospecialize(f::_KernelRoutine))
+    for name in _julia_names(something(f.own))
+        name in f.positional || name in f.keywords || _state_has(s,name) && return name
+    end
+    nothing
+end
+# Whether the state whose text the scope reads has a value `name`. Of a state that another holds, and of an extension, the
+# text says it. The method's own states are not kept apart: what one of them has, the other can read.
+function _state_has(s, name::Symbol)
+    state = isnothing(s.reader) ? nothing : s.reader.owner
+    for (_, member) in s.source.build.held_states
+        member.scope.records === s.records && (state = member.state)
+    end
+    state isa _KernelState && return name in state.inputs || name in state.fields
+    name in s.source.entries || name in s.source.build.assigned || _declared(s.source,name)
 end
 
 # The names of a kernel's fields here, and the ports it is asked for. An input
@@ -1506,9 +1536,6 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
     operands = Any[args...]
     passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
-    called = Symbol[operands[i] for i in eachindex(operands) if passed[i]]
-    bound && push!(called,_kernel_called(s,f)::Symbol)
-    any(n -> !(getfield(s.bindings,n) isa Union{PureKernel,ReactiveKernels.KernelSpec}),called) && (s.source.build.outside += 1)
     bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home)
     actual = bound ? _kernel_called(s,f)::Symbol : f
     given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,caller,f)
@@ -1949,6 +1976,20 @@ function _kr_block(x, env, line, caller, derived)
     throw(ArgumentError("unsupported reactive method statement $x"))
 end
 
+# Whether the code that `_kr_effects` gave for a part of a text asks what a draw or the call of an update writes.
+_kr_asks_call(x) = x isa Expr &&
+    (Meta.isexpr(x,:call) && first(x.args) == _src_ref(:_kernel_writes!) || any(_kr_asks_call,x.args))
+# The names that a text calls, also as `f.(x)`, and the plain names that it hands to a call. Each can stand for a
+# function of `bindings`.
+function _kr_called_names!(names, x)
+    x isa Expr || return names
+    if x.head in (:call,:.,:tuple,:parameters,:kw)
+        foreach(a -> a isa Symbol && !Base.isoperator(a) && a !== :(:) && a ∉ names && push!(names,a),x.args)
+    end
+    foreach(a -> _kr_called_names!(names,a),x.args)
+    names
+end
+
 # Capture the fields an update may write. Looking through helper calls and
 # construction-time policy branches keeps an invariant argument a direct
 # read. A run-time branch conservatively includes both arms.
@@ -1971,7 +2012,10 @@ function _kr_effects(x, env, writes, caller)
         flag = gensym(:constant)
         a = _kr_effects(x.args[2],env,writes,caller)
         b = length(x.args)==3 ? _kr_effects(x.args[3],env,writes,caller) : nothing
-        return :(let $flag = $(_kr_static(first(x.args),env))
+        known = _kr_static(first(x.args),env)
+        told = !_is_not_built(known) && (_kr_asks_call(a) || _kr_asks_call(b)) ? _kr_call(:_kernel_may_change!,writes) : nothing
+        return :(let $flag = $known
+            $told
             $flag === false || $a
             $flag === true || $b
         end)
@@ -2337,7 +2381,10 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         push!(defaults,n => block)
     end
     assigned = filter(d -> !isnothing(last(d)),defaults)
+    called = Symbol[]
+    foreach(x -> _kr_called_names!(called,x),Any[body;last.(assigned)])
     effects = Any[_kr_effects(body,env,writes,caller)]
+    isempty(called) || pushfirst!(effects,_kr_call(:_kernel_calls!,writes,env,QuoteNode(Tuple(called))))
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
         push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () && $(_kr_effects(block,env,writes,caller))))
     end

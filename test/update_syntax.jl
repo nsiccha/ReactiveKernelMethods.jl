@@ -1589,6 +1589,10 @@ end
     reset() = begin
         seen = 0.0
     end
+    look() = begin
+        seen = rand(rng)
+        return seen
+    end
 end
 twice_of(x) = 2x
 @kernel hand_over!(t, act) = begin
@@ -1661,6 +1665,66 @@ end
     end
     handed!() = begin
         hand_over!(__self__, dotted)
+    end
+    # The constant `noise` decides whether the method draws.
+    noisy() = begin
+        value = y
+        if noise
+            value += rand(rng)
+        end
+        return value
+    end
+    noisy!() = begin
+        noisy()
+        y += 1
+    end
+    # The same with a test that the build knows for one value of `noise` only.
+    noisy_above(x) = begin
+        value = x
+        if noise && x > 0
+            value += rand(rng)
+        end
+        return value
+    end
+    noisy_above!() = begin
+        noisy_above(y)
+        y += 1
+    end
+    # These do more than set the state's `seen`, which stays: one draws, one calls a function of `bindings`, and one
+    # is a method of the state that this one holds.
+    look() = begin
+        seen = rand(rng)
+        return seen
+    end
+    look!() = begin
+        look()
+        y += seen
+    end
+    show_twice(x) = begin
+        seen = opaque(x)
+        return seen
+    end
+    show_twice!() = begin
+        show_twice(y)
+        y += seen
+    end
+    look_inner!() = begin
+        look(inner)
+        y += seen
+    end
+    # An argument is no name of the state's, and a name that no value of the state has is the method's alone.
+    wobble(seen) = begin
+        seen += rand(rng)
+        moved = 2 * seen
+        return moved
+    end
+    wobble!() = begin
+        wobble(y)
+        y += 1
+    end
+    # What the call returns is used, so it does not stand alone.
+    looked!() = begin
+        y = look()
     end
 end
 
@@ -3112,8 +3176,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         calls = Float64[]
         opaque = x -> (push!(calls, x); 2x)
         doubling = PureKernel(S.two_times; have=(:x,), want=:value)
-        alone(update; opaque=opaque, outputs=(:y,)) = compile_state_transition(S.lone_calls, update,
-            (; y=1.0, v=[1.0, 2.0], rng=random_stream(3, 2), seen=5.0); outputs, bindings=(; opaque))
+        alone(update; opaque=opaque, noise=true, outputs=(:y,)) = compile_state_transition(S.lone_calls, update,
+            (; y=1.0, v=[1.0, 2.0], rng=random_stream(3, 2), seen=5.0); outputs, bindings=(; opaque), constants=(; noise))
         said(update; kw...) = try
             alone(update; kw...)
             ""
@@ -3154,6 +3218,29 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @testset "$update" for update in (:turns!, :turned!, :handed!)
             s = alone(update)
             @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 2.0
+        end
+        # A constant that turns the only draw off does not turn the text into one that is refused.
+        @testset "$update with noise=$noise" for (update, noise, drawn) in ((:noisy!, true, 1), (:noisy!, false, 0),
+                (:noisy_above!, true, 1), (:noisy_above!, false, 0))
+            s = alone(update; noise, outputs=(:y, :rng))
+            for out in (run!(s), transition!(prepare_julia(s)))
+                @test out.y == 2.0
+                @test out.rng == random_stream(3, 2 + drawn)
+            end
+        end
+        # The method also assigns a name that the state has. The state's value stays, and nothing else would say so.
+        @testset "$update" for (update, method) in (:look! => :look, :show_twice! => :show_twice, :look_inner! => :look)
+            text = said(update)
+            @test occursin(Regex("`$method\\(\\.\\.\\.\\)` stands alone as a statement \\(at [^)]*update_syntax\\.jl:[0-9]+\\), " *
+                "and `$method` assigns `seen`, which is also the name of a value of the state"), text)
+            @test occursin("Name the method `$(method)!` if it is to set that one. Or give the method's own value another name",
+                text)
+        end
+        wobbled, looked = alone(:wobble!), alone(:looked!; outputs=(:y, :seen))
+        @test only(values(run!(wobbled))) == only(values(transition!(prepare_julia(wobbled)))) == 2.0
+        for out in (run!(looked), transition!(prepare_julia(looked)))
+            @test out.y == ReactiveKernels.random_uniform(Int64(3), Int64(2))
+            @test out.seen == 5.0
         end
     end
     # The package opens no routine under another name.

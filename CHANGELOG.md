@@ -303,10 +303,17 @@ written into) is cut here to what this rule adds.
     own, and the call would change nothing without a word. The same for a
     method of a state that another state holds, called as `reset(inner)`. Name
     the method with `!`, or use what it returns.
+    - **Refused also:** such a call where the method assigns a name that the
+      state has, as `best` here, whatever else it does. It may draw, or call a
+      function given in `bindings`: the state's `best` would still stay, and
+      up to 0.1.95 the call set it. If the method is to set it, name it with
+      `!`. If not, give the method's own value another name.
     - **Built:** a call that draws, since it moves the stream; one that opens a
       point, where an observer may listen; one of `turns`, which a layer may
       replace; and one of an argument, as `f(x)` in an update that is handed
-      `f`.
+      `f`. A draw under a test that the build may know, as in
+      `if noise ... end` with `noise` in `constants`, counts as one for every
+      value of the constant.
     - **Built too:** a call of a method that calls a function given in
       `bindings`. It is called each time the line runs, and it may do more than
       return a value. A kernel is pure, also one given in `bindings`, and a
@@ -315,8 +322,7 @@ written into) is cut here to what this rule adds.
   - **Not refused, and it can give other numbers:** `y = both()`, where
     `both` returns a value and also assigns a name of the state, as in
     `best = x`. The state's `best` was set by that call up to 0.1.95, and
-    now it stays. The same for a call that stands alone and draws, or that
-    calls a function given in `bindings`. **What to look for:** a method
+    now it stays. **What to look for:** a method
     without `!` that assigns a name which the state has. If it is to set it,
     give the method a name with `!`.
   - **Refused where the call is built:** a method without `!` that writes a
