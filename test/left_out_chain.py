@@ -20,7 +20,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from rkm_diagnostics import agreement, fit_diagnostics
+from rkm_diagnostics import agreement, compare, fit_diagnostics
 from rkm_storage import Store
 from rkm_trace import retained_trace
 
@@ -132,6 +132,24 @@ class LeftOutChainTest(unittest.TestCase):
         report, entry = self.left_out((q, self.chain(len(q))[1]))
         self.assertEqual((report["status"], entry["result"]), ("ok", "agrees"))
         self.assertEqual(entry["not_judged"], dict(location=0, spread=WIDTH))
+
+    def test_a_healthy_slow_chain_in_a_large_model(self):
+        # Among 1,000 coordinates the ESS of some comes out far too large. Each
+        # of these chains samples the kept chains' distribution, and reads
+        # `disagrees` without the guard named beside it.
+        kept = np.random.default_rng(0).standard_normal((KEPT * DRAWS, 1000))
+        some = np.where(np.arange(1000) < 100, 0.99, 0.0)
+        for guard, correlation, draws, seed in (
+                ("the correlation of neighbouring draws", some, 200, 38),
+                ("no spread is known better than its location", some, 200, 2),
+                ("half of the locations are judged", np.full(1000, 0.7), 40, 35)):
+            with self.subTest(guard=guard):
+                q = np.random.default_rng(seed).standard_normal((draws, 1000))
+                for t in range(1, draws):
+                    q[t] = correlation * q[t - 1] + np.sqrt(1 - correlation**2) * q[t]
+                result = compare(*(dict(draws=x, log_density=-(x**2).sum(axis=1) / 2) for x in (kept, q)),
+                                 [f"x{i}" for i in range(1000)])
+                self.assertEqual(result["result"], "unchecked", result)
 
     def test_too_few_draws_are_unchecked(self):
         for draws in (0, 3, 7, 12):

@@ -1424,13 +1424,16 @@ density. Both go by the draws' ranks among the kept ones. Where these are normal
 a shift of 1 in location is one of their standard deviations. The entry's
 `result` is
 
-- `disagrees` if a shift is above 1 and the draws prove it, with an ESS of at
-  least 25 for that quantity;
-- `unchecked` if a shift is above 1 and they do not prove it, or if the location
-  of fewer than half of the coordinates has an ESS of 25;
+- `disagrees` if a shift is above 1 where the draws have an ESS of at least 25,
+  and they have it for the location of at least half of the coordinates;
+- `unchecked` if they have it for fewer than half, or if a shift is above 1 where
+  they do not have it;
 - `agrees` otherwise.
 
 `not_judged` counts the coordinates with a smaller ESS, for location and spread.
+The ESS is taken low: it is ArviZ's or the one that the correlation of
+neighbouring draws gives, whichever is less, and a spread counts with the ESS of
+its coordinate's location if that is less.
 `worst` names the largest shift. A chain with another status has no `result`.
 `diagnostics.status` is then
 
@@ -1443,14 +1446,29 @@ a shift of 1 in location is one of their standard deviations. The entry's
 | `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
 | `error` | The report itself failed. The entry has the exception. |
 
-`ok` does not say that the posterior has one mode. No chain may have found the
-other one. A chain that spent only the first tenth of its draws there still
-agrees, and so does one whose shift is less than 1. A chain that has not arrived
-yet and lies far off can read `disagrees`: its draws cannot tell this from
-another mode. In 1,000 simulated fits whose chains all sampled one posterior,
-under the default warm-up's rules, fewer than 1 % with 10 or 20 coordinates read
-`unchecked` and 5 % (3 of 60) with 100. Each of these left-out chains had fewer
-than 60 draws. No fit read `disagree` for its left-out chain alone.
+What the words do not say:
+
+- **`ok` does not say that the posterior has one mode.** No chain may have found
+  the other one. A chain that was left out for its step size, its score or its
+  divergences is listed and not compared, wherever it lies. A chain that spent
+  only the first tenth of its draws in the other mode still agrees, and so does
+  one whose shift is less than 1.
+- **`disagree` can be wrong for a left-out chain.** One that has not arrived yet
+  and lies far off looks like one in another mode. In a large model a few dozen
+  draws can mislead: of 300 simulated chains with 60 draws of 1,000 coordinates,
+  a tenth of them slow, 2 read `disagrees` although they sampled the kept
+  chains' distribution.
+- **`unchecked` can hide another mode.** Simulated chains in another mode with an
+  autocorrelation of 0.9 all read `unchecked` with 300 draws and all
+  `disagrees` with 600.
+
+How often a healthy fit reads `unchecked` depends on the left-out chain's draws,
+on their autocorrelation and on the number of coordinates. In 1,000 simulated fits whose chains all sampled
+one posterior, under the default warm-up's rules, it was fewer than 1 % with 10
+or 20 coordinates and 5 % (3 of 60) with 100. Each of these left-out chains had
+fewer than 60 draws. No fit read `disagree` for its left-out chain alone. With
+1,000 coordinates, 60 draws were enough at an autocorrelation of 0.3 and not at
+0.5, where every chain read `unchecked`.
 
 Infrastructure failures stop the batch and preserve pending attempts. Predictive
 checks remain with the consumer. `rkm_trace.posterior_blocks(store,
