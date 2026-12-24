@@ -6,11 +6,34 @@
 # calls its updates on it, `fit!(da, acceptance_rate)`, and reads its fields,
 # `da.step`. The chain carries the instance's own fields under its name: `da_m`.
 
+# A rule that a package can take is a file of plain functions: no module, no
+# `using`, no macro of this package. The package takes such a file with
+# `@traceable` on each definition, so that a kernel can call the functions and
+# every form of a method is printed from the one text. A docstring stays on
+# its definition. Anything but a function definition is refused.
+#
+# Whether Revise keeps this wrapper when such a file is edited in a running
+# session is not checked: start a new Julia process after an edit of one.
+function _traceable_text(x)
+    Meta.isexpr(x, :macrocall) && x.args[1] == GlobalRef(Core, Symbol("@doc")) &&
+        return Expr(:macrocall, x.args[1:end-1]..., _traceable_text(x.args[end]))
+    Meta.isexpr(x, :function, 2) || (Meta.isexpr(x, :(=), 2) && Meta.isexpr(x.args[1], (:call, :where))) ||
+        throw(ArgumentError("a rule that a package can take holds function definitions alone; got `$x`"))
+    Expr(:macrocall, Symbol("@traceable"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), x)
+end
+
+# Dual averaging's arithmetic: `dual_averaging_restart`, `dual_averaging_update`
+# and `dual_averaging_update_used`, over the record of its state.
+include(_traceable_text, "dual_averaging.jl")
+
 # Dual averaging of the logarithm of a step size towards the acceptance rate
-# `target` (Hoffman and Gelman 2014, section 3.2.1). `mu` is the point the
-# iterates shrink to, `m` the iteration, `hbar` the averaged acceptance error,
-# `log_step` the step of the next transition and `log_step_bar` the average
-# that gives the step size to keep.
+# `target` (Hoffman and Gelman 2014, section 3.2.1), as a state. `mu` is the
+# point the iterates shrink to, `m` the iteration, `hbar` the averaged
+# acceptance error, `log_step` the step of the next transition and
+# `log_step_bar` the average that gives the step size to keep. The arithmetic
+# is that of `dual_averaging.jl`, which each update calls: the text is written
+# once, and a kernel over a record, which cannot hold a state, calls the same
+# functions (`nuts_segment.jl`).
 @kernel dual_averaging(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
@@ -18,33 +41,23 @@
 
     # Start again from `step_size`: the iterates shrink to ten times it.
     restart!(step_size) = begin
-        mu = log(oftype(step_size, 10)) + log(step_size)
-        m = 1
-        hbar = zero(step_size)
-        log_step = log(step_size)
-        log_step_bar = zero(step_size)
+        (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
     end
 
     # One transition's acceptance rate. This is Stan's update as DynamicHMC and
     # WarmupHMC run it: the restart was iteration one, so the first update is
     # iteration two, and the average takes the step this update proposes.
     fit!(acceptance) = begin
-        m += 1
-        t = oftype(hbar, m)
-        hbar += (target - acceptance - hbar) / (t + t0)
-        log_step = mu - sqrt(t) / gamma * hbar
-        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
+        before = (; mu, m, hbar, log_step, log_step_bar)
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update(before, acceptance, target, gamma, t0, kappa)
     end
 
     # The same update as BlackJAX runs it. It differs in two places: the first
     # update is iteration one, and the average takes the step the transition
     # used, before this update moves it.
     fit_used!(acceptance) = begin
-        t = oftype(hbar, m)
-        hbar += (target - acceptance - hbar) / (t + t0)
-        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
-        log_step = mu - sqrt(t) / gamma * hbar
-        m += 1
+        before = (; mu, m, hbar, log_step, log_step_bar)
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(before, acceptance, target, gamma, t0, kappa)
     end
 end
 # What a chain carries for it before the first restart, by its own names.
