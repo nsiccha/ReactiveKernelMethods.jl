@@ -728,9 +728,12 @@ transition, its purpose and its position under the chain's key, so compiled
 Julia, the interpreter and JAX compute it from one definition. For `Float64`
 the directions and the uniform numbers have the same bits on every target,
 and the normal numbers agree to the last places. For `Float32` a chain in
-Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform
-numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`.
-The draws are not those of `:native`.
+Julia takes the 64-bit normal numbers rounded. Its choices of a leaf and of a
+doubling compare the 64-bit uniform number, and the halo's choice of a leaf
+compares that number rounded to the nearest `Float32`. A 32-bit JAX module
+draws the uniform numbers cut to `Float32`, which decides a leaf and a
+doubling as Julia does and can decide the halo's leaf differently, about once
+in 2^25 leaves. The draws are not those of `:native`.
 
 `fixed_dense_method` takes two keys for a chain, `key` for its warm-up and
 `sampling_key` for its draws. Transition `t` of either part draws under
@@ -738,6 +741,9 @@ The draws are not those of `:native`.
 integer for both would give the draws the random numbers of the warm-up. Take
 `sampling_key = random_fold(key, 0)`, which no transition of the warm-up
 uses: `fixed_dense_state(method, prototype; key=17, sampling_key=ReactiveKernels.random_fold(17, 0), ...)`.
+Python's `rkm_warmuphmc.warmuphmc_state` takes the same two keys, with
+`sampling_key=rkm_warmuphmc.stream_fold(17, 0)`, and refuses such a chain from
+one.
 """
 function warmuphmc_randomness(mode=:native)
     mode === :stream && return _WHMC_STREAM_DRAWS

@@ -297,6 +297,19 @@ this file. An entry that breaks something a dependant relies on says
   `test/random_draws_float32.py` gives the `hmc` module two such streams
   against compiled Julia. The form counts as broken in the test where the
   module does not take the key.
+- **The halo of a `Float32` chain compares a rounded number.** The page and
+  the docstring of `warmuphmc_randomness` said that a `Float32` chain in
+  Julia "compares the 64-bit uniform numbers". The choices of a leaf and of
+  a doubling do. The halo's choice of a leaf compares the number rounded to
+  the nearest `Float32`, so a `Float32` chain in Julia and a 32-bit JAX
+  module can take another leaf for the halo about once in 2^25 leaves. Both
+  texts now say so. No code changes, and no draw.
+- **Not known yet: a `Float32` warm-up with a stream as a JAX module.** By
+  reading, the state that Python's builder gives does not fit such a module,
+  which holds the keys that a round computes as typed JAX keys.
+  `test/warmup_draws.jl` tries it for the first time and counts the form as
+  broken where JAX does not take the state.
+  `docs/src/samplers/warmup.md` says that no test has run it.
 
 ## 0.1.95
 

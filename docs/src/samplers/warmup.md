@@ -74,7 +74,9 @@ method = warmuphmc_method(; value_and_gradient, prototype, randomness=warmuphmc_
 state = warmuphmc_state(method, prototype; key=17, position, inverse_mass)
 ```
 
-A draw has one definition for the interpreter, compiled Julia and an emitted JAX module, so one key gives the same chain on each, up to the rounding of each target's arithmetic. For `Float64` the directions and the uniform numbers have the same bits on every target, and the normal numbers agree to the last places. For `Float32` a chain in Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`. The state of a JAX module needs JAX's 64-bit mode.
+A draw has one definition for the interpreter, compiled Julia and an emitted JAX module, so one key gives the same chain on each, up to the rounding of each target's arithmetic. For `Float64` the directions and the uniform numbers have the same bits on every target, and the normal numbers agree to the last places. For `Float32` a chain in Julia takes the 64-bit normal numbers rounded. Its choices of a leaf and of a doubling compare the 64-bit uniform number. The halo's choice of a leaf compares that number rounded to the nearest `Float32`: where the number lies within half a `Float32` step above the threshold, about once in 2^25 leaves, the halo takes a leaf that the 64-bit number would not give it. A 32-bit JAX module draws the uniform numbers cut to `Float32`, which decides a leaf and a doubling as Julia does, and can decide the halo's leaf differently in that same place.
+
+In Python, `rkm_warmuphmc.warmuphmc_state(module, spec, key=17, ...)` builds the chain's state from the integer. It needs JAX's 64-bit mode. It takes the integer by its low 64 bits, as `warmuphmc_state` does in Julia, and refuses a JAX key in words of its own, as it refuses an integer for a method of the default mode. No test has run a `Float32` warm-up of this mode as a JAX module: `test/warmup_draws.jl` tries it from the builder's state and counts the form as broken where JAX does not take that state.
 
 `fixed_dense_method` takes two keys for a chain: `key` for its warm-up and `sampling_key` for its draws. Transition `t` of either part draws under `random_fold(root, t)` of its root, with `t` counted from 1. The same integer for both would give the draws the random numbers of the warm-up, and `key + 100` would give them the numbers of another chain's warm-up. Take the key with 0 folded in, under which no transition of the warm-up draws:
 
@@ -84,6 +86,15 @@ prototype = fixed_dense_prototype(Float64, d; key=0)
 method = fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(:stream))
 state = fixed_dense_state(method, prototype; key=17, sampling_key=random_fold(17, 0), position, step_size, inverse_mass)
 ```
+
+Python's builder takes the two keys as `fixed_dense_state` does and refuses such a chain from one. `rkm_warmuphmc.stream_fold(key, data)` is `random_fold` in Python:
+
+```python
+from rkm_warmuphmc import stream_fold, warmuphmc_state
+state = warmuphmc_state(module, spec, key=17, sampling_key=stream_fold(17, 0), position=position, inverse_mass=inverse_mass, dtype=jnp.float64)
+```
+
+The builder leaves the step size at the prototype's. Write another one into the state with the module's writer of `step_size`.
 
 The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.15 times the default mode's at dimension 20 and 3.9 times at dimension 100. One chain alone took about the default mode's time.
 
