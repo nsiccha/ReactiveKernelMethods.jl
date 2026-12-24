@@ -1445,8 +1445,14 @@ end
         name_another!(__self__, p, q)
     end
 end
+# A free update that draws from a stream of its own, beside a number that the call holds for it.
+@kernel draws_ahead!(state, rng, shift) = begin
+    mine = (; rng..., counter=rng.counter + shift)
+    coin = rand(mine)
+    state.y += coin
+end
 # Methods without `!` that assign the name of an argument, or give the new value a name of its own (`onward`). `mine`,
-# `coin` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
+# `coin`, `other` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
 # where an update draws from it by its name, and as one value elsewhere: `given_stream` has no such draw, and
 # `given_record` has one.
 @kernel given_stream(y, v, rng) = begin
@@ -1466,6 +1472,18 @@ end
             r = (; r..., counter=0)
         end
         return coin
+    end
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    # The draw from `mine` leaves `r` where it was.
+    both(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        other = rand(r)
+        return coin + 10 * other
     end
     zeroed(r) = begin
         r.counter = 0
@@ -1516,6 +1534,16 @@ end
     end
     late!() = begin
         y += late(rng)
+    end
+    onward!() = begin
+        y += onward(rng)
+    end
+    onward_twice!() = begin
+        y += onward(rng)
+        y += onward(rng)
+    end
+    both!() = begin
+        y += both(rng)
     end
     halve!() = begin
         y = halved(y) + y
@@ -1610,6 +1638,66 @@ end
     end
     onward!() = begin
         y += onward(rng)
+        y += rand(rng)
+    end
+    ahead!() = begin
+        draws_ahead!(__self__, rng, rng.counter)
+        y += rand(rng)
+    end
+end
+# A stream inside a named tuple. `given_inside` hands `p` to a method, so the build holds it as one value and nothing
+# has read `p.rng` when the call of `pulled` is built. `drawn_inside` draws by the name, and `p` is a record there.
+@kernel given_inside(y, p) = begin
+    pulled(z) = begin
+        coin = rand(z.rng)
+        return coin
+    end
+    pull!() = begin
+        y += pulled(p)
+        y += pulled(p)
+    end
+end
+@kernel drawn_inside(y, p) = begin
+    pull!() = begin
+        y += rand(p.rng)
+        y += rand(p.rng)
+    end
+end
+# The same stream below the state that an update is given whole, beside a number that the call holds.
+@kernel draws_below!(state, by) = begin
+    state.y += by * rand(state.p.rng)
+end
+@kernel given_below(y, p) = begin
+    pull!() = begin
+        draws_below!(__self__, y)
+        draws_below!(__self__, y)
+    end
+end
+# The same stream below a state that the state holds and that the text assigns anew after the draw. A held state shares
+# what it is given, so the draw is of the caller's stream. (A phase point has a copy.)
+@kernel scaled_state(p, x) = begin
+    level = p.scale * x
+    lift!() = begin
+        level += 1
+    end
+end
+@kernel given_in_state(y, p, x) = begin
+    noise = scaled_state(p, x)
+    spare = scaled_state(p, x)
+    jump!(by) = begin
+        y += by * rand(noise.p.rng)
+        noise = spare
+    end
+    pull!() = begin
+        jump!(y)
+        jump!(y)
+    end
+end
+# An argument that the call leaves out, whose default is the state's stream.
+@kernel given_default(y, rng) = begin
+    noisy(x; r=rng) = x + rand(r)
+    pull!() = begin
+        y = noisy(y)
         y += rand(rng)
     end
 end
@@ -3266,7 +3354,11 @@ end
     # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
     # number and an array are handed over in a copy.
     @testset "$name, held as $held" for (held, name, s, expected) in (
+            ("one value", :onward!, one_value(:onward!), 4 + drawn(7)),
+            ("one value", :onward_twice!, one_value(:onward_twice!), 4 + drawn(7) + drawn(7)),
+            ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
+            ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
             ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
             ("a record", :begin_again!, record(:begin_again!), 4 + drawn(0)),
             ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
@@ -3274,6 +3366,35 @@ end
         @test first(values(transition!(prepare_julia(s)))) == expected
     end
     @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
+end
+
+@testset "a draw from a stream that the call only leads to moves the caller's stream, or is refused" begin
+    drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
+    p, moved = (; rng=random_stream(3, 2), scale=1.5), (; rng=random_stream(3, 4), scale=1.5)
+    once = 4 + 4 * drawn(2)
+    # Built, the second draw is the one after the first, and the stream comes back at 4. It must not be built and come
+    # back at 2, and no draw may be repeated: the caller would draw the same numbers again without a word.
+    @testset "$name" for (name, state, inputs, expected, refusable) in (
+            ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), false),
+            ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), true),
+            ("below the whole state", UpdateSyntax.given_below, (; y=4.0, p), (once + once * drawn(3), moved), true),
+            ("below a held state", UpdateSyntax.given_in_state, (; y=4.0, p, x=2.0),
+                (once + once * drawn(3), moved, 2.0), true),
+            ("as a default", UpdateSyntax.given_default, (; y=4.0, rng=random_stream(3, 2)),
+                (4 + drawn(2) + drawn(3), random_stream(3, 4)), true))
+        s = try
+            compile_state_transition(state, :pull!, inputs; outputs=keys(inputs))
+        catch err
+            refusable && err isa ArgumentError || rethrow()
+            err
+        end
+        if s isa ArgumentError
+            @test occursin("draws from a stream", s.msg)
+        else
+            @test Tuple(values(run!(s))) == expected
+            @test Tuple(values(transition!(prepare_julia(s)))) == expected
+        end
+    end
 end
 
 @testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin

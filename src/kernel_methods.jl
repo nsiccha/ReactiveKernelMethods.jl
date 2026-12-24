@@ -2048,15 +2048,28 @@ function _kr_effects(x, env, writes, caller)
         return Expr(:block,_kr_effects(first(x.args),env,writes,caller),_kr_effects(last(x.args),env,writes,caller))
     elseif x.head === :kr_call
         targets, call = x.args
-        return Expr(:block,_kr_invoke(call,env,caller; writes),
+        return Expr(:block,_kr_effects(call,env,writes,caller),
             (_kr_call(:_kernel_write!,writes,_kr_member(t,env)) for t in targets)...)
     elseif x.head === :for
         return Expr(:block,_kr_effects(first(x.args),env,writes,caller),
             _kr_effects(last(x.args),env,writes,caller))
     elseif x.head === :call
         return _kr_invoke(x,env,caller; writes)
+    elseif x.head === :kr_own_draw
+        name, args = first(x.args), x.args[2:end]
+        return _kr_call(:_kernel_draw_writes!,writes,env,QuoteNode(name),
+            _kr_call(:_kernel_ref,env,QuoteNode(_kr_root(first(args)))),
+            Expr(:tuple,(_kr_argument(a,env,caller; peek=true) for a in args)...))
     end
     nothing
+end
+# The lowered text `x` with each draw marked whose stream begins with one of the names `own`, for `_kr_effects`. Every
+# other draw is from a stream that was there before the call: the caller's, one of the state, or one below either.
+function _kr_own_draws(x, own)
+    x isa Expr || return x
+    x.head === :call && first(x.args) in values(_DRAW_METHODS) && _kr_root(x.args[2]) in own &&
+        return Expr(:kr_own_draw,x.args...)
+    Expr(x.head,(_kr_own_draws(a,own) for a in x.args)...)
 end
 
 # The call in a method's signature, under a declared return type or a `where`.
@@ -2414,6 +2427,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     # A method of a state without `!` changes nothing, and that is asked of the arguments it assigns or writes into.
     own_arguments = changes ? () : Tuple(n for n in unique(locals) if n in pos || n in kw)
     written = changes ? () : Tuple(_kr_written_arguments!(Symbol[],body,[pos;kw]))
+    text = _kr_own_draws(body,Set{Symbol}(n for n in locals if n ∉ pos && n ∉ kw))
     # A state's method assigns the state's fields; only its own temporaries are private.
     free || filter!(in(added),locals)
     # A default is an assignment the update makes when its caller omits the
@@ -2432,7 +2446,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         push!(defaults,n => block)
     end
     assigned = filter(d -> !isnothing(last(d)),defaults)
-    effects = Any[_kr_effects(body,env,writes,caller)]
+    effects = Any[_kr_effects(text,env,writes,caller)]
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
         push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () && $(_kr_effects(block,env,writes,caller))))
     end
