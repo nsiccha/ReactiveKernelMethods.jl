@@ -16,7 +16,7 @@ code("src/adaptation.jl"; from=r"^@kernel dual_averaging", to=r"^end$", limit=40
 
 It has two updates because the shipped warm-ups differ in their arithmetic. `fit!` is Stan's update as DynamicHMC and WarmupHMC run it. `fit_used!` is BlackJAX's: its first update is iteration one, and its average takes the step the transition used.
 
-Each update calls a function over the record of the state. The arithmetic stands once, in `src/dual_averaging.jl`: plain Julia without a macro of this package, which a package can take as it is. This is `fit!`'s:
+Each update calls a function over the record of the state, and so does `average`, the step size to keep: a state that no update has moved since its restart keeps the step size it was restarted from. The arithmetic stands once, in `src/dual_averaging.jl`: plain Julia without a macro of this package, which a package can take as it is. This is `fit!`'s:
 
 ```@eval kernels
 code("src/dual_averaging.jl"; from=r"^function dual_averaging_update\(", to=r"^end$", limit=8)

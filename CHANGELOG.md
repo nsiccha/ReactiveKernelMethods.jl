@@ -11,15 +11,52 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.96
 
-### Dual averaging is written once, as three plain functions that a package can take
+### A warm-up with a `stepsize_adaptation_limit` of 0 or 1 keeps the step size it searched for
 
-- **Added: `dual_averaging_restart`, `dual_averaging_update` and
-  `dual_averaging_update_used`,** exported. They are dual averaging's
-  arithmetic over the record of its state,
-  `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at a step
-  size, one update as Stan, DynamicHMC and WarmupHMC run it, and one as
-  BlackJAX runs it. The next transition takes `exp(state.log_step)`, and the
-  step size to keep is `exp(state.log_step_bar)`.
+- **Fixed: `warmuphmc_method` with `stepsize_adaptation_limit = 1` ran every
+  transition after the first with a step size of 1,** whatever the search had
+  found. **With `stepsize_adaptation_limit = 0`** it ran with the searched
+  step size until its first restart, and with a step size of 1 from then on.
+  Both now go on with the searched step size. A limit of 2 or more gives the
+  numbers it gave; the default is 50.
+- **Why:** a chain reads the step size that dual averaging keeps at the end
+  of the transition whose number in its epoch is the limit, and at every
+  restart. The transitions that adapt are those with a number below the
+  limit, so with these two limits none has adapted before that read. The
+  average was then over no step, `log_step_bar = 0`, and its exponential
+  is 1.
+- **The rule, said once: a state of dual averaging that no update has moved
+  since its restart keeps the step size it was restarted from.**
+  `dual_averaging_averaged_step_size(state)`, new and exported, is
+  `exp(state.log_step)` at `state.m == 1` and `exp(state.log_step_bar)` from
+  the first update on. The state `dual_averaging` gives it as `average`, so
+  every chain that holds the state has the rule, and a package that calls
+  the function on a record of its own has it too. The record of the NUTS
+  segment (`dual_averaging_state`) had it already: its `averaged_step_size`
+  starts at the step size.
+- **Breaking, for a state whose fields are written by hand:** `average` of a
+  state at `m == 1` no longer reads `log_step_bar`. A caller that sets
+  `m = 1` with an average of its own and then reads `average` got the
+  exponential of that average and now gets `exp(log_step)`. Read
+  `exp(log_step_bar)` there, or give the state the `m` of the state it
+  continues.
+- **No comparison of this package with WarmupHMC runs at a limit below 2:**
+  the tests that replay WarmupHMC's windows use 50. WarmupHMC 0.3.56 reads
+  DynamicHMC's `final_ϵ` at the same two places
+  (`src/adaptive_warmup_mcmc.jl`), which is `exp(0)` for a state that no
+  update has moved, so at these two limits the two packages now differ.
+- `test/warmuphmc_inputs.jl` holds both limits on a normal target, across
+  the first restart. `test/fixed_dense.jl` holds the state and the function.
+
+### Dual averaging is written once, as four plain functions that a package can take
+
+- **Added: `dual_averaging_restart`, `dual_averaging_update`,
+  `dual_averaging_update_used` and `dual_averaging_averaged_step_size`,**
+  exported. They are dual averaging's arithmetic over the record of its
+  state, `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at
+  a step size, one update as Stan, DynamicHMC and WarmupHMC run it, one as
+  BlackJAX runs it, and the step size to keep. The next transition takes
+  `exp(state.log_step)`.
 - **The text is one file in plain Julia, `src/dual_averaging.jl`:** function
   definitions with their docstrings, which name `Base` and nothing else. It
   has no module, no `using` and no macro of this package. This package
@@ -50,11 +87,14 @@ this file. An entry that breaks something a dependant relies on says
 
   For `Float64` the operations and their order are those of
   `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
-- **The state of the functions has no averaged step size before the first
-  update:** `log_step_bar` is zero until one has run. `dual_averaging_state`
-  and `dual_averaging_start` give the record that `warmuphmc_method` runs on,
-  as before: dual averaging's fields, and beside them
-  `averaged_step_size = step_size`, `adapting = true` and the settings.
+- **The record has no field for the step size to keep.** `log_step_bar` is
+  zero until an update has run, and `dual_averaging_averaged_step_size`
+  reads the record with that in mind (the entry above). A package that read
+  DynamicHMC's `final_ϵ` and reads `exp(state.log_step_bar)` in its place
+  keeps its numbers, the 1 of a state without an update included.
+  `dual_averaging_state` and `dual_averaging_start` give the record that
+  `warmuphmc_method` runs on, as before: dual averaging's fields, and beside
+  them `averaged_step_size = step_size`, `adapting = true` and the settings.
 
 ## 0.1.95
 
