@@ -1048,6 +1048,7 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         derived || return _kernel_bound_record(s,home,dest,target,name,actual,kernel,args)
         dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
     end
+    called = kernel
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
         example = _given_example(s.source.layouts,actual)
@@ -1056,9 +1057,10 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         length(outputs) == length(examples) || throw(ArgumentError(
             "the hint for $name has $(length(examples)) values, but its call assigns $(length(outputs))"))
         foreach((n,x) -> _record_layout!(s.source,n,x),outputs,examples)
+        called = _checked_result(name,kernel,examples)
     end
     _bound_layout!(s.source,name,dest,args,kernel)
-    _source_recipe(s.source,derived,dest,kernel,args)
+    _source_recipe(s.source,derived,dest,called,args)
 end
 
 # `(values, slopes) = Expr(:kr_map, cell, (A, b), (2, 0), (:value, :slope), (true, false))`:

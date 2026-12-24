@@ -1376,6 +1376,12 @@ end
         inner = r * y
     end
 end
+@kernel doubles_result(x, y) = begin
+    go!() = begin
+        r = turned(x)
+        doubled = r .* 2
+    end
+end
 @kernel takes_row(r, y) = begin
     go!() = begin
         inner = r * y
@@ -1479,6 +1485,25 @@ end
     @test handed((r, y) -> sum(abs2, r) + sum(y), 0.0) == "a method was built"
     # A function that returns a transposed vector, where the example is a matrix.
     @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=flat)) == said("r", "inner = r * y")
+    # Where Julia does not know the type of what the function returns, the build takes the example, and the first call
+    # stops in both Julia forms. A matrix passes, and so does a transposed vector whose example is one.
+    @noinline unknown_type(f) = x -> Base.inferencebarrier(f)(x)
+    calls(turned, example; state=calls_for_row, outputs=(:inner,)) = compile_state_transition(state, :go!, (; x, y);
+        bindings=(; turned), hints=(; turned=example), outputs)
+    both_forms(method) = (() -> run!(method), () -> transition!(prepare_julia(method)))
+    stops = "`turned` returned a transposed vector, and the example of its result in `hints` is a matrix of one row. Julia does " *
+        "not know the type of this result before the call, so the build took the example, and the targets of this method would " *
+        "disagree. Return a matrix, as `reshape(x, 1, :)` is, or give a transposed vector as the example"
+    for form in both_forms(calls(unknown_type(transpose), flat))
+        @test_throws stops form()
+    end
+    for form in both_forms(calls(unknown_type(x -> reshape(x, 1, :)), flat))
+        @test only(values(form())) == [8.5]
+    end
+    for (turned, example) in ((unknown_type(transpose), transpose(x)), (transpose, flat)),
+            form in both_forms(calls(turned, example; state=doubles_result, outputs=(:doubled,)))
+        @test only(values(form())) == [2.0 4.0 6.0]
+    end
     # What has one shape for both is built, and so is `dot`.
     built = compile_state_transition(uses_named_row, :go!, (; x, y, A); outputs=(:scaled, :through, :total, :inner))
     scaled, through, total, inner = values(run!(built))

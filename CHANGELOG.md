@@ -55,8 +55,10 @@ this file. An entry that breaks something a dependant relies on says
     function `x`, and transpose it there.
   - An example in `hints` for a function of Julia that returns a transposed
     vector can be one, or a matrix of one row: both are read as the
-    transposed vector that the function returns. A function whose type of
-    result Julia does not know returns what its example is.
+    transposed vector that the function returns. Where Julia does not know
+    the type of the result before the call, the example has to be right: a
+    transposed vector for a matrix stops the first call, in the interpreter
+    and in compiled Julia, with the name of the function.
 - **An input that is a transposed vector is a matrix of one row on every
   target**, with its entries, as a name in the text is. JAX gave it a third
   axis, so `r .* 2` had the size `(1, 1, n)`, and C++ was refused.

@@ -469,6 +469,36 @@ end
 
 _row_matrix(x::_Row{T}) where {T} = Matrix{T}(x)
 
+# A function of `bindings` whose result has a matrix of one row for its example in
+# `hints`. The build sees that such a function returns a transposed vector where
+# Julia knows the type of the result (`_called_shapes`). Where Julia does not, the
+# first call tells, in the interpreter and in compiled Julia. `flat` has a flag for
+# each result.
+struct _MatrixResult{F,N}
+    name::Symbol
+    callable::F
+    flat::NTuple{N,Bool}
+end
+function (m::_MatrixResult{F,N})(args...) where {F,N}
+    result = m.callable(args...)
+    any(map((flat, x) -> flat && _gives_row(x), m.flat, N == 1 ? (result,) : Tuple(result))) || return result
+    isconcretetype(Base.promote_op(m.callable, map(typeof, args)...)) && return result
+    throw(ArgumentError("`$(m.name)` returned a transposed vector, and the example of its result in `hints` is a matrix of one " *
+        "row. Julia does not know the type of this result before the call, so the build took the example, and the targets of this " *
+        "method would disagree. Return a matrix, as `reshape(x, 1, :)` is, or give a transposed vector as the example"))
+end
+_gives_row(x) = x isa _Row || x isa Union{Tuple,NamedTuple} && any(map(_gives_row, Tuple(x)))
+Base.@nospecializeinfer function _checked_result(name::Symbol, @nospecialize(kernel), @nospecialize(examples::Tuple))
+    flat = Bool[_has_flat(x) && !_has_row(x) for x in Any[examples...]]
+    kernel isa BlackBoxKernel && any(flat) || return kernel
+    native = getfield(kernel, :native)
+    # The package's own functions return matrices.
+    _reads_only(getfield(native, :callable)) && return kernel
+    checked = _MatrixResult(name, getfield(native, :callable), Tuple(flat))
+    BlackBoxKernel(getfield(kernel, :name), NativeBinding(checked, getfield(native, :into!), getfield(native, :reuse_first)),
+        getfield(kernel, :jax))
+end
+
 function _array_example(T, ax, args)
     for a in args
         a isa AbstractArray && !(a isa _Row) && eltype(typeof(a)) === T && axes(a) == ax && return a
