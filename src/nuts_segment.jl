@@ -29,33 +29,30 @@ end
 end
 
 # The segment's step-size rule is a ReactiveKernels kernel over one record,
-# which cannot hold a state. So it takes dual averaging as two functions: the
-# state a restart at `step_size` sets, and one adapting transition's update.
-# They are the updates `restart!` and `fit!` of `dual_averaging` in
-# `adaptation.jl`, and `test/fixed_dense.jl` holds them equal bit for bit.
-@traceable _dual_averaging_restart(step_size) =
-    (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
-@traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
-    next_m = m + 1
-    next_hbar = hbar + (target - acceptance_rate - hbar) / (next_m + t0)
-    log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
-    (next_m, next_hbar, log_step,
-     log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
-end
-
+# which cannot hold a state. So it calls dual averaging's functions over the
+# record of its state (`dual_averaging.jl`): `dual_averaging_restart` for the
+# state a restart at `step_size` sets, and `dual_averaging_update` for one
+# adapting transition. The updates `restart!` and `fit!` of the state
+# `dual_averaging` in `adaptation.jl` call the same two.
+#
 # The segment's rule: while the state's `adapting` flag holds, every transition
 # adapts and the next one takes `exp(log_step)`; the averaged step size is kept
 # in the state. Nothing counts transitions: the caller ends adaptation on its
 # own evidence by copying `averaged_step_size` into the step size and clearing
 # the flag, after which the step size stays fixed.
+#
+# `averaged_step_size`, `adapting` and the settings are fields of the record
+# that the segment runs on. Dual averaging's own state has none of them.
 @kernel _dual_averaging(adaptation, step_size, acceptance_rate, transition, n_transitions) = begin
     adapting = adaptation.adapting
-    updated = _dual_averaging_update(adaptation.mu, adaptation.m, adaptation.hbar, adaptation.log_step_bar,
-        acceptance_rate, adaptation.target_acceptance, adaptation.gamma, adaptation.t0, adaptation.kappa)
-    m = ifelse(adapting, updated[1], adaptation.m)
-    hbar = ifelse(adapting, updated[2], adaptation.hbar)
-    log_step = ifelse(adapting, updated[3], adaptation.log_step)
-    log_step_bar = ifelse(adapting, updated[4], adaptation.log_step_bar)
+    before = (; mu=adaptation.mu, m=adaptation.m, hbar=adaptation.hbar, log_step=adaptation.log_step,
+        log_step_bar=adaptation.log_step_bar)
+    updated = dual_averaging_update(before, acceptance_rate, adaptation.target_acceptance, adaptation.gamma,
+        adaptation.t0, adaptation.kappa)
+    m = ifelse(adapting, updated.m, adaptation.m)
+    hbar = ifelse(adapting, updated.hbar, adaptation.hbar)
+    log_step = ifelse(adapting, updated.log_step, adaptation.log_step)
+    log_step_bar = ifelse(adapting, updated.log_step_bar, adaptation.log_step_bar)
     averaged_step_size = ifelse(adapting, exp(log_step_bar), adaptation.averaged_step_size)
     next_step = ifelse(adapting, exp(log_step), step_size)
     next_adaptation = (; mu=adaptation.mu, m, hbar, log_step, log_step_bar, averaged_step_size, adapting,
@@ -80,10 +77,13 @@ end
 
 # The state after a search found `step_size`, as `warmuphmc_method` starts and
 # restarts dual averaging, adapting. Native and emitted starts share this
-# definition.
+# definition. The averaged step size of a state that no transition has adapted
+# is `step_size`: that is this record's choice, and no part of dual averaging's
+# own state, whose `log_step_bar` is zero then.
 @traceable function _dual_averaging_start(step_size, settings)
-    restart = _dual_averaging_restart(step_size)
-    (; mu=restart[1], m=restart[2], hbar=restart[3], log_step=restart[4], log_step_bar=restart[5],
+    restart = dual_averaging_restart(step_size)
+    (; mu=restart.mu, m=restart.m, hbar=restart.hbar, log_step=restart.log_step,
+       log_step_bar=restart.log_step_bar,
        averaged_step_size=step_size, adapting=true, target_acceptance=settings.target_acceptance,
        gamma=settings.gamma, t0=settings.t0, kappa=settings.kappa)
 end
