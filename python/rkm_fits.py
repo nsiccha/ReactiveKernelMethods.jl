@@ -117,6 +117,8 @@ def _environment(bundle):
     source = (bundle.directory / "model.py").read_text(encoding="utf-8")
     packages = {n: _installed_version(n) for n in ("diffrax", "equinox")
                 if re.search(rf"^\s*(import\b.*\b{n}\b|from\s+{n}\b)", source, re.MULTILINE)}
+    if "diffrax" in packages:  # its stiff solver finds roots and solves linear systems with these two
+        packages.update({n: _installed_version(n) for n in ("lineax", "optimistix")})
     if packages:
         environment.update(model_packages=packages)
     if hasattr(bundle.model, "RK_ODE_KERNEL"):

@@ -10,8 +10,8 @@ solve returned float64 in that mode, so the density failed with
 bundle's value and gradient at the start must be finite float32 and agree with
 the Float64 bundle's.
 
-A fit of such a model resumes only with the versions of diffrax and equinox
-and the setting ``RK_JAX_ODE_KERNEL`` that it began with.
+A fit of such a model resumes only with the versions of diffrax, equinox,
+lineax and optimistix and the setting ``RK_JAX_ODE_KERNEL`` that it began with.
 Put RKM's and Treebars' ``python`` directories on PYTHONPATH.
 """
 import sys
@@ -74,9 +74,10 @@ def check_restart_identity(directory):
         output = Path(scratch) / "run"
         assert start(output, resume=False)
         environment = fit_ledger(output)["identity"]["environment"]
-        assert set(environment["model_packages"]) == {"diffrax", "equinox"} and "ode_kernel" in environment
+        packages = {"diffrax", "equinox", "lineax", "optimistix"}
+        assert set(environment["model_packages"]) == packages and "ode_kernel" in environment
         assert start(output)
-        for package in ("diffrax", "equinox"):
+        for package in sorted(packages):
             with other_version(package):
                 check_refused(lambda: start(output), package)
         other = "auto" if os.environ.get("RK_JAX_ODE_KERNEL") == "off" else "off"
@@ -95,4 +96,4 @@ np.testing.assert_allclose(gradient32, gradient64, rtol=1e-3, atol=1e-3)
 print(f"ODE bundle: float32 value {value32:.6f} against float64 {value64:.6f}; "
       f"largest gradient difference {np.max(np.abs(gradient32 - gradient64)):.2e}")
 check_restart_identity(root / "Float64")
-print("ODE bundle: a resume is refused for another diffrax, equinox or RK_JAX_ODE_KERNEL")
+print("ODE bundle: a resume is refused for another diffrax, equinox, lineax, optimistix or RK_JAX_ODE_KERNEL")
