@@ -1785,6 +1785,9 @@ end
 
 isapprox_record(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(isapprox, values(a), values(b)))
 isapprox_record(a, b) = isapprox(a, b; atol=1e-14)
+# The values of a case against the values it expects. `map` over two tuples stops at the shorter one,
+# so the two lengths are compared first: a case that expects fewer values than it gets does not pass.
+isapprox_values(actual, expected) = length(actual) == length(expected) && all(map(isapprox_record, actual, expected))
 
 _python(x::Bool) = x ? "True" : "False"
 _python(x::Integer) = "np.int64($x)"
@@ -2216,9 +2219,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "$name" for (name, (s, expected, n)) in cases
         native = prepare_julia(s)
         calls[] = 0
-        @test all(map(isapprox_record, values(run!(s)), expected))
+        @test isapprox_values(values(run!(s)), expected)
         @test calls[] == n
-        @test all(map(isapprox_record, values(transition!(native)), expected))
+        @test isapprox_values(values(transition!(native)), expected)
         @test calls[] == 2n
     end
     # A state held inside a state is expanded before the method is scheduled,
@@ -2228,7 +2231,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         startswith(name, "member_") || continue
         kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
         result = kernel((s.inputs[n] for n in s.program.inputs)...)
-        @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
+        @test isapprox_values(result isa NamedTuple ? values(result) : (result,), expected)
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
