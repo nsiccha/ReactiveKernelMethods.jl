@@ -77,11 +77,22 @@ and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
 text and can change with it. Take their names, and the order of all fields,
 from `keys` of the tree. A `:lowrank` tree has the fields of a `:diagonal`
 one.
+
+In the first form `rule` is a rule of the package, as its builders take it: a
+Symbol, or `DynamicHMCRule()`, `StanRule()` or `BlackJAXRule()`. The tree of a
+rule type of another package is its method's to lay out, so the first form
+refuses such a type. The second form takes every method.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
         rule=:dynamichmc, metric=:diagonal) where {T<:AbstractFloat}
-    _nuts_rule(rule)
-    _advance_tree(_advance_example(T, rule, metric), _advance_slots(rule, metric), position, max_depth)
+    _rule_of_another_package(rule) && throw(ArgumentError(
+        "`nuts_advance_state(position, max_depth; rule)` lays a tree out for a rule of the package, and got " *
+        "`rule=$(repr(rule))`, a rule type of another package. The tree of such a rule is its method's to " *
+        "lay out: write `nuts_advance_state(method, position, max_depth)` with the method that " *
+        "`nuts_advance_method` builds for this rule"))
+    # The layout is that of the rule's family of kernels: a type of the package has the tree of its Symbol.
+    family = nuts_family(rule)
+    _advance_tree(_advance_example(T, family, metric), _advance_slots(family, metric), position, max_depth)
 end
 function nuts_advance_state(method::MethodSpec, position::AbstractVector{<:AbstractFloat}, max_depth::Integer)
     _advance_tree(method.graph, _advance_slots(method), position, max_depth)
@@ -248,7 +259,8 @@ Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
 and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) for the
-same `rule`, and a cached value and gradient. Every call evaluates
+same `rule` (for a rule type of another package, with the method that
+`nuts_advance_method` builds for it), and a cached value and gradient. Every call evaluates
 the target once. A tree of another layout is refused before the kernel runs,
 by the type of the argument `tree`.
 

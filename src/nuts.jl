@@ -424,7 +424,9 @@ end
 end
 
 const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
-_nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
+# A rule type is given as a value of it, `StanRule()`. The type alone is a slip that the words name.
+_nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule" *
+    (rule isa Type && rule <: NUTSRule ? ": a rule type is given as a value of it, `$rule()`" : "")))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
 # `keep_velocities` is the form of a run that waits (`nuts`): what the metric

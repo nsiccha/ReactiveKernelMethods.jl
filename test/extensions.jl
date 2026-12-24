@@ -1705,6 +1705,38 @@ R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJ
     end
     # Beside the rule they are of, pieces are taken: the keyword then says nothing new.
     @test method_text(build(rule=:dynamichmc, pieces=dynamic)) == method_text(build())
+
+    # The tree of the leaf step by a rule type of the package is the tree of its Symbol: the form by rule
+    # takes what the builders beside it take.
+    tree(; kwargs...) = nuts_advance_state(zeros(2), 3; kwargs...)
+    @test isequal(tree(rule=R.DynamicHMCRule()), tree(rule=:dynamichmc))
+    @test isequal(tree(rule=R.StanRule()), tree(rule=:stan))
+    @test isequal(tree(rule=R.BlackJAXRule()), tree(rule=:blackjax))
+    @test keys(tree(rule=R.BlackJAXRule())) != keys(tree())
+    # The tree of a rule type of another package is its method's to lay out. The form by rule refuses the
+    # type and names the form that takes every method, which gives the tree.
+    words(f) = try
+        f()
+        "taken"
+    catch err
+        sprint(showerror, err)
+    end
+    text = words(() -> tree(rule=CountedRule()))
+    @test occursin("CountedRule()`, a rule type of another package", text)
+    @test occursin("write `nuts_advance_state(method, position, max_depth)` with the method that " *
+        "`nuts_advance_method` builds for this rule", text)
+    counted = nuts_advance_method(; value_and_gradient=target, rule=CountedRule())
+    @test keys(nuts_advance_state(counted, zeros(2), 3)) == keys(tree())
+    # A rule type is given as a value of it. The type alone is refused with a word about the parentheses,
+    # by every builder that has a `rule` and by the tree.
+    for make in (() -> build(rule=R.StanRule), () -> nuts_segment_method(; value_and_gradient=target, rule=R.StanRule),
+            () -> nuts_advance_method(; value_and_gradient=target, rule=R.StanRule), () -> tree(rule=R.StanRule))
+        text = words(make)
+        @test occursin("unknown stopping rule", text)
+        @test occursin("a rule type is given as a value of it", text) && occursin("StanRule()`", text)
+    end
+    # A name that is no rule keeps the words it had.
+    @test !occursin("a rule type", words(() -> build(rule=:walnuts)))
 end
 
 # ---- The same under the verb of a pure kernel: merge -----------------------

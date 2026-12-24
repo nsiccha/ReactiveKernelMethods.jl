@@ -349,6 +349,17 @@ this file. An entry that breaks something a dependant relies on says
   DynamicHMC's rule. The refusal now adds "or give the builder
   `rule=:blackjax`, which is the rule of these pieces", and the docstring of
   `nuts_pieces` says when `rule` is given beside `pieces`.
+- **`nuts_advance_state(position, max_depth; rule)` takes the rule types of
+  the package.** It refused `rule=DynamicHMCRule()`, `StanRule()` and
+  `BlackJAXRule()` as "unknown stopping rule", although the builders beside
+  it take them. It now gives the tree of the type's Symbol. A rule type of
+  another package is refused there in words that name the form for every
+  method, `nuts_advance_state(method, position, max_depth)`, with the method
+  that `nuts_advance_method` builds for the rule.
+- **A rule type without its parentheses gets a word about them.**
+  `rule=StanRule` is refused as before, by every builder with a `rule`, and
+  the refusal now ends "a rule type is given as a value of it,
+  `StanRule()`".
 
 ## 0.1.95
 
