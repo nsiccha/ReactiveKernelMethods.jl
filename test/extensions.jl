@@ -1020,6 +1020,25 @@ end
         folded = 100 * half + 10 * rest
     end
 end
+# A vector times a matrix of one row: as the start of a field, and as the indices of a read. The build gives
+# such a product a shape in the second pass over the equations (`_layout_call_more`, src/source_layout.jl).
+@kernel sums_outer(x) = begin
+    go!() = begin
+        total = zero(x * transpose(x))
+        total = total .+ x * transpose(x)
+    end
+end
+@kernel picks_at(x, rows, unit) = begin
+    go!() = begin
+        at = vec(rows * transpose(unit))
+        picked = x[at]
+    end
+end
+@kernel times_matrix(x, A) = begin
+    go!() = begin
+        wide = x * A
+    end
+end
 # A second name for a record that a header names. `pair` is a group of the method that stands for its
 # inputs `u` and `v`, and after `mine = pair` the field `mine` holds that same record: no copy of it, and
 # no record of the observer's own. The observer reads through `mine` and writes nothing through it.
@@ -1101,6 +1120,40 @@ end
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+# How many equations the builds in `f` asked a second time for the shape of their result.
+function asked_again(f)
+    before = R._LAYOUTS_ASKED_AGAIN[]
+    f()
+    R._LAYOUTS_ASKED_AGAIN[] - before
+end
+
+@testset "a vector times a matrix of one row has a shape, which only a build that needs it asks for" begin
+    # The shape and the element type are those of Julia's product. Two arrays of flags have none: Julia's
+    # `a * transpose(b)` has flags and `a * permutedims(b)` integers, and the build does not tell the two apart.
+    for (a, b) in (([1.0, 2.0], [1.0, 2.0, 3.0]), (Float32[1, 2], [1.0]), ([1, 2], [3, 4]), ([true, false], [1.0]))
+        made, product = R._outer_example(a, permutedims(b)), a * transpose(b)
+        @test typeof(made) === typeof(product) && size(made) == size(product)
+    end
+    @test R._outer_example([true], permutedims([true])) === R._unknown_layout
+    @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
+
+    # As the start of a field, without an example of it. The numbers are 2 x x'.
+    x = [1.0, 2.0, 3.0]
+    summed = Ref{Any}()
+    @test asked_again(() -> summed[] = compile_state_transition(sums_outer, :go!, (; x); outputs=(:total,))) > 0
+    @test only(values(run!(summed[]))) ≈ x * x'
+    # As the indices of a read. The build asks what `at` is before it has all shapes: read as one index, a
+    # vector of them would give a number.
+    picks = compile_state_transition(picks_at, :go!, (; x, rows=[3, 1], unit=[1]); outputs=(:picked,))
+    @test only(values(run!(picks))) == [3.0, 1.0]
+    # A matrix with more rows is no such product, in Julia either.
+    @test_throws "a vector of 2 entries times a matrix of 2 rows; the matrix needs one row, as `transpose(y)` has" (
+        compile_state_transition(times_matrix, :go!, (; x=[1.0, 2.0], A=ones(2, 2)); outputs=(:wide,)))
+    # A transition whose shapes the first pass knows asks nothing again.
+    @test asked_again(() -> compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,),
+        hints=(; half=0, rest=0))) == 0
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin
@@ -1982,6 +2035,10 @@ end
         NamedTuple{outputs}(run_resolved(program, map(name -> prototypes[name], program.inputs)...))
     end
 
+    # The builds of this set down to the two leaf steps, and the two chains below, know every shape in the first
+    # pass over their equations, so no equation is asked again (`asked_again`). The fixed-metric chain holds
+    # `welford`, whose equation for a sum of outer products has no shape in that pass and needs none.
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     # A segment of three transitions. The observer starts again at every
     # transition, so it holds the leaves of the last one.
     segment(; kwargs...) = begin
@@ -2021,6 +2078,7 @@ end
     # An input of the extension's own is given by example, and then to every call.
     counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
     @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
 
     # Probes, nothing asserted: `counts_unstarted` updates a field that its text never starts. No test and
     # no page said what that meets on a builder that is no chain. One line of the log for each builder.
@@ -2060,6 +2118,7 @@ end
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
     unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     warm = warmuphmc_method(; value_and_gradient=unit, observers=(leaf_count,),
         prototype=warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
             max_tree_depth=3, segment_evaluations=8, segment_length=8))
@@ -2067,6 +2126,7 @@ end
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
     @test haskey(dense.method.graph.index, :visited)
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.
     text = try
@@ -3525,16 +3585,15 @@ end
     end
 end
 # The same leaves as plain sums, and the number of trees that were begun. The sum of the outer products
-# takes its shape from `eye`, as `run_scatter` does: in this version the build knows no shape for a vector
-# times a matrix of one row. The leaf's line needs none, because the field has its shape where it starts.
-@kernel run_sums(eye) = begin
+# starts from such a product, so its shape is that of a vector times a matrix of one row.
+@kernel run_sums() = begin
     observe_initial!(; z) = begin
         if !counting
             counting = true
             trees = 0
             plain_n = 0
             plain_sum = zero(z.position)
-            plain_outer = zero(eye)
+            plain_outer = zero(z.position * transpose(z.position))
         end
         trees += 1
     end
@@ -3626,9 +3685,13 @@ end
     end
     target = ext_target()
     eye = Matrix(1.0I, 2, 2)
-    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`.
+    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`. In the update of
+    # `welford` it is added to a product of 5 by 5. That product has a shape in the second pass alone, and this
+    # build does not get there, so nothing compares the two.
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
         inputs=(; eye))
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
     # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
     # the state reads an axis of a value that the method keeps by its number of entries at that example:
     # 5 as the dimension, 7 as the depth, 128 as the tape. A segment's state reads two more, 3 as its
@@ -3818,7 +3881,6 @@ end
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
-    # Both observers take `eye` in their headers: one input of the method, which each of them reads.
     method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
     fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
     # A chain keeps them between its rounds.
@@ -3847,8 +3909,7 @@ end
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
-    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,),
-        inputs=(; eye))
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
     @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))

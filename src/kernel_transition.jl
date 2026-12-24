@@ -26,26 +26,32 @@ end
 # source of its recipe still spells the called kernel's name (`value`).
 _recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
 
-function _field_layout(recipe, args)
+function _field_layout(recipe, args, again::Bool)
     env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
+    again && (env[_SECOND_PASS] = true)
     _layout_expr(recipe.source, env, _recipe_module(recipe))
 end
+# The layout of the values that one recipe of a kernel computes.
+struct _RecipeLayout <: _EquationLayout
+    recipe::ReactiveKernels.Recipe
+end
+(r::_RecipeLayout)(args; again::Bool=false) = _field_layout(r.recipe, args, again)
 
 # The layouts of the values one selected RK cut computes, as `_MathLayout`.
-struct _CutLayout <: Function
+struct _CutLayout <: _EquationLayout
     graph::ReactiveKernels.Graph
     ports::Dict{Symbol,ReactiveKernels.Value}
     plan::ReactiveKernels.Plan
     wants::Vector{Symbol}
     single::Bool
 end
-function (c::_CutLayout)(args)
+function (c::_CutLayout)(args; again::Bool=false)
     id(v) = ReactiveKernels.canon_id(c.graph, v.id)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
         all(_layout_known, operands) || continue
-        result = _field_layout(r, operands)
+        result = _field_layout(r, operands, again)
         _layout_known(result) || continue
         fields = length(r.outputs) == 1 ? (result,) : result
         fields isa Tuple && length(fields) == length(r.outputs) || continue
@@ -74,14 +80,14 @@ Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecia
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
-struct _MappedLayout <: Function
+struct _MappedLayout <: _EquationLayout
     cell::_CutLayout
     name::Symbol
     ranks::Tuple
     results::Tuple
     numbers::Tuple
 end
-function (m::_MappedLayout)(args)
+function (m::_MappedLayout)(args; again::Bool=false)
     slices, counts = Any[], Int[]
     for (a, rank) in zip(args, m.ranks)
         if rank > 0
@@ -97,7 +103,7 @@ function (m::_MappedLayout)(args)
     end
     allequal(counts) || throw(DimensionMismatch(
         "the slices of the comprehension over $(m.name) differ in their numbers $counts"))
-    layouts = map(m.cell(slices), m.results, m.numbers) do x, result, number
+    layouts = map(m.cell(slices; again), m.results, m.numbers) do x, result, number
         number && x isa AbstractArray && throw(ArgumentError(
             "`[t.$result for t in ...]` collects one number from every cell, and $result of $(m.name) is an array; " *
             "write `stack(t.$result for t in ...)`"))
@@ -208,9 +214,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         else
             kernel = _field_recipe(recipe)
             deps = inputs
-            _layout_rule!(ctx, (dest,), deps) do args
-                _field_layout(recipe, args)
-            end
+            _layout_rule!(_RecipeLayout(recipe), ctx, (dest,), deps)
             _source_recipe(ctx, true, dest, kernel, deps)
         end
         if joint

@@ -16,6 +16,9 @@ struct _LayoutRule
     infer::Function
 end
 _layout_tuple(args) = Tuple(args)
+# The rule of an equation, or of the equations of a kernel: it reads the text of
+# their right sides. It takes the keyword `again`, for the second pass below.
+abstract type _EquationLayout <: Function end
 
 struct _SourceLayouts
     values::Dict{Symbol,Any}
@@ -90,6 +93,23 @@ Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospeci
     nothing
 end
 
+# There are two passes. The first asks each rule once, when the layouts of its
+# operands are known. A few forms of an equation have a layout in the second
+# pass only (`_layout_call_more`), and only a source that the first pass leaves
+# with a name without a layout gets there. So a method that is built without
+# those forms keeps its layouts, its refusals and its build time. `welford`, for
+# one, has a sum of outer products whose shape the first pass has from the field
+# that it updates, and nothing compares it with the equation's own.
+#
+# How often an equation was asked again, over all builds of the session. The
+# tests hold that a method which the first pass can build asks none.
+const _LAYOUTS_ASKED_AGAIN = Threads.Atomic{Int}(0)
+
+function _ask_again(rule::_LayoutRule, values::Dict{Symbol,Any})
+    Threads.atomic_add!(_LAYOUTS_ASKED_AGAIN, 1)
+    rule.infer(Any[values[n] for n in rule.inputs]; again=true)
+end
+
 # A composed fragment can mention a quantity before the caller supplies its
 # equation. Wake a rule once all its operand layouts are known, in either order.
 function _resolve_layouts!(s)
@@ -106,37 +126,72 @@ function _resolve_layouts!(s)
         end
         iszero(missing[i]) && push!(ready, i)
     end
-    while !isempty(ready)
-        rule = layouts.rules[pop!(ready)]
-        result = rule.infer(Any[layouts.values[n] for n in rule.inputs])
-        result === _unknown_layout && continue
-        values = length(rule.outputs) == 1 ? (result,) : result
-        values isa Tuple && length(values) == length(rule.outputs) ||
-            throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
-        for (n,value) in zip(rule.outputs,values)
-            _layout_known(value) || continue
-            _record_layout!(s,n,value) || continue
-            for i in get(waiting,n,())
-                missing[i] -= 1
-                iszero(missing[i]) && push!(ready,i)
-            end
-        end
-    end
+    _follow_layouts!(s, waiting, missing, ready)
     absent = [q.name for q in s.quantities if !haskey(layouts.values,q.name)]
+    if !isempty(absent)
+        _more_layouts!(s, waiting, missing, ready)
+        filter!(n -> !haskey(layouts.values, n), absent)
+    end
     isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
     empty!(layouts.rules)
     nothing
 end
 
+# Record the layouts that `rule` gives, and wake the rules that waited for them.
+function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, missing, ready)
+    result === _unknown_layout && return
+    values = length(rule.outputs) == 1 ? (result,) : result
+    values isa Tuple && length(values) == length(rule.outputs) ||
+        throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
+    for (n,value) in zip(rule.outputs,values)
+        _layout_known(value) || continue
+        _record_layout!(s,n,value) || continue
+        for i in get(waiting,n,())
+            missing[i] -= 1
+            iszero(missing[i]) && push!(ready,i)
+        end
+    end
+end
+
+# The first pass, from the rules that are `ready`.
+function _follow_layouts!(s, waiting, missing, ready)
+    layouts = s.layouts
+    while !isempty(ready)
+        rule = layouts.rules[pop!(ready)]
+        _take_layouts!(s, rule, rule.infer(Any[layouts.values[n] for n in rule.inputs]), waiting, missing, ready)
+    end
+end
+
+# The second pass: an equation whose operands have a layout and whose result has
+# none is asked again. What one of them gives is followed by the rules of the
+# first pass before the next one is asked.
+function _more_layouts!(s, waiting, missing, ready)
+    rules, values = s.layouts.rules, s.layouts.values
+    asked = falses(length(rules))
+    while true
+        k = findfirst(eachindex(rules)) do i
+            !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
+                any(n -> !haskey(values, n), rules[i].outputs)
+        end
+        isnothing(k) && return
+        asked[k] = true
+        _take_layouts!(s, rules[k], _ask_again(rules[k], values), waiting, missing, ready)
+        _follow_layouts!(s, waiting, missing, ready)
+    end
+end
+
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
-# is one index or a vector of them (`_source_read`). Nothing is recorded.
+# is one index or a vector of them (`_source_read`). Nothing is recorded. An
+# index that the first pass has no layout for is asked again, as above: read as
+# one index, a vector of them would give a number.
 function _layout_so_far(s, name::Symbol)
-    found = _layout_found(s, name)
+    found = _layout_found(s, name; again=true)
     isnothing(found) ? nothing : something(found)
 end
-# The same in `Some`, since the example of a part that is not there is `nothing`.
-function _layout_found(s, name::Symbol)
+# The same in `Some`, since the example of a part that is not there is `nothing`,
+# and by the rules of the first pass alone unless `again` says otherwise.
+function _layout_found(s, name::Symbol; again::Bool=false)
     layouts = s.layouts
     isnothing(layouts) && return nothing
     haskey(layouts.values, name) && return Some(layouts.values[name])
@@ -152,12 +207,19 @@ function _layout_found(s, name::Symbol)
             append!(pending, rule.inputs)
         end
     end
-    found = copy(layouts.values)
+    found, unanswered = copy(layouts.values), _LayoutRule[]
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
-        isnothing(k) && return nothing
-        rule = popat!(rules, k)
-        result = rule.infer(Any[found[n] for n in rule.inputs])
+        if !isnothing(k)
+            rule = popat!(rules, k)
+            result = rule.infer(Any[found[n] for n in rule.inputs])
+            _layout_known(result) || !(rule.infer isa _EquationLayout) || push!(unanswered, rule)
+        elseif again && !isempty(unanswered)
+            rule = popfirst!(unanswered)
+            result = _ask_again(rule, found)
+        else
+            return nothing
+        end
         result === _unknown_layout && continue
         values = length(rule.outputs) == 1 ? (result,) : result
         values isa Tuple && length(values) == length(rule.outputs) || continue
@@ -220,16 +282,19 @@ function _layout_pure_scalar(@nospecialize(f), ts)
     !isnothing(T) && isbitstype(T) && T <: Number ? T : nothing
 end
 
-function _layout_call(author, op, args::Vector{Any}, broadcasted)
-    fn = if isdefined(author, op) && isconst(author, op)
+# What the name `op` of a call stands for in a text of the module `author`.
+function _layout_callee(author, op)
+    if isdefined(author, op) && isconst(author, op)
         getglobal(author, op)
     elseif op in (:dot, :cholesky, :logdet, :Symmetric, :transpose, :adjoint, :diag, :norm) && isdefined(LinearAlgebra, op)
         getglobal(LinearAlgebra, op)
     elseif isdefined(Base, op)
         getglobal(Base, op)
-    else
-        return _unknown_layout
     end
+end
+
+function _layout_call(author, op, args::Vector{Any}, broadcasted)
+    fn = _layout_callee(author, op)
     fn isa Function || fn isa Type || return _unknown_layout
     if !broadcasted && length(args) == 2 && all(a -> a isa Integer, args)
         # ReactiveKernels' counter-based draws: one value for a key and a counter.
@@ -315,6 +380,28 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
         return _array_example(T, axes(only(arrays)), args)
     end
     _unknown_layout
+end
+
+# The forms that have a layout in the second pass only (`_resolve_layouts!`).
+# It is asked where `_layout_call` has no answer.
+function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
+    fn = _layout_callee(author, op)
+    !broadcasted && fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
+    _unknown_layout
+end
+
+# A vector times a matrix of one row, as `x * transpose(y)`. An example of
+# `transpose(y)` is a plain matrix. Julia multiplies the two entry by entry for
+# the transpose and by its matrix product for the matrix, and the element types
+# differ for two arrays of flags, which therefore have no layout here.
+function _outer_example(@nospecialize(a), @nospecialize(b))
+    a isa Vector && b isa Matrix || return _unknown_layout
+    size(b, 1) == 1 || throw(DimensionMismatch(
+        "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
+    T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
+    product = Base.promote_op(*, typeof(a), typeof(b))
+    !isnothing(T) && product === Matrix{T} || return _unknown_layout
+    _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
 
 # A call with keywords on numbers, or entry by entry over arrays when dotted.
@@ -430,6 +517,10 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
         "give `init` that type, as in `init=zero($T)`"))
     zero(T)
 end
+
+# In the second pass the names of an equation hold this one too, which no text
+# can spell. It reaches every part of the equation with them.
+const _SECOND_PASS = Symbol("#second pass")
 
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
@@ -550,7 +641,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         f = Symbol(chop(String(f);head=1,tail=0))
         dotted = true
     end
-    _layout_call(scope,f,args,dotted)
+    found = _layout_call(scope,f,args,dotted)
+    found === _unknown_layout && haskey(env, _SECOND_PASS) ? _layout_call_more(scope,f,args,dotted) : found
 end
 
 
