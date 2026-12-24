@@ -28,8 +28,9 @@ this. Here one process does.
 Resolve `test/device` with ReactiveKernelMethods from this checkout, using the
 repository's standard resolver. The project has no `[sources]` table: the
 resolver takes ReactiveKernels and the package's other pinned dependencies from
-the package's own `Project.toml`. The project asks for ReactiveKernels 0.2.281
-in `[compat]`, so the package has to pin that version or a later one.
+the package's own `Project.toml`. The project asks for ReactiveKernels 0.2.289
+in `[compat]`, the first version whose `launch!` takes a backend, so the
+package has to pin that version or a later one.
 
 ```sh
 julia --startup-file=no --project=test/device test/device/nuts_advance.jl

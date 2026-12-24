@@ -10,9 +10,10 @@ module NUTSAdvanceDevice
 #   julia --startup-file=no --project=test/device test/device/nuts_advance.jl
 #
 # It needs:
-#   - ReactiveKernels 0.2.281 or later, whose device form takes a method with
-#     more than 32 inputs (the one-step NUTS by DynamicHMC's rule takes 49: its
-#     arguments, the fields of its tree and three values more);
+#   - ReactiveKernels 0.2.289 or later. Its device form takes a method with
+#     more than 32 inputs since 0.2.281 (the one-step NUTS by DynamicHMC's rule
+#     takes 49: its arguments, the fields of its tree and three values more),
+#     and 0.2.289 is the first version whose `launch!` takes a backend;
 #   - KernelAbstractions, which loads ReactiveKernels' extension.
 # The last test set also needs `cut_at` and `prepare_device` of a cut method as
 # that version has them.
@@ -129,12 +130,11 @@ differing(got::NamedTuple, want::NamedTuple) = [n for n in keys(want) if !same(g
 
 # ---- The launch on KernelAbstractions' CPU backend -------------------------
 
-# ReactiveKernels chooses the backend from the arrays, and ordinary arrays run a
-# plain loop. Until it has a public way to name a backend, this one function
-# reaches the kernel launch of its extension. Replace the body when it has one.
+# Without a backend ReactiveKernels chooses one from the arrays, and ordinary
+# arrays run a plain loop. With the backend named, the same arrays go through
+# the kernel of its KernelAbstractions extension (from ReactiveKernels 0.2.289).
 function launch_on_cpu_backend!(device, failures, results, inputs)
-    extension = Base.get_extension(ReactiveKernels, :ReactiveKernelsKernelAbstractionsExt)
-    extension.launch_kernel!(device, failures, results, inputs)
+    launch!(KernelAbstractions.CPU(), device, failures, results, inputs)
 end
 
 # ---- What a chain carries from call to call --------------------------------
@@ -301,7 +301,8 @@ end
 #
 # ReactiveKernels measures the storage on the first chain's run, which reaches
 # the depth limit. With ordinary arrays this launch is a plain loop over the
-# chains: there is no way yet to name a backend for a cut method.
+# chains. A backend can be named for a cut method as well; this test set names
+# none and holds the cut to the segment through the plain loop only.
 @testset "a segment cut at its gradient, for many chains, $rule" for rule in RULES
     chains, transitions, max_depth = 6, 3, 3
     examples = [chain(s, transitions; max_depth) for s in 1:chains]
