@@ -1477,6 +1477,11 @@ end
         r.counter += 1
         return coin
     end
+    spread(r, other) = begin
+        r .= other
+        coin = rand(r)
+        return coin
+    end
     copied(r, other) = begin
         copy!(r, other)
         coin = rand(r)
@@ -1496,6 +1501,9 @@ end
     end
     advance!() = begin
         y += advanced(rng)
+    end
+    spread!() = begin
+        y += spread(rng, rng)
     end
     take!() = begin
         y += copied(rng, rng)
@@ -1544,6 +1552,11 @@ end
         r.counter += 1
         return coin
     end
+    spread(r, other) = begin
+        r .= other
+        coin = rand(r)
+        return coin
+    end
     copied(r, other) = begin
         copy!(r, other)
         coin = rand(r)
@@ -1559,6 +1572,9 @@ end
     end
     advance!() = begin
         y += advanced(rng)
+    end
+    spread!() = begin
+        y += spread(rng, rng)
     end
     take!() = begin
         y += copied(rng, rng)
@@ -3241,10 +3257,11 @@ end
     # A write into the stream: up to 0.1.95 `zero!` set the caller's counter in `given_record`. In `given_stream` the
     # caller's next draw came from the new counter and the stream came back as it was, and `take!` changed a copy.
     @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
-            (name, method) in ((:zero!, "zeroed"), (:advance!, "advanced"), (:take!, "copied"))
+            (name, method) in ((:zero!, "zeroed"), (:advance!, "advanced"), (:take!, "copied"),
+                (:spread!, "spread"))
         @test_throws "the method `$method` writes into its argument `r`, which holds a named tuple or a stream. A method " *
             "without `!` changes nothing that it is given. Give the new value a name of its own, as in " *
-            "`mine = (; r..., field=value)`, and use that from there on; or name the method `$method!`" build(name)
+            "`mine = (; r..., field=value)`, and use that from there on; or name the method `$(method)!`" build(name)
     end
     # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
     # number and an array are handed over in a copy.

@@ -2100,14 +2100,14 @@ function _kernel_locals!(names, x)
 end
 
 # The names of `arguments` into which the lowered text `x` writes itself: it assigns a field or an entry of one, or
-# copies into it. What an update that it calls writes is not among them.
+# copies into it, also with `r .= q`. What an update that it calls writes is not among them.
 function _kr_written_arguments!(names, x, arguments)
     x isa Expr && x.head ∉ (:generator,:->) || return names
     note(t) = (root = _kr_root(t); root isa Symbol && root in arguments && root ∉ names && push!(names,root))
     part(t) = t isa Expr && note(t)
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
         lhs = first(x.args)
-        foreach(part, Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
+        foreach(x.head === :.= ? note : part, Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
     elseif x.head === :kr_call
         foreach(part, first(x.args))
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES
