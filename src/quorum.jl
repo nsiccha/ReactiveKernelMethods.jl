@@ -110,8 +110,8 @@ struct QuorumMethod
 end
 
 # What sets the data `value` of a run apart from `example`, the data that the method was built with: one sentence
-# about the entry `name` for "... in the data that the method was built with", or `nothing`. A compiled round asks the
-# same of its declared data (`_julia_data_layout`), and an emitted module what of it is not NumPy's own choice
+# about the entry `name` for "... in the data that the method was built with", or `nothing`. A compiled round says the
+# same of its declared data (`_JuliaData`), and an emitted module what of it is not NumPy's own choice
 # (`_JAX_DATA_CHECK`).
 Base.@nospecializeinfer function _data_fault(name::String, @nospecialize(example), @nospecialize(value))
     if example isa NamedTuple && value isa NamedTuple
@@ -131,15 +131,18 @@ Base.@nospecializeinfer function _data_fault(name::String, @nospecialize(example
         end
         return nothing
     elseif example isa AbstractArray && value isa AbstractArray
-        eltype(value) === eltype(example) || return "`$name` holds $(eltype(value)) values, and " *
-            "$(eltype(example)) values"
-        ndims(value) == ndims(example) || return "`$name` has $(_counted(ndims(value), "axis", "axes")), and " *
-            _counted(ndims(example), "axis", "axes")
-        return nothing
+        (T, axes), (V, given) = _entries_and_axes(example), _entries_and_axes(value)
+        V === T || return "`$name` holds $V values$(_converted(V, T, ".(values)")) and $T values"
+        return given == axes ? nothing : "`$name` has $(_counted(given, "axis", "axes")), and " *
+            _counted(axes, "axis", "axes")
     end
-    typeof(value) === typeof(example) ? nothing :
-        "`$name` is of type $(typeof(value)), and of type $(typeof(example))"
+    T, V = typeof(example), typeof(value)
+    V === T ? nothing : "`$name` is of type $V$(_converted(V, T, "(value)")) and of type $T"
 end
+_entries_and_axes(::AbstractArray{T,N}) where {T,N} = T, N
+# What to write where the type `T` of the method holds the numbers of a run, as `Float64` does integers.
+_converted(@nospecialize(V), @nospecialize(T), values) =
+    V <: Number && T <: Number && promote_type(V, T) === T ? ", which `$T$values` converts," : ","
 _counted(n, one, many) = "$n $(n == 1 ? one : many)"
 
 # Refuse data of another kind than the method's own. The interpreter would run with them, and a compiled round and an
@@ -148,10 +151,11 @@ Base.@nospecializeinfer function _check_data(q::QuorumMethod, name::Symbol, @nos
     examples = q.prototypes
     !isnothing(examples) && haskey(examples, name) || return nothing
     fault = _data_fault(String(name), examples[name], value)
-    isnothing(fault) || throw(ArgumentError("$fault in the data that the method was built with. Other data of a model " *
-        "have the same names, types and numbers of axes, and any lengths"))
+    isnothing(fault) || throw(_other_data(fault))
     nothing
 end
+_other_data(fault) = ArgumentError("$fault in the data that the method was built with. Other data of a model have " *
+    "the same names, types and numbers of axes, and any lengths")
 
 """
     run!(states, method::QuorumMethod; min_completed=length(states),

@@ -177,13 +177,19 @@ this file. An entry that breaks something a dependant relies on says
 - **Data of another kind than the prototype's are refused by the name of
   their entry,** as in "`data.counts` holds Float64 values, and Int64 values
   in the data that the method was built with". The names, the types and the
-  numbers of axes stay; lengths are free. `warmuphmc_state` and `quorum_state`
-  refuse them in Julia, and a compiled round does so in words of its own. In
-  JAX `prepare_data` refuses an integer where the prototype has a
-  floating-point number, and the other way round, because NumPy would cast
-  1.5 to 1 without a word. It leaves the width of a number to NumPy, and
-  refuses an integer that the prototype's type does not hold. `bind` refuses
-  data that `prepare_data` did not return.
+  numbers of axes stay; lengths are free. In Julia `warmuphmc_state`,
+  `quorum_state` and a compiled round refuse them, and in JAX `prepare_data`
+  does, because NumPy would cast 1.5 to 1 without a word. All of them also
+  refuse integers where the prototype has floating-point numbers, and say what
+  converts them, as `Float64.(values)`.
+  - `prepare_data` takes a number of another width, as `float32` for `float64`,
+    if JAX holds it: without its 64-bit mode JAX has 32 bits for it, and an
+    integer above 2147483647 is refused. A dictionary's order says nothing
+    there. In Julia the fields of a named tuple have the prototype's order.
+  - `bind` refuses data that `prepare_data` did not return.
+  - `prepare_julia(program, prototypes; data)` names the entry for every
+    method. Before, its words were "expected a data array with element type
+    Int64 and 1 dimensions".
 - **`QuorumMethod(...; data)` names the source quantities that stay the same
   for a run,** as a tuple or as one name. It refuses one that the method
   writes, and `quorum_state` refuses chains with different data.

@@ -208,27 +208,33 @@ function _check_data_binding(program::ResolvedMethod)
 end
 
 const _NumPyNumber = Union{Bool,Base.BitInteger64,Float16,Float32,Float64,ComplexF32,ComplexF64}
-# What `_data_fault` of the emitted module reads: the kind of data that are like an example of type `T`, as a Python
+# What `_check_data` of the emitted module reads: the kind of data that are like an example of type `T`, as a Python
 # literal. Numbers have a NumPy type and a number of axes, a record the kind of each field by its name, and a list of
-# rows the kind of a row. The module asks nothing of what it would not cast (`("any",)`).
+# rows the kind of a row. A struct whose fields ReactiveKernels casts (`_record_struct`) has kinds as a record does,
+# and takes no dictionary: the module reads it by the places of its fields. Nothing else is cast, and nothing is asked
+# of it (`("any",)`).
 _data_kind(@nospecialize(T)) =
     T <: _NumPyNumber && isconcretetype(T) ? _data_numbers(T, 0) :
+    ReactiveKernels._record_struct(T) ? _data_product_kind("struct", _data_field_kinds(T)) :
     T <: AbstractArray ? _data_array_kind(T, eltype(T)) :
     T <: Tuple && isconcretetype(T) ? _data_product_kind("tuple", [_data_kind(F) for F in fieldtypes(T)]) :
-    T <: NamedTuple && isconcretetype(T) ? _data_product_kind("record",
-        ["($(_jax_name(name)), $(_data_kind(F)))" for (name, F) in zip(fieldnames(T), fieldtypes(T))]) :
+    T <: NamedTuple && isconcretetype(T) ? _data_product_kind("record", _data_field_kinds(T)) :
     "(\"any\",)"
 _data_array_kind(@nospecialize(T), @nospecialize(E)) =
     E <: _NumPyNumber && isconcretetype(E) ? _data_numbers(E, ndims(T)) :
     ndims(T) == 1 && isconcretetype(E) && E <: Union{AbstractArray,Tuple,NamedTuple} ? "(\"rows\", $(_data_kind(E)))" :
     "(\"any\",)"
+_data_field_kinds(@nospecialize(T)) =
+    ["($(_jax_name(name)), $(_data_kind(F)))" for (name, F) in zip(fieldnames(T), fieldtypes(T))]
 _data_product_kind(form, parts) = "(\"$form\", ($(join(parts, ", "))$(isempty(parts) ? "" : ",")))"
 _data_numbers(@nospecialize(T), axes) = "(\"numbers\", \"$(_numpy_type(T))\", $axes)"
 _numpy_type(@nospecialize(T)) = T <: Complex ? "complex$(8 * sizeof(T))" : lowercase(string(nameof(T)))
 
 # The check of an emitted module's `prepare_data`, with the words of `_data_fault` in `src/quorum.jl`. NumPy casts what
-# it is given to the type that the programs read, so data of another kind are asked for before that.
+# it is given to the type that the programs read, so data of another kind are refused before that. JAX holds a 64-bit
+# number in 32 bits unless its 64-bit mode is on, so what does not fit there is refused too.
 const _JAX_DATA_CHECK = raw"""
+import jax
 import numpy as np
 
 def _counted(n, one, many):
@@ -238,54 +244,62 @@ def _data_type(value):
     sized = isinstance(value, (tuple, list, dict)) or np.ndim(value) > 0
     return f"of type {type(value).__name__}" + (f" with {_counted(len(value), 'entry', 'entries')}" if sized else "")
 
-def _data_fault(name, value, kind):
-    # What sets `value` apart from the data that the method was built with, or None.
+def _other_data(fault):
+    return ValueError(f"{fault} in the data that the method was built with. Other data of a model have the same "
+                      "names, kinds of numbers and numbers of axes, and any lengths")
+
+def _check_data(name, value, kind):
+    # Refuse a `value` that is no data of `kind`, the kind of the data that the method was built with.
     form = kind[0]
-    if form == "any":
-        return None
-    if form == "record":
-        fields = tuple(field for field, _ in kind[1])
-        if isinstance(value, dict):
+    if form in ("record", "struct"):
+        fields, by_name = tuple(field for field, _ in kind[1]), form == "record" and isinstance(value, dict)
+        if by_name:
             given = (*(f for f in fields if f in value), *(f for f in value if f not in fields))
         elif isinstance(value, (tuple, list)) and (hasattr(value, "_fields") or len(value) == len(fields)):
             given = getattr(value, "_fields", fields)
         else:
-            return f"`{name}` is {_data_type(value)}, and a record of ({', '.join(fields)})"
+            shape = "record" if form == "record" else "tuple"
+            raise _other_data(f"`{name}` is {_data_type(value)}, and a {shape} of ({', '.join(fields)})")
         if given != fields:
-            return f"`{name}` has the fields ({', '.join(map(str, given))}), and ({', '.join(fields)})"
-        values = [value[f] for f in fields] if isinstance(value, dict) else value
-        parts = [(f"{name}.{f}", v, k) for (f, k), v in zip(kind[1], values)]
+            raise _other_data(f"`{name}` has the fields ({', '.join(map(str, given))}), and ({', '.join(fields)})")
+        for i, (field, child) in enumerate(kind[1]):
+            _check_data(f"{name}.{field}", value[field if by_name else i], child)
     elif form == "tuple":
         if not isinstance(value, (tuple, list)) or len(value) != len(kind[1]):
-            return f"`{name}` is {_data_type(value)}, and a tuple of {_counted(len(kind[1]), 'entry', 'entries')}"
-        parts = [(f"{name}[{i}]", v, k) for i, (v, k) in enumerate(zip(value, kind[1]))]
+            raise _other_data(f"`{name}` is {_data_type(value)}, and a tuple of "
+                              f"{_counted(len(kind[1]), 'entry', 'entries')}")
+        for i, child in enumerate(kind[1]):
+            _check_data(f"{name}[{i}]", value[i], child)
     elif form == "rows":
         if not hasattr(value, "__iter__"):
-            return f"`{name}` is {_data_type(value)}, and a list of rows"
-        parts = [(f"{name}[{i}]", row, kind[1]) for i, row in enumerate(value)]
-    else:
-        return _numbers_fault(name, np.asarray(value), np.dtype(kind[1]), kind[2])
-    return next((fault for part in parts if (fault := _data_fault(*part)) is not None), None)
+            raise _other_data(f"`{name}` is {_data_type(value)}, and a list of rows")
+        for i, row in enumerate(value):
+            _check_data(f"{name}[{i}]", row, kind[1])
+    elif form == "numbers":
+        _check_numbers(name, np.asarray(value), np.dtype(kind[1]), kind[2])
 
-def _numbers_fault(name, array, dtype, axes):
+def _check_numbers(name, array, dtype, axes):
     if array.ndim != axes:
-        return f"`{name}` has {_counted(array.ndim, 'axis', 'axes')}, and {_counted(axes, 'axis', 'axes')}"
+        raise _other_data(f"`{name}` has {_counted(array.ndim, 'axis', 'axes')}, and {_counted(axes, 'axis', 'axes')}")
     # A list without entries says nothing about their type.
     if not array.size:
-        return None
+        return
     if array.dtype.kind.replace("u", "i") != dtype.kind.replace("u", "i"):
-        return f"`{name}` holds {array.dtype} values, and {dtype} values"
-    if dtype.kind in "iu":
-        limits = np.iinfo(dtype)
-        if int(array.min()) < limits.min or int(array.max()) > limits.max:
-            return f"`{name}` holds integers that do not fit {dtype}, its type"
-    return None
-
-def _check_data(name, value, kind):
-    fault = _data_fault(name, value, kind)
-    if fault is not None:
-        raise ValueError(f"{fault} in the data that the method was built with. Other data of a model have the same "
-                         "names, kinds of numbers and numbers of axes, and any lengths")
+        # Integers become floating-point numbers, and not the other way round.
+        upward = np.can_cast(array.dtype, dtype, "same_kind")
+        converts = f", which `np.asarray(values, np.{dtype})` converts," if upward else ","
+        raise _other_data(f"`{name}` holds {array.dtype} values{converts} and {dtype} values")
+    held = jax.dtypes.canonicalize_dtype(dtype)
+    if held.kind not in "iuf":
+        return
+    limits = np.finfo(held) if held.kind == "f" else np.iinfo(held)
+    low, high = (float(limits.min), float(limits.max)) if held.kind == "f" else (limits.min, limits.max)
+    finite = array[np.isfinite(array)]
+    for number in (finite.min().item(), finite.max().item()) if finite.size else ():
+        if not low <= number <= high:
+            because = (", the type in the data that the method was built with" if held == dtype else
+                       f". Without its 64-bit mode (`jax_enable_x64`) JAX holds {dtype} values as {held}")
+            raise ValueError(f"`{name}` holds {number}, which {held} does not hold{because}")
 """
 
 # The module's `DATA` and `prepare_data`, over those of its programs, and what a program is handed of the bound data.
@@ -303,7 +317,10 @@ function _emit_quorum_data(out, data, between::Bool, protos::NamedTuple)
     println(out, """def prepare_data($arguments):
     \"\"\"The data `DATA`, the same for every chain and round, for `bind(data=...)`.
 
-    Computes once, on the host, what each program of the module reads of them.\"\"\"
+    Computes once, on the host, what each program of the module reads of them.
+    Data of another kind than those that the method was built with are refused. A
+    record is a dictionary, whose order says nothing, or a tuple of its fields in
+    the order of the method's data. A number may have another width.\"\"\"
 $(checks)    return {$entries}
 
 _data = bindings.get("data")

@@ -220,6 +220,26 @@ function _julia_check(::_JuliaDataArray{T,N}, value, dest) where {T,N}
         throw(ArgumentError("expected a data array with element type $T and $N dimensions"))
     nothing
 end
+# A data input by its name, and an example of it without the entries of its arrays: what the refusal of another kind
+# of data says (`_data_fault`).
+struct _JuliaData{L}
+    layout::L
+    name::String
+    example::Any
+end
+_julia_data(name::Symbol, @nospecialize(x)) = _JuliaData(_julia_data_layout(x), String(name), _julia_data_example(x))
+_julia_data_example(@nospecialize(x)) = x
+_julia_data_example(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_data_example, x)
+_julia_data_example(::AbstractArray{T,N}) where {T,N} = Array{T,N}(undef, ntuple(_ -> 0, N))
+function _julia_check(data::_JuliaData, value, dest)
+    try
+        _julia_check(data.layout, value, dest)
+    catch
+        fault = _data_fault(data.name, data.example, value)
+        isnothing(fault) ? rethrow() : throw(_other_data(fault))
+    end
+    nothing
+end
 
 # The arrays of the declared data inputs, as the driver loaded them. Every
 # copy, field read or record of them holds these same arrays, which the
@@ -1271,7 +1291,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     check = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
     validate = (ws, out, args) -> check(ws, out, args, seen)
-    inputs = Any[n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
+    inputs = Any[n in data ? _julia_data(n, prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
     outputs = Any[_julia_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
         Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate)
