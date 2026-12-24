@@ -1956,13 +1956,16 @@ this file. An entry that breaks something a dependant relies on says
   as before: dual averaging's fields, and beside them
   `averaged_step_size = step_size`, `adapting = true` and the settings.
 - **Documented: what `warmuphmc_method` does with a `stepsize_adaptation_limit`
-  of 0 or 1,** which is not changed. Neither adapts a step size, and the chain
-  samples at a step size of 1: with 1 from its second transition on, with 0
-  from its first restart on. With 0 a chain that never restarts returns all its
-  draws at the step size of the search, which is a start for adaptation and no
-  calibrated step size: in WarmupHMC, chains from its default start that were
-  kept at it were stuck in 8 runs of 12. The docstring also says what few
-  updates keep.
+  of 0 or 1,** which is not changed and is a fault of this version. Neither
+  adapts a step size, and the chain samples at a step size of 1: with 1 from
+  its second transition on, with 0 from its first restart on. With 0 a chain
+  that never restarts returns all its draws at the step size of the search,
+  which is a start for adaptation and no calibrated step size. WarmupHMC did
+  the same up to 0.3.60, and chains from its default start that were kept at
+  the step size of the search were stuck in 8 runs of 12. From 0.3.61 it
+  samples at these limits with a step size that passed the test of its
+  search, and searches again after each restart. Give 2 or more to adapt. The
+  docstring also says what few updates keep.
   `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
 
 ### An update can write a named tuple in the argument of a call
