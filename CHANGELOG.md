@@ -11,12 +11,93 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.96
 
+### The bulk and tail ESS follow MCMCDiagnosticTools
+
+- **Breaking: every bulk and tail ESS changes.** `coordinate_ess_rhat`,
+  `worst_ess_rhat`, the kernel `ess_rhat_point` and `ess_rhat_method` took
+  the ESS as numpyro 0.22 does, on the chains as they are. They now take it
+  by the rule of MCMCDiagnosticTools 0.3.20, written out in this package and
+  held to that library's recorded numbers: each chain is cut in two, a pair
+  of lags counts for no more than the pair before it, the autocorrelation at
+  the even lag after the last pair is added where it is above zero, and the
+  sum ends four lags below the length of a half at the latest. The R-hat is
+  as it was.
+  - What moves, on the nine cases recorded for both rules: by a few percent
+    for chains that agree (399 to 407 for four chains of 100 independent
+    draws); from 18 to 14 for four chains with long memory; from 5.6 to 14
+    for four chains of 60 draws that disagree; from 17 to 4.9 for one
+    drifting chain of 50 draws.
+  - A coordinate of fewer than ten draws a chain has no ESS, and the result
+    is NaN: a half needs more than four draws. Before, eight draws a chain
+    gave a number.
+  - The upper tail's indicator is of a draw at or below the 95% quantile,
+    where it was of a draw at or above it.
+  - Two answers are not the library's. The first: a coordinate that never
+    changes has no ESS and no R-hat (NaN), which is asked of the values
+    before any arithmetic. For four chains of sixty copies of 0.3 the
+    library's ESS of the values came out as 8.66 with each chain cut in two
+    and as 4.15 without, from the rounding of the mean, on the processor
+    that recorded them.
+  - The second: where the 95% quantile of all draws is itself a draw, that
+    draw counts for the upper tail, and the library can leave it out. This
+    is where the number of all draws less one is a multiple of 20, which
+    takes an odd number of chains with an odd number of draws each. The
+    library marks a draw with Julia's `quantile`. In Julia 1.10 its position
+    comes out a last place below the whole number at 55 of the 100 such
+    totals up to 2001, 41 and 61 among them, and its value is then mostly
+    just below the draw. The lower tail is the same in both.
+    The tail ESS is then that of another indicator: a few percent from the
+    library's in the median of many series of normal draws, by a
+    calculation, and further in single series. Recorded with the library
+    under Julia 1.10.12: 51 here and 27 there for one chain of 41 draws,
+    558 and 540 for three chains of 187.
+    The difference is that of Julia 1.10: a later `quantile` (Statistics
+    1.11.5) takes the position in one rounding, which gives the whole
+    number; that was read and not run.
+  - What to change: a number that an ESS of this package is compared with,
+    if it was chosen for the earlier rule. Vehtari, Gelman, Simpson,
+    Carpenter and Bürkner (2021) recommend an ESS above 400 for four chains,
+    for the estimator of chains cut in two, which is the rule these
+    functions now follow. The paper states that number for the bulk ESS by
+    name, and uses it for the tail ESS in an example and a figure.
+- **Breaking: `effective_sample_size(Z, m, n)` is that library's sum** on the
+  chains as they are given (its `kind = :basic` without a cut). It gives NaN
+  for fewer than five draws a chain and for values that never change, and it
+  is no longer numpyro's estimator. MCLMC's tuning takes the decoherence
+  length from it, so a tuned length moves with it, and a third stage of
+  fewer than five steps leaves the length as it is.
+- **Breaking: the variance within one chain.** `chain_variances`, which is
+  documented and not exported, returns the corrected variance of a single
+  chain as the variance within, where it returned the estimator for both.
+- **New: `maxlag`.** `coordinate_ess_rhat`, `worst_ess_rhat` and
+  `effective_sample_size` take the last lag of the sum as a keyword. By
+  default every lag is summed. The library's own default is
+  `maxlag = 250`. That gives another number only for chains of more than
+  509 draws in the two functions that cut each chain in two, and of more
+  than 254 draws in `effective_sample_size`, which takes the chains as they
+  are given. The kernel and the method sum every lag.
+- **New, documented and not exported:** `chain_halves`, which cuts each chain
+  in two, and `values_change`.
+- **What the test holds.** `test/diagnostics_reference_values.jl` has the
+  library's numbers for seventeen cases of synthetic draws, and those of
+  arviz-stats 1.3.3 beside them. The scripts that recorded them are in
+  `test/diagnostics_reference/`. The package is held to the library's within
+  1e-9 of the larger of the value and 1. A second record,
+  `test/diagnostics_reference_values_more.jl`, has one long chain and three
+  cases of the upper tail at a draw: there the package is held to the
+  library's ESS of the indicator with the draw in it, and the library's own
+  tail ESS stands beside it as the other answer. Where ArviZ gives another
+  number is a table of six causes in `test/diagnostics.jl`. numpyro's
+  recorded numbers
+  stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
+  to them on the nine cases they cover.
+
 ### Compiled Julia: a method keeps the arrays of an input that it only reads
 
 - **`prepare_julia` no longer copies an entry input that the method reads and
   never writes.** A quantity that copies such an input, reads a field of it or
   builds a record from it holds the caller's array during the call. Up to
-  0.1.94 each of these stores copied the array into the workspace at every
+  0.1.95 each of these stores copied the array into the workspace at every
   call, whatever its size. A NUTS segment (`nuts_segment_method`,
   `nuts_advance_method`) copied its whole record of variates once or more at
   every transition, so the copying of a segment grew with the square of its
@@ -34,7 +115,7 @@ this file. An entry that breaks something a dependant relies on says
   quantity that may hold its array, stands in what is stored: a record of the
   input, a field of that record, a copy, what a kernel returned that was given
   one, followed by name through the branches and loops of the method. Every
-  other store does not ask and is the store of 0.1.94: it copies its value
+  other store does not ask and is the store of 0.1.95: it copies its value
   into the quantity's own storage, or, for a quantity that holds declared
   `data`, gives the data's own array. So for a store, not asking is always
   right, and the reading by name can only lose a saving: a kernel that
@@ -47,7 +128,7 @@ this file. An entry that breaks something a dependant relies on says
   writes its argument, which nothing checks (the next point). Before the
   driver calls one of them, a quantity among its arguments that holds an
   input's array is copied into the quantity's own storage. That is the copy
-  the store made up to 0.1.94, made now at the first such call and only where
+  the store made up to 0.1.95, made now at the first such call and only where
   there is one. The saving is where the readers of the quantity are kernels
   of this package that were read in full: the randomness of a segment, and of
   one transition that replays supplied variates (`nuts_randomness(:injected)`
@@ -55,7 +136,7 @@ this file. An entry that breaks something a dependant relies on says
   argument with its copy afterwards. None of the kernels that the step of
   `minibatch_svi_method` is composed of is among them, this package's own
   included: where the driver hands one of those such a quantity, the copy is
-  made once, as up to 0.1.94.
+  made once, as up to 0.1.95.
 - **What a function that writes its argument reaches.** A binding must write
   none of its arguments (`NativeBinding`: "Other inputs are read-only").
   Neither this package nor ReactiveKernels checks that: ReactiveKernels'
@@ -65,11 +146,41 @@ this file. An entry that breaks something a dependant relies on says
   in. A function that breaks the rule writes the caller's array where its
   argument is an entry input itself, also under the name of a plain copy
   (`y = copy(x)`), which `prepare_julia` forwards to the input, or where it
-  is an array of declared `data` under any name. It did so up to 0.1.94. One
+  is an array of declared `data` under any name. It did so up to 0.1.95. One
   thing is new for such a function: another quantity of the method that
   holds the same input's array (a copy that is not forwarded, a field or a
   record of it) now shows what was written, where it held an earlier copy. A
   method whose bindings keep the rule computes what it computed.
+
+### More than eight results of a kernel under one name
+
+- **Fixed: a method that keeps more than eight results of a kernel under one
+  name and reads that name as one value is built again.** 0.1.93 to 0.1.95
+  refused it ("keeps at most 8 results of a kernel under one name that is
+  read as a whole"), where 0.1.92 built it. The converter to the method form
+  has no number of its own any more past which it refuses. Tested with nine
+  and with 24 results: `resolved_procedure` and `resolved_kernel` build the
+  method and give its values, and the C++ that `cpp_source` prints for it is
+  compiled and run. This takes back the entry of 0.1.93 "**Breaking:** more
+  than eight results of a kernel under one name that is read as one value
+  are refused".
+- **Which texts met the refusal.** An update that keeps the results of a
+  function of `bindings` with more than eight results under one name and
+  reads them by position, `r = f(x)` and then `y = r[1] + r[2]`. Such a
+  statement is one kernel that takes `r` as one value, so the method was
+  refused although its text reads two results. Two such texts with nine
+  results are tested, one call and the name assigned in both arms of a
+  branch: `prepare_julia` and the method form give their values. The C++ of
+  the first is compiled and run, that of the second, which has two results,
+  is compiled.
+- **Texts that did not meet it.** `a1, a2, ..., a9 = f(x)` is one call with
+  nine results and builds no tuple, which is tested from a text, its C++
+  run. A function with one result that is a tuple, as `nuts_segment_kernel`
+  is, gives a name that is one value of one result, and its text reads it by
+  position as before.
+- No stored program's text changes. The tuple of two to eight values is
+  built by the kernels the package had; the kernel for more values is made
+  where the first method of a session needs it.
 
 ### Declared data in a JAX module
 
