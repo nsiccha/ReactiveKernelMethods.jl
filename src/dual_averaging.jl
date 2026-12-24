@@ -11,8 +11,9 @@
 # with `mu` the point the iterates shrink to, `m` the iteration, `hbar` the
 # averaged acceptance error, `log_step` the logarithm of the step of the next
 # transition and `log_step_bar` the average that gives the step size to keep.
-# The next transition takes the step `exp(state.log_step)`, and after the last
-# update the step size to keep is `exp(state.log_step_bar)`.
+# The next transition takes the step `exp(state.log_step)`. The step size to
+# keep is `dual_averaging_averaged_step_size(state)`: `exp(state.log_step_bar)`
+# once an update has run, and before that the step size of the restart.
 #
 # Nothing is checked here. An acceptance rate outside 0 to 1, a NaN, or a step
 # size that is not positive goes through the arithmetic, so a caller that
@@ -27,7 +28,8 @@ The state of dual averaging that starts at `step_size`, as the record
 `step_size`, the restart is iteration one, and the next transition takes
 `exp(state.log_step) == step_size`. No update has averaged a step yet, so
 `log_step_bar` is zero until [`dual_averaging_update`](@ref) or
-[`dual_averaging_update_used`](@ref) has run once.
+[`dual_averaging_update_used`](@ref) has run once. Read the step size to keep
+with [`dual_averaging_averaged_step_size`](@ref), which knows this.
 """
 dual_averaging_restart(step_size) =
     (; mu = log(oftype(step_size, 10)) + log(step_size), m = 1, hbar = zero(step_size),
@@ -68,3 +70,23 @@ function dual_averaging_update_used(state, acceptance_rate, target, gamma, t0, k
     log_step = state.mu - sqrt(t) / gamma * hbar
     (; mu = state.mu, m = state.m + 1, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar)
 end
+
+"""
+    dual_averaging_averaged_step_size(state)
+
+The step size to keep when adaptation ends. Once an update has run it is
+`exp(state.log_step_bar)`, the exponential of the average of the logarithms
+of the steps.
+
+A state that no update has moved since its restart has averaged no step. Its
+`log_step_bar` is the zero of the restart, and `exp(0) = 1` is a step size
+that has nothing to do with the one the state was started from. For such a
+state this gives the step size of the restart, `exp(state.log_step)`: what a
+caller keeps when it ends adaptation before the first update is the step
+size it began with.
+
+The restart is iteration one and each update of either kind adds one, so
+`state.m == 1` is what says that no update has run.
+"""
+dual_averaging_averaged_step_size(state) =
+    exp(ifelse(state.m == 1, state.log_step, state.log_step_bar))

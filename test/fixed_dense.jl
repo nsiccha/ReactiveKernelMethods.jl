@@ -47,13 +47,17 @@ end
         fields = (:mu, :m, :hbar, :log_step, :log_step_bar)
         state = map(n -> Symbol(:da_, n), fields)
         held(record) = NamedTuple{state}(values(record))
-        # The text is the three functions of `src/dual_averaging.jl` over the record of the state. The
-        # state's updates call them and take the fields of what they return, and so does the rule of the
-        # NUTS segment. The arithmetic is written out here once more, as the updates had it before the
-        # functions were their text, so the numbers of a warm-up are held and not only the two routes.
+        # The text is the four functions of `src/dual_averaging.jl` over the record of the state. The
+        # state's updates call the first three and take the fields of what they return, and so does the
+        # rule of the NUTS segment; the state's `average` is the fourth. The arithmetic is written out
+        # here once more, as the updates had it before the functions were their text, so the numbers of
+        # a warm-up are held and not only the two routes.
         start = dual_averaging_restart(T(0.3))
         @test keys(start) == fields
         @test values(start) === (log(T(10)) + log(T(0.3)), 1, zero(T), log(T(0.3)), zero(T))
+        # The step size to keep is that of the restart until an update has run, and from then on the
+        # exponential of the average.
+        @test dual_averaging_averaged_step_size(start) === exp(log(T(0.3)))
         build(update) = compile_state_transition(DenseWindowPieces.step_size_rule, update,
             (; acceptance=T(0.5), settings..., held(start)...); outputs=(state..., :step_size))
         again, adapt, adapt_used = build(:again!), build(:adapt!), build(:adapt_used!)
@@ -77,6 +81,7 @@ end
             log_step_bar += t^T(-0.75) * (log_step - log_step_bar)
             theirs = dual_averaging_update(theirs, acceptance, values(settings)...)
             @test values(theirs) === (mu, m, hbar, log_step, log_step_bar)
+            @test dual_averaging_averaged_step_size(theirs) === exp(log_step_bar)
             result = run!(adapt; ours..., acceptance)
             ours = NamedTuple{state}(values(result)[1:5])
             @test values(ours) === values(theirs)
@@ -94,6 +99,7 @@ end
             m += 1
             theirs = dual_averaging_update_used(theirs, acceptance, values(settings)...)
             @test values(theirs) === (mu, m, hbar, log_step, log_step_bar)
+            @test dual_averaging_averaged_step_size(theirs) === exp(log_step_bar)
             ours = NamedTuple{state}(values(run!(adapt_used; ours..., acceptance))[1:5])
             @test values(ours) === values(theirs)
         end
