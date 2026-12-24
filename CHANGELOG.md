@@ -17,9 +17,11 @@ this file. An entry that breaks something a dependant relies on says
   `dual_averaging_update_used`,** exported. They are dual averaging's
   arithmetic over the record of its state,
   `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at a step
-  size, one update as Stan, DynamicHMC and WarmupHMC run it, and one as
-  BlackJAX runs it. The next transition takes `exp(state.log_step)`, and the
-  step size to keep is `exp(state.log_step_bar)`.
+  size, one update as DynamicHMC and WarmupHMC run it, and one as BlackJAX
+  runs it. (The first differs from Stan's in its count alone: Stan's first
+  update is iteration one, as the paper's.) The next transition takes
+  `exp(state.log_step)`, and the step size to keep is
+  `exp(state.log_step_bar)`.
 - **The text is one file in plain Julia, `src/dual_averaging.jl`:** function
   definitions with their docstrings, which name `Base` and nothing else. It
   has no module, no `using` and no macro of this package. This package
@@ -68,10 +70,11 @@ this file. An entry that breaks something a dependant relies on says
   were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
   ones, and nothing said so. It is now an `ArgumentError` that names
   `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
-  the same words as its runtime checks do (`runtime_checks`), and the C++ source
-  throws `std::invalid_argument`. A caller whose ratios can be such tests them
-  before the call, `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or
-  catches the refusal.
+  the same words as its runtime checks do (`runtime_checks`), and the C++
+  function returns the status 1 and no message. A caller whose ratios can be
+  such tests them before the call,
+  `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or catches the
+  refusal.
 - **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
   is never taken.
 - **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
@@ -203,6 +206,32 @@ this file. An entry that breaks something a dependant relies on says
   that meets both conditions" and "the forms of the two methods, and a
   compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
   start that is drawn, and what the constructor refuses".
+
+### `lbfgs_method` and `pathfinder_method` say whether their start was finite
+
+- **`finite` is a result of every path.** It was one only of a path whose
+  start is drawn. A start given as `position` at which the log density or its
+  gradient is not finite ended the path with `converged = false` and
+  `iterations = 0`, as a first search without a step does and as
+  `max_iterations = 0` does. Only the count `evaluations = 1` told it from the
+  first, and nothing told it from the second.
+- **Breaking, for a caller who takes the results by position** (the tuple of a
+  JAX module's `transition`, or the C++ entry): a path from a given start has
+  one result more. In `lbfgs_method` `finite` is the last; in
+  `pathfinder_method` it stands before `rng`, which was the last. Take the
+  results by the names in `OUTPUTS`. A path whose start is drawn has the
+  results it had, in the same order.
+- **The docstrings say what they did not:** that a prepared call lends its
+  result arrays, and how to keep several paths; the four ways in which
+  `best_iteration` is 0, of which a start at the maximum is one; that a
+  start that is not finite ends the path; and when `pareto_shape` is no
+  shape: `Inf` with fewer than 25 draws, and `NaN` with 25 to 29, as in
+  arviz-stats. Hold it to a threshold as `pareto_shape <= 0.7`:
+  `pareto_shape > 0.7` is false for a `NaN` too.
+- Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
+  with a large offset"; `test/pathfinder_method.jl`, "a path that cannot leave
+  its first point" and "ratios that are no numbers, or that are all -Inf, have
+  no weights".
 
 ### A call converts a setting as the constructor does, and compiled Julia names the input that it refuses
 

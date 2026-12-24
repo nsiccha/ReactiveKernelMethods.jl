@@ -225,9 +225,10 @@ end
         density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
         previous_window_step)
-    # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
-    # (`fit!`): a restart is iteration one, and the average takes the step each
-    # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
+    # Dual averaging of the step size with the count of DynamicHMC and WarmupHMC
+    # (`fit!`): a restart is iteration one, where Stan's first update is, and the
+    # average takes the step each update proposes, as Stan's does. BlackJAX's
+    # warm-up in `fixed.jl` differs in both (`fit_used!`).
     da = dual_averaging(; target=target_acceptance)
     # The halo: the leaves the metric is fitted to.
     halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,

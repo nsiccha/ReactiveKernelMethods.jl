@@ -54,9 +54,9 @@ include(_traceable_text, "dual_averaging.jl")
         (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
     end
 
-    # One transition's acceptance rate. This is Stan's update as DynamicHMC and
-    # WarmupHMC run it: the restart was iteration one, so the first update is
-    # iteration two, and the average takes the step this update proposes.
+    # One transition's acceptance rate. The average takes the step this update
+    # proposes, as in Stan. The count is DynamicHMC's and WarmupHMC's: the
+    # restart was iteration one, so the first update is iteration two.
     fit!(acceptance) = begin
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
             (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),

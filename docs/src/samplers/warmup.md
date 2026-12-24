@@ -14,7 +14,7 @@ A rule is a state with its own updates. Dual averaging moves the logarithm of th
 code("src/adaptation.jl"; from=r"^@kernel dual_averaging", to=r"^end$", limit=40)
 ```
 
-It has two updates because the shipped warm-ups differ in their arithmetic. `fit!` is Stan's update as DynamicHMC and WarmupHMC run it. `fit_used!` is BlackJAX's: its first update is iteration one, and its average takes the step the transition used.
+It has two updates because the shipped warm-ups differ in their arithmetic. `fit!` is the update as DynamicHMC and WarmupHMC run it: the restart is iteration one, so the first update is iteration two (in Stan it is iteration one), and the average takes the step the update proposes, as in Stan. `fit_used!` is BlackJAX's: its first update is iteration one, and its average takes the step the transition used.
 
 Each update calls a function over the record of the state. The arithmetic stands once, in `src/dual_averaging.jl`: plain Julia without a macro of this package, which a package can take as it is. This is `fit!`'s:
 

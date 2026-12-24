@@ -63,7 +63,7 @@ end
         # zero of the restart, so it keeps the step size 1, whatever step size it was restarted from.
         unmoved = run!(again; held(start)...)
         @test values(unmoved)[1:5] === values(dual_averaging_restart(one(T)))
-        # Stan's update as DynamicHMC and WarmupHMC run it: the first one is iteration two, and the
+        # The update as DynamicHMC and WarmupHMC run it: the first one is iteration two, and the
         # average takes the step this update proposes.
         ours, theirs = held(start), start
         mu, m, hbar, log_step, log_step_bar = values(start)

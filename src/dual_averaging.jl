@@ -37,10 +37,12 @@ dual_averaging_restart(step_size) =
     dual_averaging_update(state, acceptance_rate, target, gamma, t0, kappa)
 
 The state after one transition with the acceptance rate `acceptance_rate`,
-towards the rate `target`. This is Stan's update as DynamicHMC and WarmupHMC
-run it: the restart was iteration one, so the first update is iteration two,
-and the average takes the step that this update proposes. The usual settings
-are `gamma = 0.05`, `t0 = 10` and `kappa = 0.75`.
+towards the rate `target`. The average takes the step that this update
+proposes, as in Hoffman and Gelman (2014, Algorithm 6) and in Stan. The count
+is that of DynamicHMC and WarmupHMC: the restart was iteration one, so the
+first update is iteration two. In the paper and in Stan the first update is
+iteration one. The usual settings are `gamma = 0.05`, `t0 = 10` and
+`kappa = 0.75`.
 
 After the last update the step size to keep is `exp(state.log_step_bar)`. The
 update at iteration `m` moves `log_step_bar` by the weight `m^-kappa` towards
