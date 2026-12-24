@@ -775,7 +775,9 @@ this file. An entry that breaks something a dependant relies on says
 - **What the refusals pass over:** an argument that holds a record, as a
   phase point is, a named tuple or a random stream. A method of a state that
   is handed `z` whole writes the caller's fields with `z = z0` and with
-  `copy!(z, z0)`, and `r = (; r..., counter=0)` sets the caller's stream. So
+  `copy!(z, z0)`, and `r = (; r..., counter=0)` sets the caller's stream. (In
+  a method whose name has no `!` such a line is refused, see the next
+  section.) So
   one text can be built for one call and refused for another. In a free
   update an assignment to the name of a record is refused as before, in the
   words that it "would name another record".
@@ -789,6 +791,41 @@ this file. An entry that breaks something a dependant relies on says
   every write through a state or a record that is handed whole.
 - Tested in `test/update_syntax.jl` and, for a rule and an observer, in
   `test/extensions.jl`.
+
+### A method without `!` does not assign the name of a stream that it was given
+
+- **Breaking: such a method of a state is no longer built.** A method
+  without `!` changes nothing. One that assigns the name of an argument
+  which holds a stream or another named tuple is refused where its call is
+  built, whether the build holds the argument as a record or as one value:
+
+  ```julia
+  restarted(r) = begin
+      r = (; r..., counter=0)
+      coin = rand(r)
+      return coin
+  end
+  ```
+
+  The same for `r = other` and `r = f(r)`. A draw before such a line would
+  move the caller's stream, and one after it the new one.
+- **Up to 0.1.95 the line did one of two things, and nothing said which.**
+  - Where an update of the state draws from the stream by its name, or
+    writes a field of it, the line overwrote the caller's stream. After
+    `restarted(rng)` the caller's `rand(rng)` was the second draw of the
+    stream, wherever the stream stood, so the caller drew numbers again
+    that it had drawn before.
+  - Elsewhere it changed a copy that the call held. The caller's stream
+    stayed, and a draw before the line did not move it either.
+- **What to change:** give the new value a name of its own,
+  `mine = (; r..., counter=0)`. `rand(mine)` leaves the caller's stream as
+  it is. It is built where the build holds the caller's stream as a record,
+  the first of the two cases. In the other one it is refused, as before, in
+  the words that "this step was given none".
+- An argument that holds a number or an array is handed over in a copy, and
+  a method without `!` may assign its name, as before. So may a routine that
+  a layer puts in place of another.
+- Tested in `test/update_syntax.jl`.
 
 ### An update can call the function whose name it assigns
 

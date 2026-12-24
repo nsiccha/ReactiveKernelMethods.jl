@@ -1407,6 +1407,91 @@ end
         name_another!(__self__, p, q)
     end
 end
+# Methods without `!` that assign the name of an argument, or give the new value a name of its own (`onward`). `mine`,
+# `coin` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
+# where an update draws from it by its name, and as one value elsewhere: `given_stream` has no such draw, and
+# `given_record` has one.
+@kernel given_stream(y, v, rng) = begin
+    restarted(r) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    late(r) = begin
+        coin = rand(r)
+        if coin > 2
+            r = (; r..., counter=0)
+        end
+        return coin
+    end
+    halved(x) = begin
+        x = x / 2
+        return x
+    end
+    doubled(u) = begin
+        u = 2 .* u
+        total = sum(u)
+        return total
+    end
+    restart!() = begin
+        y += restarted(rng)
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+    late!() = begin
+        y += late(rng)
+    end
+    halve!() = begin
+        y = halved(y) + y
+    end
+    double!() = begin
+        y = doubled(v) + sum(v)
+    end
+end
+@kernel given_record(y, rng) = begin
+    restarted(r) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    late(r) = begin
+        coin = rand(r)
+        if coin > 2
+            r = (; r..., counter=0)
+        end
+        return coin
+    end
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    restart!() = begin
+        y += restarted(rng)
+        y += rand(rng)
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+    late!() = begin
+        y += late(rng)
+    end
+    onward!() = begin
+        y += onward(rng)
+        y += rand(rng)
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -3026,6 +3111,29 @@ end
     end
     # A free update has names of its own, and says so.
     @test_throws "`to = ...` in name_another! would name another record" build(:names_another!)
+end
+
+@testset "a method without `!` does not assign the name of an argument that holds a stream" begin
+    drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
+    rng = random_stream(3, 2)
+    one_value(name) = compile_state_transition(UpdateSyntax.given_stream, name, (; y=4.0, v=[1.0, 2.0], rng); outputs=(:y, :v))
+    record(name) = compile_state_transition(UpdateSyntax.given_record, name, (; y=4.0, rng); outputs=(:y,))
+    # Up to 0.1.95 `restart!` was built in both. In `given_record` it set the caller's counter to 0, and the draw after
+    # the call was the stream's second, wherever the stream stood.
+    @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
+            (name, method) in ((:restart!, "restarted"), (:replace!, "replaced"), (:late!, "late"))
+        @test_throws "`r = ...` in `$method` gives another value to the name of an argument that holds a named tuple or a " *
+            "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" build(name)
+    end
+    # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
+    # number and an array are handed over in a copy.
+    @testset "$name, held as $held" for (held, name, s, expected) in (
+            ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
+            ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
+        @test first(values(run!(s))) == expected
+        @test first(values(transition!(prepare_julia(s)))) == expected
+    end
+    @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
 end
 
 @testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin
