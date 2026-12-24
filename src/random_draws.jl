@@ -139,12 +139,11 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         get(s.source.types, like, Any) <: AbstractArray{Float32}
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
-# What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement has run by
-# then. So a name that the text gives to a stream of its own, as in `mine = (; r..., counter=0)`, holds none yet, and
-# the draw writes nothing that was there before the call. Whether a stream is there is asked where the draw is built.
-# `root` is what the first name of the stream stands for, `p` in `rand(p.rng)`. Where the call gives a named tuple as
-# one value under it, the stream was there before, also if nothing has read that field yet: that is refused as it was,
-# and not passed over.
+# What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`), where its stream begins
+# with a name that the text of the update assigns itself and that is no argument of it (`_kr_own_draws`). No statement
+# has run by then. So `mine` of `mine = (; r..., counter=0)` holds no stream yet, and the draw writes nothing that was
+# there before the call. Whether a stream is there is asked where the draw is built. If the name holds a named tuple
+# already (`root` is what it stands for), the draw is noted or refused as every other is.
 Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(root), @nospecialize(args::Tuple))
     told(x) = x isa Symbol && (T = get(s.source.types, x, Any); T <: NamedTuple && isconcretetype(T))
     generator = getfield(args, 1)
