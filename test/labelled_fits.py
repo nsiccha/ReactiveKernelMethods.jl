@@ -70,11 +70,12 @@ class Started(Exception):
 
 
 def call(export, output, resume, start):
-    """``run_fits`` on three fits, with ``start`` in the place of a batch's run."""
+    """``run_fits`` on five fits, with ``start`` in the place of a batch's run."""
     bundle = ExportBundle(export, kind="fixed_dense", chains=2, draws=5, warmup=20, max_tree_depth=3)
     jobs = [FitJob(name, dict(shift=np.full(3, shift), scale=np.ones(3), labels=labels), 40)
             for name, shift, labels in (("a", 0.0, ["north", "south"]), ("b", 1.0, ["north", "south"]),
-                                        ("c", 0.0, ["north", "west"]))]
+                                        ("c", 0.0, ["north", "west"]),
+                                        ("d", 0.0, ["north", float("nan")]), ("e", 1.0, ["north", float("nan")]))]
     try:
         with patch("rkm_fits._run_group_lanes", side_effect=start):
             run_fits(bundle, jobs, output, batch_size=2, segment_draws=20, resume=resume)
@@ -92,12 +93,13 @@ def check_labelled_fits(export, output):
         source.write(LABELS)
     bundle, jobs = call(labelled, run, False, Started)
     prepared = bundle.prepare(jobs[0].inputs)
-    assert b" at 0x" not in canonical(_signature(prepared, bundle.initial_values(jobs[0], prepared)))
+    assert b" at 0x" not in canonical(_signature("a", prepared, bundle.initial_values(jobs[0], prepared)))
     # `b` differs from `a` in a number and shares its batch. `c` differs in one
-    # string alone, which is static to JAX, so it cannot.
+    # string alone, which is static to JAX, so it cannot. `d` and `e` have a NaN
+    # among their strings, each its own, and JAX calls no two of those equal.
     ledger = fit_ledger(run)
     group = {name: attempt["group"] for name, attempt in ledger["attempts"].items()}
-    assert group["a"] == group["b"] != group["c"], group
+    assert group["a"] == group["b"] and len(set(group.values())) == 4, group
     subprocess.run([sys.executable, "-B", __file__, str(labelled), str(run)], check=True)
     # Any other difference of the names is refused, before a batch is started.
     ledger = fit_ledger(run)

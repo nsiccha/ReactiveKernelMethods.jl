@@ -529,6 +529,20 @@ end
         y = exp(x, curve)
     end
 end
+# A kernel of the module with one result, called by its name. Its text and that of the update have a vector
+# times a matrix of one row, and no value of the entry has the shape of either result.
+ReactiveKernels.@kernel spread(x, y) = begin
+    gap = x .- y
+    outer = gap * transpose(gap)
+    halved = outer ./ 2
+end
+@kernel spreads(x, y) = begin
+    add!() = begin
+        total = zero(x * transpose(x))
+        added = spread(x, y)
+        total = total .+ added
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -1502,6 +1516,262 @@ end
         name_another!(__self__, p, q)
     end
 end
+# A free update that draws from a stream of its own, beside a number that the call holds for it.
+@kernel draws_ahead!(state, rng, shift) = begin
+    mine = (; rng..., counter=rng.counter + shift)
+    coin = rand(mine)
+    state.y += coin
+end
+# Methods without `!` that assign the name of an argument, or give the new value a name of its own (`onward`). `mine`,
+# `coin`, `other` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
+# where an update draws from it by its name, and as one value elsewhere: `given_stream` has no such draw, and
+# `given_record` has one.
+@kernel given_stream(y, v, rng) = begin
+    restarted(r) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    late(r) = begin
+        coin = rand(r)
+        if coin > 2
+            r = (; r..., counter=0)
+        end
+        return coin
+    end
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    # The draw from `mine` leaves `r` where it was.
+    both(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        other = rand(r)
+        return coin + 10 * other
+    end
+    zeroed(r) = begin
+        r.counter = 0
+        coin = rand(r)
+        return coin
+    end
+    advanced(r) = begin
+        coin = rand(r)
+        r.counter += 1
+        return coin
+    end
+    spread(r, other) = begin
+        r .= other
+        coin = rand(r)
+        return coin
+    end
+    copied(r, other) = begin
+        copy!(r, other)
+        coin = rand(r)
+        return coin
+    end
+    halved(x) = begin
+        x = x / 2
+        return x
+    end
+    doubled(u) = begin
+        u = 2 .* u
+        total = sum(u)
+        return total
+    end
+    zero!() = begin
+        y += zeroed(rng)
+    end
+    advance!() = begin
+        y += advanced(rng)
+    end
+    spread!() = begin
+        y += spread(rng, rng)
+    end
+    take!() = begin
+        y += copied(rng, rng)
+    end
+    restart!() = begin
+        y += restarted(rng)
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+    late!() = begin
+        y += late(rng)
+    end
+    onward!() = begin
+        y += onward(rng)
+    end
+    onward_twice!() = begin
+        y += onward(rng)
+        y += onward(rng)
+    end
+    both!() = begin
+        y += both(rng)
+    end
+    halve!() = begin
+        y = halved(y) + y
+    end
+    double!() = begin
+        y = doubled(v) + sum(v)
+    end
+end
+@kernel given_record(y, rng) = begin
+    restarted(r) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    late(r) = begin
+        coin = rand(r)
+        if coin > 2
+            r = (; r..., counter=0)
+        end
+        return coin
+    end
+    zeroed(r) = begin
+        r.counter = 0
+        coin = rand(r)
+        return coin
+    end
+    advanced(r) = begin
+        coin = rand(r)
+        r.counter += 1
+        return coin
+    end
+    spread(r, other) = begin
+        r .= other
+        coin = rand(r)
+        return coin
+    end
+    copied(r, other) = begin
+        copy!(r, other)
+        coin = rand(r)
+        return coin
+    end
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    zero!() = begin
+        y += zeroed(rng)
+    end
+    advance!() = begin
+        y += advanced(rng)
+    end
+    spread!() = begin
+        y += spread(rng, rng)
+    end
+    take!() = begin
+        y += copied(rng, rng)
+    end
+    # A write into a record of the method's own.
+    stepped(r) = begin
+        mine = (; r..., counter=r.counter + 4)
+        mine.counter += 1
+        coin = rand(mine)
+        return coin
+    end
+    step!() = begin
+        y += stepped(rng)
+        y += rand(rng)
+    end
+    restart!() = begin
+        y += restarted(rng)
+        y += rand(rng)
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+    late!() = begin
+        y += late(rng)
+    end
+    # The name with `!`, as the refusal says: the caller's stream begins again.
+    zeroed!(r) = begin
+        r.counter = 0
+    end
+    begin_again!() = begin
+        zeroed!(rng)
+        y += rand(rng)
+    end
+    onward!() = begin
+        y += onward(rng)
+        y += rand(rng)
+    end
+    ahead!() = begin
+        draws_ahead!(__self__, rng, rng.counter)
+        y += rand(rng)
+    end
+end
+# A stream inside a named tuple. `given_inside` hands `p` to a method, so the build holds it as one value and nothing
+# has read `p.rng` when the call of `pulled` is built. `drawn_inside` draws by the name, and `p` is a record there.
+@kernel given_inside(y, p) = begin
+    pulled(z) = begin
+        coin = rand(z.rng)
+        return coin
+    end
+    pull!() = begin
+        y += pulled(p)
+        y += pulled(p)
+    end
+end
+@kernel drawn_inside(y, p) = begin
+    pull!() = begin
+        y += rand(p.rng)
+        y += rand(p.rng)
+    end
+end
+# The same stream below the state that an update is given whole, beside a number that the call holds.
+@kernel draws_below!(state, by) = begin
+    state.y += by * rand(state.p.rng)
+end
+@kernel given_below(y, p) = begin
+    pull!() = begin
+        draws_below!(__self__, y)
+        draws_below!(__self__, y)
+    end
+end
+# The same stream below a state that the state holds and that the text assigns anew after the draw. A held state shares
+# what it is given, so the draw is of the caller's stream. (A phase point has a copy.)
+@kernel scaled_state(p, x) = begin
+    level = p.scale * x
+    lift!() = begin
+        level += 1
+    end
+end
+@kernel given_in_state(y, p, x) = begin
+    noise = scaled_state(p, x)
+    spare = scaled_state(p, x)
+    jump!(by) = begin
+        y += by * rand(noise.p.rng)
+        noise = spare
+    end
+    pull!() = begin
+        jump!(y)
+        jump!(y)
+    end
+end
+# An argument that the call leaves out, whose default is the state's stream.
+@kernel given_default(y, rng) = begin
+    noisy(x; r=rng) = x + rand(r)
+    pull!() = begin
+        y = noisy(y)
+        y += rand(rng)
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -2428,6 +2698,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "index_vector" => (owned(S.restricted, :evaluate!, (; value=0.0, picked=zeros(2, 4), tail=0.0, x=[1.0, 2.0, 3.0, 4.0],
             A=reshape(collect(1.0:16.0), 4, 4), rows=[1, 3]), (:value, :picked, :tail)),
             (136.0, [1.0 5.0 9.0 13.0; 3.0 7.0 11.0 15.0], 8.0), 0),
+        # x - y = [0.5, 1.5], and half of its outer product.
+        "kernel_with_one_result" => (owned(S.spreads, :add!, (; x=[1.0, 2.0], y=[0.5, 0.5]), (:total,)),
+            ([0.125 0.375; 0.375 1.125],), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),
@@ -3134,6 +3407,73 @@ end
     end
     # A free update has names of its own, and says so.
     @test_throws "`to = ...` in name_another! would name another record" build(:names_another!)
+end
+
+@testset "a method without `!` does not assign the name of an argument that holds a stream, and does not write into it" begin
+    drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
+    rng = random_stream(3, 2)
+    one_value(name) = compile_state_transition(UpdateSyntax.given_stream, name, (; y=4.0, v=[1.0, 2.0], rng); outputs=(:y, :v))
+    record(name) = compile_state_transition(UpdateSyntax.given_record, name, (; y=4.0, rng); outputs=(:y,))
+    # Up to 0.1.95 `restart!` was built in both. In `given_record` it set the caller's counter to 0, and the draw after
+    # the call was the stream's second, wherever the stream stood.
+    @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
+            (name, method) in ((:restart!, "restarted"), (:replace!, "replaced"), (:late!, "late"))
+        @test_throws "`r = ...` in `$method` gives another value to the name of an argument that holds a named tuple or a " *
+            "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" build(name)
+    end
+    # A write into the stream: up to 0.1.95 `zero!` set the caller's counter in `given_record`. In `given_stream` the
+    # caller's next draw came from the new counter and the stream came back as it was, and `take!` changed a copy.
+    @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
+            (name, method) in ((:zero!, "zeroed"), (:advance!, "advanced"), (:take!, "copied"),
+                (:spread!, "spread"))
+        @test_throws "the method `$method` writes into its argument `r`, which holds a named tuple or a stream. A method " *
+            "without `!` changes nothing that it is given. Give the new value a name of its own, as in " *
+            "`mine = (; r..., field=value)`, and use that from there on; or name the method `$(method)!`" build(name)
+    end
+    # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
+    # number and an array are handed over in a copy.
+    @testset "$name, held as $held" for (held, name, s, expected) in (
+            ("one value", :onward!, one_value(:onward!), 4 + drawn(7)),
+            ("one value", :onward_twice!, one_value(:onward_twice!), 4 + drawn(7) + drawn(7)),
+            ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
+            ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
+            ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
+            ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
+            ("a record", :begin_again!, record(:begin_again!), 4 + drawn(0)),
+            ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
+        @test first(values(run!(s))) == expected
+        @test first(values(transition!(prepare_julia(s)))) == expected
+    end
+    @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
+end
+
+@testset "a draw from a stream that the call only leads to moves the caller's stream, or is refused" begin
+    drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
+    p, moved = (; rng=random_stream(3, 2), scale=1.5), (; rng=random_stream(3, 4), scale=1.5)
+    once = 4 + 4 * drawn(2)
+    # Built, the second draw is the one after the first, and the stream comes back at 4. It must not be built and come
+    # back at 2, and no draw may be repeated: the caller would draw the same numbers again without a word.
+    @testset "$name" for (name, state, inputs, expected, refusable) in (
+            ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), false),
+            ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), true),
+            ("below the whole state", UpdateSyntax.given_below, (; y=4.0, p), (once + once * drawn(3), moved), true),
+            ("below a held state", UpdateSyntax.given_in_state, (; y=4.0, p, x=2.0),
+                (once + once * drawn(3), moved, 2.0), true),
+            ("as a default", UpdateSyntax.given_default, (; y=4.0, rng=random_stream(3, 2)),
+                (4 + drawn(2) + drawn(3), random_stream(3, 4)), true))
+        s = try
+            compile_state_transition(state, :pull!, inputs; outputs=keys(inputs))
+        catch err
+            refusable && err isa ArgumentError || rethrow()
+            err
+        end
+        if s isa ArgumentError
+            @test occursin("draws from a stream", s.msg)
+        else
+            @test Tuple(values(run!(s))) == expected
+            @test Tuple(values(transition!(prepare_julia(s)))) == expected
+        end
+    end
 end
 
 @testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin

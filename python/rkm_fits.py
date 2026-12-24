@@ -93,11 +93,17 @@ def prepared_fingerprint(prepared):
     return digest(canonical([str(structure), [_leaf_fingerprint(x) for x in leaves]]))
 
 
-def _signature(prepared, initial):
+def _holds_nan(leaf):
+    return isinstance(leaf, np.ndarray) and leaf.dtype.hasobject and any(
+        isinstance(x, (float, complex, np.generic)) and x != x for x in leaf.flat)
+
+
+def _signature(fit_id, prepared, initial):
     """What fits must share to run as one batch. It names the batch's folder, so every call must repeat it.
 
     A string is static to JAX: fits whose strings differ cannot be stacked, so
-    its contents count here, where a number's shape and dtype are enough.
+    its contents count here, where a number's shape and dtype are enough. A NaN
+    among strings equals no other NaN, so such a fit is a batch of its own.
     """
     def described(leaf):
         array = np.asarray(leaf)
@@ -106,7 +112,8 @@ def _signature(prepared, initial):
     leaves, structure = _prepared_leaves(prepared)
     starts, start_structure = jax.tree.flatten(initial)
     return dict(names=list(prepared), data=[str(structure), [described(x) for x in leaves]],
-                starts=[str(start_structure), [described(x) for x in starts]])
+                starts=[str(start_structure), [described(x) for x in starts]],
+                alone=fit_id if any(map(_holds_nan, leaves)) else None)
 
 
 def _installed_version(package):
@@ -362,7 +369,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
             initials[job.fit_id] = bundle.initial_values(job, prepared[job.fit_id])
             identity.update(prepared=prepared_fingerprint(prepared[job.fit_id]),
                             initial_values=fingerprint(initials[job.fit_id]))
-            signature = digest(canonical(_signature(prepared[job.fit_id], initials[job.fit_id])))
+            signature = digest(canonical(_signature(job.fit_id, prepared[job.fit_id], initials[job.fit_id])))
             groups[signature].append(job)
         except Exception as error:
             attempts[job.fit_id] = dict(status="invalid", error_type=type(error).__name__, error=str(error))
