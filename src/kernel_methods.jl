@@ -464,7 +464,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             "write `copy!($name, ...)` to overwrite its fields"))
         slot = scope.arguments[name] = Symbol(prefix, name)
         if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
-            _record_layout!(s.source,slot,s.source.layouts.values[name])
+            _record_layout!(s.source,slot,_given_example(s.source.layouts,name))
         end
         if haskey(formals,name)
             given = formals[name]
@@ -956,7 +956,7 @@ end
 # `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns.
 function _hint_results!(ctx, name, actual, slots, fields)
     !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual) || return
-    example = ctx.layouts.values[actual]
+    example = _given_example(ctx.layouts,actual)
     example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
         "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), " *
         "but it returns (; $(join(fields, ", ")))"))
@@ -1007,7 +1007,7 @@ Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(des
             (haskey(scope.arguments,target.name) ? scope.arguments : scope.records)[target.name] = record
         end
         # `hints=(; r=(; slope=x))` gives examples for the fields of `r`.
-        example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values,held,nothing)
+        example = isnothing(ctx.layouts) || !haskey(ctx.layouts.values,held) ? nothing : _given_example(ctx.layouts,held)
         example isa NamedTuple && foreach(n -> isdefined(record,n) && _record_layout!(ctx,getfield(record,n),getfield(example,n)),
             _julia_names(fieldnames(typeof(example))))
         return Symbol[getfield(record,n) for n in fields]
@@ -1052,7 +1052,7 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
     end
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
-        example = s.source.layouts.values[actual]
+        example = _given_example(s.source.layouts,actual)
         outputs = _source_names(s.source,dest)
         examples = dest isa Symbol ? (example,) : Tuple(example)
         length(outputs) == length(examples) || throw(ArgumentError(
@@ -1134,7 +1134,7 @@ Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(
         for (n,callee) in zip(slots,Any[callees...])
             callee isa Symbol && _kernel_has_binding(s,callee) || continue
             actual = _kernel_ref(s,callee)
-            haskey(s.source.layouts.values,actual) && _record_layout!(s.source,n,s.source.layouts.values[actual])
+            haskey(s.source.layouts.values,actual) && _record_layout!(s.source,n,_given_example(s.source.layouts,actual))
         end
     end
     own = _julia_names(names)

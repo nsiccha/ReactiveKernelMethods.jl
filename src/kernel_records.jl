@@ -363,7 +363,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         _clone_record!(ctx, name, template)
     end
     # `hints=(; init=(; gradient=q))` gives examples for the fields of `init`.
-    example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values, name, nothing)
+    example = isnothing(ctx.layouts) || !haskey(ctx.layouts.values, name) ? nothing : _given_example(ctx.layouts, name)
     if example isa NamedTuple
         for (field, value) in pairs(example)
             isdefined(record, field) || throw(ArgumentError("the hint for $name has no field $field to describe; fields: $(keys(record))"))

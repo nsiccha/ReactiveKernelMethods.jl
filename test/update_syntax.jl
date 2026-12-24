@@ -565,6 +565,19 @@ end
         total = scale * inner
     end
 end
+# A kernel that names a transposed vector and goes on with it as Julia's own, in the text that calls it. Beside it
+# `x'`, and a product of three factors.
+ReactiveKernels.@kernel weight_by_row(x, y) = begin
+    r = 2 * transpose(x)
+    weight = r * y
+end
+@kernel weighed_by_row(x, y, A, scale) = begin
+    weigh!() = begin
+        inner = weight_by_row(x, y)
+        through = x' * A * y
+        total = scale * inner + through
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -2125,6 +2138,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             scale=2.0), (:total,)), (43.0,), 0),
         "product_by_dot" => (owned(S.weighed_by_dot, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], scale=2.0), (:total,)),
             (22.0,), 0),
+        # Twice x'y is 22, and x'Ay = 19 as above: 2 * 22 + 19.
+        "product_by_named_row" => (owned(S.weighed_by_row, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], A=[1.0 0.0; 0.0 2.0],
+            scale=2.0), (:total,)), (63.0,), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),

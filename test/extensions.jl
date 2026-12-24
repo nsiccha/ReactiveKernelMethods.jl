@@ -1210,13 +1210,15 @@ end
 # Expressions drawn at random over vectors, matrices and numbers, with the value that Julia gives each.
 const DRAWN_FUNCTIONS = Dict{Symbol,Any}(:+ => +, :- => -, :* => *, :/ => /, :transpose => transpose, :adjoint => adjoint,
     :sum => sum, :maximum => maximum, :length => length, :zero => zero, :copy => copy, :vec => vec, :abs => abs, :exp => exp,
-    :dot => dot, :norm => R.LinearAlgebra.norm)
+    :dot => dot, :norm => R.LinearAlgebra.norm, :map => (a, b) -> map((s, t) -> s + 2 * t, a, b))
 function drawn_text(rng, names, depth)
     depth == 0 && return rand(rng, names)
     part() = drawn_text(rng, names, rand(rng, 0:(depth - 1)))
     place() = rand(rng, (1, Symbol(":")))
-    n = rand(rng, 1:15)
-    n <= 4 ? Expr(:call, :*, part(), part()) : n == 5 ? Expr(:call, rand(rng, (:+, :-)), part(), part()) :
+    n = rand(rng, 1:18)
+    n == 16 ? Expr(:call, :*, part(), part(), part()) : n == 17 ? Expr(Symbol("'"), part()) :
+        n == 18 ? Expr(:call, :map, :((s, t) -> s + 2 * t), part(), part()) :
+        n <= 4 ? Expr(:call, :*, part(), part()) : n == 5 ? Expr(:call, rand(rng, (:+, :-)), part(), part()) :
         n == 6 ? Expr(:call, :/, part(), 2) : n <= 9 ? Expr(:call, rand(rng, (:transpose, :adjoint)), part()) :
         n == 10 ? Expr(:., rand(rng, (:*, :+)), Expr(:tuple, part(), part())) : n == 11 ? Expr(:., :exp, Expr(:tuple, part())) :
         n == 12 ? Expr(:call, rand(rng, (:sum, :maximum, :length, :norm, :zero, :copy, :vec, :-, :abs)), part()) :
@@ -1226,6 +1228,8 @@ function drawn_value(x, values)
     x isa Expr || return x isa Symbol ? values[x] : x
     f, rest = x.args[1], x.args[2:end]
     x.head === :ref && return drawn_value(f, values)[(i isa Int ? i : Colon() for i in rest)...]
+    x.head === Symbol("'") && return drawn_value(f, values)'
+    f === :map && (rest = rest[2:end])
     x.head === :. && return broadcast(DRAWN_FUNCTIONS[f], (collect_row(drawn_value(a, values)) for a in rest[1].args)...)
     DRAWN_FUNCTIONS[f]((drawn_value(a, values) for a in rest)...)
 end
@@ -1277,12 +1281,19 @@ end
         # A matrix of one row is no transposed vector, and a dotted operation makes one of a row.
         :(flat * y) => flat * y, :((2 .* transpose(x)) * y) => (2 .* transpose(x)) * y,
         # What a name keeps, and a row that is turned back.
-        :(transpose(x)) => transpose(x), :(transpose(x) * A) => transpose(x) * A, :(transpose(transpose(x))) => transpose(transpose(x))]
+        :(transpose(x)) => transpose(x), :(transpose(x) * A) => transpose(x) * A, :(transpose(transpose(x))) => transpose(transpose(x)),
+        # `map` over transposed vectors of one kind gives one. Of two kinds it gives a matrix.
+        :(map((s, t) -> s + t, transpose(x), transpose(y)) * y) => map(+, transpose(x), transpose(y)) * y,
+        :(map((s, t) -> s + t, transpose(x), adjoint(y)) * y) => map(+, transpose(x), adjoint(y)) * y]
     for (text, value) in first_pass
         @test alike(example(text, false), value)
     end
-    # What reads the number as an array of one entry was built before, and is.
-    for (text, value) in [:(sum(transpose(x) * y)) => sum(transpose(x) * y), :((transpose(x) * y)[1]) => (transpose(x) * y)[1],
+    # What reads the number as an array of one entry was built before, and is. `x'` and three factors have a shape
+    # where the first pass leaves a name without one.
+    for (text, value) in [:(x') => x', :(x' * y) => x' * y, :(x * y') => x * y', :(x' * A * y) => x' * A * y,
+            :(transpose(x) * A * y + c) => transpose(x) * A * y + c, :(2 * x * transpose(y)) => 2 * x * transpose(y),
+            :(c * flat * y) => c * flat * y, :(c * x' * A * A) => c * x' * A * A,
+            :(sum(transpose(x) * y)) => sum(transpose(x) * y), :((transpose(x) * y)[1]) => (transpose(x) * y)[1],
             :(length(transpose(x) * y)) => 1, :(x * transpose(y)) => x * transpose(y)]
         @test example(text, false) === R._unknown_layout && alike(example(text, true), value)
     end
@@ -1343,10 +1354,48 @@ end
     end
 end
 
+# The same where the name has an example before its equation is read: from an earlier line, from `hints`, or as an input.
+@kernel starts_row(x, y, flat) = begin
+    go!() = begin
+        r = zero(flat)
+        r = 2 * x'
+        inner = r * y
+    end
+end
+@kernel starts_product(x, y, A) = begin
+    go!() = begin
+        inner = zero(dot(x, y))
+        r = transpose(x)
+        inner = r * A * y
+    end
+end
+@kernel names_adjoint(x, y) = begin
+    go!() = begin
+        r = x'
+        inner = r * y
+    end
+end
+@kernel calls_for_row(x, y) = begin
+    go!() = begin
+        r = turned(x)
+        inner = r * y
+    end
+end
+@kernel takes_row(r, y) = begin
+    go!() = begin
+        inner = r * y
+    end
+end
+@kernel scales_row(r) = begin
+    go!() = begin
+        doubled = r .* 2
+    end
+end
+
 @testset "an equation is refused where a transposed vector with a name has another shape than its matrix" begin
     x, y = [1.0, 2.0, 3.0], [0.5, 1.0, 2.0]
-    refused(state, outputs) = try
-        compile_state_transition(state, :go!, (; x, y); outputs)
+    refused(state, outputs; inputs=(; x, y), more...) = try
+        compile_state_transition(state, :go!, inputs; outputs, more...)
         "a method was built"
     catch err
         err isa ArgumentError ? err.msg : rethrow()
@@ -1361,28 +1410,58 @@ end
     @test occursin("is given a transposed vector", turned) && occursin("`back = transpose(", turned)
     # A row that an equation of the state gives.
     @test refused(holds_row, (:x,)) == said("r", "inner = r * y")
+    # A name with an example. The example is a matrix of one row, or the transposed vector itself, also for a function
+    # of Julia that returns one.
+    A, flat = [2.0 1 0; 1 3 0; 0 0 1], [1.0 2.0 3.0]
+    @test refused(starts_row, (:inner,); inputs=(; x, y, flat)) == said("r", "inner = r * y")
+    @test refused(starts_product, (:inner,); inputs=(; x, y, A)) == said("r", "inner = r * A * y")
+    @test refused(names_adjoint, (:inner,)) == said("r", "inner = r * y")
+    for r in (flat, transpose(x))
+        @test refused(names_adjoint, (:inner,); hints=(; r)) == said("r", "inner = r * y")
+    end
+    @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=transpose(x))) == said("r", "inner = r * y")
+    # An input whose example is one. It keeps its entries, from which the run starts.
+    @test refused(takes_row, (:inner,); inputs=(; r=transpose(x), y)) == said("r", "inner = r * y")
+    @test only(values(run!(compile_state_transition(scales_row, :go!, (; r=transpose(x)); outputs=(:doubled,))))) == [2.0 4.0 6.0]
     # What has one shape for both is built, and so is `dot`.
-    A = [2.0 1 0; 1 3 0; 0 0 1]
     built = compile_state_transition(uses_named_row, :go!, (; x, y, A); outputs=(:scaled, :through, :total, :inner))
     scaled, through, total, inner = values(run!(built))
     @test scaled == [2.0 4.0 6.0] && through == [4.0 7.0 3.0] && (total, inner) == (6.0, 8.5)
 
-    # At random: every equation that is built has one shape, for the row and for the matrix, and it is Julia's.
-    row = Dict{Symbol,Any}(:x => x, :y => y, :A => A, :c => 1.5, :r => transpose(x))
-    flat = merge(row, Dict{Symbol,Any}(:r => Matrix(transpose(x))))
+    # At random: every equation that is built has one shape, for the row and for the matrix, and it is Julia's. In some
+    # draws `r` or the result has an example before its equation is read. An equation without a shape is built only
+    # where its result has an example, and nothing compares it then.
+    known = Dict{Symbol,Any}(:x => x, :y => y, :A => A, :c => 1.5)
+    ways = (:(transpose(x)), :(x'), :(c * adjoint(x)), :(transpose(x) * A * A), :(map((s, t) -> s + 2 * t, transpose(x), transpose(y))))
     rng = Xoshiro(20261224)
-    kept, turned_down, wrong = 0, 0, String[]
-    for _ in 1:1200
-        text = drawn_text(rng, (:r, :r, :r, :x, :y, :A, :c, 2), 2)
-        text isa Expr || continue
-        source = R.MethodSource(; inputs=(; x, y, A, c=1.5))
-        R._layout_rule!(R._MathLayout([:x], Any[:(transpose(x))], @__MODULE__), source, (:r,), (:x,))
+    # The example of the result, or what the build says.
+    function resolved(way, text, hints)
+        source = R.MethodSource(; inputs=(; x, y, A, c=1.5), hints)
+        R._layout_rule!(R._MathLayout([:x, :y, :A, :c], Any[way], @__MODULE__), source, (:r,), (:x, :y, :A, :c))
         R._layout_rule!(R._MathLayout([:x, :y, :A, :c, :r], Any[text], @__MODULE__), source, (:out,), (:x, :y, :A, :c, :r))
-        drawn_or_nothing(() -> (R._resolve_layouts!(source); true)) === nothing && (turned_down += 1; continue)
-        haskey(source.layouts.values, :out) || continue
+        foreach(n -> R._source_slot(source, n), (:r, :out))
+        try
+            R._resolve_layouts!(source)
+            source.layouts.values[:out]
+        catch err
+            err isa Union{ArgumentError,DimensionMismatch} ? err.msg : rethrow()
+        end
+    end
+    kept, turned_down, wrong = 0, 0, String[]
+    for _ in 1:1500
+        way, text = rand(rng, ways), drawn_text(rng, (:r, :r, :r, :x, :y, :A, :c, 2), 2)
+        first_r, first_out = rand(rng, (nothing, flat, transpose(x))), rand(rng, 1:4)
+        text isa Expr || continue
+        r = drawn_value(way, known)
+        both = map(v -> drawn_julia(text, merge(known, Dict{Symbol,Any}(:r => v))), (r, Matrix(r)))
+        hints = isnothing(first_r) ? (;) : (; r=first_r)
+        out = resolved(way, text, hints)
+        out isa String && occursin("cannot infer sampler layout for out", out) && continue
+        first_out <= 2 && !isnothing(both[first_out]) && (hints = (; hints..., out=both[first_out]); out = resolved(way, text, hints))
+        out isa String && (turned_down += 1; continue)
         kept += 1
-        shapes = map(v -> (value = drawn_julia(text, v); isnothing(value) ? nothing : drawn_shape(value)), (row, flat))
-        all(==(drawn_shape(source.layouts.values[:out])), shapes) || push!(wrong, string(text))
+        shape = drawn_shape(out)
+        all(value -> !isnothing(value) && drawn_shape(value) == shape, both) || push!(wrong, "r = $way; out = $text; $(keys(hints))")
     end
     @test isempty(wrong)
     @test kept > 200 && turned_down > 50
