@@ -1049,49 +1049,88 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
        level=isnothing(level) || isempty(level.effect) ? nothing : level)
 end
 
-# A kernel whose text ends in `return -dot(q, q) / 2, -q` has one result, the tuple, under the name `__return__` that
-# ReactiveKernels gives it. A method counts the results of a kernel by their names, so the two parts get one each,
-# by their place. What the tuple holds is known when the kernel runs, as with a function.
+# A kernel with one result returns the pair as one tuple: under the name `__return__` that ReactiveKernels gives an
+# expression, as in `return -dot(q, q) / 2, -q`, or under its own, as in `return pair`. A method counts the results of a
+# kernel by their names, so the two parts get one each, by their place.
 @kernel _returned_parts(returned) = begin
     logdensity = returned[1]
     gradient = returned[2]
 end
 Base.@nospecializeinfer function _name_returned(@nospecialize(kernel::PureKernel))
-    spec, whole = getfield(kernel, :spec), :__return__
-    getfield(kernel, :want) === whole && spec isa ReactiveKernels.KernelSpec &&
-        _port_type(getfield(spec, :ports)[whole]) === Any || return kernel
+    spec, result, whole = getfield(kernel, :spec), getfield(kernel, :want), :__return__
     want = (Symbol(whole, 1), Symbol(whole, 2))
-    parts = ReactiveKernels.rename(_returned_parts, :returned => whole, :logdensity => want[1], :gradient => want[2])
-    PureKernel(ReactiveKernels.compose(spec, parts); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
+    parts = ReactiveKernels.KernelSpec[spec]
+    # `compose` joins ports of one type, and a text may declare that of its tuple.
+    S = _port_type(getfield(spec, :ports)[result])
+    if S === Any
+        whole = result
+    else
+        push!(parts, ReactiveKernels.rename(_jax_port_bridge(S, Any), :raw => result, :value => whole))
+    end
+    push!(parts, ReactiveKernels.rename(_returned_parts, :returned => whole, :logdensity => want[1],
+        :gradient => want[2]))
+    PureKernel(ReactiveKernels.compose(parts...); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
+end
+# Whether the one result of a kernel is `:number` or `:array` and so no pair, as far as the build knows it: by the type
+# that the text declares, or by the layout of its value for `examples` of the inputs, which are read and not computed
+# with. `nothing` stands for a tuple and for a value that only a run gives, such as that of a function. The first
+# evaluation takes the two parts of it, and raises where there are none.
+Base.@nospecializeinfer function _single_result(@nospecialize(kernel::PureKernel), examples::Vector{Any})
+    spec, result = getfield(kernel, :spec), getfield(kernel, :want)
+    S = _port_type(getfield(spec, :ports)[result])
+    S === Any || return S <: Number ? :number : S <: AbstractArray ? :array : nothing
+    plan = ReactiveKernels.plan(spec; have=getfield(kernel, :have), want=(result,))
+    length(plan.have) == length(examples) || return nothing
+    value = try
+        _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, [result], true)(examples)
+    catch err
+        # The text does not fit the examples. That is for its evaluation to say, and no answer here.
+        err isa Union{ArgumentError,DimensionMismatch,BoundsError} || rethrow()
+        nothing
+    end
+    value isa Number ? :number : value isa AbstractArray ? :array : nothing
 end
 
 # The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`, or
-# with the data behind the controls where the prototype has data, of the type `D`.
+# with the prototype's `data` behind the controls where a method takes them.
 # A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
 # the method, so it is checked here: its inputs take a chain's position, its centring controls and the data, and it
 # has two results. Two or more of the chain's own names in another order are refused, because position and controls are
 # both vectors and nothing later would tell.
 # A kernel without a `PureKernel` around it has the inputs and the results of its text, as in every method.
-# A kernel that names its results gives them in the order it names them, as every method takes them.
+# A kernel that names its results gives them in the order it names them, as every method takes them. One with one result
+# gives the pair as a tuple. Where the build knows that it is one number or one array, the target forgot the other part.
 # A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
 # slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
-Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}, @nospecialize(D=nothing)) where {T}
+Base.@nospecializeinfer function _warmup_target(@nospecialize(target), @nospecialize(prototype::NamedTuple);
+        data::Bool=false)
     target isa ReactiveKernels.KernelSpec && (target = _sampler_binding(:value_and_gradient, target))
     target isa PureKernel || return target
-    target = _name_returned(target)
-    given = getfield(target, :want)
+    chain = data ? (:position, :control, :data) : (:position, :control)
+    have, given = getfield(target, :have), getfield(target, :want)
+    names, swapped = _symbol_names(have), (:gradient, :logdensity)
+    takes = !isnothing(names) && length(names) == length(chain) && !_chain_order_moved(names, chain)
+    returns = string(given)
+    if takes && given isa Symbol && getfield(target, :spec) isa ReactiveKernels.KernelSpec
+        single = _single_result(target, Any[getfield(prototype, name) for name in chain])
+        if isnothing(single)
+            target = _name_returned(target)
+        else
+            returns = (given === :__return__ ? "" : "`$given`, which is ") * "one $single: the " *
+                (single === :number ? "gradient" : "log density") * " is missing. End its text in " *
+                "`return logdensity, gradient`, or name both in the kernel's `want`"
+        end
+    end
     results = given isa NamedTuple ? keys(given) : given
     _names_results(target) && (target = _by_position(target))
-    have, want = getfield(target, :have), getfield(target, :want)
-    names, swapped = _symbol_names(have), (:gradient, :logdensity)
-    chain = isnothing(D) ? (:position, :control) : (:position, :control, :data)
-    !isnothing(names) && length(names) == length(chain) && want isa Tuple && length(want) == 2 &&
-        !_chain_order_moved(names, chain) && want != swapped && results != swapped || throw(ArgumentError(
-        "a kernel given as `value_and_gradient` takes " * (isnothing(D) ? "the position and the centring controls" :
-            "the position, the centring controls and the prototype's `data`") * " and returns the log " *
-        "density and its gradient, each in this order; this one takes $have and returns $given"))
-    V = Vector{T}
-    types = NamedTuple{(names...,)}(isnothing(D) ? (V, V) : (V, V, D))
+    want = getfield(target, :want)
+    takes && want isa Tuple && length(want) == 2 && want != swapped && results != swapped || throw(ArgumentError(
+        "a kernel given as `value_and_gradient` takes " * (data ?
+            "the position, the centring controls and the prototype's `data`" :
+            "the position and the centring controls") * " and returns the log " *
+        "density and its gradient, each in this order; this one takes $have and returns $returns"))
+    V = Vector{eltype(prototype.position)}
+    types = NamedTuple{(names...,)}(data ? (V, V, typeof(prototype.data)) : (V, V))
     declared, spec = _port_types(getfield(target, :types)), getfield(target, :spec)
     declared == types && return target
     _check_chain_types("value_and_gradient", spec, declared, types)
@@ -1241,7 +1280,8 @@ its next transition as soon as its tree ends, with its own windows. `value_and_g
 is the sampler-frame target: a [`BlackBoxKernel`](@ref), which every form of the
 method calls from outside, or a kernel with those two inputs and two results,
 which every form has inside, so that no caller supplies it: a [`PureKernel`](@ref),
-or what `@kernel` defines, with the inputs and results of its text. The builder
+or what `@kernel` defines, with the inputs and results of its text. Its one
+result may also be the tuple of the two, as in `return pair`. The builder
 declares the kernel's inputs as vectors of the prototype's element type, and
 refuses a kernel whose own declaration does not hold them.
 `prototype` is [`warmuphmc_prototype`](@ref)'s exemplar state.
@@ -1405,7 +1445,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
     target = _warmup_target(isnothing(logdensity) ? value_and_gradient :
-        _density_target(logdensity, to_model, ad_backend, T, data_type), T, data_type)
+        _density_target(logdensity, to_model, ad_backend, T, data_type), prototype; data=holds_data)
     bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,

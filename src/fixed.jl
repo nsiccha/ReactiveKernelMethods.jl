@@ -238,8 +238,8 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
             jax=JAXBinding("rkm_nuts_random", "refresh_factor"))
     randomness = _whmc_randomness(randomness, prototype)
-    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
+    bindings = (; target=_warmup_target(value_and_gradient, prototype), kinetic_velocity=k.velocity,
+        drift=k.drift_velocity, hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
         record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
         summarize=rk(_fixed_summary, :summary; phase=Int, step_size=T, divergences=Int,

@@ -274,9 +274,16 @@ this file. An entry that breaks something a dependant relies on says
   a `PureKernel` `have=(:position, :control)` and
   `want=(:logdensity, :gradient)`, and leave `types` out. Give what `@kernel`
   defines a header of two inputs, the position first, without types, and end
-  its text in `return logdensity, gradient`. A kernel whose text ends in two
-  results, as names or as expressions (`return -dot(q, q) / 2, -q`), is taken
-  as before.
+  its text in `return logdensity, gradient`. A kernel whose text returns the
+  two in another form is taken as before: as expressions
+  (`return -dot(q, q) / 2, -q`), or as one tuple under a name
+  (`pair = (a, b)` and `return pair`).
+- **A kernel that returns one number is refused when the method is built,** in
+  words that say that its gradient is missing and what to return. So is one
+  that returns one array. Both failed before at the first evaluation. The build
+  knows this from the text, which it does not run, or from a type that the text
+  declares. Where neither says it, as for the value of a function, the kernel is
+  taken for a pair, and a wrong one fails at its first evaluation as before.
 - **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
   NUTS module does, where that is not under the name `value_and_gradient`:
   `None` for a kernel, and for a black box of another name that name. `bind`
