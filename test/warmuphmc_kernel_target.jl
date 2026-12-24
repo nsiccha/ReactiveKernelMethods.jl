@@ -4,7 +4,7 @@ module WarmupKernelTarget
 # interpreter, compiled Julia, one kernel for a whole round, and an emitted JAX module, which says that it has
 # nothing to bind. The chain is that of a black box of the same function.
 using Test, LinearAlgebra, ReactiveKernelMethods
-using ReactiveKernels: @kernel, KernelSpec, random_fold
+using ReactiveKernels: @kernel, @traceable, KernelSpec, random_fold
 import JSON
 
 include(joinpath(@__DIR__, "warmuphmc_rounds.jl"))
@@ -115,13 +115,33 @@ end
 @kernel returning_expressions(position, control) = begin
     return -dot(position, position) / 2, -position
 end
+# The tuple under a name, with a type that the text declares, and from a function, whose value the build cannot know.
+@kernel returning_pair(position, control) = begin
+    logdensity = -dot(position, position) / 2
+    pair = (logdensity, -position)
+    return pair
+end
+@kernel returning_typed_pair(position, control) = begin
+    pair::Tuple{Float64,Vector{Float64}} = (-dot(position, position) / 2, -position)
+    return pair
+end
+@traceable unit_pair(position) = (-dot(position, position) / 2, -position)
+@kernel returning_call(position, control) = begin
+    return unit_pair(position)
+end
+@kernel returning_named_call(position, control) = begin
+    pair = unit_pair(position)
+    return pair
+end
 @testset "a warm-up takes the kernel itself, with the boundary of its text: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
     plain = build(kernel_target())
     names, a = warmuphmc_carried(plain.method), plain.fresh()
     run!(a, plain.method.method)
     for target in (returning_target, returning_expressions,
-            PureKernel(returning_expressions; have=HAVE, want=:__return__))
+            PureKernel(returning_expressions; have=HAVE, want=:__return__),
+            returning_pair, PureKernel(returning_pair; have=HAVE, want=:pair), returning_typed_pair, returning_call,
+            returning_named_call)
         bare = build(target)
         b = bare.fresh()
         run!(b, bare.method.method)
@@ -131,6 +151,51 @@ end
     end
     # A kernel without a `PureKernel` is checked as one with it.
     @test occursin("takes the position and the centring controls", refusal(() -> build(returning_position_target)))
+end
+
+# A target that forgot its gradient, or its log density, as far as the build knows it: by the text, which it does not
+# run, or by a type that the text declares.
+@kernel only_density(position, control) = begin
+    return -dot(position, position) / 2
+end
+@kernel only_named_density(position, control) = begin
+    logdensity = -dot(position, position) / 2
+    return logdensity
+end
+@traceable unit_logdensity(position) = -dot(position, position) / 2
+@kernel only_typed_density(position, control) = begin
+    logdensity::Float64 = unit_logdensity(position)
+    return logdensity
+end
+@kernel only_gradient(position, control) = begin
+    return -position
+end
+@testset "a target that returns one number or one array is refused: $label" for (label, build) in
+        (("diagonal", diagonal), ("dense", dense))
+    both = "End its text in `return logdensity, gradient`, or name both in the kernel's `want`"
+    for (target, words) in (
+            (only_density, "returns one number: the gradient is missing"),
+            (only_named_density, "returns `logdensity`, which is one number: the gradient is missing"),
+            (only_typed_density, "returns `logdensity`, which is one number: the gradient is missing"),
+            (PureKernel(unit_target; have=HAVE, want=:logdensity),
+                "returns `logdensity`, which is one number: the gradient is missing"),
+            (only_gradient, "returns one array: the log density is missing"),
+            (PureKernel(unit_target; have=HAVE, want=:gradient),
+                "returns `gradient`, which is one array: the log density is missing"))
+        text = refusal(() -> build(target))
+        @test occursin("returns the log density and its gradient, each in this order", text)
+        @test occursin(words, text) && occursin(both, text)
+    end
+end
+@testset "what the build does not know of a target is left to its run" begin
+    # A chain without centring cells has no controls, so this product has no value. The build reads the text for what
+    # it returns and does not judge it otherwise. The first evaluation raises, as before.
+    @kernel other_shapes(position, control) = begin
+        return dot(position, control), -position
+    end
+    (; method, fresh) = dense(other_shapes)
+    @test method isa QuorumMethod
+    @test_throws DimensionMismatch run!(fresh(), method.method)
 end
 
 # The names of a kernel are its own, so one of the chain's may stand for another input: here the position is called

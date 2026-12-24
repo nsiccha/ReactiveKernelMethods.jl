@@ -400,6 +400,13 @@ end
     end
     kernel(have) = PureKernel(own_gradient; have, want=(:logdensity, :gradient))
     @test diagonal(; data, value_and_gradient=kernel((:position, :control, :observed))).method isa QuorumMethod
+    # One that forgot its gradient is told so, by what the build knows of the data.
+    @kernel no_gradient(position, control, observed) = begin
+        return -sum(abs2, observed.y .- observed.x * position) / 2
+    end
+    text = refusal(() -> diagonal(; data, value_and_gradient=no_gradient))
+    @test occursin("takes the position, the centring controls and the prototype's `data`", text)
+    @test occursin("returns one number: the gradient is missing", text)
     # Its names are its own, as those of a log density are.
     @kernel own_names(data, q, observed) = begin
         residual = observed.y .- observed.x * data
