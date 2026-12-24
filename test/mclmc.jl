@@ -327,6 +327,9 @@ end
         @test_throws "scale must be a vector matching position" call((; scale=ones(D - 1)))
         # After the refusals the method takes the step that it took before.
         @test alike(names, call((; rng=random_stream(7))), run!(STEP; rng=random_stream(7)))
+        # A number is converted as the constructor converts it: an integer, and a number of single precision.
+        @test alike(names, call((; step_size=1, decoherence_length=2)), run!(step_method(; step_size=1, decoherence_length=2)))
+        @test alike(names, call((; step_size=0.5f0)), run!(STEP; step_size=0.5))
     end
     # The tuning. Each call has short stages, so that a call that is not refused costs four steps.
     brief(updates) = merge(SHORT, updates)
@@ -351,8 +354,9 @@ end
         @test_throws "even number" call((; order=3))
         @test_throws "sum to 1" call((; kicks=[0.3, 0.5, 0.3]))
         @test_throws "`position` has the axes (Base.OneTo($(D + 1)),)" call((; position=zeros(D + 1)))
-        # After the refusals the tuning runs: a direction, then two normal vectors for each of its four steps.
-        @test call((; rng=random_stream(4))).rng == random_stream(4, D * (1 + 2 * 4))
+        # After the refusals the tuning runs: a direction, then two normal vectors for each of its four steps. The
+        # step size and the numbers of the rule can be integers, as they can where the method is made.
+        @test call((; rng=random_stream(4), step_size=1, n_averaged=50, trust=2)).rng == random_stream(4, D * (1 + 2 * 4))
     end
     # A refused call takes no key from a generator.
     rng = Xoshiro(5)
@@ -379,6 +383,7 @@ end
         @test length(drifts) != length(STEP.inputs.drifts)
         @test alike(names, run!(STEP; kicks, drifts), run!(step_method(; splitting=scheme)))
         @test_throws DimensionMismatch transition!(PREPARED_STEP; kicks, drifts)
+        @test_throws "`kicks`: an array has the axes" transition!(PREPARED_STEP; kicks, drifts)
     end
 end
 

@@ -497,7 +497,7 @@ direction is still refreshed.
 the transition, and so are the weights of the splitting, `kicks` and `drifts`:
 a call of `run!` or `transition!` can give each of them anew. Both ask of a
 call's values what the constructor asks of its keywords, by one function and
-in the same words:
+in the same words, and convert a number as it does (`step_size = 1` is taken):
 
 - A step size that is not finite and positive is refused, whatever the
   decoherence length. So are a decoherence length that is not positive, a
@@ -506,9 +506,9 @@ in the same words:
 - `kicks` and `drifts` of a call are the weights of a symmetric splitting, as
   a row of your own is where the method is built. **Name the scheme where the
   method is built, with `splitting`:** compiled Julia takes a row with as many
-  stages as the build's alone, and refuses another with
-  `DimensionMismatch("Julia transition array axes")`. The interpreter walks
-  the row it is given, whatever its number of stages.
+  stages as the build's alone, and refuses another with a `DimensionMismatch`
+  that names the input. The interpreter walks the row it is given, whatever
+  its number of stages.
 - A `position` of another length than the build's is refused with a
   `DimensionMismatch` that names it, and so are a `direction`, a `scale` and a
   cached `gradient` that do not match the position. Build a method for each
@@ -555,8 +555,9 @@ function mclmc_method(; value_and_gradient, position, direction, rng, step_size,
     step = compile_state_transition(microcanonical_phasepoint, mclmc!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; logdensity=0.0, gradient=q))
-    # A call is held to what this constructor asks, and takes its stream's key from a Julia generator.
-    draws_from(_checks_entry(step, _mclmc_entry; sized=(:position,)), :rng)
+    # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
+    # stream's key from a Julia generator.
+    draws_from(_checks_entry(step, _mclmc_entry; sized=(:position,), numbers=(:step_size, :decoherence_length)), :rng)
 end
 
 """
@@ -731,6 +732,8 @@ function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n
     tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; logdensity=0.0, gradient=q, inverse_ess=0.0))
-    # A call is held to what this constructor asks, and takes its stream's key from a Julia generator.
-    draws_from(_checks_entry(tuning, _mclmc_entry; sized=(:position,)), :rng)
+    # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
+    # stream's key from a Julia generator.
+    draws_from(_checks_entry(tuning, _mclmc_entry; sized=(:position,), numbers=(:step_size, :decoherence_length,
+        :order, :energy_error_target, :n_averaged, :trust, :n_step_size, :n_scale, :n_length)), :rng)
 end

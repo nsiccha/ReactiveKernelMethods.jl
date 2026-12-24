@@ -717,9 +717,13 @@ this file. An entry that breaks something a dependant relies on says
   array axes". Build one method for each number of coordinates.
 - **What a row with another number of stages meets at a call is as it was,**
   and the docstrings say it: the interpreter walks the row it is given, and
-  compiled Julia refuses one whose number of stages is not the build's. Name
-  the scheme where the method is built, with `splitting`. `control` is not
-  held to the build either.
+  compiled Julia refuses one whose number of stages is not the build's, with
+  a `DimensionMismatch` that names `kicks`. Name the scheme where the method
+  is built, with `splitting`. `control` is not held to the build either.
+- **A number of a call is converted as the constructor converts it,** as for
+  `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
+  size one. Compiled Julia refused it with "expected a scalar of type
+  Float64".
 - The conditions stand in one function, which the two constructors call on
   their keywords and every call on its entry, and the weights' conditions in
   one that the row's check calls too. The check runs before a key is taken
