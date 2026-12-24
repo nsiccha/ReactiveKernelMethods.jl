@@ -9,9 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.96
+## 0.1.97
 
 ### A resolved method for many chains at once on a device
+
+- **Breaking: the package needs ReactiveKernels 0.2.289 or later.** It does not
+  load with an older one, whether or not a program names a device. That version
+  is the first with values that stay on the device, a storage bound and a launch
+  on a named back end. What to change: raise your own `[compat]` for
+  ReactiveKernels if it excludes 0.2.289.
 
 - **New: `prepare_device(program, prototypes; chains, ...)`** compiles a method
   from `resolve_method` into one kernel of ReactiveKernels' device form
@@ -23,7 +29,10 @@ this file. An entry that breaks something a dependant relies on says
   - `shared` names the inputs that all chains read from one value. `keep` names
     values that stay on the device between calls: this package adds methods to
     `ReactiveKernels.ProceduresDevice.keep!` and `kept`, which set and read
-    them, and exports neither.
+    them, and exports neither. A kept input that the program does not return is
+    refused, because every call would start from the same value.
+  - A chain draws from its own stream inside the kernel. A stream in `shared` is
+    refused, because all chains would draw the same numbers.
   - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
     inside the kernel, by a `PureKernel` that is inlined or by a function. A
     black box without an answer is refused where the method is prepared.
@@ -31,10 +40,9 @@ this file. An entry that breaks something a dependant relies on says
     storage a chain gets. The package depends on no back end: load
     KernelAbstractions for one.
 - **New: `device_failure(device, number)`** says what the number means that
-  `transition!` returns for a chain that failed. A kernel cannot throw, so look
-  at the numbers after every call.
-- **Needs ReactiveKernels 0.2.289 or later**, the first version with values that
-  stay on the device, a storage bound and a launch on a named back end.
+  `transition!` returns for a chain that failed. Look at the numbers after every
+  call. An error that a target throws ends the call for all chains and has no
+  number: return `NaN` or `-Inf` where a target has no value.
 
 ## 0.1.95
 

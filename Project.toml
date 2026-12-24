@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.96"
+version = "0.1.97"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -34,7 +34,7 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.267"
+ReactiveKernels = "0.2.289"
 # 0.5.27 holds two repairs that the Julia driver needs. Before its pull
 # request 157, bodies that differ only in leaves which print alike had one id
 # and ran one body. Before 158, a local named `id`, `argnames` or `cache_tag`

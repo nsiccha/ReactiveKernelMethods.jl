@@ -75,7 +75,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.267 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.289 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -287,7 +287,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.267 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.289 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
@@ -653,12 +653,21 @@ kept(device, :x)
 ```
 
 An array has the chains on its last axis. `shared` names the inputs that are the
-same for all chains, and `keep` the values that stay on the device from one call
-to the next. Every chain takes its own number of passes and its own branches.
+same for all chains, such as a model's data, and `keep` the values that stay on
+the device from one call to the next. A kept input has to be an output of the
+program too, so that a call starts where the last one ended. Every chain takes
+its own number of passes and its own branches.
 
-A kernel cannot throw, so `transition!` returns a number for each chain, 0 where
-it succeeded. Look at it after every call: a chain that failed has written no
-result. `device_failure` says what a number means.
+`transition!` returns a number for each chain, 0 where it succeeded. Look at it
+after every call: a chain that failed has written no result, and the others are
+not touched by it. `device_failure` says what a number means. An error that a
+target throws, as `log(-1.0)` does, is different: it ends the call for all
+chains, and no number says which chain it was. Return `NaN` or `-Inf` there
+instead.
+
+A method draws random numbers inside the kernel where it takes a stream
+(`random_stream`), or a warm-up is built with `warmuphmc_randomness(:stream)`.
+Give every chain a stream or a key of its own.
 
 A target or another black box has to be answered inside the kernel:
 `gradient = :eval => kernel` inlines a `PureKernel`, and

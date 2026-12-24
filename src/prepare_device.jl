@@ -59,36 +59,55 @@ resolve the method to a whole transition, a segment of transitions or a round,
 with the gradient inside. A method of one leapfrog step works too, and then the
 host waits for the device at every step.
 
-- `shared` names the inputs that are the same for all chains. They are passed as
-  one chain has them, and an array among them is read where it is.
+- `shared` names the inputs that are the same for all chains, such as a model's
+  data. They are passed as one chain has them, and an array among them is read
+  where it is.
 - `keep` names values that stay on the device from one call to the next. They are
   neither passed to `transition!` nor returned. Set each once with
   `ReactiveKernels.ProceduresDevice.keep!(device, name, value)`, with the chains
   on the last axis, and read it with `ReactiveKernels.ProceduresDevice.kept(device, name)`.
+  A kept input has to be among the program's outputs as well, so that a call
+  starts where the last one ended. One that the method leaves alone costs nothing
+  there.
 - `bindings` answers the method's black boxes inside the kernel, by name. A
-  `PureKernel` is inlined. A function is called with the chain's own arrays, has
-  to compile for the device, and returns what the black box returns.
+  `PureKernel` is inlined. A function is called with arrays of the device form:
+  the chain's own, and those of `shared` inputs, which it can only read. It has to
+  compile for the device, and returns what the black box returns.
   `gradient = :eval => kernel` says the same of the target alone. A black box
   without an answer is refused: this entry never stops the chains to wait for the
-  host.
+  host. An array that a function captures stays where it is, so give data as a
+  `shared` input.
 - `storage` is the number of entries of each element type that a chain gets, such
   as `[Float64 => 200, Int => 20, Bool => 10]`. Without it ReactiveKernels works
-  it out from the method's steps, for every branch and any number of passes
-  (`storage_bound`), with the sizes and the integers of `prototypes`. For a method
-  whose steps do not say, one run on `prototypes` is measured and doubled, and a
-  chain that takes a longer way can then run out. Such a chain fails, and
-  [`device_failure`](@ref) says so.
+  it out from the method's steps, for every branch of the method and any number
+  of passes (`storage_bound`), with the sizes and the integers of `prototypes`.
+  For a method whose steps do not say, one run on `prototypes` is measured and
+  doubled. Both ways run the kernels and the functions of `bindings` on the host,
+  several times and also with other numbers than those of `prototypes`. A chain
+  can need more: after a measured run where it takes a longer way, and in both
+  cases where a branch inside a kernel or a function takes more. Such a chain
+  fails, and [`device_failure`](@ref) says so.
 - `to` moves an array to the device, such as `CuArray`, and every array passed
   later has to be there already.
 - `backend` is a backend of KernelAbstractions to launch on, such as `CPU()`.
   Without one the arrays choose it, and ordinary arrays run one chain after
   another. Load KernelAbstractions, and the package of a card, to have one.
 
+**Random numbers are drawn inside the kernel** where the method's draws are
+kernels: a method that takes a stream ([`random_stream`](@ref)), or a warm-up with
+[`warmuphmc_randomness`](@ref)`(:stream)`. Give every chain a stream or a key of
+its own, `rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one
+at the next call. A stream in `shared` is refused, because all chains would draw
+the same numbers. A bare key there cannot be told from other integers and does
+the same, unless the chains differ in the counter. A method that draws from a
+Julia generator has a black box for its draws: build it with a stream, or so that
+it takes its numbers as inputs.
+
 ```julia
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel
-using KernelAbstractions: CPU
 using ReactiveKernels.ProceduresDevice: keep!, kept
+using KernelAbstractions: CPU
 
 @kernel pulled(x, centre, rate) = begin
     moved = x .+ rate .* (centre .- x)
@@ -124,6 +143,19 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
     _device_names(:keep, keep, values, "inputs and outputs")
     for name in intersect(shared, keep)
         throw(ArgumentError("`$name` is in `shared` and in `keep`: every chain keeps a value of its own"))
+    end
+    for name in shared
+        examples[name] isa typeof(random_stream(0)) && throw(ArgumentError(
+            "`shared` names the stream `$name`, and every chain would draw the same numbers: " *
+            "give each chain a stream of its own, `$name = (; key = keys, counter = zeros(Int64, $chains))`"))
+    end
+    # Its place on the device is written for a result alone. Whether the method
+    # assigns the input cannot be asked here: resolving it drops an assignment
+    # whose value is not returned.
+    for name in keep
+        name in program.inputs && name ∉ program.outputs && throw(ArgumentError(
+            "`keep` names the input `$name`, which the program does not return, so every call would start from the " *
+            "value that `keep!` set, whatever the last call did: resolve the method with `$name` among its `outputs`"))
     end
     kernels, functions = _device_answers(program, gradient, bindings)
 
@@ -175,7 +207,8 @@ function _device_answers(program::ResolvedMethod, @nospecialize(gradient), @nosp
     end
     for name in called
         haskey(bindings, name) || throw(ArgumentError("nothing answers the black box `$name` inside the kernel: " *
-            "give a kernel or a function for it, as in `bindings = (; $name = f)`"))
+            "give a kernel or a function for it, as in `bindings = (; $name = f)`. If it draws random numbers, " *
+            "build the method so that it draws from a stream or takes its numbers as inputs"))
     end
     kernels = filter(n -> bindings[n] isa PureKernel, keys(bindings))
     functions = filter(n -> !(n in kernels), keys(bindings))
@@ -263,11 +296,20 @@ arrays. An input named in `shared` is given as one chain has it. What the chains
 keep is in neither, and has to be set once with `keep!` before the first call.
 `inputs` may hold more names than the method reads.
 
-A kernel cannot throw. `failures` holds a number for each chain: 0, or where the
-chain failed, which [`device_failure`](@ref) puts into words. **Look at it after
-every call.** A chain that failed has written no result, and what it keeps means
-nothing until it is set again. `failures` belongs to the device method, and the
-next call writes over it.
+`failures` holds a number for each chain: 0, or where the chain failed, which
+[`device_failure`](@ref) puts into words. **Look at it after every call.** Such a
+failure is one that the method states or that an array operation meets, and it
+leaves the other chains alone. A chain that failed has written no result, and what
+it keeps means nothing until `keep!` sets it again, for all chains. `failures`
+belongs to the device method, and the next call writes over it.
+
+**An error that a kernel or a function throws is no such failure.** One chain's
+`log(-1.0)` ends the call for all chains. With ordinary arrays and no `backend`
+the error comes out of `transition!`: the chains before that one have their
+results, those after it have not run, and `failures` does not say which one it
+was. On a back end nothing here catches it, and what follows is the back end's.
+So write a target that returns `NaN` or `-Inf` where it has no value: that is a
+result of its chain, which the method can act on.
 """
 function transition!(device::DeviceWorkspace, results::NamedTuple, inputs::NamedTuple)
     isempty(device.unset) || throw(ArgumentError(
