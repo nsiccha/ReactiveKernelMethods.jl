@@ -136,6 +136,30 @@ this file. An entry that breaks something a dependant relies on says
 - Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
   all -Inf, have no weights".
 
+### A draw whose log ratio is `-Inf` has the weight zero also where the smoothed tail would reach it
+
+- **Fixed: `psis_log_weights` gave a draw with the ratio `-Inf` a weight above
+  zero** where fewer ratios were finite than the smoothed tail is long
+  (`psis_tail_length(n)`, a fifth of the draws up to 225). The tail then held
+  such draws, and the smoothing gave each of them a quantile of the fit. Of 30
+  ratios with 5 finite, one draw with `-Inf` got a weight; of 100 with 16
+  finite, four did. `importance_resampling_method` and `pathfinder_method`
+  could so resample a draw outside the support of the target, which
+  Pathfinder meets where its Gaussian covers fewer than a fifth of its draws.
+- **Now a tail that holds a ratio of `-Inf` is not smoothed.** The weights are
+  the finite ratios normalized, and the Pareto shape is `Inf`, as where the
+  tail has fewer than 5 draws. A tail of finite ratios is smoothed as before,
+  with the same numbers.
+- **This is the one place where the weights are not arviz-stats'.**
+  arviz-stats 1.3.3 smooths such a tail and gives the draw a weight
+  (`_ps_tail` in `arviz_stats/base/diagnostics.py` replaces every entry of
+  the tail).
+- **What changes for a caller:** for such a sample `pareto_shape` is `Inf`
+  where it was a number, and no entry of `resampled` is a draw with the ratio
+  `-Inf`.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
 ### A call of `lbfgs_method`, `finite_start_method` and `pathfinder_method` refuses the settings that the constructor refuses
 
 - **Breaking: a setting that the constructor refuses is refused at a call

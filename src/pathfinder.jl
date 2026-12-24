@@ -315,7 +315,8 @@ systematic resampling takes draw `m` either `floor(M * w[m])` or that plus one t
 `M` draws, so `draws[:, resampled]` is an equally weighted sample. One draw of it is a column chosen uniformly
 from `resampled`.
 
-A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken. Ratios with a
+A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken: where the
+smoothed tail would reach such a draw, nothing is smoothed and `pareto_shape` is `Inf`. Ratios with a
 `NaN` or `+Inf` among them, and ratios that are all `-Inf`, have no weights: a call with them is refused with an
 `ArgumentError` that names `log_ratios`, and returns nothing. The JAX module raises the same words as its runtime
 checks do (`runtime_checks`), and the C++ source throws `std::invalid_argument`.
