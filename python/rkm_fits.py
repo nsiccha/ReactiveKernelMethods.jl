@@ -6,6 +6,7 @@ indexes trace blocks and commits complete carries. It never retries a failed
 fit or removes a diagnostic exception from the attempted-fit ledger.
 """
 from collections import defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
@@ -13,6 +14,7 @@ import importlib.metadata
 import os
 from pathlib import Path
 import platform
+import re
 import time
 
 import jax
@@ -50,7 +52,7 @@ def fit_key(seed, fit_id, chain, purpose):
 
 
 def fingerprint(value):
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         if any(not isinstance(k, str) for k in value):
             raise TypeError("input mapping keys must be strings")
         return digest(canonical({k: fingerprint(v) for k, v in value.items()}))
@@ -67,16 +69,39 @@ def fingerprint(value):
     return digest(canonical(dict(dtype=array.dtype.str, shape=shape)) + array.tobytes())
 
 
+def prepared_fingerprint(prepared):
+    """What ``prepare_data`` made of a fit's inputs: every value and the structure around them.
+
+    The prepared data are a mapping but no dict, and may hold what ``fingerprint``
+    refuses in inputs: lists of records, arrays of strings, rows packed in a class
+    of the model's module. So they are read as the pytree that JAX reads. Strings
+    count as leaves, because a structure's text gives an array of them by its
+    address in memory, which another process does not repeat.
+    """
+    leaves, structure = jax.tree.flatten(dict(prepared), is_leaf=lambda x: isinstance(x, (np.ndarray, str)))
+    values = [repr(x.tolist()) if isinstance(x, np.ndarray) and x.dtype.hasobject else fingerprint(x)
+              for x in leaves]
+    return digest(canonical([str(structure), values]))
+
+
 def _signature(tree):
     leaves, structure = jax.tree.flatten(tree)
     return dict(tree=str(structure), leaves=[dict(shape=list(np.shape(a)), dtype=np.asarray(a).dtype.str)
                                            for a in leaves])
 
 
-def _environment():
-    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py", "rkm_storage.py", "rkm_trace.py",
-             "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py", "rkm_compaction.py")
-    return dict(python=platform.python_version(),
+def _installed_version(package):
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _environment(bundle):
+    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
+             "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
+             "rkm_compaction.py")
+    environment = dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
                               if d.metadata["Name"].lower().replace("_", "-").startswith(("jax-cuda", "nvidia-"))},
@@ -86,6 +111,19 @@ def _environment():
                                                 for d in jax.devices()],
         host=platform.node(), system=platform.platform(), xla_flags=os.environ.get("XLA_FLAGS", ""),
         prng="threefry2x32", key_scheme="rkm-fit-key-v1", compiler_options=_compiler_options())
+    # What a model's module may need beyond JAX. ReactiveKernels solves an ODE with both packages. A model without
+    # one can import equinox for its loops, inside functions that a fit need not call, so a missing package is no
+    # error here. Only a module with an ODE has a choice of solver, read from RK_JAX_ODE_KERNEL when it is loaded.
+    source = (bundle.directory / "model.py").read_text(encoding="utf-8")
+    packages = {n: _installed_version(n) for n in ("diffrax", "equinox")
+                if re.search(rf"^\s*(import\b.*\b{n}\b|from\s+{n}\b)", source, re.MULTILINE)}
+    if "diffrax" in packages:  # its stiff solver finds roots and solves linear systems with these two
+        packages.update({n: _installed_version(n) for n in ("lineax", "optimistix")})
+    if packages:
+        environment.update(model_packages=packages)
+    if hasattr(bundle.model, "RK_ODE_KERNEL"):
+        environment.update(ode_kernel=bundle.model.RK_ODE_KERNEL)
+    return environment
 
 
 def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, lanes=None):
@@ -303,7 +341,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
             identity.update(inputs=fingerprint(job.inputs), initial=fingerprint(job.initial))
             prepared[job.fit_id] = bundle.prepare(deepcopy(job.inputs))
             initials[job.fit_id] = bundle.initial_values(job, prepared[job.fit_id])
-            identity.update(prepared=fingerprint(prepared[job.fit_id]),
+            identity.update(prepared=prepared_fingerprint(prepared[job.fit_id]),
                             initial_values=fingerprint(initials[job.fit_id]))
             signature = digest(canonical(_signature((prepared[job.fit_id], initials[job.fit_id]))))
             groups[signature].append(job)
@@ -318,7 +356,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
             batches.append((signature, group_id, batch))
             for job in batch:
                 attempts[job.fit_id] = dict(status="pending", group=group_id)
-    identity = dict(bundle=bundle.identity, environment=_environment(), jobs=identities,
+    identity = dict(bundle=bundle.identity, environment=_environment(bundle), jobs=identities,
                     batch_size=batch_size, segment_draws=segment_draws, padding=0)
     levels = getattr(bundle, "levels", 1)
     lanes = batch_size * bundle.chains * levels if lanes is None else lanes

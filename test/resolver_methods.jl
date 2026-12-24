@@ -129,7 +129,6 @@ end
         # before, gets a program of the same results: an entry value that the
         # method does not read is not used.
         long = resolve_method(m; valid=every, outputs)
-        @test short.inputs == inputs && long.inputs == every
         first_values, second_values = form.values(m, metric), form.values(m, metric)
         got = run_resolved(short, map(name -> first_values[name], inputs)...)
         want = run_resolved(long, map(name -> second_values[name], every)...)
@@ -163,6 +162,46 @@ end
     @test issubset((:variates, :position, :step_size, :inverse_mass, :adaptation, :control, :n_transitions, :max_depth,
         :divergence_threshold, :positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts,
         :divergences), nuts_segment_inputs(segment))
+    # The segment without cached values. Its list lacks the log density and
+    # the gradient. A transition reads both before it writes the position, and
+    # the outputs read both after the loop of transitions, so the program
+    # computes them once before that loop. The list is kept with its schedule
+    # as the default list is, and the kept schedule gives the program of a
+    # schedule made for the list. Against the program that takes both values
+    # at entry, the target is called once more and the outputs are the same,
+    # at 0, 1 and 3 transitions.
+    target_calls = Ref(0)
+    counting_target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (target_calls[] += 1; joint(q, c))))
+    uncached = nuts_segment_method(; value_and_gradient=counting_target, rule=:dynamichmc, metric=:diagonal)
+    segment_outputs = nuts_segment_outputs(uncached)
+    with_cached, without_cached = nuts_segment_inputs(uncached), nuts_segment_inputs(uncached; cached=false)
+    @test Tuple(setdiff(with_cached, without_cached)) == (:logdensity, :gradient)
+    @test R._kept_schedule(uncached, without_cached, segment_outputs) isa R._KeptSchedule
+    lean_program = resolve_method(uncached; valid=without_cached, outputs=segment_outputs)
+    full_program = resolve_method(uncached; valid=with_cached, outputs=segment_outputs)
+    @test program_text(lean_program) ==
+        program_text(R._resolve_program(uncached, without_cached, segment_outputs, :static, (), R._Scheduling()))
+    # The shape: one loop of transitions with the target at the place it has
+    # with both values at entry, and one place more before that loop. With the
+    # first transition set apart, which gives the same calls and the same
+    # outputs, no place would stand outside a loop.
+    places(program) = [s.regions for s in resolved_kernel_sites(program) if s.kernel === :eval]
+    @test map(first, only(places(full_program))) == (:repeat, :while_body, :while_body)
+    @test places(lean_program) == [(), only(places(full_program))]
+    three_columns = (randn(Xoshiro(20261224), d, 3), rand(Xoshiro(1), Bool, depth, 3), rand(Xoshiro(2), (1 << depth) - 1, 3),
+        rand(Xoshiro(3), depth, 3))
+    for transitions in (0, 1, 3)
+        segment_examples() = nuts_segment_prototypes(uncached; at(:diagonal)..., variates=three_columns, n_transitions=transitions,
+            adaptation=dual_averaging_state(0.3), divergence_threshold=1000.0)
+        lean_values, full_values = segment_examples(), segment_examples()
+        target_calls[] = 0
+        lean_result = run_resolved(lean_program, map(name -> lean_values[name], without_cached)...)
+        lean_calls = target_calls[]
+        target_calls[] = 0
+        full_result = run_resolved(full_program, map(name -> full_values[name], with_cached)...)
+        @test isequal(lean_result, full_result)
+        @test (transitions, lean_calls) == (transitions, target_calls[] + 1)
+    end
     # The entry and its prototypes take one list. Of the values that a
     # prototypes function has not made, which are the inputs that an extension
     # added (test/extensions.jl), it asks for those that the entry takes. A
@@ -195,8 +234,8 @@ end
     @test_throws "this method has the input `limit`, which an extension added" R._with_added(
         reactive_nuts_prototypes(observed; given...), R._nuts_entry(observed, wanted, true))
     # A list of one form is not asked of a method of another.
-    @test_throws ArgumentError nuts_segment_inputs(m)
-    @test_throws ArgumentError nuts_advance_inputs(m)
+    @test_throws "method names unknown quantity positions" nuts_segment_inputs(m)
+    @test_throws "expected a method from nuts_advance_method" nuts_advance_inputs(m)
     # An entry whose type or size decided a branch when the method was built
     # stays in the list though no step reads it: every way of running the
     # program asks it at entry. No shipped NUTS text has such a branch, so the

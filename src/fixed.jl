@@ -211,6 +211,7 @@ end
 Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
+`value_and_gradient` is a function or a kernel, as for [`warmuphmc_method`](@ref).
 
 With `randomness=warmuphmc_randomness(:stream)` and a prototype built with
 `Int64` keys (`fixed_dense_prototype(T, d; key=0)`), every draw and the
@@ -237,7 +238,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
             jax=JAXBinding("rkm_nuts_random", "refresh_factor"))
     randomness = _whmc_randomness(randomness, prototype)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
         record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
@@ -257,7 +258,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     added = _chain_examples(T, inputs)
     _add_inputs!(ctx, added)
     texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
-        offered=_NUTS_CHAIN_OFFERED, added=keys(added))
+        offered=_NUTS_CHAIN_OFFERED, added=keys(added), ruled=false)
     groups = (; point=_POINT)
     settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
     round = kernel_method(ctx, texts, :round!;

@@ -52,7 +52,9 @@ tuning_method(; options...) = mclmc_tuning_method(; value_and_gradient=gaussian,
     rng=random_stream(0), STAGES..., step_size=1.0, options...)
 
 const STEP_OUTPUTS = (:position, :direction, :logdensity, :gradient, :energy_error, :rng)
-const TUNING_OUTPUTS = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng)
+const NOT_TAKEN = (:n_step_size_failed, :n_scale_failed, :n_length_failed)
+const TUNING_OUTPUTS = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng,
+    NOT_TAKEN...)
 const STEP = step_method()
 const TUNING = tuning_method()
 const PREPARED_STEP = prepare_julia(STEP)
@@ -63,7 +65,7 @@ alike(names, a, b) = all(n -> isapprox(a[n], b[n]; rtol=1e-9, atol=1e-12, nans=t
 
 # What a tuning returns, copied out of the prepared method's buffers.
 kept(out) = (; out.step_size, out.decoherence_length, scale=copy(out.scale), position=copy(out.position),
-    direction=copy(out.direction))
+    direction=copy(out.direction), not_taken=Tuple(out[n] for n in NOT_TAKEN))
 tune(key; options...) = kept(transition!(PREPARED_TUNING; rng=random_stream(key), options...))
 
 # `n` steps of the compiled step from a tuning's result, each step with a
@@ -407,6 +409,61 @@ end
     @test alike(names, run!(cached), run!(STEP))
 end
 
+# From a start where the target or its gradient is not finite no step is ever taken: the energy error of every step
+# is NaN or infinite. The chain stood still and the tuning returned numbers like any others, and no word said so.
+@testset "a start that is not finite is refused" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    # A position with an entry that is no finite number, where a method is made and at a call. A tuning without a
+    # step in any stage refuses it too.
+    still = (; n_step_size=0, n_scale=0, n_length=0)
+    for entry in (NaN, Inf, -Inf)
+        position = [START[1], entry, START[3:end]...]
+        words = "position must be finite, as the chain starts there; position[2] is $entry"
+        for refused in (() -> step_method(; position), () -> tuning_method(; position), () -> run!(STEP; position),
+                () -> transition!(PREPARED_STEP; position), () -> run!(TUNING; position, SHORT...),
+                () -> transition!(PREPARED_TUNING; position, SHORT...), () -> run!(TUNING; position, still...))
+            @test_throws ArgumentError refused()
+            @test_throws words refused()
+        end
+    end
+    # A finite position at which the target has no finite value. The method finds it when it runs: a build never
+    # evaluates a target.
+    value = "the log density at the start is not finite"
+    far = fill(1e200, D)
+    @test !isfinite(joint(far, CURVATURE)[1])
+    for refused in (() -> run!(STEP; position=far), () -> transition!(PREPARED_STEP; position=far),
+            () -> run!(TUNING; position=far, SHORT...), () -> transition!(PREPARED_TUNING; position=far, SHORT...),
+            () -> run!(TUNING; position=far, still...))
+        @test_throws ArgumentError refused()
+        @test_throws value refused()
+    end
+    # After the refusals the compiled methods return what they returned before.
+    @test alike(names, transition!(PREPARED_STEP; rng=random_stream(7)), run!(STEP; rng=random_stream(7)))
+    @test alike((:step_size, :scale, :position), transition!(PREPARED_TUNING; rng=random_stream(7), SHORT...),
+        run!(TUNING; rng=random_stream(7), SHORT...))
+    # Outside the ball the value is -Inf and the gradient is finite.
+    outside, ahead = [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]
+    wall = mclmc_method(; value_and_gradient=walled, control=1.0, position=zeros(3), direction=ahead,
+        rng=random_stream(3), step_size=0.1, decoherence_length=Inf)
+    @test_throws value run!(wall; position=outside)
+    @test isfinite(run!(wall).energy_error)
+    # A finite value whose gradient is not: -sum(sqrt(abs(x))) at zero.
+    cusp(q, control) = (-sum(sqrt.(abs.(q))), .-sign.(q) ./ (2 .* sqrt.(abs.(q))))
+    peak = mclmc_method(; value_and_gradient=cusp, position=zeros(3), direction=ahead, rng=random_stream(3),
+        step_size=0.1, decoherence_length=1.0)
+    @test isfinite(cusp(zeros(3), ())[1]) && !any(isfinite, cusp(zeros(3), ())[2])
+    @test_throws "the gradient at the start is not finite" run!(peak)
+    @test isfinite(run!(peak; position=ones(3)).energy_error)
+    # A cached target is known before the method runs, so it is refused where the method is made too, with its value.
+    logdensity, gradient = joint(START, CURVATURE)
+    broken = [NaN; gradient[2:end]]
+    @test_throws "the log density at the start is not finite: it is -Inf" step_method(; cached=(-Inf, gradient))
+    @test_throws "the gradient at the start is not finite: gradient[1] is NaN" step_method(; cached=(logdensity, broken))
+    cached = step_method(; cached=(logdensity, gradient))
+    @test_throws "the log density at the start is not finite: it is NaN" run!(cached; logdensity=NaN, gradient)
+    @test_throws "the gradient at the start is not finite: gradient[1] is NaN" run!(cached; logdensity, gradient=broken)
+end
+
 # ---- The tuning ----------------------------------------------------------
 
 @testset "the tuning's rule halves the step size after a step that failed" begin
@@ -423,6 +480,24 @@ end
     @test norm(out.direction) ≈ 1 atol = 1e-14
     # A direction, then two normal vectors for the step.
     @test out.rng == random_stream(2, 3 * 3)
+    @test kept(out).not_taken == (1, 0, 0)
+end
+
+@testset "the tuning counts the steps it did not take, for each stage" begin
+    # From the origin, where the gradient is zero, a step goes straight and ends as far out as its step size. The
+    # ball has the radius 1e-3 and nine steps bring the step size from 0.8 to no less than 0.006, so none is taken.
+    pit = mclmc_tuning_method(; value_and_gradient=walled, control=1e-6, position=zeros(3), rng=random_stream(2),
+        n_step_size=3, n_scale=4, n_length=2, step_size=0.8)
+    lost = run!(pit)
+    @test lost.step_size > 1e-3
+    @test lost.position == zeros(3)
+    @test kept(lost).not_taken == (3, 4, 2)
+    # The third stage counts the steps that it runs, which are no more than it can store.
+    @test kept(run!(pit; n_length=10)).not_taken == (3, 4, 2)
+    @test kept(run!(pit; n_step_size=0, n_scale=0, n_length=0)).not_taken == (0, 0, 0)
+    # On the Gaussian every step from a step size of 1 is taken, in both ways of running.
+    @test kept(run!(TUNING; SHORT...)).not_taken == (0, 0, 0)
+    @test kept(transition!(PREPARED_TUNING; ESTIMATING...)).not_taken == (0, 0, 0)
 end
 
 @testset "one estimate of the rule proposes the step size that its exponent gives" begin
@@ -526,6 +601,8 @@ end
     # A step that is not taken leaves the position.
     taken = [path[:, t] != path[:, t+1] for t in 1:n]
     @test !any(taken[1:4]) && taken[5]
+    # The tuning counts them: a call of t steps, those among its t.
+    @test [e.not_taken for e in ends] == [(0, 0, count(!, taken[1:t])) for t in 0:n]
     @test norm(path[:, 6]) ≈ step_sizes[5] rtol = 1e-12
     elapsed = sum(step_sizes[taken])
     ess = [RKM.effective_sample_size(positions[i, :], 1, n) for i in 1:3]
@@ -663,11 +740,14 @@ end
         @test calls(() -> transition!(prepared; lengths...)) == expected
     end
     # What the text has: a step once in each of the three stages. A step's program calls the
-    # target at two places, in the rounds of its row after the first and before its last kick;
-    # at the first kick the gradient is at hand, from the step before or from the tuning's
-    # start. With the read at the start that makes 1 + 3 * 2 places. A stage whose first round
-    # is set apart, or which is copied into both exits of the stage before, shows here as more
-    # places, and each copy of a step is compiled.
+    # target at two places, each after a drift: in the first round of its row, which is set
+    # apart for the log density, and in the rounds after it. At the first kick the gradient is
+    # at hand, from the step before or from the tuning's start. The text reads the target once
+    # before the first stage, to refuse a start that is not finite; without that read the
+    # scheduler would compute it there, where every path reads it first. That makes 1 + 3 * 2
+    # places. A stage whose first round is set apart, or
+    # which is copied into both exits of the stage before, shows here as more places, and each
+    # copy of a step is compiled.
     program = getfield(counting, :program)
     places = count(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
     scheduled, in_text = RKM._program_size(program).instructions, RKM._method_size(counting.method.body)
@@ -781,7 +861,7 @@ end
 end
 
 @testset "compiled C++ runs the same tuning" begin
-    # One program and one compilation: the short call is case 1, the longer one case 2.
+    # One program and one compilation: the short call is case 1, the longer one case 2, and a call that is refused.
     calls = tuning_calls(7)
     decl, body = String[], IOBuffer()
     for (k, call) in enumerate(calls)
@@ -792,7 +872,10 @@ end
         emit_print(body, "$k out", "out.rk_result", call.result)
         println(body, "}")
     end
-    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(calls)])
+    far = merge(first(calls).entry, (; position=fill(1e200, D)))
+    refusal!(body, decl, :mclmc_tuning, "refused", 1,
+        NamedTuple{TUNING.program.inputs}(map(n -> far[n], TUNING.program.inputs)), first(calls).result)
+    host = host_program(decl, String(take!(body)), [["case_$k" for k in eachindex(calls)]; "refused_1"])
     lines = output_lines(compile_and_run(cpp_source(TUNING; name=:mclmc_tuning), cpp_header(TUNING; name=:mclmc_tuning), host))
     for (k, call) in enumerate(calls)
         @test lines[("case", "$k")] == "status 0"
@@ -811,7 +894,13 @@ end
         for n in (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient)
             @test parity(lines, k, "out.$n", call.result[n]; atol=1e-9)
         end
+        for n in NOT_TAKEN
+            @test parity(lines, k, "out.$n", call.result[n]; exact=true)
+        end
     end
+    # A start at which the target has no finite value is an `ArgumentError` of the text: the status 1, and nothing
+    # is written.
+    @test lines[("refused", "1")] == "status 1 unchanged 1"
 end
 
 end

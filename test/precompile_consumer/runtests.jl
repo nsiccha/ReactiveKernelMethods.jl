@@ -35,6 +35,7 @@ end
 const IMAGE_SAYS = raw"""
 import ReactiveKernelMethods as RKM
 println("WORKLOAD\t", RKM._NUTS_WORKLOAD[])
+println("KEPT_LISTS\t", length(RKM._NUTS_ENTRIES))
 println("CHECKOUT\t", ispath(joinpath(pkgdir(RKM), ".git")))
 println("PREFERENCE\t", something(RKM._nuts_preference(), "unset"))
 println("RULE\t", join((RKM._precompile_nuts(nothing, true), RKM._precompile_nuts(nothing, false),
@@ -121,6 +122,12 @@ mktempdir() do dir
             # was written, and 1022 with the image of a checkout.
             @test haskey(with.said, "TEXT")
             @test with.compiled < 100
+            # The workload asks five lists of inputs, and each is kept with the
+            # schedule it was read off (`nuts_inputs`). A kept list is found again by
+            # the vectors of its method, which no method of a session can be, so the
+            # workload empties the table where it ends: right after loading, before
+            # the first call, the image holds none.
+            @test with.said["KEPT_LISTS"] == "0"
             as_is = fresh_process(identity, dir, "as_is"; nuts=false)
             checkout, preference = as_is.said["CHECKOUT"] == "true", as_is.said["PREFERENCE"]
             expected = preference == "true" || (preference == "unset" && !checkout)

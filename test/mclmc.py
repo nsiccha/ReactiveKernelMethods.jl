@@ -15,10 +15,14 @@ number of the draws; their order shows in the position. Every other output
 must have compiled Julia's shape and agree to RTOL, or to ATOL where it is
 that small.
 
+Each module must also raise from a start at which the target has no finite
+value, in the words that Julia's `ArgumentError` has.
+
 One process and four compilations: each module alone and batched. The lengths
 of the stages are arguments and the tuning's two files have as many calls, so
-its second file compiles nothing. Every check runs and prints its result, also
-after one that failed, and the process fails if any did.
+its second file compiles nothing, and neither does the call that must raise.
+Every check runs and prints its result, also after one that failed, and the
+process fails if any did.
 """
 import importlib
 import sys
@@ -42,6 +46,8 @@ sys.path.insert(0, directory)
 # the energy error. Nine digits are far above it and far below any other
 # difference.
 RTOL, ATOL = 1e-9, 1e-11
+# What a module says of a start at which the log density is not finite.
+NOT_FINITE = "the log density at the start is not finite"
 
 
 def value(kind, numbers):
@@ -100,10 +106,8 @@ def differences(label, got, want):
     return found
 
 
-def alone(module):
+def alone(module, step):
     """Each call by itself. The lengths of the stages are arguments, so one compilation serves every call."""
-    step = jax.jit(module.transition)
-
     def run(calls):
         found = []
         for i, (entry, want) in enumerate(calls):
@@ -111,6 +115,21 @@ def alone(module):
             jax.block_until_ready(result)
             found += differences(f"call {i + 1}", dict(zip(module.OUTPUTS, result, strict=True)), want)
         return found
+
+    return run
+
+
+def refused(module, step):
+    """The first call from a finite position so far out that the target's value there is not finite: it must raise."""
+    def run(calls):
+        entry = dict(calls[0][0])
+        entry["position"] = np.full_like(entry["position"], 1e200)
+        try:
+            jax.block_until_ready(step(*(entry[name] for name in module.INPUTS)))
+            jax.effects_barrier()
+        except Exception as error:
+            return [] if NOT_FINITE in str(error) else [f"it raised other words: {error}"]
+        return ["it did not raise"]
 
     return run
 
@@ -152,7 +171,8 @@ def check(name, files):
         print(f"{name}: the module did not load\n{traceback.format_exc()}")
         return False
     passed = True
-    ways = (("alone", alone(module)), ("as lanes of one batched call", lanes(module)))
+    step = jax.jit(module.transition)
+    ways = (("alone", alone(module, step)), ("as lanes of one batched call", lanes(module)))
     for file in files:
         try:
             calls = read_calls(f"{directory}/{file}.txt")
@@ -171,7 +191,12 @@ def check(name, files):
                 print("\n".join(f"  {line}" for line in found))
             else:
                 print(f"{file}, {len(calls)} calls {what}: the stream after the call and every output are compiled Julia's")
-    return passed
+    try:
+        found = refused(module, step)(read_calls(f"{directory}/{files[0]}.txt"))
+    except Exception:
+        found = [f"it did not run\n{traceback.format_exc()}"]
+    print(f"{name}, a start where the target has no finite value: " + ("; ".join(found) or "it raises"))
+    return passed and not found
 
 
 if __name__ == "__main__":

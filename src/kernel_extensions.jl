@@ -198,12 +198,15 @@ struct _KernelPieces
     extensions::Tuple
     # The inputs that the builder's caller added for the extensions (`_check_added`).
     added::Tuple{Vararg{Symbol}}
+    # The rule that the pieces are of, where they say one: the pieces of a NUTS method do (`nuts_pieces`),
+    # and a builder takes from it what the text of that rule holds fixed.
+    rule::Union{Nothing,Symbol}
 end
-_KernelPieces(states::Tuple; points=(), open=(), offered=()) =
-    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), ())
-# The same pieces with other states or other extensions.
+_KernelPieces(states::Tuple; points=(), open=(), offered=(), rule=nothing) =
+    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), (), rule)
+# The same pieces with other states or other extensions. They stay of the rule they were of.
 _pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added))
+    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added), p.rule)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]
@@ -212,7 +215,15 @@ _extension_kind(state::_KernelState) = _is_layer(state) ? "layer" : "observer"
 _replaced_names(state::_KernelState) = join(("`$owner.$name`" for (name, owner) in state.replaces), ", ")
 
 """The pieces with `layers` and then `observers` behind the extensions they have."""
-function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
+# An extension is in a method once. The same state a second time is refused by identity, before any text
+# is read: read twice it would assign its own fields a second time, and the words for that
+# (`_check_assigned`) are for two states that share a name. `first` says where the first one came from.
+_refuse_twice(extension::_KernelState, first::String, again::String) = throw(ArgumentError(
+    "the $(_extension_kind(extension)) `$(extension.name)` is in this method twice: $first, and $again. Give it once"))
+
+# `held` says where the extensions came from that the pieces have already.
+function _with_extensions(pieces::_KernelPieces; layers=(), observers=(),
+        held::String="the pieces given as `pieces=` hold it")
     for layer in layers
         layer isa _KernelState && _is_layer(layer) || throw(ArgumentError(
             "a layer is a state that replaces a routine, which its text defines under the name of the state " *
@@ -225,6 +236,12 @@ function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
         _is_layer(observer) && throw(ArgumentError(
             "`$(observer.name)` replaces $(_replaced_names(observer)), so it is a layer and no observer: " *
             "an observer leaves what the method computes as it is"))
+    end
+    seen = Pair{Any,String}[extension => held for extension in pieces.extensions]
+    for (keyword, given) in (("layers", layers), ("observers", observers)), extension in given
+        at = findfirst(pair -> first(pair) === extension, seen)
+        isnothing(at) || _refuse_twice(extension, last(seen[at]), "`$keyword` gives it again")
+        push!(seen, extension => "`$keyword` gives it")
     end
     _pieces(pieces; extensions=(pieces.extensions..., layers..., observers...))
 end
@@ -249,6 +266,9 @@ function Base.merge(pieces::_KernelPieces, extension::_KernelState; replace=())
         "`replace` names `$(first(unknown))`, which `$(extension.name)` does not replace: " *
         (isempty(replaced) ? "its text replaces no routine" : "it replaces $(_replaced_names(extension))") *
         ". An extension replaces a routine by defining it as `state.$(first(unknown))(...) = ...`"))
+    any(held -> held === extension, pieces.extensions) && throw(ArgumentError(
+        "the $(_extension_kind(extension)) `$(extension.name)` is in these pieces already: `merge` adds an " *
+        "extension once"))
     _pieces(pieces; extensions=(pieces.extensions..., extension))
 end
 
@@ -337,7 +357,10 @@ function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states:
             if !haskey(replaced, name)
                 haskey(points, name) || throw(ArgumentError(
                     "the $(_extension_kind(state)) `$(state.name)` defines `$name`, which is no point of this method; " *
-                    "its points are $(pieces.points)"))
+                    "its points are $(pieces.points). " * (_is_layer(state) ? "Beside what it replaces, a layer" :
+                        "An observer") * " defines routines under the names of points alone. A helper is a " *
+                    "routine of the module, written as `@kernel $name(...) = begin ... end`, or an update of a " *
+                    "state that the extension holds"))
                 push!(points[name].listeners, _KernelListener(getfield(routines, name), reader))
                 continue
             end

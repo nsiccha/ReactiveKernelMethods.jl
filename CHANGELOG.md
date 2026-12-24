@@ -105,8 +105,19 @@ this file. An entry that breaks something a dependant relies on says
   `admitted_draws` still read it. It is a refusal: no fit goes on with other
   code than it began with. **The same held for a fit of 0.1.93 or 0.1.94 under
   0.1.95, and the entry of 0.1.95 did not say it:** `python/rkm_warmuphmc.py`
-  changed there, which is one of the eleven files whose digests the identity
-  holds (`_environment()` in `python/rkm_fits.py`).
+  changed there, which is one of the files whose digests the identity holds
+  (`_environment()` in `python/rkm_fits.py`). There are twelve. Up to 0.1.95
+  they were eleven: every compiled program of a fit is built through
+  `python/rkm_checks.py`, and its digest is new in this version.
+  - For a model that solves an ODE the identity also holds the versions of
+    diffrax, equinox, lineax and optimistix and the choice of solver
+    (`RK_JAX_ODE_KERNEL`): such a fit is refused on resume after one of them
+    changed. A fit without an ODE is not refused for the choice of solver. If
+    its model imports equinox for its loops, the version of equinox is held as
+    well.
+  - The identity's entry `prepared` follows the values that `prepare_data`
+    returned. Up to 0.1.95 it followed only their names. A change of the data
+    was refused all the same, because the raw inputs are in the identity too.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
   `initial_control` for a model with walk states alone. A model with centring
@@ -497,9 +508,11 @@ this file. An entry that breaks something a dependant relies on says
   result arrays, and how to keep several paths; the four ways in which
   `best_iteration` is 0, of which a start at the maximum is one; that a
   start that is not finite ends the path; and when `pareto_shape` is no
-  shape: `Inf` with fewer than 25 draws, and `NaN` with 25 to 29, as in
-  arviz-stats. Hold it to a threshold as `pareto_shape <= 0.7`:
-  `pareto_shape > 0.7` is false for a `NaN` too.
+  shape: `Inf` with fewer than 25 draws, and otherwise `NaN` with 25 to 29, as
+  in arviz-stats. No shape was estimated then, and the weights are the plain
+  normalized ratios. Hold it to a threshold as `pareto_shape <= 0.7`:
+  `pareto_shape > 0.7` is false for a `NaN` too. The package itself holds no
+  shape to a threshold.
 - Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
   with a large offset"; `test/pathfinder_method.jl`, "a path that cannot leave
   its first point" and "ratios that are no numbers, or that are all -Inf, have
@@ -549,7 +562,9 @@ this file. An entry that breaks something a dependant relies on says
   step size that is not finite and positive, whatever the decoherence length:
   "step_size must be finite and positive".
 - **Breaking: every number that the constructor refuses is refused at a call
-  too,** by `run!` and by `transition!`, in the constructor's words. In 0.1.95
+  too,** by `run!` and by `transition!`, in the constructor's words, but for
+  an `n_length` above the `capacity` of the build, which runs `capacity` steps
+  as before. In 0.1.95
   a call took them: a step size of `NaN` left the direction `NaN` and the
   position where it was; with `trust = 0` no step's energy error moved the
   step size; `energy_error_target = 0` counted every step as failed;
@@ -570,7 +585,9 @@ this file. An entry that breaks something a dependant relies on says
   and the docstrings say it: the interpreter walks the row it is given, and
   compiled Julia refuses one whose number of stages is not the build's, with
   a `DimensionMismatch` that names `kicks`. Name the scheme where the method
-  is built, with `splitting`. `control` is not held to the build either.
+  is built, with `splitting`. The same holds for a `control` of another size,
+  which compiled Julia takes where `prepare_julia(method; data=(:control,))`
+  names it.
 - **A number of a call is converted as the constructor converts it,** as for
   `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
   size one. Compiled Julia refused it with "expected a scalar of type
@@ -587,6 +604,424 @@ this file. An entry that breaks something a dependant relies on says
 - Tests: `test/mclmc.jl`, "a call is refused what the constructor refuses, in
   the same words", "a call with a row of another number of stages" and "a step
   with a cached target is given the target with the position".
+
+### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken
+
+- **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
+  the position, the log density or its gradient is not finite.** From such a
+  start no step was ever taken: the chain stood still, and the tuning
+  returned the `scale` it was given and a step size that every step had made
+  smaller, as if it had tuned. Give a start at which the target and its
+  gradient are finite; `finite_start_method` draws one.
+  - A `position` with a NaN or an infinity is refused where the method is
+    built and at a call of `run!` or `transition!`: "position must be finite,
+    as the chain starts there; position[2] is NaN". So is a `cached` target
+    that is not finite, with its value.
+  - A build never evaluates the target, so the target's value at a finite
+    position is refused where the method runs, before its first step: "the log
+    density at the start is not finite, ..." or "the gradient at the start is
+    not finite, ...". This holds in every form. It is an `ArgumentError` in
+    Julia; the JAX module raises it as its runtime checks do, and with the
+    default `runtime_checks = :raise` a raise in one lane of `jax.vmap` ends
+    the call for every lane; the C++ function returns the status 1 and no
+    message.
+- **The tuning returns three more outputs,** `n_step_size_failed`,
+  `n_scale_failed` and `n_length_failed`: the numbers of steps of its three
+  stages that were not taken, because their energy error was not finite.
+  Before, a tuning in which a third of the steps failed looked like any
+  other. They stand after `rng`. **Breaking for Python callers of the JAX
+  module that unpack its results into eight names:** there are eleven now;
+  take them by name from `OUTPUTS`.
+- Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
+  counts the steps it did not take, for each stage", "a step of the third
+  stage that is not taken adds no distance" and the sets of the JAX modules
+  and of the compiled C++.
+
+### A warm-up takes a target that is a kernel
+
+- **`warmuphmc_method` takes a `PureKernel` as `value_and_gradient`,** beside
+  the `BlackBoxKernel` that was all it took. The kernel has the inputs
+  `(position, control)` and the results `(logdensity, gradient)`, as for the
+  NUTS methods, and every form of the method has it inside: compiled Julia
+  needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
+  JAX module has no target to bind. `control` holds the chain's centring
+  controls, so a kernel has no input for a model's data. The manual says what
+  follows from that ("Warm-up schedules").
+- **Breaking for `fixed_dense_method`: both warm-ups check such a kernel when
+  they are built.** The builder declares the kernel's inputs as vectors of the
+  prototype's element type, which `jax_source` needs. It refuses a kernel with
+  another number of inputs or results, one that names them in the other order,
+  and one whose declared types do not hold a chain's vectors.
+  `fixed_dense_method` took a kernel before and checked none of this, and Julia
+  does not read the declared types when it runs a round. What to change: give
+  the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
+  and leave `types` out.
+- **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
+  NUTS module does, where that is not under the name `value_and_gradient`:
+  `None` for a kernel, and for a black box of another name that name. `bind`
+  ignores a name that the module does not ask for, and says nothing.
+  `rkm_bundle` binds the model under the name that the module says, and refuses
+  a module with `None`. The text of a module that takes `value_and_gradient`,
+  or has no target, is unchanged.
+- **Breaking: `rkm_bundle` refuses an export of an earlier version that does
+  not ask for the bundle's model.** That is a `fixed_dense_method` whose target
+  was a kernel, or either warm-up with a black box of another name than
+  `value_and_gradient`. A fit of the first, and of a black box with a JAX
+  function of its own, sampled that target and not the bundle's model, and
+  nothing said so. What to change: export the method again with a
+  `BlackBoxKernel` as `value_and_gradient`.
+
+### A call of a name that nothing defines is refused where the method is built
+
+- **Breaking: a method that calls a name nothing defines is no longer
+  built.** Up to 0.1.95 `at = place(rank - 1)` was built where nothing
+  defined `place`: the call was left to an equation with the name as
+  written, and the first run threw `UndefVarError`, or a layout was refused
+  in words that named neither the call nor the update. The build now refuses
+  it. The first line names the update, the called name and the statement;
+  below it stand the file and the line, and what to do. This holds in an
+  update, among the equations of a state, and for a call inside an
+  expression, a dotted call and the condition of a branch.
+- What to change. Three kinds of text were taken and are refused: a method
+  that was built and never ran the call; a method of a state with such a call
+  in an equation that the method does not read, since every equation of a
+  state is built; and one whose function was defined after the method was
+  built and before its first run. Define the function or the kernel in the
+  module before the method is built, or give it in `bindings`.
+- What is built as before: a function that the module defines below the text
+  and before the build, a function of the block around the text, a function
+  of `bindings`, and a call in an arm that the build cuts. Only a statement
+  that is built is asked.
+- The refusal knows two cases by name. A function without `!` that the text
+  of another state defines is a name of that text alone: make it a function
+  of the module. A call that hands such a function the state that holds it,
+  as in `field_values(sweep)`, is not built in this version, and the refusal
+  says what to write. Otherwise it names the nearest name in reach, if one
+  is near.
+- Tested in `test/states_together.jl`.
+
+### An argument that an update assigns and does not read again is refused
+
+- **Breaking: such an update is no longer built.** A plain value that an
+  update is told is held in a copy where its text assigns the name, so
+
+  ```julia
+  add!(total, xs) = begin
+      for i in eachindex(xs)
+          total += xs[i]
+      end
+  end
+  ```
+
+  was built up to 0.1.95, and left the caller's `total` as it was. The build
+  now refuses an update that assigns the name of an argument and reads it
+  nowhere after that, where the call gives the argument as a plain value: a
+  number, an array or `nothing`. A read that only gives the name its next
+  value, as here, does not count. The refusal names the update, the argument
+  and the statement, with the file and the line below. It holds for a method
+  of a state, for a free update, and for the rules and the observers of
+  another package.
+- **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
+  argument that the call gives as a plain value, and nothing in the update
+  reads `x` afterwards. The copy took the write, and the caller's array
+  stayed as it was.
+- **What the refusals pass over:** an argument that holds a record, as a
+  phase point is, a named tuple or a random stream. A method of a state that
+  is handed `z` whole writes the caller's fields with `z = z0` and with
+  `copy!(z, z0)`, and `r = (; r..., counter=0)` sets the caller's stream. So
+  one text can be built for one call and refused for another. In a free
+  update an assignment to the name of a record is refused as before, in the
+  words that it "would name another record".
+- What to change. Return the value and let the caller take it, as in
+  `total = add!(total, xs)`; or assign a field of the state's own, under
+  another name than the argument's; or hand the update the state and write
+  through a dot, as in `s.total += xs[i]` and `s.x[i] = v`.
+- What is built as before: an update that reads the name after the
+  assignment, wherever its text can come to the read, also in the next round
+  of a loop and in an arm that a build cuts; one that returns the name; and
+  every write through a state or a record that is handed whole.
+- Tested in `test/update_syntax.jl` and, for a rule and an observer, in
+  `test/extensions.jl`.
+
+### An update can call the function whose name it assigns
+
+- A free update such as
+
+  ```julia
+  doubled!(state) = begin
+      double = double(state.a)
+      state.y = double + 1
+  end
+  ```
+
+  calls the function that `bindings` gives as `double`, or the kernel of the
+  module with that name, and `double` is the result after the call, as in an
+  update of a state. Up to 0.1.95 the call in a free update was looked up
+  under the update's own name for its result, and the function was not found.
+- **Breaking: a free update that assigns a name which both its module and
+  `bindings` define can give another number, without an error.** Up to
+  0.1.95 its call of that name called the module's function. It calls the one
+  of `bindings` now, which is asked first, as in an update of a state.
+- **Breaking: such a call is refused in a dotted call, and under `if`, `&&` or
+  `->` inside an expression,** as any call of a function of `bindings` is
+  there. Up to 0.1.95 the module's function was called.
+- What to change: give the function in `bindings` another name if the module's
+  is meant. No text of the package or of PreWarmupHMC has this form.
+- An argument of the update is no such name. A call of it calls what the
+  update was given.
+- Tested in `test/update_syntax.jl`.
+
+### Adding code to a sampler: what a reading of 0.1.95 found
+
+- **Fixed, and a result changes: the pieces of `:stan` give Stan's method.**
+  `nuts_pieces(:stan, metric)` returned the texts of DynamicHMC's rule, and
+  a method built from them tested a turn as DynamicHMC does, with no word: a
+  dot product of exactly zero was no turn. That was so in three places: a
+  builder that was given them as `pieces=` with `rule` left out;
+  `warmuphmc_method`, which has no `rule`; and a rule type of another
+  package whose method of `nuts_pieces` builds on them. The pieces now say
+  which rule they are of, and a method takes its test of a turn from them.
+  In the three places the method is Stan's, as it was with
+  `nuts_pieces(StanRule(), metric)`. A draw changes only where a dot product
+  is exactly zero.
+- **Breaking: a `rule` of the package beside pieces of another rule is
+  refused.** `reactive_nuts_method`, `nuts_segment_method` and
+  `nuts_advance_method` took `pieces=nuts_pieces(DynamicHMCRule(), metric)`
+  together with `rule=:stan`, and gave Stan's test of a turn; with
+  `rule=StanRule()` they gave DynamicHMC's. Both are refused now, in words
+  that name the two rules, and so is `rule=:dynamichmc` beside the pieces of
+  Stan's rule. What to write: leave `rule` out, and the method is of the
+  rule of its pieces; or build the pieces with `nuts_pieces` on the rule
+  that is meant. A rule type of another package names no rule of the
+  package, so nothing of it is refused here: its method takes what its
+  pieces say.
+- **The refusal of pieces of BlackJAX's rule names the word that is
+  missing.** The kernels of a method are those of the builder's `rule`, so
+  pieces of BlackJAX's rule are given together with `rule=:blackjax`.
+  Without it they were refused with the advice to build the pieces on
+  DynamicHMC's rule. The refusal now adds "or give the builder
+  `rule=:blackjax`, which is the rule of these pieces", and the docstring of
+  `nuts_pieces` says when `rule` is given beside `pieces`.
+- **`nuts_advance_state(position, max_depth; rule)` takes the rule types of
+  the package.** It refused `rule=DynamicHMCRule()`, `StanRule()` and
+  `BlackJAXRule()` as "unknown stopping rule", although the builders beside
+  it take them. It now gives the tree of the type's Symbol. A rule type of
+  another package is refused there in words that name the form for every
+  method, `nuts_advance_state(method, position, max_depth)`, with the method
+  that `nuts_advance_method` builds for the rule.
+- **The type of an input that an extension adds is that of its example,
+  whatever reads it.** A value given later for such an input is taken at the
+  type of the example that the builder was given, and refused if it is of
+  another kind. The type was looked up through the kernels of the method. A
+  method now keeps the type of every entry's example itself, so an input
+  that no kernel takes, as a flag that an observer reads as `if enabled`, is
+  checked as every other: `true` or `false` is taken and a number is
+  refused, by the Julia entries and by the emitted JAX entry. `MethodGraph`
+  has a field for it, `entry_types`, and `MethodGraph(quantities; ...)` a
+  keyword of that name; a call without the keyword is as it was.
+- **The same extension given twice is refused as that.** An observer that
+  a rule type brings and that is given again as `observers=`, one that is
+  in `pieces=` and in `observers=`, and one that stands twice in
+  `observers=` were refused with the advice to rename the observer's own
+  field. The refusal now says that the observer is in the method twice and
+  where the first one came from, and `merge` refuses to add to pieces an
+  extension that they hold. **Breaking** for one call: an extension that
+  assigns no field of its own, as a layer that calls `next`, met no refusal
+  when it was given twice, and is refused now. Give the extension once.
+- **`nuts_segment_method` refuses a rule state in words.** Its
+  `step_size_rule` is a `PureKernel`, as `dual_averaging_rule(float_type)`
+  is, and the keyword of the same name on `warmuphmc_method` takes a state.
+  A state given to the segment was stopped by the type on the keyword, with
+  Julia's error and the type of the state in it. The segment now refuses it
+  in words that name `dual_averaging_rule` and say where a rule state is
+  taken, and the manual says which builders take one.
+- **The refusal of an observer's field by its size says the size it met and
+  the sizes that a state follows.** A NUTS state reads an axis of a kept
+  value by its number of entries at the example the method was built at: 5
+  as the dimension, 7 as the depth, 128 as `2^depth`. A field with another
+  number of entries on an axis was refused in words about "an array given
+  in `inputs`", also where no array was given and the size was a fixed
+  number in the observer's text, as in `Vector{typeof(x)}(undef, 10)`. The
+  refusal now names the number of entries and the three sizes, and the
+  manual says exactly that in place of "by the position or the depth". The
+  manual also names as a limit of this version what is taken without a
+  word: a size that happens to be 5, 7 or 128 is taken for the dimension,
+  the depth or `2^depth`.
+- **Breaking: an array whose length the text computes is refused.** In a
+  `@kernel` state, `levels = max_depth + 1` and then
+  `rows = Vector{typeof(x)}(undef, levels)`, or `undef, 2^levels`, was built
+  as an array of one entry, without a word: the build knows the type of a
+  computed number and counts its value as 0. The index of a loop as the
+  length gave one entry too, and `levels = ifelse(c, a, b)` an array of `a`
+  entries, also where the run takes `b`. A write past the end was an index
+  error in Julia, and an emitted JAX module that runs under `jit` without
+  `checkify` dropped it. This holds for the text of a state that a
+  caller transitions as well as for an observer's. The method is now refused
+  where it is built, in words that show the declaration. What to write: a
+  length that is an integer, an input, a copy of one of these, or a power of
+  an input such as `2^max_depth`. A state of one's own and a chain also take
+  the computed length as an input; a NUTS state follows the depth and
+  `2^depth` alone.
+- **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
+  `nuts_advance_inputs`.** The three lists were for the method's own
+  outputs, and no public function gave the entry for a resolve that also
+  returns a field of an observer. `nuts_inputs(method; outputs)` is that
+  entry, and so are the other two with the keyword:
+  `resolve_method(method; valid=nuts_advance_inputs(method; outputs), outputs)`
+  with `outputs = (nuts_advance_outputs(method)..., :visited)`. Without the
+  keyword each list is what it was. The manual has a paragraph on this
+  route, with what the caller of the leaf step carries from call to call.
+- **`outputs=` is public on the six emitted entries of NUTS.**
+  `jax_nuts_source`, `nuts_transition_kernel`, `nuts_cpp_source`,
+  `nuts_cpp_header`, `nuts_segment_kernel` and `nuts_segment_cpp_source`
+  (with `nuts_segment_cpp_header`) take `outputs`, which names what the
+  result carries: the method's own outputs, or those and fields of its
+  observers, as in `outputs=(nuts_outputs(method)..., :worst)`. The manual
+  said so for `jax_nuts_source`; the docstrings now say it for each, with
+  where an input that an extension added goes: a further argument behind
+  the entry's own, a field `rk_<name>` of the C record, and
+  `inputs=(; name=value)` among the prototypes, which the signatures of
+  `reactive_nuts_prototypes`, `nuts_advance_prototypes` and
+  `nuts_segment_prototypes` now show. No entry's behaviour changes.
+- **The manual on `energy_error`, by rule.** It said `-Inf` "for a state
+  that the target cannot evaluate". That is so under `:dynamichmc` and
+  `:stan`, for every log density that is not finite. Under `:blackjax`, and
+  so on `fixed_dense_method`, an observer gets `-Inf` where the difference
+  of the energies is NaN and `+Inf` for a state whose log density is `+Inf`.
+  The package computes what it computed.
+- **Where a helper of an observer goes.** An observer defines routines
+  under the names of points alone. A routine under another name was refused
+  as "no point of this method", which are the words for a misspelt point.
+  The refusal now adds that a helper is a routine of the module or an
+  update of a state that the extension holds, and the manual says the same.
+- **A rule type without its parentheses gets a word about them.**
+  `rule=StanRule` is refused as before, by every builder with a `rule`, and
+  the refusal now ends "a rule type is given as a value of it,
+  `StanRule()`".
+
+### The warm-ups' random draws as kernels: what a reading of 0.1.95 found
+
+- **Breaking, and fixed: Python's state of a dense chain that draws from a
+  stream has two keys.** `rkm_warmuphmc.warmuphmc_state` gave a chain of
+  `fixed_dense_method` built with `warmuphmc_randomness(:stream)` its one
+  `key` for both of the chain's keys. Sampling transition `t` then drew the
+  random numbers of warm-up transition `t`, the same momentum, directions and
+  choices, and nothing said so. The builder now takes `sampling_key`, as
+  Julia's `fixed_dense_state` does, and refuses such a chain without it.
+  Write
+
+  ```python
+  state = warmuphmc_state(module, spec, key=17, sampling_key=rkm_warmuphmc.stream_fold(17, 0), ...)
+  ```
+
+  - `rkm_warmuphmc.stream_fold(key, data)` is new: ReactiveKernels'
+    `random_fold` in Python, so that `stream_fold(key, 0)` is the second key
+    that Julia's `random_fold(key, 0)` is. No transition of the warm-up draws
+    under it.
+  - **What to make anew:** every draw of a dense chain in `:stream` whose
+    state came from Python's builder since 0.1.95. Such a chain's warm-up is
+    as it was. A state built in Julia was never wrong: `fixed_dense_state`
+    requires both keys.
+  - **What carried the fault:** nothing that the package exports or runs. No
+    exporter of the package builds a dense method with `:stream`, and the fit
+    runner and the bundles pass JAX keys, which such a method does not take.
+    Only a state that a caller built by hand with Python's builder carried it.
+  - A method whose chain has one key refuses `sampling_key`.
+  - `test/warmup_draws.py` builds the dense chain through the builder and
+    holds its two keys to those of Julia's state, `stream_fold` to
+    `random_fold` at 18 keys and counters, and the refusal of a chain from
+    one key.
+- **Breaking, and fixed: a dense chain with JAX keys needs its second key
+  too.** The default mode had the same fault, and is older: since 0.1.78
+  `rkm_warmuphmc.warmuphmc_state` gave a dense chain without `sampling_key`
+  its one JAX key for both of the chain's keys. Sampling transition `t` then
+  drew under `jax.random.fold_in(key, t)`, which is the key of warm-up
+  transition `t`: the same normal numbers for the momentum, the same
+  directions and the same choices. The builder now refuses such a chain, in
+  the words it has for a stream. Write
+
+  ```python
+  state = warmuphmc_state(module, spec, key=key, sampling_key=jax.random.fold_in(key, 0), ...)
+  ```
+
+  No transition of the warm-up draws under that key. A caller who writes the
+  chain's `sampling_key` into the state afterwards now gives the builder one
+  as well.
+  - **What to make anew:** the draws of a dense chain in the default mode
+    whose state came from Python's builder since 0.1.78, where nobody wrote
+    another `sampling_key` into the state. Its warm-up is as it was. A state
+    built in Julia was never wrong.
+  - **What is not affected:** the fits of `rkm_fits`, which write the two
+    keys of every chain into its state, and every chain of
+    `warmuphmc_method`, which has one key. `ExportBundle.template` gives the
+    builder a second key now; the runner overwrites both, so no fit draws
+    other numbers.
+- **Fixed: Python takes a stream's key by its bits, as Julia does.**
+  `rkm_warmuphmc.stream_key`, and with it `warmuphmc_state` and
+  `stream_fold`, takes any integer by its low 64 bits: `2**64 - 1` is the
+  key -1, as `typemax(UInt64)` is in `warmuphmc_state` and
+  `fixed_dense_state`. A key from `2**63`, an unsigned 64-bit hash for one,
+  was an overflow error in Python. One integer now gives one chain on both
+  sides.
+- **A key of the other kind is refused by name where the state is built.**
+  `rkm_warmuphmc.warmuphmc_state` refuses a JAX key for a method that draws
+  from a stream, and an integer for a method that reads a JAX key, in words
+  that say what to pass. Before, the first failed in JAX's words about a
+  key's type and the second in the round's first transition. Julia refused
+  both mixtures where the method is built and still does;
+  `warmuphmc_state` and `fixed_dense_state` now also refuse a key of a
+  stream's chain that is no integer.
+- **Breaking, and fixed: a vector of draws written with `Float64` is 64-bit
+  numbers again.** In 0.1.95 `rand(rng, Float64, length(x))` and
+  `randn(rng, Float64, length(x))` with a `Float32` vector `x` gave `Float32`
+  draws: the written type was accepted and dropped, and the vector's type
+  decided. They give the 64-bit numbers of 0.1.94 again, for every `x`.
+  - **What to make anew:** what a method of your own drew with 0.1.95 from a
+    vector draw written with `Float64` as long as a `Float32` vector. No text
+    of the package writes that form, so no sampler of the package and no
+    stored program of it changes.
+  - A draw without a written type is as it was.
+  - The refusal of a draw that an update cannot use, such as `rand(rng, 3)`,
+    lists the calls to write instead. It left these two out, and now takes its
+    list from the calls that the package knows. A test compares it with the
+    table of `docs/src/draws.md`.
+- **A vector of draws is `Float32` where the vector is a `Float32` input of
+  the method.** 0.1.95 said "as long as a `Float32` vector". The build chooses
+  the draw's type where it builds the draw, and by its text it knows no type
+  there for a vector that the method computes, so such a draw would be 64-bit
+  numbers. `docs/src/draws.md` now names the limit and says what to write:
+  the length of an input of that length. `test/random_draws.jl` draws as long
+  as a computed vector, which no test did, and counts the form as broken
+  where the draws are not `Float32`.
+- **The page's advice for a single uniform number was wrong.**
+  `docs/src/draws.md` advised `oftype(x, randn(rng))` for a single draw in a
+  `Float32` method. The same conversion of `rand(rng)` gives 1 once in 2^25
+  draws, because every number from `1 - 2^-25` rounds to `1f0`. The page now
+  says so: compare the 64-bit number, or take the number from a vector,
+  `rand(rng, length(x))`, which is rounded toward zero. A test finds such a
+  place in a stream and holds the vector's number there to the `Float32`
+  below 1. No code changes.
+- **A stream for each transition in a 32-bit JAX module.** The page advises
+  `random_stream(seed, t, 0)` for a chain and says that a key beyond 32 bits
+  enters a 32-bit JAX module as a typed JAX key. The key of such a stream is
+  always beyond 32 bits, and no test passed one. The page now says how the
+  typed key is made from the key's two words, and
+  `test/random_draws_float32.py` gives the `hmc` module two such streams
+  against compiled Julia. The form counts as broken in the test where the
+  module does not take the key.
+- **The halo of a `Float32` chain compares a rounded number.** The page and
+  the docstring of `warmuphmc_randomness` said that a `Float32` chain in
+  Julia "compares the 64-bit uniform numbers". The choices of a leaf and of
+  a doubling do. The halo's choice of a leaf compares the number rounded to
+  the nearest `Float32`, and a 32-bit JAX module compares it cut to
+  `Float32`, so the two can take another leaf for the halo, at most once in
+  2^25 leaves. Both texts now say so. No code changes, and no draw.
+- **Not known yet: a `Float32` warm-up with a stream as a JAX module.** By
+  reading, the state that Python's builder gives does not fit such a module,
+  which holds the keys that a round computes as typed JAX keys.
+  `test/warmup_draws.jl` tries it for the first time and counts the form as
+  broken where JAX does not take the state.
+  `docs/src/samplers/warmup.md` says that no test has run it.
 
 ### `transition!` binds a function that it is handed
 
@@ -784,7 +1219,11 @@ this file. An entry that breaks something a dependant relies on says
 - **Documented: what `warmuphmc_method` does with a `stepsize_adaptation_limit`
   of 0 or 1,** which is not changed. Neither adapts a step size, and the chain
   samples at a step size of 1: with 1 from its second transition on, with 0
-  from its first restart on. The docstring also says what few updates keep.
+  from its first restart on. With 0 a chain that never restarts returns all its
+  draws at the step size of the search, which is a start for adaptation and no
+  calibrated step size: in WarmupHMC, chains from its default start that were
+  kept at it were stuck in 8 runs of 12. The docstring also says what few
+  updates keep.
   `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
 
 ### More than eight results of a kernel under one name
@@ -817,6 +1256,72 @@ this file. An entry that breaks something a dependant relies on says
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.
 
+### At a counted loop a quantity that every path reads first is computed before the loop and at the end of a round
+
+- A counted loop can leave a quantity current on some ways into a round only:
+  current on the way into the loop and stale after a round that wrote what it
+  is computed from, or the other way round. Where every round reads the
+  quantity before it writes, and what follows the loop in the same block reads
+  it on every path, `resolve_method` now computes it before the loop and at
+  the end of a round, at one place each, and the loop is one loop. The block
+  is the arm of a branch, the body of a loop or the whole method, and the
+  outputs count as read at the method's end. Up to 0.1.95 the first round
+  stood apart from the later ones as a second copy of the round, and with
+  `cache_mode=:auto` a method that no copy could schedule kept a run-time
+  flag for the quantity.
+- On every path that returns, each kernel is called with the same arguments
+  and as often as `run!` calls it: the computation at the end of a round is
+  the one the method makes at the next read, which every path has. The
+  equation of a black box moves like any other. On a path that ends in an
+  error it can have been called where `run!` had not reached it: a count
+  below zero is refused where the loop is reached, and a quantity that was
+  not current on the way in has been computed before the loop by then.
+- Scheduled as before:
+  - a quantity computed from the loop's index, which the next round writes
+    first;
+  - a round that on some path writes what the quantity is computed from
+    before it has read the quantity;
+  - a round that on some path, before it has read the quantity, copies it, or
+    a field with an equation that it is computed from, into another field with
+    an equation: what the copy leaves depends on whether its source is
+    current;
+  - a loop that ends the arm of a branch where the read stands after the
+    branch.
+- Three of the package's own programs change. Each calls its kernels as often
+  as before on every path and with the same arguments, so no number of a run
+  differs. Only the places move.
+  - **The NUTS segment without cached values**
+    (`nuts_segment_inputs(method; cached=false)`, and `nuts_segment_kernel`
+    and the C++ source with `cached=false`). A transition reads the log
+    density and the gradient before it writes the position, and the outputs
+    read both after the loop. Both are computed once before the loop of
+    transitions, where 0.1.95 set the first transition apart. That holds for
+    a segment of no transitions too.
+  - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
+    reads is computed after the drift before it, at the end of a round of the
+    step's row of kicks and drifts. In 0.1.95 it was computed at the start of
+    each round after the first, and before the last kick. The target still
+    stands at two places: the first round is set apart as before, for the log
+    density, which is read after the row and in no round.
+  - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
+    hold such a step. The target stands at seven places as before, one of
+    them before the first stage.
+- Unchanged are the NUTS segment with cached values, which is the default,
+  every stored program of `generated/samplers/programs`, and the rounds of the
+  two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a
+  warm-up takes the log density and the gradient as values and has both
+  current at its end on every path: a leaf computes them at its new position,
+  and the start of a half and the end of a transition copy them together with
+  the position. So the ways into a round do not differ in them, and nothing
+  else that has an equation is read after that loop. The loops of the
+  centring transport read no quantity with an equation.
+- A program with `cache_mode=:auto` whose loop is now scheduled without a
+  flag has an empty `cache_flags` where it named the quantity.
+- `mclmc_tune!` reads the log density and the gradient before its first stage
+  as before, and now to refuse a start that is not finite. The schedule no
+  longer asks for the two reads: without them the scheduler computes both
+  there.
+
 ### A rule type of another package: the refusal says what its pieces are built on
 
 - **The words of a refusal change.** A NUTS builder that is given a `rule`
@@ -827,9 +1332,11 @@ this file. An entry that breaks something a dependant relies on says
   package it now ends "so the two are of one rule. A rule type of another
   package takes DynamicHMC's kernels in this version: build its pieces with
   `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`". For the package's
-  own three rules it ends "so the two are of one rule: build the pieces with
-  `nuts_pieces` on that rule". What is refused is what 0.1.95 refused; a
-  caller that compares the text of this error meets other words.
+  own three rules it says "so the two are of one rule: build the pieces with
+  `nuts_pieces` on that rule", and a builder with a `rule` names a second way
+  out after it ("Adding code to a sampler: what a reading of 0.1.95 found",
+  above). What is refused here is what 0.1.95 refused; a caller that compares
+  the text of this error meets other words.
 - `docs/src/extending.md` and the docstring of `NUTSRule` say what the
   refusal says: a rule type of another package takes DynamicHMC's kernels,
   so its pieces are built on `DynamicHMCRule()` or on `StanRule()`, and
@@ -886,78 +1393,12 @@ this file. An entry that breaks something a dependant relies on says
   say that the file holds what it holds on Julia 1.10. On a later Julia its
   sets, and the one of `test/image_invalidation.jl`, passed without a check;
   they are now marked skipped there.
-
-### A call of a name that nothing defines is refused where the method is built
-
-- **Breaking: a method that calls a name nothing defines is no longer
-  built.** Up to 0.1.95 `at = place(rank - 1)` was built where nothing
-  defined `place`: the call was left to an equation with the name as
-  written, and the first run threw `UndefVarError`, or a layout was refused
-  in words that named neither the call nor the update. The build now refuses
-  it. The first line names the update, the called name and the statement;
-  below it stand the file and the line, and what to do. This holds in an
-  update, among the equations of a state, and for a call inside an
-  expression, a dotted call and the condition of a branch.
-- What to change. Three kinds of text were taken and are refused: a method
-  that was built and never ran the call; a method of a state with such a call
-  in an equation that the method does not read, since every equation of a
-  state is built; and one whose function was defined after the method was
-  built and before its first run. Define the function or the kernel in the
-  module before the method is built, or give it in `bindings`.
-- What is built as before: a function that the module defines below the text
-  and before the build, a function of the block around the text, a function
-  of `bindings`, and a call in an arm that the build cuts. Only a statement
-  that is built is asked.
-- The refusal knows two cases by name. A function without `!` that the text
-  of another state defines is a name of that text alone: make it a function
-  of the module. A call that hands such a function the state that holds it,
-  as in `field_values(sweep)`, is not built in this version, and the refusal
-  says what to write. Otherwise it names the nearest name in reach, if one
-  is near.
-- Tested in `test/states_together.jl`.
-
-### An argument that an update assigns and does not read again is refused
-
-- **Breaking: such an update is no longer built.** A plain value that an
-  update is told is held in a copy where its text assigns the name, so
-
-  ```julia
-  add!(total, xs) = begin
-      for i in eachindex(xs)
-          total += xs[i]
-      end
-  end
-  ```
-
-  was built up to 0.1.95, and left the caller's `total` as it was. The build
-  now refuses an update that assigns the name of an argument and reads it
-  nowhere after that, where the call gives the argument as a plain value: a
-  number, an array or `nothing`. A read that only gives the name its next
-  value, as here, does not count. The refusal names the update, the argument
-  and the statement, with the file and the line below. It holds for a method
-  of a state, for a free update, and for the rules and the observers of
-  another package.
-- **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
-  argument that the call gives as a plain value, and nothing in the update
-  reads `x` afterwards. The copy took the write, and the caller's array
-  stayed as it was.
-- **What the refusals pass over:** an argument that holds a record, as a
-  phase point is, a named tuple or a random stream. A method of a state that
-  is handed `z` whole writes the caller's fields with `z = z0` and with
-  `copy!(z, z0)`, and `r = (; r..., counter=0)` sets the caller's stream. So
-  one text can be built for one call and refused for another. In a free
-  update an assignment to the name of a record is refused as before, in the
-  words that it "would name another record".
-- What to change. Return the value and let the caller take it, as in
-  `total = add!(total, xs)`; or assign a field of the state's own, under
-  another name than the argument's; or hand the update the state and write
-  through a dot, as in `s.total += xs[i]` and `s.x[i] = v`.
-- What is built as before: an update that reads the name after the
-  assignment, wherever its text can come to the read, also in the next round
-  of a loop and in an arm that a build cuts; one that returns the name; and
-  every write through a state or a record that is handed whole.
-- Tested in `test/update_syntax.jl` and, for a rule and an observer, in
-  `test/extensions.jl`.
+- Two sentences of 0.1.95 are corrected in place, in "A copy of fields reads a
+  field that has no equation" and in "`resolve_method` does not make the same
+  schedule twice": which copy of a source is refused (one on a path that has
+  not assigned the source and has no entry value for it, not every copy of a
+  source left out of `valid`), and on which commits the counts of blocks were
+  taken.
 
 ## 0.1.95
 
@@ -1141,8 +1582,10 @@ this file. An entry that breaks something a dependant relies on says
   where the field's equation is not its destination's, a field without an
   equation among them, so such a copy was refused already. A `CopyFields`
   built by hand, which is not exported, was not. A method that copies a source
-  left out of `valid` into a field with an equation resolved before and is
-  refused now; with a value for the source it copies as before.
+  into a field with an equation, on a path where the source has neither an
+  entry value in `valid` nor an assignment before the copy, resolved before
+  and is refused now. With an entry value for the source, or where every path
+  to the copy assigns it, the method copies as before.
 
 ### `resolve_method` does not make the same schedule twice
 
@@ -1156,10 +1599,15 @@ this file. An entry that breaks something a dependant relies on says
   changes is the time `resolve_method` takes.
 - A first pass that had avoided a copy before it was refused is followed by a
   second pass from the start, as before.
-- Counted in the blocks that one resolve schedules: the Riemannian sampler of
-  `examples/samplers/riemannian.jl` takes 6394 where it took 6604. NUTS takes
-  what it took, 52 under BlackJAX's rule and 778 under DynamicHMC's: under
-  DynamicHMC's rule its first pass has avoided a copy when it is refused.
+- Counted in the blocks that one resolve schedules, on `0ff361e`, the stack of
+  0.1.94, and on `73be690`, which adds this change and the one of the entry
+  above: the Riemannian sampler of `examples/samplers/riemannian.jl` takes
+  6394 where it took 6604. NUTS takes what it took, 52 under BlackJAX's rule
+  and 778 under DynamicHMC's: under DynamicHMC's rule its first pass has
+  avoided a copy when it is refused. These are not the counts of 0.1.95: the
+  texts of NUTS changed after `73be690`. On the commit of 0.1.95 the timing
+  job of the version counted 6394 for the Riemannian sampler, and 55 and 1145
+  for NUTS; on 0.1.94 it counted 6604, 52 and 778.
 
 ### A build for a new target
 

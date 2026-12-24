@@ -187,6 +187,15 @@ function method_layouts(s)
         for q in s.quantities if q.name ∉ s.entries)
 end
 
+# The type of every entry input of an input-based source at its example. The
+# source has it from the example itself (`_record_layout!`), for the inputs
+# that the builder's caller added too (`_add_inputs!`), so it is there for an
+# entry that no kernel takes, as a flag that a text reads as a bare condition.
+function method_entry_types(s)
+    isnothing(s.layouts) && return nothing
+    Dict{Symbol,Any}(n => s.types[n] for n in s.entries if haskey(s.types, n))
+end
+
 function _array_example(T, ax, args)
     for a in args
         a isa AbstractArray && eltype(typeof(a)) === T && axes(a) == ax && return a
@@ -195,6 +204,15 @@ function _array_example(T, ax, args)
 end
 
 _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
+
+# The layout `x` with the type of each number and not its value, which is what
+# the layout of a number that an equation computes holds: a zero.
+function _computed_layout(@nospecialize(x))
+    x isa Number && return zero(typeof(x))
+    x isa Union{Tuple,NamedTuple} || return x
+    parts = Tuple(Any[_computed_layout(getfield(x, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(parts) : parts
+end
 
 function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
@@ -286,7 +304,8 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     if !broadcasted && fn === Base.ifelse && length(args) == 3
         args[1] isa Bool || return _unknown_layout
         _same_layout(args[2],args[3]) || throw(ArgumentError("sampler ifelse branches must have matching layouts"))
-        return args[2]
+        # The run chooses, so a number of the first branch is not the value here.
+        return _computed_layout(args[2])
     end
     arrays = filter(a -> a isa AbstractArray, args)
     ts = Any[_layout_eltype(a) for a in args]
