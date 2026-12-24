@@ -997,6 +997,19 @@ end
 const counting = _joined_state(counter, driver)
 # Joined with a state that defines the update, the counter calls that one.
 const counting_seen = _joined_state(counter, driver, last_seen)
+# A state whose update is required, and a state that defines it. Compiled
+# together they are one text, as the joined states are.
+@kernel asks(x; told!) = begin
+    step!() = begin
+        x += 1
+        told!(x)
+    end
+end
+@kernel hears() = begin
+    told!(value) = begin
+        heard = value
+    end
+end
 @kernel holds_counting(x, last; rounds) = begin
     count = counting(x; rounds, observe! = see!)
     see!(index) = begin
@@ -2586,6 +2599,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (3, 4.5, 1), 0),
         "joined_observed_inside" => (owned(S.counting_seen, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0),
             (:n, :last)), (3, 3), 0),
+        # Several states compiled together, where one takes an update among its inputs: the update is the
+        # one that another of them defines, and without such a state the default `nothing` calls nothing.
+        "together_observed_inside" => (owned((S.counter, S.driver, S.last_seen), :go!,
+            (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0), (:n, :last)), (3, 3), 0),
+        "together_observed_by_none" => (owned((S.counter, S.driver), :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0),
+            (:n, :sum, :done)), (3, 4.5, 1), 0),
+        "together_required_update" => (owned((S.asks, S.hears), :step!, (; x=1.0, heard=0.0), (:x, :heard)),
+            (2.0, 2.0), 0),
         "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
         "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
         "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),
@@ -2740,6 +2761,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws r"advance!.*calls itself" owned(S.observer_recurses, :run!, walking, (:x,))
     @test_throws "the state has no update for its input `keep!`; bind one, as in `bindings=(; keep! = ...)`" owned(
         S.choosy_walk, :advance!, (; walking..., kept_n=0.0, kept_total=0.0), (:x,))
+    # Nor is it given one by states compiled with it of which none defines the update.
+    @test_throws "the state has no update for its input `told!`; bind one, as in `bindings=(; told! = ...)`" owned(
+        (S.asks, S.counter), :step!, (; x=1.0), (:x,))
     expanded(text) = macroexpand(S, Meta.parse(text))
     @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
         "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
