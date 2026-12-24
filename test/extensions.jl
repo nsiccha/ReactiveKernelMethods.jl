@@ -1238,6 +1238,20 @@ end
     end
 end
 
+# The same line after one that gives the name a shape, and an equation of a state.
+@kernel starts_sorted(x) = begin
+    go!() = begin
+        half = zero(x)
+        half = sorted_of(x)
+    end
+end
+@kernel holds_sorted(x) = begin
+    ordered = sort(x)
+    go!() = begin
+        x = x .+ ordered
+    end
+end
+
 @testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
     x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
     @test size(R._kernel_example(spread_of, Any[x, y])) == (3, 3)
@@ -1247,8 +1261,30 @@ end
         R._kernel_example(sorted_of, Any[x])))
     half = compile_state_transition(calls_spread, :go!, (; x, y); outputs=(:half,))
     @test only(values(run!(half))) ≈ (x .- y) * (x .- y)' ./ 2
-    # A kernel with an equation that the build has no shape for is refused as that equation alone would be.
-    @test_throws "cannot infer sampler layout for half" compile_state_transition(calls_sorted, :go!, (; x); outputs=(:half,))
+end
+
+@testset "the refusal of a name without a shape shows the equation, and both ways out that it names build the method" begin
+    x = [3.0, 1.0, 2.0]
+    refused(state, outputs) = try
+        compile_state_transition(state, :go!, (; x); outputs)
+        "a method was built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    ways(name) = "In an update, an earlier line can start the name from a value whose shape is known, as " *
+        "`$name = zero(x)` does. Where the function that builds the method takes `hints`, an example of the value does " *
+        "it too: `hints=(; $name=value)`"
+    # A kernel with an equation that the build has no shape for is refused at the line that calls it.
+    @test refused(calls_sorted, (:half,)) == "cannot infer sampler layout for half: the build knows no shape for the " *
+        "result of `half = sorted_of(x)`. " * ways("half")
+    @test refused(holds_sorted, (:x,)) == "cannot infer sampler layout for ordered: the build knows no shape for the " *
+        "result of `ordered = sort(x)`. " * ways("ordered")
+    started = compile_state_transition(starts_sorted, :go!, (; x); outputs=(:half,))
+    @test only(values(run!(started))) == [1.0, 2.0, 3.0]
+    hinted = compile_state_transition(calls_sorted, :go!, (; x); outputs=(:half,), hints=(; half=x))
+    @test only(values(run!(hinted))) == [1.0, 2.0, 3.0]
+    held = compile_state_transition(holds_sorted, :go!, (; x); outputs=(:x,), hints=(; ordered=x))
+    @test only(values(run!(held))) == [4.0, 3.0, 5.0]
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin

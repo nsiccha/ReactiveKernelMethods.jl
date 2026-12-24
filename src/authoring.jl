@@ -158,6 +158,14 @@ function (m::_MathLayout)(args; again::Bool=false)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
+function _equation_text(m::_MathLayout, outputs)
+    written = String[]
+    for x in m.expressions
+        # A name or a number alone has a shape.
+        push!(written, x isa Expr ? string(x) : x isa Symbol ? String(x) : "...")
+    end
+    "$(join(outputs, ", ")) = $(join(written, ", "))"
+end
 
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)

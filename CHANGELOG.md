@@ -574,6 +574,14 @@ this file. An entry that breaks something a dependant relies on says
   number the run then computed. What to write: a state of one's own and a
   chain take the computed length as an input; a NUTS state follows the depth
   and `2^depth` alone.
+- **The refusal of a name without a shape shows the equation.** It said
+  `supply exemplars in hints=(name=value, ...)`, also from a builder that
+  has no `hints`. It still begins with `cannot infer sampler layout for`
+  and the names, and then shows an equation whose result the build has no
+  shape for, as in `half = sorted_of(x)`. It names two ways out: in an
+  update, an earlier line that starts the name from a value whose shape is
+  known, as `half = zero(x)` does; or an example in `hints`, where the
+  function that builds the method takes them.
 - **New: three more forms of an equation have a shape.** A method with one of
   them was refused with `cannot infer sampler layout for`, unless another
   equation or an example in `hints` gave the shape. The build asks for them

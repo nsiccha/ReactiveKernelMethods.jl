@@ -132,9 +132,34 @@ function _resolve_layouts!(s)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
-    isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
+    isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
     empty!(layouts.rules)
     nothing
+end
+
+# An equation as its text has it, for a refusal; nothing for a rule that has no text of its own.
+_equation_text(@nospecialize(infer), outputs) = nothing
+
+# The one refusal of a name without a layout, for every function that builds a
+# method. It shows an equation that the build has every operand of and no answer
+# for. The first way out works in every update; `hints` is not taken by each
+# of those functions, and a builder of a sampler that takes observers has none.
+function _refuse_absent(rules, missing::Vector{Int}, absent::Vector{Symbol})
+    name, shown = first(absent), "any of these names"
+    length(absent) == 1 && (shown = "this name")
+    for (i, rule) in enumerate(rules)
+        iszero(missing[i]) || continue
+        at = findfirst(in(absent), rule.outputs)
+        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.outputs)
+        text isa String || continue
+        name, shown = rule.outputs[at], "the result of `$text`"
+        break
+    end
+    given = _plain_name(name) ? name : :name
+    throw(ArgumentError(
+        "cannot infer sampler layout for $(join(absent, ", ")): the build knows no shape for $shown. In an " *
+        "update, an earlier line can start the name from a value whose shape is known, as `$given = zero(x)` does. Where " *
+        "the function that builds the method takes `hints`, an example of the value does it too: `hints=(; $given=value)`"))
 end
 
 # Record the layouts that `rule` gives, and wake the rules that waited for them.

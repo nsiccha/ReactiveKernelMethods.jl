@@ -36,6 +36,10 @@ struct _RecipeLayout <: _EquationLayout
     recipe::ReactiveKernels.Recipe
 end
 (r::_RecipeLayout)(args; again::Bool=false) = _field_layout(r.recipe, args, again)
+function _equation_text(r::_RecipeLayout, outputs)
+    x = r.recipe.source
+    x isa Expr ? "$(join(Symbol[v.name for v in r.recipe.outputs], ", ")) = $x" : nothing
+end
 
 # The layouts of the values one selected RK cut computes, as `_MathLayout`.
 struct _CutLayout <: _EquationLayout
