@@ -1177,6 +1177,10 @@ keeps an observer's fields in its state: zero in a new state, and kept from one 
 to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
 and a setting of the prototype.
 
+`pieces` are the texts of [`nuts_pieces`](@ref) in place of the chain's own. The warm-up has no `rule`:
+it tests a turn by the rule that its pieces are of, which is DynamicHMC's or Stan's, as in
+`pieces=nuts_pieces(:stan, :diagonal)`. Pieces of BlackJAX's rule are refused.
+
 `step_size_rule` has another state held in place of the chain's dual averaging (manual: "Adding code to
 a sampler"). A rule gives the input `target`, the updates `restart!(step_size)` and `fit!(acceptance)`,
 and the values `step` and `average`; its header may also name `epoch_transitions` and `restarts`. The
@@ -1288,10 +1292,12 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added))
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added), ruled=false)
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
-    constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
+    # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
+    constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
+            zero_turns=_zero_turns(specs, :dynamichmc))...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the

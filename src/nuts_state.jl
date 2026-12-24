@@ -87,12 +87,21 @@ function _nuts_sized(@nospecialize(x), sizes, made)
     T, dims = first(typeof(x).parameters), map(n -> _nuts_size(sizes, n), x.dims)
     get!(() -> zeros(T, dims), made, (T, dims))
 end
+# The size here of an axis that has `n` entries at the example. An axis is read by that number alone, so
+# the refusal says the number it met and the numbers that are read: whatever the text of an observer
+# computed the size from, a number that is none of them has no size of the state to follow.
 _nuts_size(sizes, n) = get(sizes, n) do
-    throw(ArgumentError("a NUTS workspace array has an axis of $n entries at the example, " *
-        "which is neither its dimension nor its depth. A NUTS state sizes a value by those two alone, so a " *
-        "field of an observer that takes its shape from an array given in `inputs` is refused here: give " *
-        "the field its shape from the position or the depth, or hold it in a chain (`warmuphmc_method`, " *
-        "`fixed_dense_method`), which is built at its prototype"))
+    d, depth = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.max_depth
+    further = sort!(Int[k for k in keys(sizes) if k ∉ (1, d, depth, 1 << depth)])
+    throw(ArgumentError("a value that this NUTS method keeps has an axis of $n entries at the example the method " *
+        "was built at. A NUTS state reads an axis by its number of entries at that example and follows three " *
+        "sizes: $d entries are the dimension, $depth the depth and $(1 << depth) the `2^depth` states of the " *
+        "longest trajectory" * (isempty(further) ? "" :
+            " (this method's state follows $(join(further, " and ")) entries too, for sizes of its own)") *
+        ". An axis of 1 stays 1. $n is none of these, so a field of an observer with such an axis is refused here, " *
+        "whether its text takes the size from a fixed number or from a value given in `inputs`. Give the field one " *
+        "of the three sizes, or hold it in a chain (`warmuphmc_method`, `fixed_dense_method`), which is built at " *
+        "its prototype"))
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all
@@ -164,18 +173,14 @@ function _added_inputs(graph::MethodGraph, inputs, known)
     isnothing(graph.layouts) && throw(ArgumentError("this method was not built by a NUTS constructor"))
     Tuple(name for name in inputs if name ∉ known && !haskey(graph.layouts, name))
 end
-# The type that an input had at the builder's example, read off a kernel of the
-# method that takes it. `nothing` where no kernel takes it with a type.
+# The type that an input had at the example which the method's builder was given. The graph keeps it for
+# every entry (`MethodGraph.entry_types`), so it is there whether or not a kernel takes the input: a flag
+# that a text reads as a bare condition has its type as an input that a kernel takes has. `nothing` for a
+# method that was built without examples.
 function _input_type(graph::MethodGraph, name::Symbol)
-    for q in graph.quantities
-        kernel = q.kernel
-        kernel isa PureKernel || continue
-        types = kernel.types
-        # A kernel that a method's text made holds the types of the source's quantities, by their names.
-        T = types isa _SourcePorts ? get(types.types, name, nothing) : nothing
-        T isa Type && T !== Any && return T
-    end
-    nothing
+    types = graph.entry_types
+    T = isnothing(types) ? nothing : get(types, name, nothing)
+    T isa Type && T !== Any ? T : nothing
 end
 # The examples that a builder's caller gives for the inputs of an extension's
 # own, as in `inputs=(; limit=0.5)`. A floating-point number, and an array of
@@ -431,7 +436,7 @@ Base.@nospecializeinfer function _kept_schedule(method::MethodSpec, @nospecializ
     end
 end
 """
-    nuts_inputs(method; cached=true)
+    nuts_inputs(method; cached=true, outputs=nuts_outputs(method))
 
 Ordered arguments to resolve_method for a NUTS transition: the values the
 transition reads at entry, in the order of the method's sources, then the
@@ -452,6 +457,12 @@ resolves the transition. Its layouts come from the prototypes, which name
 every value of the method. The list is for `nuts_outputs(method)` or any part
 of them; a resolve for another output that reads more at entry is refused with
 the name of the source it reads.
+
+`outputs` names what the resolve is for, where that is more than the
+method's own outputs: a field of an observer, as in
+`outputs = (nuts_outputs(method)..., :visited)`. The list is then the entry
+for those outputs, `resolve_method(method; valid=nuts_inputs(method; outputs), outputs)`
+resolves, and the list has the field where a call reads it as it was left.
 
 A caller that lists every source as `valid` instead, as this function did
 before, still gets the same program: an entry value the method does not read
@@ -478,7 +489,8 @@ transition and of a segment ([`nuts_cpp_source`](@ref),
   `resolve_method` takes it once at its start. A resolve on another thread
   waits for that long.
 """
-nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
+nuts_inputs(method::MethodSpec; cached=true, outputs=nuts_outputs(method)) =
+    _nuts_entry(method, Tuple(outputs), cached)
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
@@ -492,14 +504,17 @@ end
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
-        tree_key=..., subtree_key=..., choice_key=...)
+        tree_key=..., subtree_key=..., choice_key=..., inputs=(;))
 
 Named entry values and shape exemplars for every intermediate, constructed without
 evaluating the target or drawing randomness. A diagonal inverse mass is a vector,
 a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
-shape (max_depth, length(position)).
+shape (max_depth, length(position)). `inputs` gives a value for every input
+that an extension added to the method, by name, as in `inputs=(; limit=0.5)`:
+it is taken at the type of the builder's example, and a value of another kind
+is refused.
 """
 function reactive_nuts_prototypes(method::MethodSpec; key, position, control, step_size,
         inverse_mass, max_depth::Integer=10, divergence_threshold=1000,

@@ -754,6 +754,134 @@ this file. An entry that breaks something a dependant relies on says
   update was given.
 - Tested in `test/update_syntax.jl`.
 
+### Adding code to a sampler: what a reading of 0.1.95 found
+
+- **Fixed, and a result changes: the pieces of `:stan` give Stan's method.**
+  `nuts_pieces(:stan, metric)` returned the texts of DynamicHMC's rule, and
+  a method built from them tested a turn as DynamicHMC does, with no word: a
+  dot product of exactly zero was no turn. That was so in three places: a
+  builder that was given them as `pieces=` with `rule` left out;
+  `warmuphmc_method`, which has no `rule`; and a rule type of another
+  package whose method of `nuts_pieces` builds on them. The pieces now say
+  which rule they are of, and a method takes its test of a turn from them.
+  In the three places the method is Stan's, as it was with
+  `nuts_pieces(StanRule(), metric)`. A draw changes only where a dot product
+  is exactly zero.
+- **Breaking: a `rule` of the package beside pieces of another rule is
+  refused.** `reactive_nuts_method`, `nuts_segment_method` and
+  `nuts_advance_method` took `pieces=nuts_pieces(DynamicHMCRule(), metric)`
+  together with `rule=:stan`, and gave Stan's test of a turn; with
+  `rule=StanRule()` they gave DynamicHMC's. Both are refused now, in words
+  that name the two rules, and so is `rule=:dynamichmc` beside the pieces of
+  Stan's rule. What to write: leave `rule` out, and the method is of the
+  rule of its pieces; or build the pieces with `nuts_pieces` on the rule
+  that is meant. A rule type of another package names no rule of the
+  package, so nothing of it is refused here: its method takes what its
+  pieces say.
+- **The refusal of pieces of BlackJAX's rule names the word that is
+  missing.** The kernels of a method are those of the builder's `rule`, so
+  pieces of BlackJAX's rule are given together with `rule=:blackjax`.
+  Without it they were refused with the advice to build the pieces on
+  DynamicHMC's rule. The refusal now adds "or give the builder
+  `rule=:blackjax`, which is the rule of these pieces", and the docstring of
+  `nuts_pieces` says when `rule` is given beside `pieces`.
+- **`nuts_advance_state(position, max_depth; rule)` takes the rule types of
+  the package.** It refused `rule=DynamicHMCRule()`, `StanRule()` and
+  `BlackJAXRule()` as "unknown stopping rule", although the builders beside
+  it take them. It now gives the tree of the type's Symbol. A rule type of
+  another package is refused there in words that name the form for every
+  method, `nuts_advance_state(method, position, max_depth)`, with the method
+  that `nuts_advance_method` builds for the rule.
+- **The type of an input that an extension adds is that of its example,
+  whatever reads it.** A value given later for such an input is taken at the
+  type of the example that the builder was given, and refused if it is of
+  another kind. The type was looked up through the kernels of the method. A
+  method now keeps the type of every entry's example itself, so an input
+  that no kernel takes, as a flag that an observer reads as `if enabled`, is
+  checked as every other: `true` or `false` is taken and a number is
+  refused, by the Julia entries and by the emitted JAX entry. `MethodGraph`
+  has a field for it, `entry_types`, and `MethodGraph(quantities; ...)` a
+  keyword of that name; a call without the keyword is as it was.
+- **The same extension given twice is refused as that.** An observer that
+  a rule type brings and that is given again as `observers=`, one that is
+  in `pieces=` and in `observers=`, and one that stands twice in
+  `observers=` were refused with the advice to rename the observer's own
+  field. The refusal now says that the observer is in the method twice and
+  where the first one came from, and `merge` refuses to add to pieces an
+  extension that they hold. **Breaking** for one call: an extension that
+  assigns no field of its own, as a layer that calls `next`, met no refusal
+  when it was given twice, and is refused now. Give the extension once.
+- **`nuts_segment_method` refuses a rule state in words.** Its
+  `step_size_rule` is a `PureKernel`, as `dual_averaging_rule(float_type)`
+  is, and the keyword of the same name on `warmuphmc_method` takes a state.
+  A state given to the segment was stopped by the type on the keyword, with
+  Julia's error and the type of the state in it. The segment now refuses it
+  in words that name `dual_averaging_rule` and say where a rule state is
+  taken, and the manual says which builders take one.
+- **The refusal of an observer's field by its size says the size it met and
+  the sizes that a state follows.** A NUTS state reads an axis of a kept
+  value by its number of entries at the example the method was built at: 5
+  as the dimension, 7 as the depth, 128 as `2^depth`. A field with another
+  number of entries on an axis was refused in words about "an array given
+  in `inputs`", also where no array was given and the size was a fixed
+  number in the observer's text, as in `Vector{typeof(x)}(undef, 10)`. The
+  refusal now names the number of entries and the three sizes, and the
+  manual says exactly that in place of "by the position or the depth". The
+  manual also names as a limit of this version what is taken without a
+  word: a size that happens to be 5, 7 or 128 is taken for the dimension,
+  the depth or `2^depth`.
+- **Breaking: an array whose length the text computes is refused.** In a
+  `@kernel` state, `levels = max_depth + 1` and then
+  `rows = Vector{typeof(x)}(undef, levels)`, or `undef, 2^levels`, was built
+  as an array of one entry, without a word: the build knows the type of a
+  computed number and counts its value as 0. The index of a loop as the
+  length gave one entry too, and `levels = ifelse(c, a, b)` an array of `a`
+  entries, also where the run takes `b`. A write past the end was an index
+  error in Julia, and an emitted JAX module that runs under `jit` without
+  `checkify` dropped it. This holds for the text of a state that a
+  caller transitions as well as for an observer's. The method is now refused
+  where it is built, in words that show the declaration. What to write: a
+  length that is an integer, an input, a copy of one of these, or a power of
+  an input such as `2^max_depth`. A state of one's own and a chain also take
+  the computed length as an input; a NUTS state follows the depth and
+  `2^depth` alone.
+- **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
+  `nuts_advance_inputs`.** The three lists were for the method's own
+  outputs, and no public function gave the entry for a resolve that also
+  returns a field of an observer. `nuts_inputs(method; outputs)` is that
+  entry, and so are the other two with the keyword:
+  `resolve_method(method; valid=nuts_advance_inputs(method; outputs), outputs)`
+  with `outputs = (nuts_advance_outputs(method)..., :visited)`. Without the
+  keyword each list is what it was. The manual has a paragraph on this
+  route, with what the caller of the leaf step carries from call to call.
+- **`outputs=` is public on the six emitted entries of NUTS.**
+  `jax_nuts_source`, `nuts_transition_kernel`, `nuts_cpp_source`,
+  `nuts_cpp_header`, `nuts_segment_kernel` and `nuts_segment_cpp_source`
+  (with `nuts_segment_cpp_header`) take `outputs`, which names what the
+  result carries: the method's own outputs, or those and fields of its
+  observers, as in `outputs=(nuts_outputs(method)..., :worst)`. The manual
+  said so for `jax_nuts_source`; the docstrings now say it for each, with
+  where an input that an extension added goes: a further argument behind
+  the entry's own, a field `rk_<name>` of the C record, and
+  `inputs=(; name=value)` among the prototypes, which the signatures of
+  `reactive_nuts_prototypes`, `nuts_advance_prototypes` and
+  `nuts_segment_prototypes` now show. No entry's behaviour changes.
+- **The manual on `energy_error`, by rule.** It said `-Inf` "for a state
+  that the target cannot evaluate". That is so under `:dynamichmc` and
+  `:stan`, for every log density that is not finite. Under `:blackjax`, and
+  so on `fixed_dense_method`, an observer gets `-Inf` where the difference
+  of the energies is NaN and `+Inf` for a state whose log density is `+Inf`.
+  The package computes what it computed.
+- **Where a helper of an observer goes.** An observer defines routines
+  under the names of points alone. A routine under another name was refused
+  as "no point of this method", which are the words for a misspelt point.
+  The refusal now adds that a helper is a routine of the module or an
+  update of a state that the extension holds, and the manual says the same.
+- **A rule type without its parentheses gets a word about them.**
+  `rule=StanRule` is refused as before, by every builder with a `rule`, and
+  the refusal now ends "a rule type is given as a value of it,
+  `StanRule()`".
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:
@@ -1059,9 +1187,11 @@ this file. An entry that breaks something a dependant relies on says
   package it now ends "so the two are of one rule. A rule type of another
   package takes DynamicHMC's kernels in this version: build its pieces with
   `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`". For the package's
-  own three rules it ends "so the two are of one rule: build the pieces with
-  `nuts_pieces` on that rule". What is refused is what 0.1.95 refused; a
-  caller that compares the text of this error meets other words.
+  own three rules it says "so the two are of one rule: build the pieces with
+  `nuts_pieces` on that rule", and a builder with a `rule` names a second way
+  out after it ("Adding code to a sampler: what a reading of 0.1.95 found",
+  above). What is refused here is what 0.1.95 refused; a caller that compares
+  the text of this error meets other words.
 - `docs/src/extending.md` and the docstring of `NUTSRule` say what the
   refusal says: a rule type of another package takes DynamicHMC's kernels,
   so its pieces are built on `DynamicHMCRule()` or on `StanRule()`, and

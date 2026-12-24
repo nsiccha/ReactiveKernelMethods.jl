@@ -258,7 +258,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     added = _chain_examples(T, inputs)
     _add_inputs!(ctx, added)
     texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
-        offered=_NUTS_CHAIN_OFFERED, added=keys(added))
+        offered=_NUTS_CHAIN_OFFERED, added=keys(added), ruled=false)
     groups = (; point=_POINT)
     settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
     round = kernel_method(ctx, texts, :round!;
