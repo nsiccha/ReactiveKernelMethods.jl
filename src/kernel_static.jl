@@ -670,6 +670,31 @@ Base.@nospecializeinfer function _kernel_copy_asked(s, @nospecialize(dest), @nos
     nothing
 end
 
+# A copy gives the target the value of every field. The pairs from `from` on are those of one copy, each
+# the quantity that is written and the name that the source has for the field (`_kernel_copy_fields!`).
+# Where that name is one of `constants` and no input of the method, the copy sets the value that `constants`
+# gives: the source of the pair becomes the quantity that holds the number where an equation reads it
+# (`_built_quantity`), which is set before the first step. Such a pair was left out without a word, since a
+# copy takes a quantity from a quantity (`_record_lanes`), and the target kept the value it had: `gate` with
+# a value of the run for `enabled`, copied from a `spare` that was given `fast` of `constants`, kept its own.
+# A quantity of the name itself is not asked for. A call that is told `fast` makes one where it stands
+# (`_kernel_expand`), and in a branch that the run does not take, nothing sets it.
+#
+# The target of the pair is a quantity of the run here: a field of a held state that the build knows was
+# refused before (`_kernel_copy_asked`), and a name without a quantity is written by nothing. A `Symbol`
+# or `nothing` that `constants` gives is no value of the run, and such a pair is left out as before.
+function _kernel_copy_known!(s, outputs::Vector{Symbol}, inputs::Vector{Symbol}, from::Int)
+    ctx = s.source
+    for i in from:length(inputs)
+        d, n = outputs[i], inputs[i]
+        d !== n && _declared(ctx, d) && !(n in ctx.entries) || continue
+        value = _constant_value(s, n)
+        value isa Union{Bool,Integer} || continue
+        inputs[i] = _built_quantity(s, value)
+    end
+    nothing
+end
+
 # The quantity that an assignment to `name` writes. A name that held `nothing`
 # stands for a quantity again from here on.
 function _kernel_target(s, name::Symbol)

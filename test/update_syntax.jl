@@ -1603,6 +1603,9 @@ end
 @kernel take_all!(t, other) = begin
     copy!(t, other)
 end
+@kernel lower_by!(t, by) = begin
+    t.a -= by
+end
 @kernel holds_two(a, b, flag) = begin
     gate = switched(; a, enabled=fast)
     spare = switched(; a=b, enabled=flag)
@@ -1616,6 +1619,11 @@ end
     end
     handed!() = begin
         take_all!(gate, spare)
+        add!(gate)
+    end
+    # The second form of a copy, which moves every field by its value.
+    by_value!() = begin
+        copy!!(gate, spare)
         add!(gate)
     end
 end
@@ -1633,6 +1641,38 @@ end
     gate = switched(; a, enabled=fast)
     spare = switched(; a=b, enabled=quick)
     go!() = begin
+        copy!(gate, spare)
+        add!(gate)
+    end
+end
+# The other way round: `spare` was given `fast` of `constants` for `enabled`, and `gate` a value of the run,
+# `flag`. A copy gives the target the value of every field, and the build knows the one of `spare.enabled`,
+# so `flag` takes it: by `copy!`, by an assignment of the name, and in a free update that was handed the two.
+@kernel holds_two_back(a, b, flag) = begin
+    gate = switched(; a, enabled=flag)
+    spare = switched(; a=b, enabled=fast)
+    go!() = begin
+        copy!(gate, spare)
+        add!(gate)
+    end
+    named!() = begin
+        gate = spare
+        add!(gate)
+    end
+    handed!() = begin
+        take_all!(gate, spare)
+        add!(gate)
+    end
+    by_value!() = begin
+        copy!!(gate, spare)
+        add!(gate)
+    end
+    # `fast` is also told to an update in a branch of the run that is not taken here. What the copy sets does
+    # not wait for that call.
+    told_elsewhere!() = begin
+        if b > 100
+            lower_by!(gate, fast)
+        end
         copy!(gate, spare)
         add!(gate)
     end
@@ -2426,7 +2466,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     reaches(update) = owned(S.reaches_in, update,
         (; x=3.0, out=0.0, m_inner_n=0.0, m_inner_total=1.0, other_inner_n=0.0, other_inner_total=10.0),
         (:out, :m_inner_n, :m_inner_total))
+    copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
+        outputs=(:a, :flag), constants=(; fast=true))
     @testset "$name" for (name, build, expected) in [
+            # A copy from a held state whose field stands for a name of `constants` into one whose field is a
+            # value of the run sets that value: `flag` is `true` after it, and `add!` takes the arm for it.
+            # Up to 0.1.95 the field was left out of the copy without a word, `flag` stayed `false`, and the
+            # first three gave (12.0, false). The last two copied from a quantity `fast` that nothing had set.
+            ("held_copy_sets_constant", () -> copies_back(:go!), (3.0, true)),
+            ("held_assignment_sets_constant", () -> copies_back(:named!), (3.0, true)),
+            ("held_copy_in_free_update_sets_constant", () -> copies_back(:handed!), (3.0, true)),
+            ("held_copy_by_value_sets_constant", () -> copies_back(:by_value!), (3.0, true)),
+            ("held_copy_sets_constant_told_elsewhere", () -> copies_back(:told_elsewhere!), (3.0, true)),
             # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
             # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first
             # gave (5.0, 2.0) and the second left `seen` at 5.0.
@@ -2918,7 +2969,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "as true, fixed when the method is built: the build decides by that value, so no update assigns the name. " *
             "Give the value of the run another name. The copy writes every field of `gate`: assign the fields that " *
             "the run gives one by one, as in `gate.field = value`"
-        for update in (:go!, :named!, :handed!)
+        for update in (:go!, :named!, :handed!, :by_value!)
             @test_throws no_copy copies(update)
         end
         # The same where the two were given two names of `constants` with one value, which 0.1.95 built.

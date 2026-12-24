@@ -98,6 +98,36 @@ this file. An entry that breaks something a dependant relies on says
 
   No text of the package had the form, and none of its tests. For the
   packages that use this one, the reading is the one above.
+- **Fixed, and a result changes: a copy from a state that was given a name
+  of `constants` sets that value.** A copy gives the target the value of
+  every field. Where `spare` was given a name of `constants` for a field,
+  as in `spare = switched(; a=b, enabled=fast)`, and `gate` a value of the
+  run for it, `copy!(gate, spare)` left that field out without a word: a
+  copy takes a quantity from a quantity, and no quantity of the run stands
+  for `fast` where the build alone reads it. `gate.enabled` kept the value
+  it had, and the updates of `gate` went by that value. This is so in
+  0.1.95 and before it.
+  - **The copy sets the value now.** With `constants=(; fast=true)`,
+    `gate.enabled` is `true` after the copy, whatever it was. The same for
+    `gate = spare` in an update, for `copy!(t, other)` in a free update
+    that is given the two, and for a copy into any other record whose
+    field is a quantity of the run.
+  - **The second form, `copy!!(gate, spare)`,** is asked the same between
+    states that another state holds, in both directions. It made a quantity
+    of the name `fast` that nothing sets, and copied from it or into it. So
+    a text can meet the refusal of the entry above here too.
+  - **The texts that are hit:** a copy of a whole record whose source has a
+    name of `constants` for a field, with a `Bool` or an integer for its
+    value, where the target's field is a quantity of the run and no
+    equation of the method reads that name as a value. Such a method was
+    built, and the target's field was not written. Where an update is told
+    the name in a call, `lower_by!(gate, fast)`, the field took the value
+    only if the run had made that call.
+  - **As before:** a `Symbol` that `constants` gives is no value of the
+    run, and a field that stands for one is left out of the copy.
+
+  No text of the package had the form, and none of its tests. For the
+  packages that use this one, the reading is the one above.
 - **Fixed, and one result changes: a field two dots deep is the inner
   state's.** Where a state that is held as `m` holds a state `inner` in
   turn, the text that holds `m` names that state as `m.inner`. The

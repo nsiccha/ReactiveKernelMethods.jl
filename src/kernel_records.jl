@@ -162,6 +162,8 @@ Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @no
     _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs, inputs, dest, src)
+    # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
+    _kernel_copy_known!(s, outputs, inputs, 1)
     _copy_lanes(s.source, outputs, inputs)
 end
 
@@ -211,7 +213,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             end
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)
+            paired = length(inputs)
             _kernel_copy_fields!(outputs, inputs, dest, value)
+            # A field of the record whose value the build knows gives that value, as in `copy!`.
+            _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self
             push!(outputs, _source_slot(s.source, dest))
             push!(inputs, _source_slot(s.source, value))

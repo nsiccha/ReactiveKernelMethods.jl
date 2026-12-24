@@ -313,6 +313,11 @@ end
 
 Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecialize(src))
     dest isa Symbol && _kernel_unfixed(s, dest, dest)
+    # A state that another state holds is copied as `copy!` copies it: its fields are asked what the build
+    # knows of them, and take what it knows of the other's (`_kernel_copy_record`).
+    for x in (dest, src)
+        x isa NamedTuple && !isnothing(_kernel_held(s, x)) && return _kernel_copy_record(s, dest, src)
+    end
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs,inputs,dest,src)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
