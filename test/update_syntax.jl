@@ -4086,7 +4086,8 @@ end
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
     # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
-    # The words name each state that has the update. In a default they do not name the update that makes the call.
+    # The words name each state that has the update. A call in the default of an
+    # argument is said to be of the update whose argument it is.
     either = "`step!(up)` or `step!(twice)`"
     @testset "$name" for (name, begins, instead) in (
             (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
@@ -4094,7 +4095,7 @@ end
             (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed", either),
             (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot", either),
             (:hands_to_halve!, "`run_halve!` calls `halve!` on `p`, a state that it was handed", "`halve!(twice)`"),
-            (:hands_to_default!, "an update calls `step_and_tell!` on `p`, a state that it was handed", "`step_and_tell!(up)`"))
+            (:hands_to_default!, "`run_first!` calls `step_and_tell!` on `p`, a state that it was handed", "`step_and_tell!(up)`"))
         text = try
             build(name)
             ""
