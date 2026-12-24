@@ -655,8 +655,9 @@ source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
 and WebAssembly. The ESS is the rule of MCMCDiagnosticTools 0.3.20, written
 out in this package, with every lag summed. The R-hat is that library's too,
 which is numpyro 0.22's `split_gelman_rubin` of the same scores. PSIS follows
-arviz-stats 1.3's `psislw`. `test/diagnostics.jl` holds them to those
-libraries' recorded outputs: ESS and R-hat within 1e-9 of the larger of the
+arviz-stats 1.3's `psislw`. `test/diagnostics.jl`, and
+`test/diagnostics_wasm.jl` for WebAssembly, hold them to those libraries'
+recorded outputs: ESS and R-hat within 1e-9 of the larger of the
 value and 1, PSIS within 1e-12. The ESS and R-hat are held natively on
 eighteen cases of synthetic draws and on three more for the upper tail at a
 draw, and on each target on the sixteen of them with at most 257 draws a
@@ -1646,7 +1647,8 @@ python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e '
 
 `RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
 interpreter is configured. The tests compare fresh source trees before and
-after imports and include a control that demonstrates bytecode writes.
+after imports and include a control that demonstrates bytecode writes. It also
+includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 
 `test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC
 0.3.14 against WarmupHMC's own code: it drives its window code with the method's

@@ -10,13 +10,14 @@ module SamplerForms
 #
 # Write the table again with
 #
-#     RKM_UPDATE_SAMPLER_FORMS=1 RKM_GPU_TESTS=1 RK_JAX_PYTHON=<python with JAX> \
+#     RKM_UPDATE_SAMPLER_FORMS=1 RKM_PYTHON_TESTS=1 RK_JAX_PYTHON=<python with JAX> \
 #         julia --project=test test/sampler_forms.jl
 #
 # Two parts need more than the default test environment and keep their
 # tracked cells without it: running the emitted modules needs `RK_JAX_PYTHON`,
-# and the SVI row, which BRM builds, runs with the other BRM SVI tests under
-# `RKM_GPU_TESTS`. Neither uses a GPU.
+# and the SVI row, which BRM builds, runs where the other test of BRM's SVI
+# iteration does (`brm_svi_iteration.jl`), under `RKM_PYTHON_TESTS`. Neither
+# uses a GPU.
 using Test
 using LinearAlgebra: Cholesky, dot
 using Random: Xoshiro
@@ -29,7 +30,7 @@ const ROOT = pkgdir(ReactiveKernelMethods)
 const TABLE = joinpath(ROOT, "generated", "sampler_forms.md")
 const UPDATE = get(ENV, "RKM_UPDATE_SAMPLER_FORMS", "") == "1"
 const PYTHON = get(ENV, "RK_JAX_PYTHON", "")
-const WITH_SVI = haskey(ENV, "RKM_GPU_TESTS")
+const WITH_SVI = haskey(ENV, "RKM_PYTHON_TESTS")
 WITH_SVI && include("sampler_forms_svi.jl")
 
 const ROWS = ("Metropolis", "HMC", "Riemannian HMC", "replica exchange pair", "NUTS", "WarmupHMC warm-up",
@@ -591,7 +592,7 @@ complete(table) = Dict((row, column) => get(table, (row, column), Cell("not run"
     # The header, the order and the notes are the file's too.
     @test isfile(TABLE) && read(TABLE, String) == render(complete(merge(table, computed)))
     isempty(PYTHON) && @test_skip "set RK_JAX_PYTHON to run the emitted modules"
-    WITH_SVI || @test_skip "set RKM_GPU_TESTS to try the SVI iteration, which BRM builds"
+    WITH_SVI || @test_skip "set RKM_PYTHON_TESTS to try the SVI iteration, which BRM builds"
 end
 
 end
