@@ -158,7 +158,7 @@ value_and_gradient = PureKernel(target; have=(:position, :control), want=(:logde
 method = warmuphmc_method(; value_and_gradient, prototype)
 ```
 
-Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it has no target to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them.
+Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it has no target to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them. What `@kernel` defines can be given without a `PureKernel`: it has the inputs of its text, and the results of its `return` by their place, names or expressions.
 
 Data written into a kernel's text are compiled with it, and another dataset needs another method. The next section gives a target its data apart from the method.
 
