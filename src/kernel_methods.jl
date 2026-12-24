@@ -165,9 +165,10 @@ mutable struct _BuildFacts
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
+    states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[])
+    Set{Symbol}(), Any[], ())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -628,6 +629,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     isnothing(pieces) || ((members, states, readers) = _extend_table(members, states, pieces))
     # What the text of an extension assigns is a value in each of its calls too.
     isnothing(pieces) || foreach(state -> union!(ctx.build.assigned, _julia_names(state.fields)), pieces.extensions)
+    ctx.build.states = states
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     _bind_tables!(env)
     for (name, spec) in pairs(phases)
@@ -1195,16 +1197,17 @@ end
 _kernel_no_keywords(name) = throw(ArgumentError(
     "$name is a function given in `bindings`, which takes its arguments by position; write them without keywords"))
 
-function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived)
+function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said)
     scope = gensym(:operands)
-    instructions = [_kr_assign_leaf(n,v,scope,line,caller,derived) for (n,v) in eqs]
-    push!(instructions,_kr_assign_leaf(lhs,rhs,scope,line,caller,derived))
+    instructions = [_kr_assign_leaf(n,v,scope,line,caller,derived,said) for (n,v) in eqs]
+    push!(instructions,_kr_assign_leaf(lhs,rhs,scope,line,caller,derived,said))
     _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,instructions...)),env,
         QuoteNode(Tuple(first.(eqs))),QuoteNode(Tuple(callees)))
 end
 
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
+    said = Expr(:(=),lhs,rhs)      # the statement as a refusal says it (`_kernel_undefined`)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -1222,13 +1225,13 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
             end
         end
     end
-    fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
+    fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said)
     eqs,callees = Pair{Symbol,Any}[],Symbol[]
     result = _kr_lift_calls!(eqs,callees,rhs;top=true)
     lowered = if isempty(eqs)
         fallback
     else
-        lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived)
+        lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived,said)
         # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
         # The names that the lift gave the inner calls are no names of the text:
         # they are arguments of the block's scope (`_kernel_temps`), and of none before it.
@@ -1245,7 +1248,7 @@ end
 
 # The storage behind `v[i] = x` takes the index and the value from quantities.
 # Name those that are not one yet, as in `v[1] = x + y`.
-function _kr_entry_write(lhs,rhs,env,line,caller)
+function _kr_entry_write(lhs,rhs,env,line,caller,said)
     axes = [k for k in 2:length(lhs.args) if lhs.args[k] !== :(:)]
     isempty(axes) && throw(ArgumentError(
         "`$lhs = ...` writes every entry at once; write one entry (`v[i] = x`), or assign the whole array (`v = x`)"))
@@ -1264,9 +1267,9 @@ function _kr_entry_write(lhs,rhs,env,line,caller)
     # on values of unknown type, which another package's `similar` takes out of the package image.
     steps = Any[]
     for (n,v) in eqs
-        push!(steps,_kr_assign_leaf(n,v,scope,line,caller,false))
+        push!(steps,_kr_assign_leaf(n,v,scope,line,caller,false,said))
     end
-    push!(steps,_kr_assign_leaf(entry,rhs,scope,line,caller,false))
+    push!(steps,_kr_assign_leaf(entry,rhs,scope,line,caller,false,said))
     _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
         QuoteNode(Tuple(first.(eqs))),QuoteNode(ntuple(_ -> nothing,length(eqs))))
 end
@@ -1300,6 +1303,14 @@ Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbo
     (_kernel_has_binding(s,f) || _kernel_given_function(s,given)) && return true
     spec = _kernel_of_module(s,caller,f)
     !isnothing(spec) && length(spec.want_names) > 1
+end
+# The same question where the module did not bind every called name when the text was read: a call that is
+# left to the equation is refused if nothing defines one of them (`_kernel_defined`).
+Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbol, @nospecialize(given::Tuple),
+        @nospecialize(names::Tuple), @nospecialize(flags::Tuple), @nospecialize(said), line::LineNumberNode)
+    _kernel_calls_named(s,caller,f,given) && return true
+    _kernel_defined(s,caller,names,flags,said,line)
+    false
 end
 _kernel_passed_keywords(f) = throw(ArgumentError(
     "$f is given a function of `bindings`, and such a call takes its arguments by position; write them without keywords"))
@@ -1408,16 +1419,192 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
 
-function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
+# ---- A called name that nothing defines ------------------------------------
+#
+# A call that the build does not make itself is left to an equation of
+# ReactiveKernels, with the name as the text writes it. Julia would look such a
+# name up in the module when the method runs. So the build asks for it there,
+# and refuses the statement if nothing defines the name.
+#
+# It is asked when the statement is built, and not when the text is read. A
+# function may be defined below the text that calls it, `bindings` may give it,
+# and a text may call a name that nothing defines in an arm that the build cuts
+# (`station_coupling_step` binds the functions of one arm alone). A name that
+# the module binds when the text is read is not asked for again.
+
+# The function that `a .+ b` calls is `+`.
+_kr_undotted(f::Symbol) = f !== :.. && Base.isoperator(f) && ncodeunits(String(f)) > 1 && startswith(String(f),'.') ?
+    Symbol(SubString(String(f),2)) : f
+# The module that `x` names, as in `M.f(a)` or `M.N.f(a)`.
+function _kr_module(x, caller::Module)
+    x isa Symbol && isdefined(caller,x) && (x = getglobal(caller,x))
+    if Meta.isexpr(x,:.,2) && x.args[2] isa QuoteNode && x.args[2].value isa Symbol
+        within = _kr_module(first(x.args),caller)
+        isnothing(within) || !isdefined(within,x.args[2].value) || (x = getglobal(within,x.args[2].value))
+    end
+    x isa Module ? x : nothing
+end
+# The names that the calls in `x` call and that `caller` does not bind now: `f` as a symbol, and `M.f` as it is
+# written. `own` are the names of the anonymous functions and generators around `x` (`_kr_expr`). The function that
+# a reduction is given, as in `sum(f, x)`, is no called name: a text whose module has no `f` reads a quantity there.
+function _kr_unbound!(names::Vector{Any}, x, caller::Module, own=())
+    x isa Expr && x.head !== :quote && !_src_splice(x) || return names
+    if x.head === :macrocall
+        # The one macro that an equation keeps (`_src_assignment`).
+        return first(x.args) === Symbol("@__dot__") ? _kr_unbound!(names,macroexpand(caller,x),caller,own) : names
+    elseif x.head === :->
+        return _kr_unbound!(names,last(x.args),caller,(own...,_kr_own_names(first(x.args))...))
+    elseif x.head === :generator
+        _walk_generator((part,bound) -> (_kr_unbound!(names,part,caller,(own...,bound...)); part),x)
+        return names
+    end
+    if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+        f = first(x.args)
+        if f isa Symbol
+            f = _kr_undotted(f)
+            f in own || isdefined(caller,f) || f in names || push!(names,f)
+        elseif Meta.isexpr(f,:.,2) && f.args[2] isa QuoteNode && _kr_root(f) ∉ own
+            within = _kr_module(first(f.args),caller)
+            isnothing(within) || isdefined(within,f.args[2].value) || f in names || push!(names,f)
+        end
+    end
+    foreach(a -> _kr_unbound!(names,a,caller,own),x.args)
+    names
+end
+# What the build is given to ask for them: the names, whether each is defined by then, the statement and its line.
+# `Expr(:isdefined, f)` is `@isdefined f` in the text's own scope, which sees a function of the block around the
+# text too. Nothing is asked where the module binds every name already.
+function _kr_asked(x, said, line, caller)
+    names = _kr_unbound!(Any[],x,caller)
+    isempty(names) && return ()
+    flags = (f isa Symbol ? Expr(:isdefined,f) : Expr(:call,GlobalRef(Core,:isdefined),f.args...) for f in names)
+    (QuoteNode(Tuple(names)),Expr(:tuple,flags...),QuoteNode(said),QuoteNode(line))
+end
+_kr_when_defined(code, asked, env, caller) = isempty(asked) ? code :
+    Expr(:block,_kr_call(:_kernel_defined,env,caller,asked...),code)
+
+Base.@nospecializeinfer function _kernel_defined(s, caller::Module, @nospecialize(names::Tuple), @nospecialize(flags::Tuple),
+        @nospecialize(said), line::LineNumberNode)
+    for i in 1:nfields(names)
+        getfield(flags,i)::Bool && continue
+        name = getfield(names,i)
+        name isa Symbol && _kernel_has_binding(s,name) && continue
+        _kernel_undefined(s,caller,name,said,line)
+    end
+end
+
+# The refusal. Its first line has the update, the name and the statement, and
+# nothing that moves with the file: `test/extensions.jl` compares two of them.
+@noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
+    at = findlast(f -> f isa _KernelRoutine,s.active)
+    update = isnothing(at) ? nothing : s.active[at]
+    lhs, rhs = said.args
+    # A condition has a name of the build's making, which is none of the text.
+    statement = Base.remove_linenums!(deepcopy(lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said))
+    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
+        " calls `$name` in `", replace(string(statement),r"\s+" => " "), "`, and nothing in its reach defines `$name`",
+        isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)", "\n",
+        _undefined_advice(s,caller,name,update,_call_arguments(rhs,name)))))
+end
+function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
+    if !(name isa Symbol)
+        within, f = _kr_module(first(name.args),caller), name.args[2].value
+        return string("Define `$f` in `$within` before the method is built, or correct the name.",
+            _nearest_said(f,_function_names(within)))
+    end
+    passed = isnothing(update) ? Symbol[] : Symbol[update.positional...,update.keywords...]
+    name in passed && return "`$name` is an argument of `$(update.name)`, and what the call gave it is no function of " *
+        "`bindings`. Give the update a function that `bindings` names, or call a function by its own name."
+    receiver = isempty(arguments) ? nothing : first(arguments)
+    held = receiver isa Symbol ? _kernel_member(s,receiver) : nothing
+    if !isnothing(held) && isdefined(getfield(held.state,:methods),name)
+        fields = first(Symbol[_julia_names(held.state.inputs); _julia_names(held.state.fields)],2)
+        operands = join(Any[("$receiver.$n" for n in fields)...;arguments[2:end]],", ")
+        return "`$name` is a function of the state `$receiver`, and the call hands it that state as its first argument. " *
+            "A call of a function without `!` of a state that a method holds is not built in this version. Until it is, " *
+            "make it a function of the module that takes the values it reads, as in `$name($operands)`, and call that from both."
+    end
+    owner = _kernel_owner(s,name)
+    if !isnothing(owner)
+        # The updates of a state call its functions, each call a statement of its own (`_lift!`).
+        inside = isnothing(update) || any(f -> f === update,values(getfield(owner,:methods)))
+        return "`$name` is a function of the state `$(owner.name)`. " * (inside ?
+            "The statements of that state's updates call it, and an equation or an anonymous function does not. " :
+            "A function without `!` that a state's text defines is a name of that text alone. ") *
+            "Make it a function of the module, marked `@traceable` for JAX and C++, and call that from both."
+    end
+    # The text of an extension names no function of `bindings` (`_kernel_reads`).
+    open = isnothing(s.reader)
+    known = open ? Symbol[_julia_names(fieldnames(typeof(s.methods)));_julia_names(fieldnames(typeof(s.bindings)))] : Symbol[]
+    string("Define a function or a kernel `$name` in `$caller` before the method is built, ",
+        open ? "give one as `bindings=(; $name=...)`, " : "", "or correct the name.",
+        _nearest_said(name,Symbol[known;passed;_function_names(caller);_function_names(Base)]))
+end
+# The arguments by position of the first call of `f` in `x`.
+function _call_arguments(x, @nospecialize(f))
+    x isa Expr || return Any[]
+    if (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) == f
+        given = x.head === :call ? x.args[2:end] : last(x.args).args
+        return Any[a for a in given if !Meta.isexpr(a,(:parameters,:kw))]
+    end
+    for a in x.args
+        found = _call_arguments(a,f)
+        isempty(found) || return found
+    end
+    Any[]
+end
+# The state whose text defines the function `name`: one that the method is built from, or one that such a state holds.
+function _kernel_owner(s, name::Symbol)
+    for state in s.source.build.states
+        state isa _KernelState && isdefined(getfield(state,:methods),name) && return state
+    end
+    for (_, member) in s.source.build.held_states
+        isdefined(getfield(member.state,:methods),name) && return member.state
+    end
+    nothing
+end
+# What a text could call in `M` by its name alone: Base gives a module the names that it exports.
+_function_names(M::Module) = Symbol[n for n in names(M; all=M !== Base,imported=M !== Base)
+    if Base.isidentifier(n) && isdefined(M,n) && !Base.isdeprecated(M,n) &&
+        getglobal(M,n) isa Union{Function,Type,ReactiveKernels.KernelSpec,_KernelRoutine}]
+# The nearest of `known` by the letters that differ. Of two as near the first is said, and one that shares too little
+# with the name is none.
+function _nearest_said(name::Symbol, known::Vector{Symbol})
+    letters = length(String(name))
+    limit = min(clamp((letters + 1) ÷ 3,1,3),letters - 1)
+    nearest, best = nothing, limit + 1
+    for n in known
+        distance = _letters_apart(String(name),String(n))
+        distance < best && ((nearest, best) = (n, distance))
+    end
+    isnothing(nearest) ? "" : " The nearest name in reach is `$nearest`."
+end
+# How many letters to add, to drop or to change make `b` of `a` (Levenshtein's distance).
+function _letters_apart(a::String, b::String)
+    x, y = collect(a), collect(b)
+    row = collect(0:length(y))
+    for i in eachindex(x)
+        corner, row[1] = row[1], i
+        for j in eachindex(y)
+            corner, row[j+1] = row[j+1], min(row[j+1] + 1,row[j] + 1,corner + (x[i] != y[j]))
+        end
+    end
+    last(row)
+end
+
+# `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
+function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
-        write = _kr_entry_write(lhs,rhs,env,line,caller)
+        write = _kr_entry_write(lhs,rhs,env,line,caller,said)
         isnothing(write) || return write
     end
     ctx = _kr_scope_field(env,:source)
     l = _kr_expr(lhs,env,caller; target=true)
     r = _kr_expr(rhs,env,caller)
-    fallback = _src_assignment(ctx,l,r,derived,line,caller)
+    asked = _kr_asked(rhs,said,line,caller)
+    equation = _src_assignment(ctx,l,r,derived,line,caller)
+    fallback = _kr_when_defined(equation,asked,env,caller)
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
         f,args... = rhs.args
         bound_here = _kr_call(:_kernel_has_binding,env,QuoteNode(f))
@@ -1428,8 +1615,10 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
             return :($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f))) : $fallback)
         end
         # An equation calls a function of `bindings`. An update also calls a
-        # kernel of the module that is given one, or that has several results.
-        named_here = derived ? bound_here : _kr_call(:_kernel_calls_named,env,caller,QuoteNode(f),given)
+        # kernel of the module that is given one, or that has several results,
+        # and that lookup asks for the names too.
+        named_here = derived ? bound_here : _kr_call(:_kernel_calls_named,env,caller,QuoteNode(f),given,asked...)
+        derived || (fallback = equation)
         scope = gensym(:callargs)
         temps = Symbol[]
         prelude = Any[]
@@ -1441,8 +1630,9 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
             end
             n = gensym(:operand)
             push!(temps,n)
-            push!(prelude,_src_assignment(_kr_scope_field(scope,:source),_kr_expr(n,scope,caller; target=true),
-                _kr_expr(a,scope,caller),derived,line,caller))
+            operand = _src_assignment(_kr_scope_field(scope,:source),_kr_expr(n,scope,caller; target=true),
+                _kr_expr(a,scope,caller),derived,line,caller)
+            push!(prelude,_kr_when_defined(operand,_kr_asked(a,said,line,caller),scope,caller))
             push!(operands,_kr_member(n,scope))
         end
         dest = _src_name(_kr_expr(lhs,scope,caller; target=true))

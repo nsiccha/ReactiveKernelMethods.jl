@@ -192,6 +192,10 @@ and a method's name says what the method does:
   inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
   state as a function, or giving it to `PureKernel`, `invoke_kernel` or
   `bindings`, is refused with this rule.
+- Every name that a method calls is defined by the time the method is built:
+  in the module, also below the text, in `bindings`, or as a method of the
+  state. A call of any other name is refused with the update, the statement
+  and its line.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build

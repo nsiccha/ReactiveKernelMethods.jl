@@ -479,6 +479,34 @@ this file. An entry that breaks something a dependant relies on says
 - Tested in `test/extensions.jl`: both endings, and that neither names
   `nuts_family`.
 
+### A call of a name that nothing defines is refused where the method is built
+
+- **Breaking: a method that calls a name nothing defines is no longer
+  built.** Up to 0.1.95 `at = place(rank - 1)` was built where nothing
+  defined `place`: the call was left to an equation with the name as
+  written, and the first run threw `UndefVarError`, or a layout was refused
+  in words that named neither the call nor the update. The build now refuses
+  it. The first line names the update, the called name and the statement;
+  below it stand the file and the line, and what to do. This holds in an
+  update, among the equations of a state, and for a call inside an
+  expression, a dotted call and the condition of a branch.
+- What to change. Two kinds of text were taken and are refused: a method
+  that was built and never ran the call, and one whose function was defined
+  after the method was built and before its first run. Define the function
+  or the kernel in the module before the method is built, or give it in
+  `bindings`.
+- What is built as before: a function that the module defines below the text
+  and before the build, a function of the block around the text, a function
+  of `bindings`, and a call in an arm that the build cuts. Only a statement
+  that is built is asked.
+- The refusal knows two cases by name. A function without `!` that the text
+  of another state defines is a name of that text alone: make it a function
+  of the module. A call that hands such a function the state that holds it,
+  as in `field_values(sweep)`, is not built in this version, and the refusal
+  says what to write. Otherwise it names the nearest name in reach, if one
+  is near.
+- Tested in `test/states_together.jl`.
+
 ## 0.1.95
 
 ### What changes for a text that built before
