@@ -95,6 +95,23 @@ def framed(directory):
     print(f"{len(state[0])} carried values are the interpreter's after {case['rounds']} rounds in a centring frame")
 
 
+def narrow(prepare, x, counts):
+    """JAX without its 64-bit mode holds 64-bit numbers in 32 bits, and would change these without a word."""
+    large = {"x": x, "counts": np.where(counts > 0, 3000000000, counts)}
+    huge = {"x": np.where(x > 0, 1e300, x), "counts": counts}
+    prepare(large), prepare(huge)
+    jax.config.update("jax_enable_x64", False)
+    try:
+        prepare({"x": x, "counts": counts})
+        prepare({"x": np.where(x > 0, np.inf, x), "counts": counts})
+        for given, words in ((large, "`data.counts` holds 3000000000, which int32 does not hold"),
+                             (huge, "`data.x` holds 1e+300, which float32 does not hold")):
+            refused(words, prepare, given)
+            refused("Without its 64-bit mode (`jax_enable_x64`)", prepare, given)
+    finally:
+        jax.config.update("jax_enable_x64", True)
+
+
 def other_data(directory):
     """NumPy would cast each of these without a word, or read another entry."""
     module = load_module(directory / "counts.py")
@@ -106,10 +123,12 @@ def other_data(directory):
     for given, words in (
             ({"x": x, "counts": [1.5, *data["counts"][1:]]}, "`data.counts` holds float64 values, and int64 values"),
             ({"x": x, "counts": counts.astype(float)}, "`data.counts` holds float64 values, and int64 values"),
-            ({"x": x, "counts": counts > 0}, "`data.counts` holds bool values, and int64 values"),
-            ({"x": np.ones_like(x, dtype=np.int64), "counts": counts}, "`data.x` holds int64 values, and float64 values"),
+            ({"x": x, "counts": counts > 0},
+             "`data.counts` holds bool values, which `np.asarray(values, np.int64)` converts, and int64 values"),
+            ({"x": np.ones_like(x, dtype=np.int64), "counts": counts},
+             "`data.x` holds int64 values, which `np.asarray(values, np.float64)` converts, and float64 values"),
             ({"x": x, "counts": np.full(6, 2**63, dtype=np.uint64)},
-             "`data.counts` holds integers that do not fit int64, its type"),
+             "`data.counts` holds 9223372036854775808, which int64 does not hold"),
             ({"x": x[:, 0], "counts": counts}, "`data.x` has 1 axis, and 2 axes"),
             ({"x": x, "counts": 1}, "`data.counts` has 0 axes, and 1 axis"),
             ({"x": x}, "`data` has the fields (x), and (x, counts)"),
@@ -120,7 +139,7 @@ def other_data(directory):
             (x, "`data` is of type ndarray with 6 entries, and a record of (x, counts)"),
     ):
         refused(words, prepare, given)
-        refused("in the data that the method was built with", prepare, given)
+        refused("the data that the method was built with", prepare, given)
     # The same kinds in another width, in lists, in another order and by position are the same data. A list without
     # entries has no kind.
     want = prepare({"x": x, "counts": counts})
@@ -129,6 +148,7 @@ def other_data(directory):
         assert jax.tree.structure(got) == jax.tree.structure(want)
         assert jax.tree.all(jax.tree.map(np.array_equal, got, want))
     prepare({"x": np.zeros((0, 3)), "counts": []})
+    narrow(prepare, x, counts)
     # What `prepare_data` did not return is no data for `bind`.
     for raw in ({"x": x, "counts": counts}, (x, counts), want["round"]):
         refused("`bind(data=prepare_data(data))`", module.bind, data=raw)
@@ -136,22 +156,31 @@ def other_data(directory):
 
 
 def check_alone(directory):
-    """The forms of data that no module here reads: rows of their own lengths, a tuple, records and text."""
+    """The forms of data that no module here reads: rows of their own lengths, a tuple, records, text and a struct."""
     scope = {}
     exec((directory / "check.py").read_text(), scope)
-    good = {"rows": [[1.0], [2.0, 3.0]], "pair": (1, [True]), "records": [{"a": 1.0, "b": 2}], "label": "a"}
+    good = {"rows": [[1.0], [2.0, 3.0]], "pair": (1, [True]), "records": [{"a": 1.0, "b": 2}], "label": "a",
+            "span": (0.5, 2)}
 
     def check(**changed):
         scope["_check_data"]("data", {**good, **changed}, scope["KIND"])
 
     check()
-    check(rows=[], records=[], label=None)
+    check(rows=[], records=[], label=None, span=namedtuple("Span", "start count")(0.5, 2))
     for words, changed in (
-            ("`data.rows[1]` holds int64 values, and float64 values", {"rows": [[1.0], [2]]}),
+            ("`data.rows[1]` holds int64 values, which `np.asarray(values, np.float64)` converts, and float64 values",
+             {"rows": [[1.0], [2]]}),
             ("`data.rows` is of type float, and a list of rows", {"rows": 1.0}),
             ("`data.pair` is of type tuple with 1 entry, and a tuple of 2 entries", {"pair": (1,)}),
             ("`data.pair[1]` holds int64 values, and bool values", {"pair": (1, [1])}),
             ("`data.records[0].b` holds float64 values, and int64 values", {"records": [{"a": 1.0, "b": 2.5}]}),
+            # ReactiveKernels reads the fields of a struct by their places, so a dictionary is none.
+            ("`data.span.count` holds float64 values, and int64 values", {"span": (0.5, 2.5)}),
+            ("`data.span` has the fields (count, start), and (start, count)",
+             {"span": namedtuple("Span", "count start")(2, 0.5)}),
+            ("`data.span` is of type dict with 2 entries, and a tuple of (start, count)",
+             {"span": {"start": 0.5, "count": 2}}),
+            ("`data.span` is of type float, and a tuple of (start, count)", {"span": 0.5}),
     ):
         refused(words, check, **changed)
 

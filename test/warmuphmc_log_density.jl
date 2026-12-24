@@ -157,8 +157,10 @@ counts(n) = (; observations(n).x, counts=[mod(i, 3) for i in 1:n])
     compiled(other) = transition!(workspace, map(destination, start), nothing; inputs=(start..., other))
     for (other, words) in (
             ((; data.x, counts=[1.5; data.counts[2:end]]), "`data.counts` holds Float64 values, and Int64 values"),
-            ((; x=round.(Int, data.x), data.counts), "`data.x` holds Int64 values, and Float64 values"),
-            ((; x=Float32.(data.x), data.counts), "`data.x` holds Float32 values, and Float64 values"),
+            ((; x=round.(Int, data.x), data.counts),
+                "`data.x` holds Int64 values, which `Float64.(values)` converts, and Float64 values"),
+            ((; x=Float32.(data.x), data.counts),
+                "`data.x` holds Float32 values, which `Float64.(values)` converts, and Float64 values"),
             ((; x=data.x[:, 1], data.counts), "`data.x` has 1 axis, and 2 axes"),
             ((; data.x, counts=1), "`data.counts` is of type Int64, and of type Vector{Int64}"),
             ((; data.x, y=data.counts), "`data` has the fields (x, y), and (x, counts)"),
@@ -166,12 +168,11 @@ counts(n) = (; observations(n).x, counts=[mod(i, 3) for i in 1:n])
             ((; data..., weights=ones(6)), "`data` has the fields (x, counts, weights), and (x, counts)"),
             ((; data.counts, data.x), "`data` has the fields (counts, x), and (x, counts)"),
             ((data.x, data.counts), "`data` is of type Tuple{Matrix{Float64}, Vector{Int64}}, and of type"))
-        @test occursin(words, refusal(() -> fresh(; data=other)))
-        @test occursin("in the data that the method was built with", refusal(() -> fresh(; data=other)))
-        @test refusal(() -> compiled(other)) != "no refusal"
+        text = refusal(() -> fresh(; data=other))
+        @test occursin(words, text) && occursin("in the data that the method was built with", text)
+        # A compiled round refuses them in the same words.
+        @test refusal(() -> compiled(other)) == text
     end
-    @test occursin("expected a data array with element type Int64 and 1 dimensions", refusal(() ->
-        compiled((; data.x, counts=[1.5; data.counts[2:end]]))))
     # Another length is another dataset of the same model.
     longer = counts(9)
     @test isempty(disagreeing(warmuphmc_carried(method), Tuple(compiled(longer)),
@@ -184,14 +185,21 @@ counts(n) = (; observations(n).x, counts=[mod(i, 3) for i in 1:n])
 end
 
 # What the interpreter and an emitted module ask of the data, for examples of every form that a record of data has.
+struct Span
+    start::Float64
+    count::Int
+end
 @testset "what sets data apart from an example" begin
     fault(example, value) = RKM._data_fault("d", example, value)
     @test isnothing(fault(1.5, 2.5)) && isnothing(fault([1.5], Float64[])) && isnothing(fault("a", "b"))
     @test isnothing(fault([1.5], view([1.5, 2.5], 1:1)))
-    @test fault(1.5, 2) == "`d` is of type Int64, and of type Float64"
+    # An integer becomes a floating-point number, and not the other way round.
+    @test fault(1.5, 2) == "`d` is of type Int64, which `Float64(value)` converts, and of type Float64"
+    @test fault(2, 1.5) == "`d` is of type Float64, and of type Int64"
     @test isnothing(fault((1, [2.0]), (3, [4.0, 5.0])))
     @test fault((1, [2.0]), (3,)) == "`d` has 1 entry, and 2 entries"
-    @test fault((1, [2.0]), (3, [4])) == "`d[2]` holds Int64 values, and Float64 values"
+    @test fault((1, [2.0]), (3, [4])) ==
+        "`d[2]` holds Int64 values, which `Float64.(values)` converts, and Float64 values"
     @test fault((; a=(; b=[true])), (; a=(; b=[1]))) == "`d.a.b` holds Int64 values, and Bool values"
     # Rows of different lengths.
     @test isnothing(fault([[1.0], [2.0, 3.0]], [[4.0]]))
@@ -206,6 +214,9 @@ end
     @test kind((; a=1)) == "(\"record\", ((\"a\", (\"numbers\", \"int64\", 0)),))"
     @test kind(("c", 2.0f0)) == "(\"tuple\", ((\"any\",), (\"numbers\", \"float32\", 0),))"
     @test kind((;)) == "(\"record\", ())"
+    # ReactiveKernels casts the fields of a struct as it does those of a named tuple.
+    @test kind(Span(0.5, 2)) ==
+        "(\"struct\", ((\"start\", (\"numbers\", \"float64\", 0)), (\"count\", (\"numbers\", \"int64\", 0)),))"
     @test kind(Real[1]) == kind(["a"]) == kind('a') == kind(big"1.0") == "(\"any\",)"
 end
 
@@ -449,7 +460,8 @@ end
         write(joinpath(directory, "counts.py"), emitted(diagonal(; data, logdensity=count_density, ad_backend=AD).method))
         write(joinpath(directory, "counts.json"), JSON.json((; x=[collect(row) for row in eachrow(data.x)], data.counts)))
         # The check alone, for the forms of data that no module here reads.
-        example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a")
+        example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a",
+            span=Span(0.5, 2))
         write(joinpath(directory, "check.py"),
             RKM._JAX_DATA_CHECK * "\nKIND = " * RKM._data_kind(typeof(example)) * "\n")
     end
