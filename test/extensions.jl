@@ -236,6 +236,12 @@ end
         visited += 1
     end
 end
+# `leaf_count` without its start: the observer updates a field that its text never starts.
+@kernel counts_unstarted() = begin
+    observe_leaf!() = begin
+        unstarted += 1
+    end
+end
 
 # An observer with an input of its own.
 @kernel error_count(limit) = begin
@@ -1728,6 +1734,39 @@ end
     # An input of the extension's own is given by example, and then to every call.
     counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
     @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
+
+    # Probes, nothing asserted: `counts_unstarted` updates a field that its text never starts. No test and
+    # no page said what that meets on a builder that is no chain. One line of the log for each builder.
+    # The names inside each probe are its own (`local`): this set has `prototypes` and `outputs` already.
+    one_transition = ext_probe() do
+        local method, state, once, states
+        method = reactive_nuts_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        state = reactive_nuts_state(method; EXT_ARGS...)
+        run!(state, method)
+        once, states = read!(state, :unstarted), read!(state, :n_states)
+        run!(state, method)
+        "built and run twice on one state: unstarted = $once with n_states = $states, then unstarted = " *
+            "$(read!(state, :unstarted)) with n_states = $(read!(state, :n_states))"
+    end
+    whole_segment = ext_probe() do
+        local method, prototypes, outputs, out
+        method = nuts_segment_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
+        outputs = (nuts_segment_outputs(method)..., :unstarted)
+        out = run_program(method, prototypes, entry_for(method, outputs), outputs)
+        "built and run for $n transitions: unstarted = $(out.unstarted), gradient_counts = $(out.gradient_counts)"
+    end
+    one_leaf = ext_probe() do
+        local method, prototypes, outputs, out
+        method = nuts_advance_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        prototypes = nuts_advance_prototypes(method; a...)
+        outputs = (nuts_advance_outputs(method)..., :unstarted)
+        out = run_program(method, prototypes, entry_for(method, outputs), outputs)
+        "built; the prototypes " * (haskey(prototypes, :unstarted) ? "have unstarted = $(prototypes.unstarted)" : "have no `unstarted`") *
+            "; after one leaf unstarted = $(out.unstarted) with n_states = $(out.n_states)"
+    end
+    @info "probe: an observer updates a field that it never starts" one_transition whole_segment one_leaf
+    @test all(outcome -> outcome isa String, (one_transition, whole_segment, one_leaf))
 
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
