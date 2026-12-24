@@ -156,17 +156,19 @@ end
 _rounds_alike(x::ResolvedPeelRepeat) = _same_code(x.first, x.body)
 
 # The regions of a control-flow instruction in program order, and the quantity
-# that chooses between them or counts them. They are the program's code: a
-# round that every trip of a counted loop runs stands here once, as `:repeat`.
+# that chooses between them or counts them.
 _regions(::ResolvedInstruction) = ()
 _regions(x::ResolvedIf) = (:if_true => x.yes, :if_false => x.no)
 _regions(x::ResolvedWhile) = (:while_test => x.test, :while_body => x.body)
 _regions(x::ResolvedRepeat) = (:repeat => x.body,)
-_regions(x::ResolvedPeelRepeat) = _rounds_alike(x) ?
-    (:repeat => x.body, :finish => x.finish, :empty => x.empty) :
-    (:first => x.first, :body => x.body, :finish => x.finish, :empty => x.empty)
+_regions(x::ResolvedPeelRepeat) = (:first => x.first, :body => x.body, :finish => x.finish, :empty => x.empty)
 _region_guard(x::Union{ResolvedIf,ResolvedWhile}) = x.condition
 _region_guard(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.count
+# The same as places of the program's text: a round that every trip of a
+# counted loop runs is one place, `:repeat`, also where the loop has two exits.
+_text_regions(x::ResolvedInstruction) = _regions(x)
+_text_regions(x::ResolvedPeelRepeat) = _rounds_alike(x) ?
+    (:repeat => x.body, :finish => x.finish, :empty => x.empty) : _regions(x)
 
 # Visit every instruction under `x` in program order, each before its regions.
 # This is for facts that hold whatever runs. An analysis that follows values
@@ -206,7 +208,7 @@ function resolved_kernel_sites(program::ResolvedMethod)
             elseif node isa ResolvedSequence
                 visit(node, path)
             else
-                foreach(((kind, body),) -> visit(body, (path..., kind => _region_guard(node))), _regions(node))
+                foreach(((kind, body),) -> visit(body, (path..., kind => _region_guard(node))), _text_regions(node))
             end
         end
     end
