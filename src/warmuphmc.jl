@@ -918,7 +918,13 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         centering_updates=0, centering_rejections=0, roundtrip_tolerance=sqrt(eps(T)),
         centering_restart_gap=T(centering_restart_gap), candidate_tolerance=T(1e-12),
         centering_gap=zero(T), centering_restarts=0) : (;)
-    (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
+    # The names in `da.settings` and `da.fields` are known only when this runs, and a `merge` of two
+    # such records has a type the compiler does not know. So the record ends after the second of them,
+    # with its type stated, and the rest begins with it: no `merge` here has a first value of unknown
+    # type. Such a call is one that a method of another package for a type of its own could take, and
+    # loading that package would drop this function's compiled code from the image. The names and
+    # their order are those of the one record.
+    head = (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
@@ -929,7 +935,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        target_acceptance=T(target_acceptance_rate), da.settings...,
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
-       da.fields...,
+       da.fields...)::NamedTuple
+    (; head...,
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
