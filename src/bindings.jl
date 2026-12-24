@@ -120,7 +120,14 @@ invoke_kernel(k::BlackBoxKernel, args...) = k.native.callable(args...)
 # depends on takes the slot of the original, so copies stay the same kernel.
 mutable struct _CalleeSlot
     @atomic callee::Any
-    _CalleeSlot() = new(nothing)
+    # Whether the kernel hands back what a function of `bindings` returns, as
+    # the kernel of a filled call does (`_kernel_filled_call`,
+    # kernel_methods.jl). Such a function may fill and return the same array at
+    # every call, so an interpreter keeps its own copy of the kernel's arrays,
+    # as of a black box's (`_kept`, state.jl). The slot goes with the kernel's
+    # copies, and so does this.
+    const filled::Bool
+    _CalleeSlot(filled::Bool=false) = new(nothing, filled)
 end
 
 """An RK specification prepared once for a method quantity."""
@@ -144,6 +151,9 @@ struct PureKernel{S, P}
         new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, callee)
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
+# The kernel `k` as one that hands back what a function of `bindings` returns (`_CalleeSlot`).
+_filled_kernel(k::PureKernel) = PureKernel(getfield(k, :spec), getfield(k, :prepared), getfield(k, :have),
+    getfield(k, :want), getfield(k, :types), _CalleeSlot(true))
 Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
     spec isa _KernelState && _state_as_kernel(spec, "`PureKernel` takes a kernel of ReactiveKernels")
     # `prepare(spec; have, want)` of a flat boundary, whose plan has one type

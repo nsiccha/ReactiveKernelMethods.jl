@@ -255,6 +255,10 @@ isvalid(state::MethodState, name::Symbol) = state.valid[state.graph.index[name]]
 # the black box was given and hands back is one the state holds already, and is kept as it is.
 _kept(@nospecialize(kernel), @nospecialize(value), @nospecialize(given)) = value
 _kept(::BlackBoxKernel, @nospecialize(value), @nospecialize(given)) = _mapped_own(value, given)
+# The kernel of a filled call is a kernel of ReactiveKernels around a function of `bindings`, and hands back
+# what that function returns.
+_kept(kernel::PureKernel, @nospecialize(value), @nospecialize(given)) =
+    getfield(kernel, :callee).filled ? _mapped_own(value, given) : value
 
 # What a state held when a call began, and the state as it was then. With the rule above the two vectors are
 # the whole state: a call that throws puts them back (`_or_as_it_was`), so the state is never left between

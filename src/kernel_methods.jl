@@ -1722,7 +1722,8 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     taken = length(results) == 1 ? only(results) : Expr(:tuple,results...)
     definition = Expr(:(=),Expr(:call,f,inputs...),Expr(:block,Expr(:(=),taken,Expr(:call,call...))))
     spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; named...))
-    filled = PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results))
+    # The kernel hands back what `f` returns, and `f` may return the same array at every call.
+    filled = _filled_kernel(PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results)))
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
 

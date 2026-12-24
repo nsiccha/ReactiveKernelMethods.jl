@@ -77,6 +77,21 @@ end
     return before, after
 end
 
+# A bound function that is given another bound function, `curve`, and fills and returns one array.
+import ReactiveKernels
+ReactiveKernels.@kernel exponential(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+end
+const TANGENT = zeros(2)
+tangent(x, rate, curve) = (r = curve(x, rate); TANGENT[1] = r.value; TANGENT[2] = r.slope; TANGENT)
+@kernel tangents(x, rate, near, far) = begin
+    both!() = begin
+        near = tangent(x, rate, curve)
+        far = tangent(rate, x, curve)
+    end
+end
+
 @kernel sort_statement!(s) = begin
     sort!(s.x)
 end
@@ -125,6 +140,23 @@ end
     expected = (; before=[2.0, 4.0], after=[4.0, 6.0])
     @test run!(step) == expected
     @test transition!(prepare_julia(step)) == expected
+end
+
+@testset "A bound function that is given a bound function may return the same array at every call too" begin
+    A = SecondProducerExample
+    curve = PureKernel(A.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
+    step = compile_state_transition(A.tangents, :both!, (; x=0.5, rate=1.5, near=zeros(2), far=zeros(2));
+        bindings=(; curve, tangent=A.tangent), outputs=(:near, :far))
+    # The value and the slope of exp(rate * x) at x = 0.5 with rate 1.5, and with the two exchanged.
+    expected = (; near=[exp(0.75), 1.5exp(0.75)], far=[exp(0.75), 0.5exp(0.75)])
+    scheduled() = NamedTuple{Tuple(step.program.outputs)}(
+        run_resolved(step.program, (deepcopy(step.inputs[n]) for n in step.program.inputs)...))
+    @testset "$name" for (name, evaluate) in (("run!", () -> run!(step)),
+            ("transition!", () -> transition!(prepare_julia(step))), ("run_resolved", scheduled))
+        result = evaluate()
+        @test result.near ≈ expected.near && result.far ≈ expected.far
+        @test result.near !== A.TANGENT && result.far !== A.TANGENT
+    end
 end
 
 @testset "The refusal of an ordinary function's statement names forms that leave the argument alone" begin

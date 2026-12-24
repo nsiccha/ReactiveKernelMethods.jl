@@ -49,7 +49,7 @@ this file. An entry that breaks something a dependant relies on says
   `run!` on a sampler and `transition!` kept the previous result before,
   and do so now.
 - **Fixed: a target that fills and returns the same array at every call
-  gives the right result under `run!`.** `run!` kept the array that a bound
+  gives the right result under `run!` and `run_resolved`.** `run!` kept the array that a bound
   function returned, and no copy of it. A function that reuses its result
   array, as a kernel made by `prepare_nonallocating` does, changed with its
   next call what a state had kept from an earlier one.
@@ -67,10 +67,15 @@ this file. An entry that breaks something a dependant relies on says
   changed, copies nothing. `run_resolved`, the interpreter of a scheduled
   program, kept the function's array as `run!` did, returned the same
   wrong gradient after a rejected step, and keeps its own copy now as
-  well. That a bound function may reuse its result
-  arrays, and that it writes none of its arguments, stood nowhere a user of
-  `hamiltonian_monte_carlo` reads; its docstring and the one of
-  `BlackBoxKernel` say it now.
+  well. One more call kept the function's array under both interpreters:
+  `y = f(x, g)` in an update, where `f` and `g` are functions of
+  `bindings`. The package makes that call a kernel of ReactiveKernels
+  around `f`, and such a kernel hands back what `f` returns. Both
+  interpreters keep their own copy of that kernel's arrays now.
+  `transition!` was right in each of these cases. That a bound function
+  may reuse its result arrays, and that it writes none of its arguments,
+  stood nowhere a user of `hamiltonian_monte_carlo` reads; its docstring
+  and the one of `BlackBoxKernel` say it now.
 - **Changed text of a refusal: the statement of an ordinary function in an
   update.** A statement such as `sort!(s.x)` is refused, since `sort!` is
   no update of a state. The refusal ended "assign the value it returns",
