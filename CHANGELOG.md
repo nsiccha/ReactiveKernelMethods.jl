@@ -192,13 +192,19 @@ this file. An entry that breaks something a dependant relies on says
   optimizer stops after one step, and the one Gaussian that BlackJAX has scored
   then is that of the point itself, with the unit covariance. The chain started
   at a draw from it: for a target with the scale 0.01, some 100 standard
-  deviations away. Nothing said so.
+  deviations away. `usable` was true for it.
+- **It reached further than points near a maximum where the log density is
+  large.** BlackJAX's optimizer stops where a step improves the log density by
+  less than 1e-5 of its absolute value. With many observations and a log
+  density of 1e7, a point one standard deviation from the maximum ended after
+  one step too, and 0.1.95 then started up to 30,000 standard deviations away.
 - Such a point now counts as one that gives no fit, as a point with a gradient
   of exactly zero did: Pathfinder runs again from the point moved by 0.05 and
   then by 1 in each coordinate, times a standard normal number, and if neither
   gives a fit the chain starts at the point itself with a unit metric.
 - Starts from uniform points, `init="pathfinder"` without a position, are
-  unchanged. So are points from which the optimizer takes two steps or more.
+  unchanged. So are given points for which an iterate after the first has a
+  finite score. A longer path without one counts as one without a fit too.
 - Test: `test/warmuphmc_pathfinder.py`, `given_points_near_a_maximum`.
 
 ### Declared data in a JAX module
