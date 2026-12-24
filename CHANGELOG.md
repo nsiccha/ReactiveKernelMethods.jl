@@ -118,6 +118,20 @@ this file. An entry that breaks something a dependant relies on says
   - The identity's entry `prepared` follows the values that `prepare_data`
     returned. Up to 0.1.95 it followed only their names. A change of the data
     was refused all the same, because the raw inputs are in the identity too.
+- **Fixed: an unfinished fit whose prepared data hold an array of strings, such
+  as the names of its groups, finds its batch again on `resume=True`.** The
+  name of a batch's folder was made from a text that held the array's address
+  in memory. A resume looked in another folder: an interrupted fit was sampled
+  again from its start and never reported as complete, and `run_fits` on a
+  sampled one failed for a missing manifest. The strings themselves are in the
+  name now. Fits with equal strings share a batch, which they did not before,
+  and fits that differ in a string stay in two. A fit with a NaN among its
+  strings stays in a batch of its own. The folders of all fits have other names
+  than before; the run's ledger records them, and finished outputs are read as
+  before.
+- A resume that would look for a batch under another folder name than the run
+  recorded is refused with an error that names the fits, before any batch
+  starts.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
   `initial_control` for a model with walk states alone. A model with centring
@@ -692,8 +706,9 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A warm-up takes a target that is a kernel
 
-- **`warmuphmc_method` takes a `PureKernel` as `value_and_gradient`,** beside
-  the `BlackBoxKernel` that was all it took. The kernel has the inputs
+- **`warmuphmc_method` takes a kernel as `value_and_gradient`,** a
+  `PureKernel` or what `@kernel` defines, beside the `BlackBoxKernel` that
+  was all it took. The kernel has the inputs
   `(position, control)` and the results `(logdensity, gradient)`, as for the
   NUTS methods, and every form of the method has it inside: compiled Julia
   needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
@@ -708,7 +723,8 @@ this file. An entry that breaks something a dependant relies on says
   `fixed_dense_method` took a kernel before and checked none of this, and Julia
   does not read the declared types when it runs a round. What to change: give
   the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
-  and leave `types` out.
+  and leave `types` out. A kernel whose text ends in two results, as names or
+  as expressions (`return -dot(q, q) / 2, -q`), is taken as before.
 - **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
   NUTS module does, where that is not under the name `value_and_gradient`:
   `None` for a kernel, and for a black box of another name that name. `bind`
@@ -755,8 +771,8 @@ this file. An entry that breaks something a dependant relies on says
 
 ### An argument that an update assigns and does not read again is refused
 
-- **Breaking: such an update is no longer built.** What an update is told is
-  held in a copy where its text assigns the name, so
+- **Breaking: such an update is no longer built.** A plain value that an
+  update is told is held in a copy where its text assigns the name, so
 
   ```julia
   add!(total, xs) = begin
@@ -768,17 +784,23 @@ this file. An entry that breaks something a dependant relies on says
 
   was built up to 0.1.95, and left the caller's `total` as it was. The build
   now refuses an update that assigns the name of an argument and reads it
-  nowhere after that. A read that only gives the name its next value, as
-  here, does not count. The refusal names the update, the argument and the
-  statement, with the file and the line below. It holds for a method of a
-  state, for a free update, and for the rules and the observers of another
-  package.
+  nowhere after that, where the call gives the argument as a plain value: a
+  number, an array or `nothing`. A read that only gives the name its next
+  value, as here, does not count. The refusal names the update, the argument
+  and the statement, with the file and the line below. It holds for a method
+  of a state, for a free update, and for the rules and the observers of
+  another package.
 - **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
   argument that the call gives as a plain value, and nothing in the update
   reads `x` afterwards. The copy took the write, and the caller's array
-  stayed as it was. A record or a state that is handed whole takes the
-  write, as in `copy!(z, z0)` for a phase point `z`, so one text can be built
-  for one call and refused for another.
+  stayed as it was.
+- **What the refusals pass over:** an argument that holds a record, as a
+  phase point is, a named tuple or a random stream. A method of a state that
+  is handed `z` whole writes the caller's fields with `z = z0` and with
+  `copy!(z, z0)`, and `r = (; r..., counter=0)` sets the caller's stream. So
+  one text can be built for one call and refused for another. In a free
+  update an assignment to the name of a record is refused as before, in the
+  words that it "would name another record".
 - What to change. Return the value and let the caller take it, as in
   `total = add!(total, xs)`; or assign a field of the state's own, under
   another name than the argument's; or hand the update the state and write
@@ -894,21 +916,24 @@ this file. An entry that breaks something a dependant relies on says
   manual also names as a limit of this version what is taken without a
   word: a size that happens to be 5, 7 or 128 is taken for the dimension,
   the depth or `2^depth`.
-- **Breaking: an array whose length the text computes is refused.** In a
-  `@kernel` state, `levels = max_depth + 1` and then
-  `rows = Vector{typeof(x)}(undef, levels)`, or `undef, 2^levels`, was built
-  as an array of one entry, without a word: the build knows the type of a
-  computed number and counts its value as 0. The index of a loop as the
-  length gave one entry too, and `levels = ifelse(c, a, b)` an array of `a`
-  entries, also where the run takes `b`. A write past the end was an index
-  error in Julia, and an emitted JAX module that runs under `jit` without
-  `checkify` dropped it. This holds for the text of a state that a
-  caller transitions as well as for an observer's. The method is now refused
-  where it is built, in words that show the declaration. What to write: a
-  length that is an integer, an input, a copy of one of these, or a power of
-  an input such as `2^max_depth`. A state of one's own and a chain also take
-  the computed length as an input; a NUTS state follows the depth and
-  `2^depth` alone.
+- **Breaking: an array is refused unless the build knows its length.** In
+  `rows = Vector{typeof(x)}(undef, levels)`, and with `2^levels`, the name
+  `levels` has to be an integer, an input that the text does not assign, a
+  field of such an input, or a copy of one of these. If the text gives the
+  name a value at several places, each has to be the same one. Every other
+  length is refused where the method is built, in words that show the
+  declaration. Before, the method was built without a word, with an array
+  of another size: of one entry for `levels = max_depth + 1` and for the
+  index of a loop, of `a` entries for `levels = ifelse(c, a, b)`, also where
+  the run takes `b`, and of `max_depth` entries for `levels = max_depth`
+  followed by `levels += 1`. A write past the end was an index error in
+  Julia, and an emitted JAX module that runs under `jit` without `checkify`
+  dropped it. This holds for the text of a state that a caller transitions
+  as well as for an observer's. An example in `hints` does not make a name a
+  length. Before, the array had as many entries as the example said, whatever
+  number the run then computed. What to write: a state of one's own and a
+  chain take the computed length as an input; a NUTS state follows the depth
+  and `2^depth` alone.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also

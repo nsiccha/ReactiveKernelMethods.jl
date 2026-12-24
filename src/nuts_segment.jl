@@ -216,13 +216,13 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
     :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
 
 """
-    nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
+    nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
                         step_size_rule=dual_averaging_rule(float_type), keep_velocities=false,
-                        observers=(), inputs=(;))
+                        pieces=nothing, observers=(), inputs=(;))
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
-reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`,
-`:stan` or `:blackjax`) followed after each transition by `step_size_rule` (see
+reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`, which
+it is where it is left out, `:stan` or `:blackjax`) followed after each transition by `step_size_rule` (see
 [`dual_averaging_rule`](@ref)). The target binding takes `(position, control)`
 and returns `(logdensity, gradient)`.
 
@@ -269,7 +269,9 @@ ends of the runs `path`, `pending`, `half` and `waiting`, which
 name on [`warmuphmc_method`](@ref) takes another thing, a state with the updates `restart!` and `fit!`,
 which a segment refuses.
 
-`observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
+`pieces`, `observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
+Leave `rule` out beside pieces of `:stan`: `rule=:dynamichmc` written out is
+refused there.
 """
 function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule=dual_averaging_rule(float_type),

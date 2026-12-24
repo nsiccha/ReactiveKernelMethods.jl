@@ -69,25 +69,51 @@ def fingerprint(value):
     return digest(canonical(dict(dtype=array.dtype.str, shape=shape)) + array.tobytes())
 
 
+def _prepared_leaves(prepared):
+    """The prepared data as the pytree that JAX reads, but with strings as leaves.
+
+    JAX keeps strings in the structure, whose text gives an array of them by its
+    address in memory. Another call does not repeat that address.
+    """
+    return jax.tree.flatten(dict(prepared), is_leaf=lambda x: isinstance(x, (np.ndarray, str)))
+
+
+def _leaf_fingerprint(leaf):
+    return repr(leaf.tolist()) if isinstance(leaf, np.ndarray) and leaf.dtype.hasobject else fingerprint(leaf)
+
+
 def prepared_fingerprint(prepared):
     """What ``prepare_data`` made of a fit's inputs: every value and the structure around them.
 
     The prepared data are a mapping but no dict, and may hold what ``fingerprint``
     refuses in inputs: lists of records, arrays of strings, rows packed in a class
-    of the model's module. So they are read as the pytree that JAX reads. Strings
-    count as leaves, because a structure's text gives an array of them by its
-    address in memory, which another process does not repeat.
+    of the model's module.
     """
-    leaves, structure = jax.tree.flatten(dict(prepared), is_leaf=lambda x: isinstance(x, (np.ndarray, str)))
-    values = [repr(x.tolist()) if isinstance(x, np.ndarray) and x.dtype.hasobject else fingerprint(x)
-              for x in leaves]
-    return digest(canonical([str(structure), values]))
+    leaves, structure = _prepared_leaves(prepared)
+    return digest(canonical([str(structure), [_leaf_fingerprint(x) for x in leaves]]))
 
 
-def _signature(tree):
-    leaves, structure = jax.tree.flatten(tree)
-    return dict(tree=str(structure), leaves=[dict(shape=list(np.shape(a)), dtype=np.asarray(a).dtype.str)
-                                           for a in leaves])
+def _holds_nan(leaf):
+    return isinstance(leaf, np.ndarray) and leaf.dtype.hasobject and any(
+        isinstance(x, (float, complex, np.generic)) and x != x for x in leaf.flat)
+
+
+def _signature(fit_id, prepared, initial):
+    """What fits must share to run as one batch. It names the batch's folder, so every call must repeat it.
+
+    A string is static to JAX: fits whose strings differ cannot be stacked, so
+    its contents count here, where a number's shape and dtype are enough. A NaN
+    among strings equals no other NaN, so such a fit is a batch of its own.
+    """
+    def described(leaf):
+        array = np.asarray(leaf)
+        entry = dict(type=type(leaf).__name__, shape=list(array.shape), dtype=array.dtype.str)
+        return entry if array.dtype.kind in "biufc" else dict(entry, contents=_leaf_fingerprint(leaf))
+    leaves, structure = _prepared_leaves(prepared)
+    starts, start_structure = jax.tree.flatten(initial)
+    return dict(names=list(prepared), data=[str(structure), [described(x) for x in leaves]],
+                starts=[str(start_structure), [described(x) for x in starts]],
+                alone=fit_id if any(map(_holds_nan, leaves)) else None)
 
 
 def _installed_version(package):
@@ -343,7 +369,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
             initials[job.fit_id] = bundle.initial_values(job, prepared[job.fit_id])
             identity.update(prepared=prepared_fingerprint(prepared[job.fit_id]),
                             initial_values=fingerprint(initials[job.fit_id]))
-            signature = digest(canonical(_signature((prepared[job.fit_id], initials[job.fit_id]))))
+            signature = digest(canonical(_signature(job.fit_id, prepared[job.fit_id], initials[job.fit_id])))
             groups[signature].append(job)
         except Exception as error:
             attempts[job.fit_id] = dict(status="invalid", error_type=type(error).__name__, error=str(error))
@@ -372,6 +398,12 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
         ledger = fit_ledger(root.directory)
         if ledger["identity_hash"] != identity_hash:
             raise ValueError("restart identity mismatch (sources, data, starts, settings, environment or batching)")
+        moved = [i for i in sorted(attempts) if attempts[i].get("group") != ledger["attempts"][i].get("group")]
+        if moved:
+            raise ValueError(
+                f"this resume would look for the batch folders of the fits {', '.join(moved)} under other names than "
+                "the run recorded, and would sample them again. Run these fits in a new output. Fits that are "
+                "complete can still be read from this one (fit_ledger, admitted_draws)")
         attempts = ledger["attempts"]
     else:
         ledger = dict(identity=identity, identity_hash=identity_hash, attempts=attempts,

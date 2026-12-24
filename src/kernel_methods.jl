@@ -165,12 +165,13 @@ mutable struct _BuildFacts
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
+    lengths::Vector{_BankLength}     # the banks declared by a name (`_check_bank_lengths`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[], (), nothing)
+    Set{Symbol}(), _BankLength[], Any[], (), nothing)
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -2066,15 +2067,17 @@ end
 # and one that returns it hands it back. One that does neither expected the
 # write to arrive, or says nothing: it is refused where the method is built.
 #
-# The text decides it, and one text has one answer in every build: a read
-# counts wherever the text can come to it after the assignment, in the next
-# round of a loop and in an arm that a build cuts. A read that only gives the
-# name its next value is none, as in `total += xs[i]` in a loop: the sum is
-# lost all the same.
+# Whether the name is read is decided by the text alone, in every build alike:
+# a read counts wherever the text can come to it after the assignment, in the
+# next round of a loop and in an arm that a build cuts. A read that only gives
+# the name its next value is none, as in `total += xs[i]` in a loop: the sum is
+# lost all the same. `x[i] = v` and `copy!(x, v)` write into that copy too.
 #
-# `x[i] = v` and `copy!(x, v)` write into that copy too, where the call gives
-# `x` as a plain value. A record that is handed whole is not copied, so there
-# the write arrives, and the call decides (`_kernel_lost`).
+# What the call gives decides the rest (`_kernel_unread`, `_kernel_lost`). A
+# record that is handed whole is not copied, so a method of a state that
+# assigns its name, or copies onto it, writes the caller's fields. The refusals
+# are for a plain value, and pass over a record, a named tuple and a random
+# stream (`_kernel_told_record`).
 
 # The names among `names` that `x` reads. The name of a keyword or of a field
 # that `x` makes is no read, and neither is the variable of a generator.
@@ -2175,17 +2178,30 @@ function _kr_unread(name::Symbol, arguments, body, caller::Module, line)
     names = of(:name)
     isempty(names) ? nothing : first(names), unique(first,of(:part))
 end
-@noinline _kernel_unread(update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode) = throw(ArgumentError(
-    "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
-    "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
-    "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
-    "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
-    "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."))
-# The same for a write into an entry of an argument and for a copy onto it, where this call gives a plain value. What
-# is no single quantity in the update's scope is a record, whose fields are the caller's.
-function _kernel_lost(s, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
+# Whether this call gives the argument `name` as a record, or as a named tuple or a random stream that stands as one
+# value. Such a value is written field by field, and what becomes of the write is not for the two refusals to say. It
+# is never so for a name that is private to the update (`private`), as each is that a free update assigns: there the
+# value is a copy, and a record is refused before the body is built (`_kernel_expanded`).
+function _kernel_told_record(s, name::Symbol, private::Bool)
+    private && return false
+    given = get(s.arguments,name,nothing)
+    given isa Symbol || return given isa Union{NamedTuple,Tuple,_KernelBank}
+    T = get(s.source.types,given,Any)
+    T <: NamedTuple && isconcretetype(T)
+end
+function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
+    _kernel_told_record(s,name,private) && return
+    throw(ArgumentError(
+        "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
+        "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
+        "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
+        "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
+        "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."))
+end
+# The same for a write into an entry of an argument and for a copy onto it.
+function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     slot = get(s.arguments,name,nothing)
-    slot isa Symbol && slot !== :self || return
+    slot isa Symbol && slot !== :self && !_kernel_told_record(s,name,private) || return
     instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
     throw(ArgumentError("`$update` writes into `$name`, an argument that is a plain value in this call, in " *
         "`$(_statement_said(statement))`, and nothing else in it reads `$name` after that$(_place_said(line))\n" *
@@ -2374,8 +2390,9 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     built = _kr_mark_known(body,once,added,env)
     # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
     built = _kr_block(built,env,line,caller,false)
-    isempty(lost) || (built = Expr(:block,(_kr_call(:_kernel_lost,env,QuoteNode(name),QuoteNode.(l)...) for l in lost)...,built))
-    isnothing(unread) || (built = _kr_call(:_kernel_unread,QuoteNode(name),QuoteNode.(unread)...))
+    refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
+    isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
+    isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
         Expr(:->,env,built),

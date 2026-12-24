@@ -1377,6 +1377,36 @@ end
         a = point.first + point.second
     end
 end
+# The texts that are refused for a plain value, told a named tuple and a random stream that the state carries. A
+# method of the state is handed their fields, so an assignment to the name of the argument writes the state's.
+@kernel name_another!(state, to, from) = begin
+    to = from
+end
+@kernel told_records(p, q, rng, x) = begin
+    set_to!(to, from) = begin
+        to = from
+    end
+    skip!(r) = begin
+        r = (; r..., counter=r.counter + 1)
+    end
+    onto!(to, from) = begin
+        copy!(to, from)
+    end
+    sets!() = begin
+        set_to!(p, q)
+    end
+    # The draw after the call is the stream's second.
+    skips!() = begin
+        skip!(rng)
+        x = rand(rng)
+    end
+    copies!() = begin
+        onto!(p, q)
+    end
+    names_another!() = begin
+        name_another!(__self__, p, q)
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -2983,6 +3013,19 @@ end
         @test only(values(run!(s))) == expected
         @test only(values(transition!(prepare_julia(s)))) == expected
     end
+end
+
+@testset "an argument that holds a named tuple or a random stream can be assigned: a method of the state writes the caller's" begin
+    p, q, rng = (; first=1.0, second=2.0), (; first=3.0, second=4.0), random_stream(7)
+    build(name) = compile_state_transition(UpdateSyntax.told_records, name, (; p, q, rng, x=0.0); outputs=(:p, :rng, :x))
+    @testset "$name" for (name, expected) in ((:sets!, (q, rng, 0.0)), (:copies!, (q, rng, 0.0)),
+            (:skips!, (p, random_stream(7, 2), ReactiveKernels.random_uniform(7, 1))))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    # A free update has names of its own, and says so.
+    @test_throws "`to = ...` in name_another! would name another record" build(:names_another!)
 end
 
 @testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin
