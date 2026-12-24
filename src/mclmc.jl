@@ -49,6 +49,11 @@ end
 # A step backwards in time turns the direction away from the gradient: it is
 # the same flow for the time -step_size towards -e. Where the gradient is zero
 # the direction stays.
+#
+# For a large δ straight against the direction the sum is zero, and rounding can
+# put it a last place below. Julia's `log1p` throws there and that of JAX and C++
+# is NaN, so the argument stops at -1: the kinetic energy is then -Inf, and the
+# step is not taken.
 @kernel microcanonical_kick!(z; step_size) = begin
     force = z.scale .* z.gradient
     strength = sqrt(dot(force, force))
@@ -59,7 +64,7 @@ end
     near = -expm1(-turn)
     far = -expm1(-2 * turn)
     z.direction = (2 * (1 - near) .* z.direction .+ (far + cosine * near * near) .* toward) ./ (2 - far * (1 - cosine))
-    z.kinetic += freedom * (turn + log1p(-far * (1 - cosine) / 2))
+    z.kinetic += freedom * (turn + log1p(max(-far * (1 - cosine) / 2, -one(far))))
 end
 
 # The partial refresh of the direction for the time `duration`: the direction
@@ -808,7 +813,9 @@ Every number of the rule is an input under its keyword's name as well:
 are the inputs `kicks` and `drifts`, as for a step, with the row's `order`,
 which sets the rule's exponent: a call that gives another row's weights gives
 that row's order too. In compiled Julia it has as many stages as the build's
-row: name the scheme where the method is built, with `splitting`.
+row, or any number where `prepare_julia(method; data=(:kicks, :drifts))` names
+both. To run one scheme alone, name it where the method is built, with
+`splitting`.
 
 **A call is held to what this constructor asks,** as a call of
 [`mclmc_method`](@ref) is: `run!` and `transition!` refuse, in the
@@ -880,13 +887,15 @@ exceptions, the weight of an estimate and the mean in the decoherence length:
 - The exponent of the rule follows the order of the splitting (6 for order
   two, 10 for order four); the paper and the code have 6 throughout.
 - The papers give no formula for the scale and none for a step that fails.
-  As in the code, a position counts with its step size and the rule begins
-  again once the scale is set. Unlike the code, the step size is first carried
-  into the new scale's unit and the stage has no further steps of its own, and
-  a failed step counts as one estimate of a step size twice too large, among
-  those that the rule averages: the first of all halves the step size, and one
-  after many settled estimates lowers it by about 18%. The code caps the next
-  step size at 0.8 of the failed one.
+  As in the code, a position counts with its step size, and steps at the new
+  scale follow once it is set. Unlike the code, those steps are the last fifth
+  of the stage's own and not a third of its number in addition, the step size
+  is first converted to the new scale, and the rule keeps its estimates, where
+  the code's begins again. A failed step counts as one estimate of a step size
+  twice too large, among those that the rule averages: the first of all halves
+  the step size, and one after many settled estimates lowers it by about 18%
+  for a splitting of order two and by about 30% for one of order four. The code
+  caps the next step size at 0.8 of the failed one.
 
 `test/mclmc.jl` holds the four forms to one another: the interpreter,
 compiled Julia, the JAX module (a chain alone and chains as lanes of one

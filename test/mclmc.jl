@@ -57,9 +57,10 @@ end
 const STAGES = (; n_step_size=2000, n_scale=20_000, n_length=5000)
 const SHORT = (; n_step_size=2, n_scale=1, n_length=1)
 const ESTIMATING = (; n_step_size=10, n_scale=30, n_length=60)
-# At this scale and step size a step on the Gaussian ends about 1e155 from its start, where the square of the
-# distance is no Float64 number: the log density there is -Inf, and the step is not taken. So a method that is
-# compiled already runs steps that are not taken. The step size may fall by ten times and this still holds.
+# At this scale and step size no step on the Gaussian is taken: it ends about 4e154 from its start, where the square
+# of the distance is no Float64 number and the log density is -Inf. So a method that is compiled already runs steps
+# that are not taken. The step size may fall by ten times and this still holds, for another reason: the log density
+# is finite there, and the square of the force overflows in the second kick.
 const FAR = (; scale=fill(1e151, D), step_size=1e4)
 step_method(; options...) = mclmc_method(; value_and_gradient=gaussian, control=CURVATURE, position=START,
     direction=DIRECTION, rng=random_stream(0), step_size=0.4, decoherence_length=sqrt(D), options...)
@@ -156,6 +157,12 @@ end
     long = run!(KICK; step_size=1e6)
     @test long.direction ≈ e atol = 1e-12
     @test long.kinetic ≈ (D - 1) * (1e6 * norm(force) / (D - 1) + log((1 + c) / 2)) rtol = 1e-12
+    # Straight against the gradient the sum cosh δ + c sinh δ is exp(-δ), and with every term over exp(δ) it is zero
+    # for a long kick. The direction is a unit vector to rounding alone, so the sum can fall below zero, where the
+    # logarithm of Julia throws. Here the direction is longer than one by 1e-12, which no rounding hides.
+    up = normalize(START)
+    against = run!(KICK; position=up, direction=(1 + 1e-12) .* up, control=Matrix(1.0I, D, D), step_size=1e3)
+    @test against.kinetic == -Inf
     # Where the gradient is zero the direction stays and nothing is gained.
     still = run!(KICK; position=zeros(D))
     @test still.direction == DIRECTION
@@ -549,15 +556,17 @@ end
     @test kept(transition!(PREPARED_TUNING; ESTIMATING...)).not_taken == (0, 0, 0)
 end
 
-# The tuning in a ball of the radius 2, from its centre at the step size 16: the first four steps are not taken
-# (16, 8, 4.46 and 2.65 are too long), and near the wall more are not. So the first stage takes neither of its two
-# steps, and the second and the third have steps of both kinds, with positions enough for their estimates.
+# The tuning in a ball of the radius 2, from its centre at the step size 8: the first steps are not taken (8 and 4
+# are too long), and near the wall more are not. So the first stage takes neither of its two steps, and the second
+# and the third have steps of both kinds, with positions enough for their estimates. A path from the centre is a
+# straight line, whose kicks are exactly against the direction. At the step size 16 the rounding of that kick decides
+# for one direction in some hundreds whether the step is taken; at 8 the kick is too short for it.
 const BALL = mclmc_tuning_method(; value_and_gradient=ball, control=4.0, position=zeros(3), rng=random_stream(0),
-    n_step_size=2, n_scale=24, n_length=16, step_size=16.0)
+    n_step_size=2, n_scale=24, n_length=16, step_size=8.0)
 const PREPARED_BALL = prepare_julia(BALL)
 
 @testset "the interpreter and compiled Julia run the same tuning where some steps are not taken" begin
-    for key in (1, 7)
+    for key in (11, 12)
         interpreted, compiled = run!(BALL; rng=random_stream(key)), transition!(PREPARED_BALL; rng=random_stream(key))
         @test alike((:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient),
             interpreted, compiled)
@@ -1008,7 +1017,7 @@ end
             write(joinpath(dir, "mclmc_tuning_estimating.txt"), join([written(calls.estimating) for calls in tunings], '\n'))
             write(joinpath(dir, "mclmc_tuning_lost.txt"), join([written(calls.lost) for calls in tunings], '\n'))
             # The ball: two lanes that leave different steps of one stage.
-            balls = [call_of(BALL, PREPARED_BALL; rng=random_stream(key)) for key in (1, 7)]
+            balls = [call_of(BALL, PREPARED_BALL; rng=random_stream(key)) for key in (11, 12)]
             @test allunique([call.result.n_scale_failed for call in balls])
             write(joinpath(dir, "mclmc_ball.txt"), join(written.(balls), '\n'))
             # One Python process and five compilations: the step's and the tuning's module alone and as lanes of a

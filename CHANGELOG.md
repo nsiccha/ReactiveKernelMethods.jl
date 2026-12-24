@@ -665,6 +665,11 @@ this file. An entry that breaks something a dependant relies on says
   hardly moved again. A step that was not taken gives no position. The
   docstring says how long the stage should be; fifteen is where it begins to
   estimate.
+- **Fixed: a kick straight against the direction can no longer throw.** Where
+  a step of about `8 sqrt(d - 1)` or longer in the unit of the scale started
+  exactly at the mode of a round target, rounding could put the argument of a
+  `log1p` below -1, which is a `DomainError` in Julia. Such a step is now not
+  taken, as in JAX and C++.
 - **Corrected in the entry of 0.1.95 below:** it said that a test holds the
   tuned step size's energy error variance per dimension "at its target". The
   test holds it between a quarter of the target and four times it, which is
