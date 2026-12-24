@@ -10,13 +10,17 @@ module NUTSStream
 # under test. A method with a stream must then make the same transitions, bit
 # for bit.
 using Test, LinearAlgebra, ReactiveKernelMethods
-using ReactiveKernels: @kernel, random_fold, random_uniform, random_bool, random_normals, rk_cholesky_lower
+using ReactiveKernelMethods: @kernel
+using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals, rk_cholesky_lower
 import ReactiveKernelMethods as RKM
 import JSON
 
 include("portable_gaussian.jl")
 
 const DIMENSION, DEPTH, KEY = 3, 4, 17
+# The transitions that a comparison plays. A draw that decides nothing in them is not held by it, so the
+# set that shows what each kind of draw decides plays the same ones.
+const PLAYED = 8
 # Every rule with every metric of an entry, and `Float32` under one rule: the
 # number type changes how a draw is rounded and no text of a rule.
 cases(metrics...) = [(rule, metric, T) for T in (Float64, Float32) for metric in metrics
@@ -94,7 +98,7 @@ end
 
 @testset "transitions from a stream are those of the table's variates, $rule, $metric, $T" for
         (rule, metric, T) in cases(:diagonal, :dense)
-    n, options = 4, entry(T, metric)
+    n, options = PLAYED, entry(T, metric)
     tape = transition_method(:injected_graph; rule, metric, float_type=T)
     stream = transition_method(:stream; rule, metric, float_type=T)
     @test nuts_outputs(stream) == (nuts_outputs(tape)..., :transition)
@@ -125,7 +129,7 @@ end
 @testset "each kind of draw decides something in these transitions" begin
     # The comparison above holds a draw only where the draw matters. Each of
     # the four tapes, changed alone, gives other transitions.
-    method, options, n = transition_method(:injected_graph), entry(Float64, :diagonal), 8
+    method, options, n = transition_method(:injected_graph), entry(Float64, :diagonal), PLAYED
     expected = played(method, options, n)
     # A uniform next to 1 takes a leaf or a doubling only where it is certain.
     refusing(x) = fill(prevfloat(1.0), length(x))
@@ -203,7 +207,7 @@ const TRACE = (:positions, :gradients, :logdensities, :acceptance_rates, :depths
     @test issubset((:chain_key, :first_transition), nuts_segment_inputs(stream))
     @test isdisjoint((:variates, :key), nuts_segment_inputs(stream))
     options = (; start(T, metric)..., adapting(T)...)
-    names, n = nuts_segment_outputs(tape), 8
+    names, n = nuts_segment_outputs(tape), PLAYED
     expected = segment(tape, (; options..., n_transitions=n, variates=columns(T, KEY, 1:n)))
     whole = segment(stream, (; options..., n_transitions=n, chain_key=KEY))
     @test isequal(whole[names], expected) && whole.first_transition === n + 1
@@ -256,13 +260,16 @@ end
 # `step` takes the entry values by name and gives the step's record.
 function stepped(step, values, n)
     done, now = NamedTuple[], values
-    while length(done) < n
+    # A tree has at most 2^DEPTH - 1 leaves, so a step that never says `done` ends here.
+    for _ in 1:n * ((1 << DEPTH) - 1)
         out = step(now)
         # The count stays while a tree grows and moves on by one with it.
         @test out.transition === now.transition + (out.done ? 1 : 0)
         out.done && push!(done, out)
         now = merge(now, out)
+        length(done) == n && break
     end
+    @test length(done) == n
     done
 end
 @testset "the one-step entry from a stream makes the segment's transitions, $rule, $metric, $T" for
@@ -300,6 +307,32 @@ end
     agrees(stepped(scheduled_step, values, n))
 end
 
+@testset "the count moves on after a transition that diverged" begin
+    # With a threshold of 0 every leaf of a higher energy than the start's is a divergence.
+    options, n = (; start(Float64, :diagonal)..., divergence_threshold=0.0), PLAYED
+    expected = played(transition_method(:injected_graph), options, n)
+    diverged = [out.diverged for out in expected]
+    # Some diverge, and one of them has a transition behind it.
+    @test any(diverged[1:n-1])
+    method = transition_method(:stream)
+    state = reactive_nuts_state(method; options..., chain_key=KEY)
+    for t in 1:n
+        run!(state, method)
+        @test isequal(results(state, keys(expected[t])), expected[t]) && read!(state, :transition) === t + 1
+    end
+    whole = segment(segment_method(nuts_randomness(:stream)),
+        (; options..., adapting(Float64, false)..., n_transitions=n, chain_key=KEY))
+    @test whole.divergences == diverged && whole.first_transition === n + 1
+    @test whole.positions == reduce(hcat, [out.position for out in expected])
+    kernel = nuts_advance_kernel(; value_and_gradient=TARGET, randomness=nuts_randomness(:stream), options...,
+        chain_key=KEY)
+    values = (; options..., tree=nuts_advance_state(options.position, DEPTH), chain_key=Int64(KEY), transition=1)
+    # `stepped` holds the count at every step.
+    done = stepped(now -> invoke_kernel(kernel, map(name -> now[name], kernel.have)...), values, n)
+    @test [out.diverged for out in done] == diverged
+    @test all(((out, want),) -> isequal(out.position, want.position), zip(done, expected))
+end
+
 @testset "the draws of a segment and of the one-step entry are named in one way" begin
     options, stream = start(Float64, :diagonal), nuts_randomness(:stream)
     variates = columns(Float64, KEY, 1:2)
@@ -326,6 +359,44 @@ end
         @test_throws "`randomness=nuts_randomness(:stream)`" nuts_advance_method(; value_and_gradient=TARGET,
             randomness=nuts_randomness(mode))
     end
+end
+
+# The driver of a segment as one text, with the tapes read where a segment
+# calls what names its draws. A segment with tapes is held to the method and the
+# program of this text. `generated/samplers` holds those of the one-step entry.
+@kernel segment_with_tapes(point, variates, step_size, adaptation, n_transitions) = begin
+    segment!() = begin
+        for transition in 1:n_transitions
+            key = segment_key(variates, transition)
+            step!()
+            positions[:, transition] = point.position
+            gradients[:, transition] = point.gradient
+            logdensities[transition] = point.logdensity
+            acceptance_rates[transition] = acceptance_rate
+            depths[transition] = depth
+            gradient_counts[transition] = n_states
+            divergences[transition] = diverged
+            step_size, adaptation = adapt_step_size(adaptation, step_size, acceptance_rate,
+                transition, n_transitions)
+        end
+    end
+end
+@testset "a segment with tapes keeps its program, $rule, $metric" for metric in (:diagonal, :lowrank),
+        rule in (:dynamichmc, :blackjax)
+    d, n = RKM._NUTS_EXAMPLE.dimension, RKM._NUTS_EXAMPLE.transitions
+    trace = (; positions=zeros(d, n), gradients=zeros(d, n), logdensities=zeros(n), acceptance_rates=zeros(n),
+        depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
+    step_size_rule = dual_averaging_rule(Float64)
+    alone = RKM._replay_method(Float64, rule, metric, TARGET, (segment_with_tapes,), :segment!,
+        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
+        adapt_step_size=step_size_rule)
+    program(m) = program_text(resolve_method(m; valid=nuts_segment_inputs(m), outputs=nuts_segment_outputs(m)))
+    method = segment_method(nothing; rule, metric)
+    @test nuts_segment_inputs(method) == nuts_segment_inputs(alone)
+    @test method_text(method) == method_text(alone)
+    @test program(method) == program(alone)
+    # The texts of a segment that draws from a stream are others.
+    @test method_text(segment_method(nuts_randomness(:stream); rule, metric)) != method_text(alone)
 end
 
 # An observer of a caller may name an input as a stream names its own.
