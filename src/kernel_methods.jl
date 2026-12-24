@@ -166,9 +166,10 @@ mutable struct _BuildFacts
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
+    default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[], ())
+    Set{Symbol}(), Any[], (), nothing)
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -481,10 +482,16 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         end
     end
     drawn = length(prelude)
-    for name in _julia_names(fieldnames(typeof(f.defaults)))
-        haskey(formals, name) && continue
-        scope.arguments[name] = Symbol(prefix, name)
-        push!(prelude, getfield(f.defaults, name)(scope))
+    facts = s.source.build
+    around, facts.default = facts.default, (f, length(s.active))
+    try
+        for name in _julia_names(fieldnames(typeof(f.defaults)))
+            haskey(formals, name) && continue
+            scope.arguments[name] = Symbol(prefix, name)
+            push!(prelude, getfield(f.defaults, name)(scope))
+        end
+    finally
+        facts.default = around
     end
     if !isempty(read_first) && length(prelude) > drawn
         # The defaults run before the first statement. No default reads these
@@ -1497,11 +1504,19 @@ end
 _statement_said(@nospecialize(x)) = replace(string(Base.remove_linenums!(deepcopy(x))),r"\s+" => " ")
 _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)"
 
+# The update whose text is being built, for the words of a refusal, and nothing among the equations of a state. The
+# default of an argument is of its update's text, and is built before that update is on `s.active`.
+function _kernel_update(s)
+    default = s.source.build.default
+    isnothing(default) || last(default) != length(s.active) || return first(default)
+    at = findlast(f -> f isa _KernelRoutine,s.active)
+    isnothing(at) ? nothing : s.active[at]
+end
+
 # The refusal. Its first line has the update, the name and the statement, and
 # nothing that moves with the file: `test/extensions.jl` compares two of them.
 @noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
-    at = findlast(f -> f isa _KernelRoutine,s.active)
-    update = isnothing(at) ? nothing : s.active[at]
+    update = _kernel_update(s)
     lhs, rhs = said.args
     # A condition has a name of the build's making, which is none of the text.
     statement = lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said
@@ -1567,9 +1582,10 @@ function _kernel_owner(s, name::Symbol)
     end
     nothing
 end
-# What a text could call in `M` by its name alone: Base gives a module the names that it exports.
+# What a text could call in `M` by its name alone: Base gives a module the names that it exports, and from Julia 1.11 on
+# `names` lists the public ones beside them.
 _function_names(M::Module) = Symbol[n for n in names(M; all=M !== Base,imported=M !== Base)
-    if Base.isidentifier(n) && isdefined(M,n) && !Base.isdeprecated(M,n) &&
+    if Base.isidentifier(n) && isdefined(M,n) && !Base.isdeprecated(M,n) && (M !== Base || Base.isexported(M,n)) &&
         getglobal(M,n) isa Union{Function,Type,ReactiveKernels.KernelSpec,_KernelRoutine}]
 # The nearest of `known` by the letters that differ. Of two as near the first is said, and one that shares too little
 # with the name is none.

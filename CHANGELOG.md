@@ -834,11 +834,12 @@ this file. An entry that breaks something a dependant relies on says
   below it stand the file and the line, and what to do. This holds in an
   update, among the equations of a state, and for a call inside an
   expression, a dotted call and the condition of a branch.
-- What to change. Two kinds of text were taken and are refused: a method
-  that was built and never ran the call, and one whose function was defined
-  after the method was built and before its first run. Define the function
-  or the kernel in the module before the method is built, or give it in
-  `bindings`.
+- What to change. Three kinds of text were taken and are refused: a method
+  that was built and never ran the call; a method of a state with such a call
+  in an equation that the method does not read, since every equation of a
+  state is built; and one whose function was defined after the method was
+  built and before its first run. Define the function or the kernel in the
+  module before the method is built, or give it in `bindings`.
 - What is built as before: a function that the module defines below the text
   and before the build, a function of the block around the text, a function
   of `bindings`, and a call in an arm that the build cuts. Only a statement

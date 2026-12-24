@@ -82,6 +82,9 @@ end
     end
 end
 halved(x) = x / 2
+module Shelf
+taken(x) = 2x
+end
 # The forms of a call. `halvd` is one letter from `halved`, and nothing defines `nowhere`.
 @kernel asks(x, xs, y, ys) = begin
     misspelt!() = begin
@@ -98,11 +101,43 @@ halved(x) = x / 2
             y = x
         end
     end
+    # The default of an argument is of the text of its update, and not of the one that calls it.
+    rated!(; rate=nowhere(x)) = begin
+        y = rate
+    end
+    leaves_out!() = begin
+        rated!()
+    end
+    # The name is an argument, and the call gives a value for it.
+    applied!(g) = begin
+        y = g(x)
+    end
+    hands_a_value!() = begin
+        applied!(x)
+    end
+    shelved!() = begin
+        y = Shelf.takn(x)
+    end
 end
 @kernel asks_in_equation(x) = begin
     y = nowhere(x) + 1
     read_it!() = begin
         z = y
+    end
+end
+# An equation that calls a function of the state's own text, which only the statements of its updates call.
+@kernel own_in_equation(x) = begin
+    raised(v) = v + 1
+    y = raised(x)
+    read_it!() = begin
+        z = y
+    end
+end
+# An equation that the method does not read is built with the state all the same.
+@kernel unread_equation(x) = begin
+    y = nowhere(x) + 1
+    go!() = begin
+        z = 2x
     end
 end
 # What must keep building. A function that the module defines below the text and above the build.
@@ -120,6 +155,16 @@ defined_below(x) = 3x
         else
             y = never_bound(x) + 1
         end
+    end
+end
+# A free update that assigns a name and calls the function of `bindings` with that name.
+@kernel doubles_as!(state) = begin
+    double = double(state.x)
+    state.y = double
+end
+@kernel gives_double(x, y) = begin
+    go!() = begin
+        doubles_as!(__self__)
     end
 end
 # A helper of the enclosing block, which is no name of the module.
@@ -238,10 +283,32 @@ end
         @test startswith(text, "ArgumentError: `condition!` calls `nowhere` in `")
         @test endswith(text, ", and nothing in its reach defines `nowhere`")
     end
+    @testset "the default of an argument" begin
+        @test first_line(asked(:leaves_out!)) == said("rated!", "nowhere", "rate = nowhere(x)")
+    end
+    @testset "an argument that was given a value" begin
+        text = asked(:hands_a_value!)
+        @test first_line(text) == said("applied!", "g", "y = g(x)")
+        @test occursin("`g` is an argument of `applied!`, and what the call gave it is no function of `bindings`.", text)
+    end
+    @testset "a name of a module" begin
+        text = asked(:shelved!)
+        @test first_line(text) == said("shelved!", "Shelf.takn", "y = Shelf.takn(x)")
+        @test occursin("Define `takn` in `", text) && occursin("The nearest name in reach is `taken`.", text)
+    end
     @testset "among the equations of a state" begin
         text = something(refused(() -> compile_state_transition(asks_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`, " *
             "and nothing in its reach defines `nowhere`"
+        text = something(refused(() -> compile_state_transition(own_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `raised` in `y = raised(x)`, " *
+            "and nothing in its reach defines `raised`"
+        @test occursin("`raised` is a function of the state `own_in_equation`. The statements of that state's updates " *
+            "call it, and an equation or an anonymous function does not.", text)
+        # The method does not read `y`, and the hint gives its layout, so nothing else refuses it.
+        text = something(refused(() -> compile_state_transition(unread_equation, :go!, (; x=1.0); hints=(; y=0.0),
+            outputs=(:z,))), "")
+        @test startswith(text, "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`")
     end
 end
 
@@ -257,6 +324,11 @@ end
         text = something(refused(() -> compile_state_transition(armed, :go!, (; x=1.0); constants=(; plain=false),
             outputs=(:y,))), "")
         @test startswith(text, "ArgumentError: `go!` calls `never_bound` in `y = never_bound(x) + 1`")
+    end
+    @testset "a function of `bindings` under a name that the update assigns" begin
+        run = compile_state_transition(gives_double, :go!, (; x=1.5, y=0.0); bindings=(; double=v -> 2v),
+            hints=(; double=0.0), outputs=(:y,))
+        @test both(run) == ((3.0,), (3.0,))
     end
     @testset "a helper of the enclosing block" begin
         # No rule gives the result of a function that the module does not have its layout, so the hint does.
