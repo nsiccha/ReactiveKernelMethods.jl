@@ -298,7 +298,8 @@ end
 
 function _src_math(ctx,dest,rhs,derived,line,caller)
     names,ports = Any[], Symbol[]
-    values = Meta.isexpr(rhs,:tuple) ? rhs.args : Any[rhs]
+    # `a, b` is a result for each of its parts. `(; a, b)` is a `:tuple` too, and one value.
+    values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
     used = Set{Symbol}()
     _src_globals!(used,rhs)
     operands = Any[_src_operands(x,names,ports,used,caller) for x in values]

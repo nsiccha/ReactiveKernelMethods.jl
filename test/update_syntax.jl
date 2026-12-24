@@ -930,6 +930,31 @@ end
     end
 end
 
+# A named tuple written in the argument of a call is one value. The macro writes an equation for the argument too,
+# which a function of `bindings` takes, so a text that has a function of the module alone is read the same way.
+@traceable spread(ends, scale) = scale * (ends.high - ends.low)
+@traceable widened(ends, by) = (; low=ends.low - by, high=ends.high + by)
+@kernel record_calls(low, high, scale) = begin
+    spread!() = begin
+        scale = spread((; low=low, high=high), scale)
+    end
+    spread_short!() = begin
+        scale = spread((; low, high), scale)
+    end
+    spread_plain!() = begin
+        scale = spread((low=low, high=high), scale)
+    end
+    widen!() = begin
+        (; low, high) = widened((; low=low, high=high), scale)
+    end
+    given_spread!() = begin
+        scale = given((; low=low, high=high), scale)
+    end
+    given_moved!() = begin
+        scale = given((; low=low - 1, high=2high), scale)
+    end
+end
+
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
 # one changes what it was computed from. The methods stand here once, for the state and for
@@ -3343,6 +3368,18 @@ end
     bindings = (; given=x -> x)
     @test_throws r"given is a function given in `bindings`.*by position" build(:bound!, :x; bindings)
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
+end
+
+@testset "a named tuple written in the argument of a call" begin
+    build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
+    bindings = (; given=UpdateSyntax.spread)
+    @testset "$name" for (name, expected, kw) in ((:spread!, (; scale=5.0), (;)), (:spread_short!, (; scale=5.0), (;)),
+            (:spread_plain!, (; scale=5.0), (;)), (:widen!, (; low=-1.0, high=5.5), (;)),
+            (:given_spread!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
+        s = build(name, keys(expected); kw...)
+        @test values(run!(s)) == values(expected)
+        @test values(transition!(prepare_julia(s))) == values(expected)
+    end
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin

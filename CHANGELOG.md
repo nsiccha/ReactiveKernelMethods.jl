@@ -951,6 +951,14 @@ this file. An entry that breaks something a dependant relies on says
 - A value that `constants` fixes can stand before a step in one expression, as
   in `bucket.rounds * step!(a)`. The build refused it.
 
+### An update can write a named tuple in the argument of a call
+
+- `scale = spread((; low=low, high=high), scale)` in an update builds, for a
+  function of the module and for one given in `bindings`. Up to 0.1.95 the
+  definition of the kernel stopped with `syntax: invalid syntax ; low = low,
+  high = high`, whatever the function was. The way around it was a line of
+  its own, `ends = (; low, high)`, and `ends` in the call.
+
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
 - **Fixed, and a result changes: the pieces of `:stan` give Stan's method.**
