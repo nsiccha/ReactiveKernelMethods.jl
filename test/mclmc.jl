@@ -479,6 +479,14 @@ end
 # - A mean is in error by 1 / sqrt(n) of its scale and an entry of the
 #   covariance by at most sqrt(2 / n), both under 1.5%, the latter beside the
 #   bias: the 15% below is eight standard errors and more.
+#
+# What the first run found (24 December 2026, Julia 1.10.14): a step of 1.06 and
+# a decoherence length of 3.06, so 97_476 effective draws of the slowest square
+# where the estimate has 30_000 to 70_000; variances off by 0.25% on average,
+# where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25% is no more than
+# the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one variance, so at 5e-5
+# the bias is below what this chain resolves. Both tolerances held with more
+# room than the estimate gives them.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
     started = time()
@@ -542,6 +550,18 @@ end
         " of its method, and calls a target that is a Julia function at ", places, " places; with the target as a ",
         "kernel it has ", RKM._program_size(getfield(TUNING, :program)).instructions, " for ",
         RKM._method_size(TUNING.method.body))
+    # Each of these places with the loops and branches around it, the outermost first. A region is named as
+    # `resolved_kernel_sites` names it, with the value that counts or chooses it: `first`, `body`, `finish` and
+    # `empty` are the first round of a loop that is set apart, its later rounds, and what follows the loop after a
+    # round and without one; `repeat` is a loop whose rounds are one text.
+    sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
+    for (i, site) in enumerate(sites)
+        println("mclmc:   place ", lpad(i, 2), ": ", isempty(site.regions) ? "outside every loop and branch" :
+            join((string(kind, " of ", guard) for (kind, guard) in site.regions), " > "))
+    end
+    under(kind) = count(site -> any(region -> first(region) === kind, site.regions), sites)
+    println("mclmc:   of these places, ", under(:first), " stand in a first round that is set apart, ", under(:finish),
+        " in what follows a loop after a round, and ", under(:empty), " in what follows a loop without one")
     @test places == 7
     # The package's own measure of a program grown by copies (`program_notes`, `:larger_than_method`).
     @test scheduled <= 4 * in_text
