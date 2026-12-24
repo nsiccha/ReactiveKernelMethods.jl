@@ -542,7 +542,9 @@ _julia_value(p,name) = p.fields[name]
 # A store into a bank, which with declared data borrows the data's own arrays,
 # and keeps the array of an entry input that no instruction writes. `lent` is
 # the name of those inputs' arrays, or `nothing` where the value cannot be one
-# of them and the store asks none (`_julia_publish`).
+# of them and the store asks none (`_julia_publish`). Of the stores that ask
+# here, the finished driver keeps the question only where the value may be one
+# of those arrays (julia_lent.jl).
 _julia_data_expr(p) = isnothing(p.data_leaves) ? Expr(:tuple) : p.data_leaves
 function _julia_store_expr(p, slot, value, lent=p.input_leaves)
     isnothing(lent) || return :(_julia_keep!($slot, $value, $lent, $(_julia_data_expr(p))))
@@ -815,7 +817,8 @@ end
 # filled here if the name holds an input's array: the copy that the store made
 # before, made at the first call that could write it. A name that no write has
 # reached is an entry input as the caller gave it, and is handed over as it
-# always was.
+# always was. The finished driver keeps this only for a name that may hold an
+# input's array where the call stands (julia_lent.jl).
 function _julia_own_code!(p, inputs::Vector{Symbol})
     isnothing(p.input_leaves) && return nothing
     code = Expr[]
@@ -1123,7 +1126,11 @@ way without a declaration: a quantity that copies it, reads a field of it or
 builds a record from it holds the caller's array during the call, and no copy
 is made until a kernel that this package does not answer for is given the
 quantity. A result is written into its destination as before, so no result
-holds an array of an input.
+holds an array of an input. The driver follows an input's array by name: a
+quantity is taken to hold one only where the input, or a quantity that may
+hold one, stands in what it is computed from. Every other quantity is copied
+into its own storage as before, so a kernel that returns the caller's array
+without an argument that holds it has it copied.
 
 A binding is given the values of its arguments as they are and must write none
 of them (`NativeBinding`). Nothing checks that, so a kernel that this package
@@ -1160,12 +1167,19 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     # the method reads and that no instruction writes. An input that is
     # written could be lent as well, since its own array is never written
     # either; it is left out because every array that is lent is one more
-    # comparison at each store of an array of its type, and the state that a
-    # method advances is most of its inputs.
+    # comparison at each store that asks for an array of its type, and the
+    # state that a method advances is most of its inputs.
     lent = Int[i for (i, name) in enumerate(program.inputs) if name in live_entry && name ∉ data &&
         name ∉ flow.writes && _julia_has_array(prototypes[name])]
     isempty(lent) || (p.input_leaves = _julia_fresh!(p.used, :input_leaves))
     body = _julia_code!(p, program.body)
+    # Every store whose value a call did not put into its own slot was written
+    # as one that asks. A question stays only where the value may be one of
+    # the lent arrays, followed by name through the finished code. Every other
+    # store is the one that copies, as every store did before an input was
+    # lent, and so is right whatever its value is.
+    asks = !isempty(lent) && _julia_lent_only!(body,
+        Set{Symbol}(_julia_value(p, program.inputs[i]) for i in lent), p.input_leaves)
     written = Set{Symbol}()
     _julia_assigned!(written, written, body)
     for name in data
@@ -1231,8 +1245,9 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
-    # The caller's arrays themselves, also where the entry converted one into a bank.
-    isempty(lent) || push!(input_loads,
+    # The caller's arrays themselves, also where the entry converted one into a
+    # bank. A driver in which no place asks needs none of them.
+    asks && push!(input_loads,
         :(local $(p.input_leaves) = _julia_data_leaves(($((:(args[$i]) for i in lent)...),))))
     spans = _bank_spans(p.flows, program, live_entry, p.entry)
     banks, loadbank = _julia_bank_storage(p, data, direct, spans)

@@ -376,10 +376,193 @@ end
         # The binding wrote the storage of `held`, and the next reader of `held` reads that storage.
         @test total == sum(scribbled) && again == scribbled && again === out[2]
     end
-    # One copy before each of the two calls that are given `held`, and none before `hold`, which is
-    # given the inputs themselves.
-    owned = driver_calls(ws, :_julia_own!)
-    @test length(owned) == 2 && allequal(owned)
+    # One copy, before the first of the two calls that are given `held`: from there on `held` is in
+    # its own storage, so the second call needs none, and the store of what it returns asks no input.
+    # None before `hold`, which is given the inputs themselves.
+    @test length(driver_calls(ws, :_julia_own!)) == 1
+    @test length(driver_calls(ws, :_julia_keep!)) == 1
+    @test any(call -> call.args[2] === :again_buffer, driver_calls(ws, :_julia_store!))
+end
+
+# A store asks for an input only where its value may be one of the lent arrays
+# (julia_lent.jl): where a name that may hold one stands in the value. Every
+# other store is the one that copies, as every store did before an input was
+# lent. So a store that does not ask is right whatever its value is, and a
+# kernel that returns the caller's array without an argument that holds it by
+# name has it copied.
+
+# The code of a driver as the emitter writes it, and what remains of it.
+function asked_less(code, lent...)
+    asks = R._julia_lent_only!(code, Set{Symbol}(lent), :input_leaves)
+    R._julia_compact(code), asks
+end
+compact(code) = R._julia_compact(code)
+
+@testset "a store asks for an input only where a name that may hold one stands in its value" begin
+    # By name: a call that is given a lent input, a field of what it returned, a copy. Anything else
+    # is stored, with the declared data if there are any.
+    @test asked_less(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+        again = _julia_keep!(again_buffer, held.rows, input_leaves, ())
+        copied = _julia_keep!(copied_buffer, other, input_leaves, data_leaves)
+        total = _julia_keep!(nothing, sum(again), input_leaves, ())
+    end, :rows) == (compact(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        other = _julia_store!(other_buffer, ws.kernels.make(n))
+        again = _julia_keep!(again_buffer, held.rows, input_leaves, ())
+        copied = _julia_store!(copied_buffer, other, data_leaves)
+        total = _julia_store!(nothing, sum(again))
+    end), true)
+    # A fill is its destination. After the copy before a call the name holds its own storage, and a
+    # name that holds no lent array is given no copy.
+    @test asked_less(quote
+        a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        b = (b_buffer .= a .+ 1)
+        c = _julia_gather_last!(c_buffer, a, index)
+        d = LinearAlgebra.mul!(d_buffer, a, b)
+        a = _julia_own!(a_buffer, a, input_leaves)
+        b = _julia_own!(b_buffer, b, input_leaves)
+        e = _julia_keep!(e_buffer, ws.kernels.g(a, b, c, d), input_leaves, ())
+    end, :rows) == (compact(quote
+        a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        b = (b_buffer .= a .+ 1)
+        c = _julia_gather_last!(c_buffer, a, index)
+        d = LinearAlgebra.mul!(d_buffer, a, b)
+        a = _julia_own!(a_buffer, a, input_leaves)
+        e = _julia_store!(e_buffer, ws.kernels.g(a, b, c, d))
+    end), true)
+    # Several results: one with a slot is in its slot unless the store asks.
+    @test asked_less(quote
+        (p, q, r) = _julia_results!((p_buffer, nothing, r_buffer), ws.kernels.three(rows), input_leaves, ())
+        (u, v) = _julia_results!((u_buffer, v_buffer), ws.kernels.two(n), input_leaves, data_leaves)
+        (s, t) = (_julia_keep!(s_buffer, v, input_leaves, ()), _julia_keep!(t_buffer, r, input_leaves, ()))
+    end, :rows) == (compact(quote
+        (p, q, r) = _julia_results!((p_buffer, nothing, r_buffer), ws.kernels.three(rows), input_leaves, ())
+        (u, v) = _julia_results!((u_buffer, v_buffer), ws.kernels.two(n), data_leaves)
+        (s, t) = (_julia_store!(s_buffer, v), _julia_keep!(t_buffer, r, input_leaves, ()))
+    end), true)
+    # A branch gives the union of its arms. A loop gives the union over its passes: `c` holds an
+    # input from the second pass on, and `d` where the loop is left.
+    @test asked_less(quote
+        if flag
+            a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        else
+            a = (a_buffer .= x)
+        end
+        b = _julia_keep!(b_buffer, a, input_leaves, ())
+        c = (c_buffer .= x)
+        d = (d_buffer .= x)
+        while true
+            go = check(c)
+            go || break
+            d = _julia_keep!(d_buffer, c, input_leaves, ())
+            c = _julia_keep!(c_buffer, ws.kernels.f(rows), input_leaves, ())
+            f = _julia_keep!(f_buffer, ws.kernels.g(x), input_leaves, ())
+        end
+        e = _julia_keep!(e_buffer, d, input_leaves, ())
+        for i in 1:n
+            g = _julia_keep!(g_buffer, f, input_leaves, ())
+        end
+    end, :rows) == (compact(quote
+        if flag
+            a = _julia_keep!(a_buffer, ws.kernels.f(rows), input_leaves, ())
+        else
+            a = (a_buffer .= x)
+        end
+        b = _julia_keep!(b_buffer, a, input_leaves, ())
+        c = (c_buffer .= x)
+        d = (d_buffer .= x)
+        while true
+            go = check(c)
+            go || break
+            d = _julia_keep!(d_buffer, c, input_leaves, ())
+            c = _julia_keep!(c_buffer, ws.kernels.f(rows), input_leaves, ())
+            f = _julia_store!(f_buffer, ws.kernels.g(x))
+        end
+        e = _julia_keep!(e_buffer, d, input_leaves, ())
+        for i in 1:n
+            g = _julia_store!(g_buffer, f)
+        end
+    end), true)
+    # The locals of written-out arithmetic end with their `let`.
+    @test asked_less(quote
+        a = let t = rows .* 2
+            a_buffer .= t .+ 1
+        end
+        let s = ws.kernels.f(rows)
+            b = _julia_keep!(b_buffer, s, input_leaves, ())
+        end
+        c = _julia_keep!(c_buffer, a, input_leaves, ())
+    end, :rows) == (compact(quote
+        a = let t = rows .* 2
+            a_buffer .= t .+ 1
+        end
+        let s = ws.kernels.f(rows)
+            b = _julia_keep!(b_buffer, s, input_leaves, ())
+        end
+        c = _julia_store!(c_buffer, a)
+    end), true)
+    # Where no place asks, the driver needs no list of the lent arrays.
+    @test asked_less(quote
+        other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+        other = _julia_own!(other_buffer, other, input_leaves)
+    end, :rows) == (compact(quote
+        other = _julia_store!(other_buffer, ws.kernels.make(n))
+    end), false)
+    # Code with a form that the pass does not read is left as it is: every store asks, as the
+    # emitter wrote it.
+    for unread in (:(i == 2 && continue), :(local late = 1), :(make = n -> n), :(n += 1), :((other[1], n) = (1, 2)))
+        code = quote
+            other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+            for i in 1:3
+                $unread
+                other = _julia_own!(other_buffer, other, input_leaves)
+            end
+        end
+        @test asked_less(code, :rows) == (compact(quote
+            other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
+            for i in 1:3
+                $unread
+                other = _julia_own!(other_buffer, other, input_leaves)
+            end
+        end), true)
+    end
+    # A store that asks, in a place where the pass does not decide it, may keep what no name holds.
+    @test asked_less(quote
+        other = wrap(_julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ()))
+        other = _julia_own!(other_buffer, other, input_leaves)
+    end, :rows) == (compact(quote
+        other = wrap(_julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ()))
+        other = _julia_own!(other_buffer, other, input_leaves)
+    end), true)
+end
+
+@testset "a kernel that returns the caller's array without an argument that holds it has it copied" begin
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    # `borrow` has the caller's array from elsewhere: its one argument is a number. `hold` is given it.
+    names = (:rows, :x, :n, :taken, :held)
+    m = R.ResolvedMethod(sources(names...), (:rows, :x, :n), (:taken, :held), sequence(
+        R.ResolvedCall((:taken,), box(:borrow, n -> rows), (:n,)),
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x))))
+    ws = prepare_julia(m, (; rows, x, n=1, taken=rows, held=(; rows, x)))
+    # The store of `held` asks and the store of `taken` does not.
+    kept = driver_calls(ws, :_julia_keep!)
+    @test length(kept) == 1 && only(kept).args[2] === :held_buffer
+    @test any(call -> call.args[2] === :taken_buffer, driver_calls(ws, :_julia_store!))
+    out = (similar(rows), (; rows=similar(rows), x=similar(x)))
+    taken, held = getproperty(ws.banks, :taken_buffer), getproperty(ws.banks, :held_buffer)
+    for _ in 1:2
+        fill!(taken, -1.0)
+        fill!(held.rows, -1.0)
+        before = (copy(rows), copy(x))
+        result = transition!(ws, out, nothing, rows, x, 1)
+        @test result == run_resolved(m, rows, x, 1) && result[1] == rows && result[1] === out[1]
+        @test (rows, x) == before
+        # The copy was made into the storage of `taken`. The storage of `held` was not filled: its
+        # value was the caller's own array.
+        @test taken == rows && all(==(-1.0), held.rows)
+    end
 end
 
 # ---- The kernels that the driver answers for ---------------------------------

@@ -78,6 +78,8 @@ include("resolved_program.jl")
 include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.
 include("julia_banks.jl")
+# Before julia.jl, which gives it each finished driver.
+include("julia_lent.jl")
 include("julia.jl")
 include("forward_copies.jl")
 include("resolve_method.jl")

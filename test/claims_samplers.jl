@@ -30,6 +30,15 @@ module ClaimsSamplers
 #    holds the number of guards of each sampler that has any, so a sampler
 #    that gains a guard fails until it is listed, and is checked from then on.
 #
+# 4. Stores that ask. A compiled driver lends the arrays of the inputs that
+#    its method only reads. A store asks whether its value is one of them,
+#    and keeps it where it would copy it; a call that the package does not
+#    answer for is given a copy. The driver writes a question only where the
+#    value may be one of those arrays (julia_lent.jl), and `ASKING` holds the
+#    number of places of each driver that ask. So a change that makes stores
+#    ask again fails here and not in a timing job. A driver without an entry
+#    is printed with its numbers and marked broken until it has one.
+#
 # The first run of a new case fails and prints what it measured; the tables
 # below are filled from that print. The NUTS transition and its leaf advance
 # have their allocation test in `julia.jl`; the segment here repeats that
@@ -182,9 +191,27 @@ const GUARDED = Dict{String,Int}(
     "warmuphmc window, adaptive centring" => 3,
 )
 
+# Places of each driver that ask for a lent input: stores that keep one
+# (`_julia_keep!`), stores of several results that do (`_julia_results!` with
+# the lent arrays), and copies before a call that the package does not answer
+# for (`_julia_own!`). The five drivers are those whose questions were counted
+# on 24 December 2026, when every such store asked: they had 6+0+2, 56+2+1,
+# 74+1+1, 88+1+27 and 145+4+54 places and asked 10, 122, 49, 87 and 5852 times
+# in a warm call. The numbers below are those of the same five texts with a
+# question only where a value may be a lent array; by the counts of that day
+# they ask 0, 12, 21, 21 and 214 times.
+const ASKING = Dict{String,@NamedTuple{keep::Int,results::Int,own::Int}}(
+    "hmc step, diagonal metric, d=20" => (keep=0, results=0, own=0),
+    "nuts transition, dynamichmc, diagonal metric, d=20" => (keep=9, results=1, own=0),
+    "nuts advance, dynamichmc, diagonal metric, d=20" => (keep=18, results=1, own=0),
+    "nuts advance, dynamichmc, lowrank metric, d=20" => (keep=6, results=1, own=3),
+    "nuts segment of 16, dynamichmc, lowrank metric, d=20" => (keep=5, results=2, own=3),
+)
+
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]
 const REPEATED = Pair{String,Any}[]
+const ASKED = Pair{String,Any}[]
 
 # The guards of one program on its entry values (claim 3).
 function guard_claims(name, program, values)
@@ -275,6 +302,39 @@ emitted_text(x) = sprint(show, Base.remove_linenums!(deepcopy(x)))
     end
 end
 
+# --- Stores that ask ------------------------------------------------------------------
+
+# The places of a driver that ask for a lent input, and whether the driver
+# makes the list of the lent arrays (`input_leaves`).
+function asking(workspace)
+    keep = results = own = 0
+    lists = false
+    walk(x) = if x isa Expr
+        if x.head === :call
+            f = first(x.args)
+            keep += f === :_julia_keep!
+            results += f === :_julia_results! && length(x.args) == 5
+            own += f === :_julia_own!
+        elseif x.head === :(=)
+            name = first(x.args)
+            lists |= name isa Symbol && startswith(String(name), "input_leaves")
+        end
+        foreach(walk, x.args)
+    end
+    walk(RKM.RuntimeGeneratedFunctions.get_expression(workspace.driver))
+    (; keep, results, own), lists
+end
+
+function asking_claims(name, workspace)
+    found, lists = asking(workspace)
+    push!(ASKED, name => found)
+    # A driver in which no place asks makes no list of the lent arrays.
+    @test (name, lists) == (name, sum(found) > 0)
+    known = get(ASKING, name, nothing)
+    isnothing(known) ? (@test_broken (name, found) == (name, known)) : (@test (name, found) == (name, known))
+    nothing
+end
+
 # --- Standard transitions ---------------------------------------------------------
 
 # One step of a prepared standard transition from the previous result `r`.
@@ -303,6 +363,7 @@ function standard_claims(name, case, d)
     prepares(label)
     (; p, julia, first_step) = prepared
     d == first(DIMENSIONS) && fallback_claims(name, julia, emit_jax)
+    d == first(DIMENSIONS) && asking_claims(name, p.workspace)
     d == first(DIMENSIONS) && guard_claims(name, case.sampler.program,
         Tuple(case.sampler.inputs[n] for n in case.sampler.program.inputs))
     carried = case.carried
@@ -341,6 +402,7 @@ function program_claims(name, case, d)
     prepares(label)
     (; workspace, destinations, arguments, julia) = prepared
     d == first(DIMENSIONS) && fallback_claims(name, julia, emit_jax)
+    d == first(DIMENSIONS) && asking_claims(name, workspace)
     d == first(DIMENSIONS) && guard_claims(name, case.program, arguments)
     claim(label, program_bytes(workspace, destinations, case.oracle, arguments))
 end
@@ -567,6 +629,31 @@ end
             "nuts advance, dynamichmc, lowrank" => advance_case(d; rule=:dynamichmc, metric=:lowrank))
         guard_claims(name, case.program, map(n -> case.prototypes[n], case.inputs))
     end
+end
+
+# --- A driver asks for a lent input only where a value may be one ----------------------
+#
+# The five drivers of `ASKING`, built as the counting job built them: the HMC step, one NUTS
+# transition, its first leaf with the diagonal and with the low-rank metric, and the segment
+# of 16 transitions. Their texts are counted and no call is made. The standard transitions
+# and the segments of 4 above were counted with their other claims; their numbers are
+# printed here as well.
+@testset "a driver asks for a lent input only where a value may be one" begin
+    d, transitions = 20, 16
+    program(case) = first(prepared_program(case))
+    asking_claims("hmc step, diagonal metric, d=$d", prepared_sampler(hmc_case(d)).workspace)
+    asking_claims("nuts transition, dynamichmc, diagonal metric, d=$d", program(nuts_case(d; rule=:dynamichmc)))
+    for metric in (:diagonal, :lowrank)
+        asking_claims("nuts advance, dynamichmc, $metric metric, d=$d",
+            program(advance_case(d; rule=:dynamichmc, metric)))
+    end
+    asking_claims("nuts segment of $transitions, dynamichmc, lowrank metric, d=$d",
+        program(segment_case(d; rule=:dynamichmc, metric=:lowrank, n=transitions, max_depth=10)))
+    println("claims_samplers: places of each driver that ask for a lent input")
+    for (name, found) in ASKED
+        println("  ", repr(name), " => ", found, ",", haskey(ASKING, name) ? "" : "    # not in ASKING")
+    end
+    flush(stdout)
 end
 
 # --- A segment does not copy the variates it is given ---------------------------------

@@ -28,6 +28,18 @@ this file. An entry that breaks something a dependant relies on says
   holds an array of an input. An input that is not declared `data` keeps the
   axes of its prototype: an array of other axes is refused at entry
   (`DimensionMismatch`), as before. Declared `data` is what it was.
+- **Only a store whose value may be an input's array asks for one.** To keep
+  the caller's array, a store asks at each call whether its value is one of
+  the lent arrays. The driver writes that question only where the input, or a
+  quantity that may hold its array, stands in what is stored: a record of the
+  input, a field of that record, a copy, what a kernel returned that was given
+  one, followed by name through the branches and loops of the method. Every
+  other store does not ask and copies, as every store did up to 0.1.94. So
+  not asking is always right, and the reading by name can only lose a saving:
+  a kernel that returns the caller's array without an argument that holds it
+  (a binding that has the array from elsewhere) has it copied. With a
+  question at every store, a warm call of a NUTS transition asked 122 times
+  and kept nothing.
 - **A kernel that the package does not answer for is given such a quantity in
   the quantity's own storage, as before.** The model, a `BlackBoxKernel` or a
   `PureKernel` of the caller's and a `MappedKernel` may call a function that
