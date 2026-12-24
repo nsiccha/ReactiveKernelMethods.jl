@@ -417,8 +417,8 @@ transition reads at entry, in the order of the method's sources, then the
 target's `logdensity` and `gradient` at the start when `cached`. These are
 the chain state and the controls (`key`, or `chain_key` and `transition` with
 a stream, then `position`, `inverse_mass`, `control`, `step_size`,
-`max_depth`, `divergence_threshold`) and what the schedule cannot show to be written first: the arrays of the runs that wait,
-which the method fills one height at a time (`pending_...`), and the two sums
+`max_depth`, `divergence_threshold`) and what the schedule cannot show to be
+written first: the arrays of the runs that wait, which the method fills one height at a time (`pending_...`), and the two sums
 of a half (`half_weight`, `half_accept`), which it writes in a loop and reads
 after it. The other names follow the sampler's text and can change with it.
 Take the names from this list and their values from
@@ -453,25 +453,28 @@ end
 
 # A keyword that the caller left out, where every value is one that they may give.
 struct _NotGiven end
-# What names the draws of a transition, checked for the randomness of the
-# method: the caller's key, or with a stream the chain's key and the number of
-# the transition, and beside them the key that the method writes before it
-# reads it.
-function _nuts_chain(graph::MethodGraph, @nospecialize(key), @nospecialize(chain_key), @nospecialize(transition))
+# What names the draws of a call, checked for the randomness of the method. The
+# caller supplies them under a name of the entry's, `own`: the `key` of one
+# transition or the `variates` of a run. With a stream they are named by the
+# chain's key and the number of a transition, which the entry calls `number`.
+# Each is refused by name where the method takes the other.
+const _DRAWS_GIVEN = (; key="the `key` of one transition", variates="the caller's `variates`")
+function _nuts_draws_given(graph::MethodGraph, own::Pair{Symbol}, @nospecialize(chain_key), number::Pair{Symbol})
+    (name, given), (counted, at) = own, number
     if !_nuts_from_stream(graph)
-        isnothing(chain_key) && isnothing(transition) || throw(ArgumentError(
-            "`chain_key` and `transition` name the draws of a method with a stream (`nuts_randomness(:stream)`), " *
-            "and this method takes the `key` of one transition"))
-        key isa _NotGiven && throw(UndefKeywordError(:key))
-        return (; key)
+        isnothing(chain_key) && isnothing(at) || throw(ArgumentError(
+            "`chain_key` and `$counted` name the draws of a method with a stream (`nuts_randomness(:stream)`), " *
+            "and this method takes $(_DRAWS_GIVEN[name])"))
+        given isa _NotGiven && throw(UndefKeywordError(name))
+        return NamedTuple{(name,)}((given,))
     end
-    needs = "give the chain's key, one integer for each chain, and the number of the transition, as in " *
-        "`chain_key=17, transition=1`"
-    key isa _NotGiven || throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`) and " *
-        "makes the key of each transition itself, so it takes no `key`: $needs"))
+    needs = "give the chain's key, one integer for each chain, and the number of its next transition, as in " *
+        "`chain_key=17, $counted=1`"
+    given isa _NotGiven || throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`) and " *
+        "makes the key of each transition itself, so it takes no `$name`: $needs"))
     isnothing(chain_key) && throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`): $needs"))
-    root = _stream_root(:chain_key, chain_key)
-    (; key=root, chain_key=root, transition=_stream_number(:transition, isnothing(transition) ? 1 : transition))
+    NamedTuple{(:chain_key, counted)}((_stream_root(:chain_key, chain_key),
+        _stream_number(counted, isnothing(at) ? 1 : at)))
 end
 
 """
@@ -498,8 +501,9 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
         logdensity=nothing, gradient=nothing, tree_key=key, subtree_key=nothing, choice_key=nothing,
         inputs::NamedTuple=(;))
     graph = method.graph
-    chain = _nuts_chain(graph, key, chain_key, transition)
-    key = chain.key
+    draws = _nuts_draws_given(graph, :key => key, chain_key, :transition => transition)
+    # A method with a stream writes the transition's key before it reads it.
+    key = first(draws)
     tree_key isa _NotGiven && (tree_key = key)
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
@@ -534,7 +538,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
     sub = subtree_key === nothing ? (injected ? (key[3], 1) : key) : subtree_key
     choice = choice_key === nothing ? (injected ? zero(eltype(key[4])) : key) : choice_key
     haskey(graph.index, :leaf_weights) && merge!(values, pairs(_nuts_tape(T, 1 << depth, d)))
-    merge!(values, graph.implicit, pairs((; chain..., tree_key, subtree_key=sub, choice_key=choice,
+    merge!(values, graph.implicit, pairs((; key, draws..., tree_key, subtree_key=sub, choice_key=choice,
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
