@@ -694,9 +694,9 @@ this file. An entry that breaks something a dependant relies on says
   the step size at the scale it sets", "a second stage of fewer than fifteen
   steps leaves the scale", "a step of the third stage that is not taken adds no
   distance" and the sets of the JAX modules and of the compiled C++. "a step
-  evaluates the target once for each drift" now holds the number of places at
-  which a step's program calls the target: two, and a third where the start is
-  not given.
+  evaluates the target once for each drift" now holds the places at which a
+  step's program calls the target, by the regions around them: two, with
+  `cached` and without.
 - **Tests alone: steps that are not taken, in every form.** Until now only the
   interpreter ran one. Compiled Julia is held to the interpreter on a target
   with a wall, for the step and for a tuning whose later stages have steps of
