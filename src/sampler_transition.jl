@@ -135,9 +135,10 @@ function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gr
         Nothing}(method, program, exemplars, entry, outputs, gradient, draw, random_inputs, nothing)
 end
 
-# What the entry of a call is held to by a transition of `_checks_entry`. Each array of the entry has the axes
-# that it had where the method was built, and the refusal names the input. `settings(entry)` then gets the entry by
-# name, the values of the call over those of the build, and throws for an entry that the method refuses.
+# What the entry of a call is held to by a transition of `_checks_entry`. Each array that the method sizes its
+# results by has the axes that it had where the method was built, and the refusal names the input. `settings(entry)`
+# then gets the entry by name, the values of the call over those of the build, and throws for an entry that the
+# method refuses.
 struct _EntryCheck{F,A<:NamedTuple}
     settings::F
     axes::A
@@ -148,9 +149,12 @@ function (check::_EntryCheck)(entry)
     nothing
 end
 _any_settings(entry) = nothing
-function _built_axes(inputs::NamedTuple)
-    arrays = filter(name -> getfield(inputs, name) isa AbstractArray, keys(inputs))
-    NamedTuple{arrays}(map(name -> axes(getfield(inputs, name)), arrays))
+function _built_axes(inputs::NamedTuple, sized::Tuple{Vararg{Symbol}})
+    for name in sized
+        haskey(inputs, name) && getfield(inputs, name) isa AbstractArray ||
+            throw(ArgumentError("$name is no array among the inputs of the transition"))
+    end
+    NamedTuple{sized}(map(name -> axes(getfield(inputs, name)), sized))
 end
 @inline _hold_axes(::NamedTuple{()}, entry) = nothing
 @inline function _hold_axes(built::NamedTuple{names}, entry) where names
@@ -163,14 +167,17 @@ end
 @noinline _refuse_axes(name, given, built) = throw(DimensionMismatch(
     "`$name` has the axes $given, and the method is built for the axes $built; build a method for each size"))
 
-# The transition that holds the entry of every call to the build's axes and to `settings` (`_EntryCheck`). A
-# constructor that calls the same function on its keywords then refuses at a call what it refuses where the method
-# is built, in the same words. The interpreter runs a method on the storage of the build, so without the axes it
-# takes an array of another length and returns a result that is partly the build's. The check runs before a key is
-# taken from a generator, and before compiled Julia holds the layout to the build.
-function _checks_entry(s::SamplerTransition{Names}, settings=_any_settings) where Names
+# The transition that holds the entry of every call to `settings` and the arrays named in `sized` to the build's axes
+# (`_EntryCheck`). A constructor that calls the same function on its keywords then refuses at a call what it refuses
+# where the method is built, in the same words. `sized` names the arrays that the method sizes its results by, as a
+# position: the interpreter runs a method on the storage of the build, so without their axes it takes one of another
+# length and returns a result that is partly the build's. An array that the method only hands on, as a control that
+# goes to the target, is not named there: `prepare_julia(method; data)` lets a call give it at another length. The
+# check runs before a key is taken from a generator, and before compiled Julia holds the layout to the build.
+function _checks_entry(s::SamplerTransition{Names}, settings=_any_settings;
+        sized::Tuple{Vararg{Symbol}}=()) where Names
     exemplars = getfield(s, :exemplars)
-    check = _EntryCheck(settings, _built_axes(s.inputs))
+    check = _EntryCheck(settings, _built_axes(s.inputs, sized))
     SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(s.draw),
         typeof(s.random_inputs),typeof(check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient,
         s.draw, s.random_inputs, check)
@@ -227,8 +234,11 @@ end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
+# A transition with no random inputs and no draw takes no generator: there is nothing that it would give a key to.
 @inline _sampler_rng(::Nothing, updates, rng) = isnothing(rng) ? nothing :
-    throw(ArgumentError("supply random variates explicitly for this sampler"))
+    throw(ArgumentError("a Julia generator was given to a method that draws nothing; call it without one. " *
+        "A method of `compile_state_transition` whose update draws from a stream takes a generator after " *
+        "`draws_from(transition, name)`, and a built-in method where its constructor is given what it draws from"))
 @inline function _sampler_rng(inputs::_RandomInputs{Names,Automatic}, updates, rng) where {Names,Automatic}
     supplied = _count_supplied(inputs, updates)
     if !isnothing(rng)
@@ -241,11 +251,16 @@ _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Nam
     rng
 end
 
+# A draw that names no stream of the entry takes the generator as it is given (random_draws.jl has the other).
+@inline _one_stream(draw, updates, rng) = rng
+
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
     entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
     isnothing(s.check) || s.check(entry)
-    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`).
-    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? rng : _sampler_rng(s.random_inputs, updates, rng)
+    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`), and
+    # not beside the stream that the key would replace (`_one_stream`).
+    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? _one_stream(s.draw, updates, rng) :
+        _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
     # Validate the layout and buffer disjointness with the variate placeholders.
     # Fresh draws replace only those slots and cannot alias a destination.

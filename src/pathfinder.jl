@@ -281,14 +281,22 @@ refusal and take another start. The JAX module raises the same words as its runt
 with the default `:raise`, a raise in one lane of `jax.vmap` ends the call for every lane. The C++ source throws
 `std::invalid_argument`.
 
+`pareto_shape` is `Inf` where no shape was estimated: with fewer than 25 draws, where the largest ratios are all
+equal, and where fewer draws have a finite log density than the smoothed tail is long
+([`psis_log_weights`](@ref)). The weights are then the plain normalized ratios. `Inf` says nothing of how good
+the sample is; a caller who holds the shape to a threshold reads it as above the threshold, and `effective_size`
+says what the weights are worth. Pathfinder comes to the last of these by itself, on a target with a bounded
+support in which few of its draws fall.
+
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
-of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
-are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
+of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path are inputs of the
+transition; `history_length`, `first_inverse_hessian` and `scalar_path` are fixed when the method is built, and
+are no inputs of a call, of the JAX module or of the C++ entry.
 `n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
 `run!` and `transition!` hold an input of a call to what this constructor asks of it, as [`lbfgs_method`](@ref)
 does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
-method was built with.
+method was built with. `control` is not held to the build, as there.
 """
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
@@ -313,10 +321,11 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
             importance_weights=_pathfinder_weights),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
+            drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
-    draws_from(_checks_entry(path, _check_settings), :rng)
+    draws_from(_checks_entry(path, _check_settings; sized=(:position, :draws, :log_ratios, :resampled)), :rng)
 end
 
 """
@@ -338,8 +347,13 @@ systematic resampling takes draw `m` either `floor(M * w[m])` or that plus one t
 `M` draws, so `draws[:, resampled]` is an equally weighted sample. One draw of it is a column chosen uniformly
 from `resampled`.
 
+`pareto_shape` is `Inf` where no shape was estimated: with fewer than 25 draws, where the largest ratios are all
+equal, and where fewer ratios are finite than the smoothed tail is long ([`psis_log_weights`](@ref)). The weights
+are then the plain normalized ratios. `Inf` says nothing of how good the sample is; a caller who holds the shape
+to a threshold reads it as above the threshold, and `effective_size` says what the weights are worth.
+
 A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken: where the
-smoothed tail would reach such a draw, nothing is smoothed and `pareto_shape` is `Inf`. Ratios with a
+smoothed tail would reach such a draw, nothing is smoothed. Ratios with a
 `NaN` or `+Inf` among them, and ratios that are all `-Inf`, have no weights: a call with them is refused with an
 `ArgumentError` that names `log_ratios`, and returns nothing. The JAX module raises the same words as its runtime
 checks do (`runtime_checks`), and the C++ source throws `std::invalid_argument`.
@@ -353,5 +367,5 @@ function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng
         bindings=(; importance_weights=_importance_weights),
         hints=(; importance_weights=(zero(ratios), 0.0, 0.0)),
         outputs=(:resampled, :log_weights, :pareto_shape, :effective_size, :rng))
-    draws_from(_checks_entry(again), :rng)
+    draws_from(_checks_entry(again; sized=(:log_ratios, :resampled)), :rng)
 end
