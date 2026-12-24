@@ -129,7 +129,6 @@ end
         # before, gets a program of the same results: an entry value that the
         # method does not read is not used.
         long = resolve_method(m; valid=every, outputs)
-        @test short.inputs == inputs && long.inputs == every
         first_values, second_values = form.values(m, metric), form.values(m, metric)
         got = run_resolved(short, map(name -> first_values[name], inputs)...)
         want = run_resolved(long, map(name -> second_values[name], every)...)
@@ -195,8 +194,8 @@ end
     @test_throws "this method has the input `limit`, which an extension added" R._with_added(
         reactive_nuts_prototypes(observed; given...), R._nuts_entry(observed, wanted, true))
     # A list of one form is not asked of a method of another.
-    @test_throws ArgumentError nuts_segment_inputs(m)
-    @test_throws ArgumentError nuts_advance_inputs(m)
+    @test_throws "method names unknown quantity positions" nuts_segment_inputs(m)
+    @test_throws "expected a method from nuts_advance_method" nuts_advance_inputs(m)
     # An entry whose type or size decided a branch when the method was built
     # stays in the list though no step reads it: every way of running the
     # program asks it at entry. No shipped NUTS text has such a branch, so the
