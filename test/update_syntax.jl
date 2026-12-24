@@ -1032,7 +1032,11 @@ const ORDER = quote
         x = shifted(1.0; by=n, scale=tick!())
     end
 end
-@eval @kernel argument_order(n, x) = $ORDER
+# The methods are spliced one by one. `= $ORDER` puts them in a block inside the block of the body, where the
+# macro finds no method and takes the text for a kernel without methods.
+@eval @kernel argument_order(n, x) = begin
+    $(ORDER.args...)
+end
 @eval function julia_order(method, n, x)
     $(ORDER.args...)
     getfield((; update!, computed!, defaults!, default_reads!, default_outside!, read_first!, read_by_call!, read_by_comma!,
@@ -4154,7 +4158,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         outputs, constants=(; family=:normal))
     rules(update, outputs) = compile_state_transition(S.holds_ruled, update, (; a=1.0, b=2.0, flag=false);
         outputs, constants=(; rule=(; on=true)))
-    counts(update; outputs=(:out,)) = compile_state_transition(S.holds_counted, update, (; n=3.0, k=5.0, out=0.0); outputs,
+    # A name of its own: the set "refused where the method is built" below has a `counts` with keywords too, and one
+    # local name for both stops Julia at the first of the two.
+    spelt_counts(update; outputs=(:out,)) = compile_state_transition(S.holds_counted, update, (; n=3.0, k=5.0, out=0.0); outputs,
         constants=(; warm_steps=100))
     @testset "$name" for (name, build, expected) in [
             # A copy from a held state whose field stands for a name of `constants` into one whose field is a
@@ -4208,11 +4214,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_copy_fixed_onto_constant", () -> both_ways(:back!; outputs=(:a,)), (3.0,)),
             ("bank_of_two_tables_with_one_value", () -> two_tables(true), (2.0,)),
             # `warm.steps` is 6 and `warm_steps` of `constants` is 100. The first two gave 200 and 103 in 0.1.95.
-            ("held_value_spelt_as_constant_read", () -> counts(:read!), (106.0,)),
-            ("held_value_spelt_as_constant_in_update", () -> counts(:grown!), (9.0,)),
+            ("held_value_spelt_as_constant_read", () -> spelt_counts(:read!), (106.0,)),
+            ("held_value_spelt_as_constant_in_update", () -> spelt_counts(:grown!), (9.0,)),
             # The caller has the state's own value as `warm_steps_`.
-            ("held_value_spelt_as_constant_returned", () -> counts(:read!; outputs=(:warm_steps_,)), (6.0,)),
-            ("held_value_spelt_as_constant_copied", () -> counts(:copied!), (6.0,)),
+            ("held_value_spelt_as_constant_returned", () -> spelt_counts(:read!; outputs=(:warm_steps_,)), (6.0,)),
+            ("held_value_spelt_as_constant_copied", () -> spelt_counts(:copied!), (6.0,)),
             ("held_input_from_constant_of_its_spelling", () -> compile_state_transition(S.holds_ungiven_gate, :go!, (; a=1.0);
                 outputs=(:a,), constants=(; gate_enabled=true)), (2.0,)),
             # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
