@@ -289,6 +289,14 @@ this file. An entry that breaks something a dependant relies on says
   `rand(rng, length(x))`, which is rounded toward zero. A test finds such a
   place in a stream and holds the vector's number there to the `Float32`
   below 1. No code changes.
+- **A stream for each transition in a 32-bit JAX module.** The page advises
+  `random_stream(seed, t, 0)` for a chain and says that a key beyond 32 bits
+  enters a 32-bit JAX module as a typed JAX key. The key of such a stream is
+  always beyond 32 bits, and no test passed one. The page now says how the
+  typed key is made from the key's two words, and
+  `test/random_draws_float32.py` gives the `hmc` module two such streams
+  against compiled Julia. The form counts as broken in the test where the
+  module does not take the key.
 
 ## 0.1.95
 

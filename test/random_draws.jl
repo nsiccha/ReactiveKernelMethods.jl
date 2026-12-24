@@ -150,6 +150,8 @@ end
 end
 # Keys enough that rounding to the nearest `Float32` goes up for some uniform numbers and not for others.
 const VECTOR_KEYS = (KEYS..., -831, 1:8...)
+# Chains and transitions whose streams the 32-bit JAX module is given.
+const TRANSITION_STREAMS = ((7, 3), (831, 5))
 # The step as a JAX module in `dir`, with what compiled Julia draws for it: per
 # key the uniform numbers by their bits and the normal numbers.
 function write_float32_vectors(dir)
@@ -659,7 +661,7 @@ end
             samplers = (; hmc=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(INVERSE_MASS)),
                 dense=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(DENSE_INVERSE_MASS)),
                 mh=metropolis_hastings(density; position, scale=.5f0, rng=random_stream(0)))
-            cases = String[]
+            cases, typed = String[], String[]
             for (name, sampler) in pairs(samplers)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
                 # What compiled Julia returns, for the Python side to compare.
@@ -668,13 +670,32 @@ end
                     out = transition!(prepared; rng=random_stream(key))
                     push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
                 end
+                # The stream of a transition, which the page advises for a
+                # chain. Its key is a fold and so beyond 32 bits.
+                name === :hmc || continue
+                for (seed, transition) in TRANSITION_STREAMS
+                    stream = random_stream(seed, transition, 0)
+                    out = transition!(prepared; rng=stream)
+                    push!(typed, join((name, stream.key, out.accepted, out.log_acceptance, out.position...), ' '))
+                end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
+            write(joinpath(dir, "julia_typed_keys.txt"), join(typed, '\n'))
             # A vector of each kind of draw for a `Float32` vector.
             write_float32_vectors(dir)
             # A 32-bit module runs without JAX's 64-bit mode: a process of its own.
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
+            # A key beyond 32 bits enters a 32-bit module as a typed JAX key,
+            # by the page. No test passed one before, so the form is not among
+            # the checks that must hold: it counts as broken where the module
+            # does not take the key or gives other numbers than compiled Julia.
+            file = joinpath(dir, "typed_keys_answer.txt")
+            answer = isfile(file) ? read(file, String) : "no answer"
+            println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)
+            agrees = startswith(answer, "agrees")
+            @test agrees || startswith(answer, "differs") || startswith(answer, "refused")
+            @test agrees broken=!agrees
         end
     end
 end

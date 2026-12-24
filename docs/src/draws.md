@@ -97,7 +97,14 @@ The vector must be an input of the method. The build chooses the type of a draw 
 
 A draw written with its type, `rand(rng, Float64, length(x))` or `randn(rng, Float64, length(x))`, is a vector of 64-bit numbers for every `x`.
 
-A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bits. Its coins and indices are Julia's, its uniform numbers are the 64-bit ones rounded toward zero, and its normal numbers agree with Julia's to `Float32` rounding. A transition whose acceptance probability lies within rounding of its uniform number can therefore decide differently in Julia and in JAX. A key beyond 32 bits enters such a module as a typed JAX key.
+A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bits. Its coins and indices are Julia's, its uniform numbers are the 64-bit ones rounded toward zero, and its normal numbers agree with Julia's to `Float32` rounding. A transition whose acceptance probability lies within rounding of its uniform number can therefore decide differently in Julia and in JAX.
+
+Such a module holds an integer in 32 bits, so a key beyond 32 bits enters it as one of JAX's typed keys. The key of `random_stream(seed, t, 0)` is such a key: it is `random_fold(seed, t)`, a full 64-bit number. Make the typed key from the key's two 32-bit words, the high word first:
+
+```python
+bits = key % 2**64
+typed = jax.random.wrap_key_data(jnp.asarray(np.array([bits >> 32, bits & 0xFFFFFFFF], dtype=np.uint32)), impl="threefry2x32")
+```
 
 ## Limits
 

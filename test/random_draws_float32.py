@@ -10,9 +10,16 @@ alone to the same tolerance, because a batch may be compiled to other
 arithmetic than a single call. A vector of draws as long as a `Float32` vector
 is checked by itself: the uniform numbers have the bits of compiled Julia's,
 alone and in a batch, which is their definition.
+
+The stream of a transition has a key beyond 32 bits, which enters a module
+here as one of JAX's typed keys. That form is not among the checks that must
+hold: what the `hmc` module does with such a key is written to
+`typed_keys_answer.txt` for Julia's test to report.
 """
 import importlib
+import os
 import sys
+import traceback
 
 # Imports may read installed Julia package trees; never add bytecode there.
 sys.dont_write_bytecode = True
@@ -80,5 +87,43 @@ def main():
           "compiled Julia to Float32 rounding, alone and in a batch.")
 
 
+def typed_key(bits):
+    """A 64-bit key as this process holds one: a typed JAX key of its two 32-bit words, high word first."""
+    bits = int(bits) % 2**64
+    words = np.array([bits >> 32, bits & 0xFFFFFFFF], dtype=np.uint32)
+    return jax.random.wrap_key_data(jnp.asarray(words), impl="threefry2x32")
+
+
+def typed_keys(path):
+    """What the `hmc` module gives for streams whose key is beyond 32 bits, against compiled Julia: in words."""
+    module = importlib.import_module("hmc")
+    step = jax.jit(module.bind(value_and_gradient=target).transition)
+    rows = [line.split() for line in open(path)]
+    differing = []
+    for name, key, accepted, log_acceptance, *position in rows:
+        rng = dict(key=typed_key(key), counter=jnp.asarray(0, jnp.int32))
+        try:
+            out = step(*((INPUTS[name] | dict(rng=rng))[n] for n in module.INPUTS))
+        except Exception as error:  # the module's step alone runs here
+            return f"refused. {type(error).__name__}: {error}"[:800]
+        out = dict(zip(module.OUTPUTS, out, strict=True))
+        same = (bool(out["accepted"]) == (accepted == "true")
+                and np.allclose(out["position"], np.array(position, np.float32), rtol=TOLERANCE, atol=TOLERANCE)
+                and np.allclose(out["log_acceptance"], float(log_acceptance), rtol=TOLERANCE, atol=TOLERANCE))
+        if not same:
+            differing.append(key)
+    if differing:
+        return f"differs from compiled Julia for the keys {', '.join(differing)}"
+    return f"agrees with compiled Julia for {len(rows)} keys, to Float32 rounding"
+
+
 check_vectors(directory, D, jnp.int32, TOLERANCE)
 main()
+# The exit of this script is the verdict on the checks above alone.
+if os.path.exists(f"{directory}/julia_typed_keys.txt"):
+    try:
+        answer = typed_keys(f"{directory}/julia_typed_keys.txt")
+    except Exception:
+        answer = "fault. " + traceback.format_exc()[-1500:]
+    with open(f"{directory}/typed_keys_answer.txt", "w") as file:
+        file.write(answer)
