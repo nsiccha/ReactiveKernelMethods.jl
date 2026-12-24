@@ -690,6 +690,12 @@ program it was.
   assigns. The three are not exported: `using ReactiveKernelMethods: welford`.
   Their inputs, updates and values are documented behaviour from this version
   on.
+  - An observer of a method built by `reactive_nuts_method`,
+    `nuts_advance_method` or `nuts_segment_method` cannot hold `welford` in
+    this version: such a method sizes an observer's field by the position or
+    the depth and refuses one that is sized by an added array where the state
+    is built, and `welford` needs its input `eye` in the shape of its matrix;
+    a chain, built at its prototype, holds it.
   - An update of an accumulator writes the accumulator's own values and the
     fields that the observer gave it where it is held. What the update is
     told where it is called, it reads: an assignment to the name of an

@@ -76,6 +76,7 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 
 - **The example gives the input its type.** A floating-point example takes the method's floating-point type, whatever precision it was written in. An integer stays an integer and a flag a flag.
 - **A value given later takes the example's type.** `reactive_nuts_state` and `reactive_nuts_prototypes` take the value as `inputs=(; limit=0.5)` too. A floating-point input takes a real number, an integer input an integer, a flag a flag, and an array an array of as many dimensions. Any other value is refused, by the Julia entries and by the emitted JAX entry alike. A whole floating-point number such as `2.0` is no integer.
+- **A NUTS state sizes an observer's field by the position or the depth.** That is so in a method built by `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method`. A field that is sized by an added array is refused where the state is built. So an observer of such a method cannot hold `welford` in this version, which needs its input `eye` in the shape of its matrix; a chain, built at its prototype, holds it.
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
@@ -83,24 +84,17 @@ In the emitted JAX module an integer input has the integer type of JAX's mode, 3
 
 ## Keep a running statistic
 
-The package's accumulators are states with their own updates: `welford` for a running mean and covariance, `dual_averaging` for a step size, and `shifted_sums` for sums of values and of their squares. [The warm-up schedules](samplers/warmup.md) show their texts. The package does not export them; a text that holds one imports it by name, as in `using ReactiveKernelMethods: welford`. An observer holds an accumulator as a method of the package does, and calls its updates:
+The package's accumulators are states with their own updates: `welford` for a running mean and covariance, `dual_averaging` for a step size, and `shifted_sums` for sums of values and of their squares. [The warm-up schedules](samplers/warmup.md) show their texts. The package does not export them; a text that holds one imports it by name, as in `using ReactiveKernelMethods: shifted_sums`. An observer holds an accumulator as a method of the package does, and calls its updates:
 
 ```@eval kernels
-code("test/extensions.jl"; from=r"^@kernel leaf_moments", to=r"^end$", limit=12)
+code("test/extensions.jl"; from=r"^@kernel leaf_sums\(", to=r"^end$", limit=12)
 ```
 
 - **The accumulator keeps its values in fields of the observer.** The observer's own text assigns each of them, and that assignment is the field's start and its shape. An update of the accumulator writes those fields and nothing else of the method.
-- **A value that the accumulator only reads is an input in the observer's header,** given where the accumulator is held, as `eye` is here.
+- **A value that the accumulator only reads is an input in the observer's header,** given where the accumulator is held, as `aim` is in `leaf_averaging` below.
 - **Each accumulator keeps its values in fields of its own.** Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as `sums.delta` is: an update that assigns it is refused, whether the accumulator was given the value where it is held (`other = resets(sums.delta)`), or its update is told the value or handed the other accumulator at the call. It may read such a value.
-- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `fit!(moments, z.position)`, it reads. An assignment to the name of an argument changes the update's copy of what it was told, and not the caller's value. An accumulator writes a field of the observer only where it was given that field where it is held.
+- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. An assignment to the name of an argument changes the update's copy of what it was told, and not the caller's value. An accumulator writes a field of the observer only where it was given that field where it is held.
 - **What is handed whole is no copy.** An update that is handed the phase point `z` or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method's, as every field of `z` is, and where the other accumulator keeps the field as its own. Where the field is one of the observer's own, the text is built and the write arrives. A second name for a record, as an equation `again = kept` gives one, is the same record and no copy, so a write through one name shows through the other.
-
-The method is built and run as any other. `EXT_ARGS` holds the key, the position, the step size, the inverse mass and the depth limit of the test:
-
-```@eval kernels
-code("test/extensions.jl"; from=r"^\s*method = reactive_nuts_method\(; value_and_gradient=target, record_leaves=true, observers=\(leaf_moments,\),$",
-    to=r"^\s*run!\(state, method\)$", limit=4)
-```
 
 A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator's name: `averaging.step` is `averaging_step`. This observer tells `dual_averaging` the acceptance probability of each state of a transition, `exp(min(energy_error, 0))`:
 
@@ -109,6 +103,12 @@ code("test/extensions.jl"; from=r"^@kernel leaf_averaging", to=r"^end$", limit=2
 ```
 
 `observe_initial!` assigns the five fields, and `restart!` on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer's own text assigns it, and that assignment is its type and its shape.
+
+The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*aim = 0\.8$", to=r"^\s*run!\(state, method\)$", limit=5)
+```
 
 ### Over a whole run
 
@@ -123,6 +123,8 @@ code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
 ```
+
+`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype and takes such a field. A method built by `reactive_nuts_method` does not, as said above.
 
 ## Another implicit step for Riemannian HMC
 

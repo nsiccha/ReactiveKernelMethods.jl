@@ -2712,7 +2712,9 @@ end
 # The accumulator's values are fields of the extension's own, which its text
 # assigns; a value that the accumulator only reads is an input in the header.
 
-# Welford's moments of the positions of the leaves of one transition.
+# Welford's moments of the positions of the leaves of one transition. `seen_scatter` takes its shape from
+# `eye`, an array that the caller adds. A NUTS method with this observer is built, and its state is refused
+# in this version (the test set of that refusal, below). A chain holds `welford`: `run_moments`.
 @kernel leaf_moments(eye) = begin
     moments = welford(seen_n, seen_centre, seen_scatter; eye)
     observe_initial!(; z) = begin
@@ -3082,37 +3084,29 @@ end
     end
 end
 
-@testset "an observer keeps a running covariance through `welford`, in fields of its own" begin
+@testset "a NUTS state refuses an observer's field that is sized by an added array" begin
+    message(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
     target = ext_target()
     eye = Matrix(1.0I, 2, 2)
+    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`.
     method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
         inputs=(; eye))
-    state = reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye))
-    run!(state, method)
-    n = read!(state, :n_states)
-    @test n > 2
-    # The same statistic computed outside, from the leaves that the transition recorded.
-    leaves = read!(state, :leaf_positions)[2:n + 1, :]
-    centre = vec(sum(leaves; dims=1)) ./ n
-    spread = leaves .- centre'
-    scatter = spread' * spread
-    @test read!(state, :seen_n) == n
-    @test read!(state, :seen_centre) ≈ centre
-    @test read!(state, :seen_scatter) ≈ scatter
-    # A value that the held state computes is under the name of its slot: Stan's estimate for a metric.
-    @test read!(state, :moments_regularized) ≈ (n / ((n + 5) * (n - 1))) .* scatter .+ (0.005 / (n + 5)) .* eye
-    # The emitted JAX module keeps the same statistic of its own leaves.
-    jax = jax_nuts_source(method; outputs=(nuts_outputs(method)..., :seen_n, :seen_centre, :seen_scatter))
-    python = get(ENV, "RK_JAX_PYTHON", "")
-    if isempty(python)
-        @test_skip "set RK_JAX_PYTHON to run the emitted module with an observer that holds `welford`"
-    else
-        values = emitted_jax(python, jax, (:n_states, :seen_n); inputs=(; eye="jnp.eye(2)"))
-        @info "the emitted JAX module with an observer that holds `welford` ran" values
-        @test values["seen_n"] == values["n_states"] > 2
-        @test values["centre_gap"] < 1e-12
-        @test values["scatter_gap"] < 1e-10
-    end
+    # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
+    # the state sizes each value that the method keeps by the dimension and the depth of that example
+    # alone: an axis of 5 entries follows the dimension, and one of 7 the depth. `eye` has 2 here, which is
+    # neither, and nothing in the method says which size of the state such an axis would follow. So the
+    # refusal stands in this version. With it an observer of a method built by `reactive_nuts_method`,
+    # `nuts_advance_method` or `nuts_segment_method` cannot hold `welford`, which needs `eye` in the shape
+    # of its matrix. A chain is built at its prototype and holds it (`run_moments`, in the test set of the
+    # chains below).
+    refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
+    @test occursin("a NUTS workspace array has an axis of 2 entries at the example, which is neither its " *
+        "dimension nor its depth", refusal)
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin
