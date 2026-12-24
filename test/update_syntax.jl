@@ -1563,6 +1563,26 @@ end
         coin = rand(mine)
         return coin
     end
+    # A named tuple that is made from such a copy.
+    rewound(r) = begin
+        mine = r
+        back = (; mine..., counter=0)
+        coin = rand(back)
+        return coin
+    end
+    rewind!() = begin
+        y += rewound(rng)
+        y += rand(rng)
+    end
+    # The argument that the call leaves out is the stream.
+    defaulted(; r=rng) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    default!() = begin
+        y += defaulted()
+    end
     rename!() = begin
         y += renamed(rng)
         y += renamed(rng)
@@ -1673,6 +1693,26 @@ end
         mine = r
         coin = rand(mine)
         return coin
+    end
+    # A named tuple that is made from such a copy.
+    rewound(r) = begin
+        mine = r
+        back = (; mine..., counter=0)
+        coin = rand(back)
+        return coin
+    end
+    rewind!() = begin
+        y += rewound(rng)
+        y += rand(rng)
+    end
+    # The argument that the call leaves out is the stream.
+    defaulted(; r=rng) = begin
+        r = (; r..., counter=0)
+        coin = rand(r)
+        return coin
+    end
+    default!() = begin
+        y += defaulted()
     end
     rename!() = begin
         y += renamed(rng)
@@ -2366,6 +2406,7 @@ end
         snap = spare
         copy!(gate, snap)
         add!(gate)
+        a += chosen(spare)
     end
     read_told_elsewhere!() = begin
         if b > 100
@@ -2566,6 +2607,10 @@ end
         saved = gate
         copy!(ruled, saved)
         add!(ruled)
+    end
+    back!() = begin
+        copy!(gate, ruled)
+        add!(gate)
     end
 end
 # Two records, each with a field from a table of `constants`. An entry of a bank has the value of the declaration there.
@@ -3054,9 +3099,123 @@ end
 @kernel holds_factor(A, out) = begin
     F = cholesky(Symmetric(A))
     m = rescales(F)
+    size_of = logdet(F)
+    rescale_told!(r) = begin
+        r.factors = 2 * r.factors
+    end
     rescaled!() = begin
         rescale!(m)
         out = logdet(F)
+    end
+    # From the second round on the read comes after a write.
+    in_rounds!() = begin
+        for i in 1:2
+            out += logdet(F)
+            rescale!(m)
+        end
+    end
+    # Built. The method has a quantity for the field by the first call, and each call writes the caller's.
+    told!() = begin
+        before = sum(diag(F.factors))
+        rescale_told!(F)
+        rescale_told!(F)
+        out = sum(diag(F.factors)) - before
+    end
+    # Built. The whole is read before the write.
+    read_before!() = begin
+        out = logdet(F)
+        rescale!(m)
+    end
+    # Built. `size_of` reads the whole, and nothing reads `size_of`.
+    by_field!() = begin
+        rescale!(m)
+        out = sum(diag(F.factors))
+    end
+end
+# An update that gives the name of an argument a named tuple with other fields than the one it was told.
+@kernel clears_mean(stats, out) = begin
+    clear!(r) = begin
+        r = (; mu=0.0)
+    end
+    widen!(r) = begin
+        r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+        out = r.mu + r.extra
+    end
+    set_mean!(r) = begin
+        r = (; mu=0.0, n=r.n)
+    end
+    settle!(r) = begin
+        r = (; r..., mu=r.mu + 1.0)
+        out = mean_of(r)
+    end
+    settled!() = begin
+        settle!(stats)
+    end
+    # Here `r` is the update's own where the call leaves it out.
+    widen_own!(; r=moved_mean(stats)) = begin
+        r = (; mu=r.mu + 1.0, extra=1.0)
+        out = r.mu + r.extra
+    end
+    fewer!() = begin
+        best = stats
+        clear!(best)
+        out = best.mu
+    end
+    more!() = begin
+        best = stats
+        widen!(best)
+    end
+    same!() = begin
+        best = stats
+        set_mean!(best)
+        out = best.mu
+    end
+    by_default!() = begin
+        widen_own!()
+    end
+end
+# `r` is the named tuple of the results of a kernel, which an equation computes, and `spare` another one.
+@traceable height_of(r) = r.value + r.slope
+@kernel sets_value(r) = begin
+    set_value!() = begin
+        r.value = 1.0
+    end
+end
+@kernel takes_results(x, rate, spare, flag, out) = begin
+    r = curve(x, rate)
+    m = sets_value(r)
+    replaced!() = begin
+        r = spare
+        out = r.value
+    end
+    one_of_whole!() = begin
+        r = spare
+        set_value!(m)
+        out = height_of(r)
+    end
+    # The others are built.
+    whole!() = begin
+        r = spare
+        out = height_of(r)
+    end
+    in_an_arm!() = begin
+        if flag
+            r = spare
+        end
+        out = height_of(r)
+    end
+    read_before!() = begin
+        out = r.value
+        r = spare
+    end
+    computed_again!() = begin
+        r = spare
+        x += 1.0
+        out = r.value
+    end
+    one_written!() = begin
+        set_value!(m)
+        out = height_of(r)
     end
 end
 # The update is told a named tuple as `before` and changes it through `p` alone. `holds_keeps_mean` writes no field of
@@ -3851,12 +4010,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         hints=(; stats=(; mu=0.0, n=0.0)))
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
+    spd = [4.0 1.0; 1.0 3.0]
+    factor(update; outputs=(:out,)) = compile_state_transition(S.holds_factor, update, (; A=spd, out=0.0); outputs,
+        hints=(; F_factors=zeros(2, 2)))
+    results(update; flag=true) = compile_state_transition(S.takes_results, update, (; x=0.5, rate=1.5,
+        spare=(; value=5.0, slope=7.0), flag, out=0.0); outputs=(:out,), bindings=(; curve))
+    clears(update) = owned(S.clears_mean, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     entries(update) = owned(S.holds_entries, update, (; a=(; v=[1.0, 2.0], scale=2.0), w=[3.0, 4.0], out=0.0), (:out, :a))
     copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
         outputs=(:a, :flag), constants=(; fast=true))
     through_copy(update; flag=false, outputs=(:a, :flag)) = compile_state_transition(S.holds_copies, update,
         (; a=1.0, b=2.0, flag); outputs, constants=(; fast=true))
-    both_ways(update) = compile_state_transition(S.holds_both_ways, update, (; a=1.0, b=2.0); outputs=(:b,),
+    both_ways(update; outputs=(:b,)) = compile_state_transition(S.holds_both_ways, update, (; a=1.0, b=2.0); outputs,
         constants=(; fast=true, rule=(; on=true)))
     two_tables(on) = compile_state_transition(S.holds_two_tables, :go!, (; a=1.0, b=2.0); outputs=(:a,),
         constants=(; left=(; on=true), right=(; on)))
@@ -3878,13 +4043,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_copy_in_free_update_sets_constant", () -> copies_back(:handed!), (3.0, true)),
             ("held_copy_by_value_sets_constant", () -> copies_back(:by_value!), (3.0, true)),
             ("held_copy_sets_constant_told_elsewhere", () -> copies_back(:told_elsewhere!), (3.0, true)),
-            # A name of `constants` that a call is told where the run does not come. In 0.1.95 the call alone set it,
-            # so the function, the copy and the last text read a value that nothing had given. The second is what the
-            # caller gets for the state.
+            # A name of `constants` that a call is told where the run does not come. In 0.1.95 the call alone set it, so
+            # each of these was refused: a path of the run read a value that nothing on it had given. In the second the
+            # copy takes the number by itself, and the function after it reads the name.
             ("held_function_has_constant_told_elsewhere", () -> through_copy(:function_told_elsewhere!), (20.0, false)),
-            ("held_state_returned_with_constant_told_elsewhere", () -> through_copy(:function_told_elsewhere!;
-                outputs=(:spare,)), ((; a=2.0, enabled=true),)),
-            ("held_copy_of_copy_sets_constant_told_elsewhere", () -> through_copy(:copy_told_elsewhere!), (3.0, true)),
+            ("held_copy_of_copy_sets_constant_told_elsewhere", () -> through_copy(:copy_told_elsewhere!), (23.0, true)),
             ("constant_read_told_elsewhere", () -> through_copy(:read_told_elsewhere!), (2.0, false)),
             # The same through a copy under a new name, which was built in 0.1.95 and left the field out: `flag`
             # stayed as it was. Two were right or refused there: `held_copy_of_changed_copy`, where the text assigns
@@ -3919,6 +4082,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             # One value that the build knows in two ways is one value: built, as in 0.1.95.
             ("held_copy_constant_onto_fixed", () -> both_ways(:go!), (2.0,)),
             ("held_copy_of_copy_constant_onto_fixed", () -> both_ways(:of_copy!), (2.0,)),
+            ("held_copy_fixed_onto_constant", () -> both_ways(:back!; outputs=(:a,)), (3.0,)),
             ("bank_of_two_tables_with_one_value", () -> two_tables(true), (2.0,)),
             # `warm.steps` is 6 and `warm_steps` of `constants` is 100. The first two gave 200 and 103 in 0.1.95.
             ("held_value_spelt_as_constant_read", () -> counts(:read!), (106.0,)),
@@ -4009,6 +4173,21 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
             ("left_out_before", () -> left_out(:before!), (2.0,)),
             ("left_out_nowhere", () -> left_out(:first_values!), (4.0,)),
+            # A field of a value that is no named tuple is written, and the whole is not read after that: as in 0.1.95.
+            ("factor_told", () -> factor(:told!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
+            ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("told_same_fields", () -> clears(:same!), (0.0, (; mu=1.0, n=3))),
+            # The caller's named tuple takes the whole value. In 0.1.95 `stats` stayed as it was.
+            ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
+            # The named tuple of a kernel's results takes a whole value, and no result is read by itself after that.
+            ("results_given_whole", () -> results(:whole!), (12.0,)),
+            ("results_given_whole_in_an_arm", () -> results(:in_an_arm!), (12.0,)),
+            ("results_computed_beside_an_arm", () -> results(:in_an_arm!; flag=false), (2.5 * exp(0.75),)),
+            ("results_read_before", () -> results(:read_before!), (exp(0.75),)),
+            ("results_computed_again", () -> results(:computed_again!), (exp(2.25),)),
+            ("results_one_written", () -> results(:one_written!), (1.0 + 1.5 * exp(0.75),)),
+            ("own_other_fields", () -> clears(:by_default!), (7.0, (; mu=1.0, n=3))),
         ]
         s = build()
         native = prepare_julia(s)
@@ -4021,9 +4200,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
-    # `out` would be that of the factor before the write.
-    @test_throws "only a named tuple is made of its fields again" compile_state_transition(S.holds_factor, :rescaled!,
-        (; A=[4.0 1.0; 1.0 3.0], out=0.0); outputs=(:out,), hints=(; F_factors=zeros(2, 2)))
+    # `out`, `size_of` or `F` would be that of the factor before the write.
+    @testset "a value that is no named tuple is not read whole after a write: $update, $outputs" for (update, outputs) in (
+            (:rescaled!, (:out,)), (:in_rounds!, (:out,)), (:by_field!, (:out, :size_of)), (:read_before!, (:F,)))
+        @test_throws "only a named tuple is made of its fields again" factor(update; outputs)
+    end
+    # Up to 0.1.95 `replaced!` gave `out` the kernel's own result, and `one_of_whole!` that of 1.0 and the kernel's slope.
+    @testset "a result of a kernel is not read after its named tuple took a whole value: $update" for (update, read) in (
+            (:replaced!, "r_value"), (:one_of_whole!, "r"))
+        @test_throws "`r` takes a whole value, and `$read` is read or returned after that" results(update)
+    end
+    # Up to 0.1.95 `best` stayed as it was: `fewer!` gave 1.0.
+    @testset "the name of an argument takes no other fields: $update" for (update, name, fields) in (
+            (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))
+        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
+            "named tuple with the fields (:mu, :n)" clears(update)
+    end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.
     takes(x::ReactiveKernelMethods.Transition) = collect(x.inputs)
@@ -4731,7 +4923,7 @@ end
     # Up to 0.1.95 `restart!` was built in both. In `given_record` it set the caller's counter to 0, and the draw after
     # the call was the stream's second, wherever the stream stood.
     @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
-            (name, method) in ((:restart!, "restarted"), (:replace!, "replaced"), (:late!, "late"))
+            (name, method) in ((:restart!, "restarted"), (:replace!, "replaced"), (:late!, "late"), (:default!, "defaulted"))
         @test_throws "`r = ...` in `$method` gives another value to the name of an argument that holds a named tuple or a " *
             "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" build(name)
     end
@@ -4754,6 +4946,8 @@ end
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
             ("one value", :rename!, one_value(:rename!), 4 + drawn(2) + drawn(2)),
             ("a record", :rename!, record(:rename!), 4 + drawn(2) + drawn(2)),
+            ("one value", :rewind!, one_value(:rewind!), 4 + drawn(0) + drawn(2)),
+            ("a record", :rewind!, record(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
             ("a record", :begin_again!, record(:begin_again!), 4 + drawn(0)),
             ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))

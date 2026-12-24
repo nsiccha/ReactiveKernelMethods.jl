@@ -920,26 +920,69 @@ this file. An entry that breaks something a dependant relies on says
   - in a held state, a whole value for a named tuple that it was given, as in
     `a = (; mu=0.0, n=a.n)`, and `copy!(a, b)` between two named tuples of
     which the method holds one as a record.
+- **Breaking: an update with `!` that assigns the name of its argument
+  changes the named tuple that it was told.** In
+
+  ```julia
+  settle!(p) = begin
+      p = (; p..., mu=p.mu + 1.0)
+      out = mean_of(p)
+  end
+  ```
+
+  `settle!(stats)` gives `stats` the new `mu`. The same for `p = q`, for
+  `copy!(p, q)` and for a stream.
+  - **Up to 0.1.95** it did so where the build held `stats` as a record.
+    Where it held `stats` as one value, the update changed a copy: `out` was
+    the same, and `stats` came back as it was. Nothing said which.
+  - An update that a method without `!` calls does the same: `restart!(r)`
+    there changes the caller's stream.
+  - **What to change:** where the caller's value is to stay, give the new one
+    a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number or
+    an array is handed over in a copy, as before.
+- **Breaking: such an assignment has to have the fields of the named tuple
+  that was told.** `r = (; mu=0.0)` in an update that was told one with `mu`
+  and `n` is refused where the build holds the caller's as one value. Up to
+  0.1.95 it changed a copy, and the caller's `mu` stayed as it was. Assign
+  the field, `r.mu = 0.0`, or give the new value a name of its own. The same
+  for a named tuple with a field that a table of `constants` fixes. An
+  argument that the call leaves out is the update's own, and takes any
+  fields.
 - **Breaking: a default that names a named tuple is that named tuple** where
-  the update writes it: with `restart!(; r=rng)`, a write to `r` is one to
-  `rng`, as if the call had been told `rng`. The argument had a copy. An
-  update that only reads it has the value of the call, as before.
+  the update writes it, as if the call had been told it. A stream and a phase
+  point count as named tuples. The argument had a copy up to 0.1.95.
+  - With `restart!(; r=rng)`, a write to `r` is one to `rng`. With
+    `probe!(; z=point)`, a write to `z.position` moves `point`.
+  - A method without `!` that assigns such an argument or writes into it is
+    refused, as it is where the call gives the argument (see the two sections
+    above): `restarted(; r=rng)` with `r = (; r..., counter=0)`. Give the new
+    value a name of its own.
+  - An update that only reads the argument has the value of the call, as
+    before.
 - **Breaking: a method that writes a field of another value, and reads that
   value whole after it or returns it, is refused.** A Cholesky factor is such
   a value. Only a named tuple is made of its fields again. The method took
-  the value of before the write.
-- **An update with `!` that a method calls on a stream which it was given
-  changes the caller's stream,** as `restart!(r)` does in a method without
-  `!`, whether the build holds the stream as a record or as one value.
+  the value of before the write. Built as before: a method that reads the
+  whole only before the write, and one that reads the fields alone.
+- **Breaking: a result of a kernel is not read after its named tuple took a
+  whole value.** With `r = f(x)` in the state's equations, for a function `f`
+  of `bindings` that names its results, `r = spare` in an update and a read
+  of `r.value` after it is refused. Up to 0.1.95 `r.value` was still the one
+  of `f(x)`. Give the whole value a name of its own. An update that reads
+  only the whole after that is built, as before.
 - `mine = rng` is a stream of its own, and `rand(mine)` leaves `rng` where it
-  is. Where the build held `rng` as one value, the draw was refused.
+  is. Where the build held `rng` as one value, the draw was refused, and so
+  was `(; mine..., counter=0)`. In a free update that is the method itself,
+  this is for a stream among the inputs.
+- A part of an input can be asked for as an output by the build's name for
+  it, as `pack_rng` for `pack.rng`. It came back as it had come in.
 - What stays as it was: an update that is told a named tuple and changes it
   only by another name keeps what it was told, as the value of the call. This
   is for a named tuple that the method holds as one value; a record shows
   the change under both names.
 - This needs the type of the named tuple. A method that is built from example
-  inputs has it. A builder that gives types alone has it for its inputs, and
-  not for a named tuple that the method computes.
+  inputs has it. A builder that gives types alone has it for its inputs and
+  for a copy of one, and not for a named tuple that the method computes.
 - Tested in `test/random_draws.jl` and `test/update_syntax.jl`.
 
 ### A copy that leaves out a field which has a value by then is refused
@@ -1928,20 +1971,21 @@ this file. An entry that breaks something a dependant relies on says
     one of `constants` too. `gate = switched(; a)` with
     `constants=(; gate_enabled=true)` is on.
 
-  - **For the caller** the state's own value has a name of its own,
-    `warm_steps_`: in `outputs`, and among the inputs where the state carries
-    the value. Up to 0.1.95 the two shared the name `warm_steps`.
+  - **For the caller** the state's own value has a name of its own among the
+    `outputs`, `warm_steps_`. Up to 0.1.95 the two shared the name
+    `warm_steps`. An input that is called `warm_steps_` is not the state's
+    value, which then has another name.
 
   No name that the package gives in `constants` is spelled like a value of a
   state it holds.
-- **Fixed, and a result can change: a number of `constants` that a call is
-  told by its name has its value everywhere in the method.** In
+- **Fixed: a method was refused that tells a call a number of `constants` by
+  its name and reads that name elsewhere.** In
   `if b > 100; lower_by!(gate, fast); end; a += fast`, the call alone set
-  the number, so in a run that did not make the call nothing had given it by
-  the read after it. The same for a function that takes a state whole which
-  was given `fast`, for the named tuple that the caller gets for such a
-  state, and for a copy of it under a new name. This is so in 0.1.95 and
-  before it. The number is set once now, before the first step.
+  the number, so in a run that does not make the call nothing had given it by
+  the read after it. Up to 0.1.95 the build refused such a method, in words
+  about `valid`, which `compile_state_transition` does not take. The same for
+  a function that takes a state whole which was given `fast`. The number is
+  set once now, before the first step, and the method is built.
   - **The texts that are hit:** a method that tells an update a name of
     `constants` with a `Bool` or an integer for its value, in a branch or a
     loop that a run can leave out, and reads that name as a value in another

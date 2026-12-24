@@ -363,6 +363,30 @@ end
     by_default!() = begin
         x = noisy()
     end
+    # The draw is after the assignment.
+    anew!(r) = begin
+        r = (; r..., counter=0)
+        x = rand(r)
+    end
+    by_draw!() = begin
+        anew!(rng)
+    end
+    # A default that names the stream is the stream where the update writes it, and has the value of the call where the
+    # update only reads it.
+    restart_default!(; r=rng) = begin
+        r.counter = 0
+    end
+    by_default_field!() = begin
+        restart_default!()
+        x = rand(rng)
+    end
+    read_default!(q; r=rng) = begin
+        q.counter = 0
+        x = 1.0 * r.counter
+    end
+    by_read_default!() = begin
+        read_default!(rng)
+    end
 end
 # Each update has the name of the one that it calls on the held state.
 @kernel holds_restarts(rng, spare, x) = begin
@@ -388,6 +412,15 @@ end
     by_default!() = begin
         by_default!(inner)
     end
+    by_draw!() = begin
+        by_draw!(inner)
+    end
+    by_default_field!() = begin
+        by_default_field!(inner)
+    end
+    by_read_default!() = begin
+        by_read_default!(inner)
+    end
 end
 # Here `rng` is a record, since `restart_own!` writes its field, and `spare` is one value.
 @kernel mixes_restarts(rng, spare, x) = begin
@@ -411,7 +444,10 @@ end
             (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
             (:in_a_function!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
-            (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)))
+            (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
+            (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_default_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_read_default!, () -> 2.0, random_stream(7, 0)))
     state === mixes_restarts && update ∉ (:by_copy!, :by_name!) && continue
     spare = random_stream(9, 5)
     step = compile_state_transition(state, update, (; rng=random_stream(7, 2), spare, x=0.0); outputs=(:x, :rng, :spare))
@@ -419,6 +455,96 @@ end
         @test out.x ≈ x()
         @test out.rng == stream
         @test out.spare == spare
+    end
+end
+
+# A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
+# from the copy.
+@kernel draw_from_copies!(s) = begin
+    mine = s.rng
+    first_draw = rand(mine)
+    spare = (; mine..., counter=0)
+    second_draw = rand(spare)
+    copy!(mine, s.rng)
+    third_draw = rand(mine)
+    copy!(mine, spare)
+    fourth_draw = rand(mine)
+    return first_draw, second_draw, third_draw, fourth_draw
+end
+@testset "a free update draws from copies of the stream" begin
+    step = compile_state_transition(point_with_stream, draw_from_copies!, (; x=.5, rng=random_stream(7, 2));
+        outputs=(:first_draw, :second_draw, :third_draw, :fourth_draw, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.first_draw == out.third_draw == random_uniform(7, 2)
+        @test out.second_draw == random_uniform(7, 0)
+        @test out.fourth_draw == random_uniform(7, 1)
+        @test out.rng == random_stream(7, 2)
+    end
+end
+# The part of the input that is the stream, asked for by the build's name for it.
+@testset "a part of an input comes back drawn from: $outputs" for outputs in ((:pack_rng,), (:pack, :pack_rng))
+    step = compile_state_transition(holds_with_part, :go!, (; x=.5, pack=(; rng=random_stream(7), scale=2.0)); outputs)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.pack_rng == random_stream(7, 1)
+        :pack in outputs && @test out.pack == (; rng=random_stream(7, 1), scale=2.0)
+    end
+end
+
+# What the build knows of a stream only where the draw stands: `pack.rng` is `nothing` here and the build cuts the arm,
+# and `r` of `start_anew!` has a value by the line before the draw. These were built up to 0.1.95 too.
+@kernel kicks_if_given(x, pack) = begin
+    kick!(; p=pack) = begin
+        if !isnothing(p.rng)
+            x += randn(p.rng)
+        end
+        x += p.scale
+    end
+    shrink!(p) = begin
+        if !isnothing(p.rng)
+            x += randn(p.rng)
+        end
+        p.scale = p.scale / 2
+        x += p.scale
+    end
+    by_default!() = begin
+        kick!()
+    end
+    told!() = begin
+        shrink!(pack)
+    end
+end
+# `pack` is one value here.
+@kernel holds_kicks(x, pack) = begin
+    inner = kicks_if_given(x, pack)
+    by_default!() = begin
+        by_default!(inner)
+    end
+    told!() = begin
+        told!(inner)
+    end
+end
+@kernel start_anew!(z; r=z.rng) = begin
+    r = (; r..., counter=0)
+    z.x += randn(r)
+end
+@kernel starts_anew(x, rng) = begin
+    skip!() = begin
+        rng.counter += 1
+    end
+    go!() = begin
+        start_anew!(__self__)
+    end
+end
+@testset "a draw that has no stream while the writes of a call are collected" begin
+    pack = (; rng=nothing, scale=2.0)
+    @testset "$update" for (update, x) in ((:by_default!, 2.5), (:told!, 1.5))
+        step = compile_state_transition(holds_kicks, update, (; x=.5, pack); outputs=(:x,))
+        @test run!(step).x == transition!(prepare_julia(step)).x == x
+    end
+    step = compile_state_transition(starts_anew, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(7, 0)
+        @test out.rng == random_stream(7, 2)
     end
 end
 

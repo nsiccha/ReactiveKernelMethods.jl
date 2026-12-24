@@ -171,8 +171,10 @@ mutable struct _BuildFrame
     floor::Int                       # the branches and loops of the run that were open where the update began
     own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
+    told::Set{Symbol}                # the arguments that the call gives, and not those that take their default (`_kernel_taking`)
 end
-_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(), Set{Symbol}())
+_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
+    Set{Symbol}(), Set{Symbol}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -491,6 +493,15 @@ function _kernel_affected(ctx, name, writes, whole=nothing)
     false
 end
 
+# The same for the argument in `slot` of a call, which is held in a copy where this is so. A value with fields that is no
+# named tuple, as a Cholesky factor, is handed over although the update writes a field of it: the write is the caller's,
+# and a copy would take it away.
+function _kernel_told_affected(ctx, slot, writes, whole)
+    of_slot(names) = slot in _partly_written(whole, names)
+    of_slot(writes) && isnothing(_whole_type(ctx, slot)) && (writes = Set{Symbol}(n for n in writes if !of_slot((n,))))
+    _kernel_affected(ctx, slot, writes, whole)
+end
+
 # A member's update runs in the member's scope, on the arguments after the member.
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
     args, kws = _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws)
@@ -570,7 +581,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 continue
             end
             name in f.locals && continue # its private binding is initialized below
-            if !_kernel_affected(s.source,slot,writes,whole) ||
+            if !_kernel_told_affected(s.source,slot,writes,whole) ||
                     (!isnothing(_whole_type(s.source,slot)) && _writes_told(s,f,formals,name,slot))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
@@ -588,6 +599,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     facts = s.source.build
     outer = facts.frame
     frame = _BuildFrame(facts.depth)
+    union!(frame.told, keys(formals))
     for x in values(formals)
         _kernel_known!(frame, outer, x)
     end
@@ -698,7 +710,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             _each_copy((n, _) -> push!(early, n), step)
         end
         for (name, slot, at) in read_first
-            _kernel_affected(s.source, slot, early, _wholes(s.source)) || continue
+            _kernel_told_affected(s.source, slot, early, _wholes(s.source)) || continue
             prelude[at] = _kernel_hold(s, prefix, name, slot)
             scope.arguments[name] = prelude[at].destination
         end
@@ -1978,7 +1990,9 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     on = receiver isa Symbol ? QuoteNode(receiver) :
         receiver isa Expr && _kr_isfield(receiver) ? _kr_call(:_kernel_receiver,_kr_member(receiver,env; peek)) : nothing
     # A draw is the update its generator has for it (random_draws.jl).
-    callee = name in values(_DRAW_METHODS) ? _kr_call(:_kernel_draw,env,QuoteNode(name),args...) :
+    draws = name in values(_DRAW_METHODS)
+    draws && !isnothing(writes) && return _kr_call(:_kernel_draw_writes!,writes,env,QuoteNode(name),Expr(:tuple,args...))
+    callee = draws ? _kr_call(:_kernel_draw,env,QuoteNode(name),args...) :
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),on)
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
@@ -2298,21 +2312,8 @@ function _kr_effects(x, env, writes, caller)
             _kr_effects(last(x.args),env,writes,caller))
     elseif x.head === :call
         return _kr_invoke(x,env,caller; writes)
-    elseif x.head === :kr_own_draw
-        name, args = first(x.args), x.args[2:end]
-        return _kr_call(:_kernel_draw_writes!,writes,env,QuoteNode(name),
-            _kr_call(:_kernel_ref,env,QuoteNode(_kr_root(first(args)))),
-            Expr(:tuple,(_kr_argument(a,env,caller; peek=true) for a in args)...))
     end
     nothing
-end
-# The lowered text `x` with each draw marked whose stream begins with one of the names `own`, for `_kr_effects`. Every
-# other draw is from a stream that was there before the call: the caller's, one of the state, or one below either.
-function _kr_own_draws(x, own)
-    x isa Expr || return x
-    x.head === :call && first(x.args) in values(_DRAW_METHODS) && _kr_root(x.args[2]) in own &&
-        return Expr(:kr_own_draw,x.args...)
-    Expr(x.head,(_kr_own_draws(a,own) for a in x.args)...)
 end
 
 # The call in a method's signature, under a declared return type or a `where`.
@@ -2669,7 +2670,6 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     # A method of a state without `!` changes nothing, and that is asked of the arguments it assigns or writes into.
     own_arguments = changes ? () : Tuple(n for n in unique(locals) if n in pos || n in kw)
     written = changes ? () : Tuple(_kr_written_arguments!(Symbol[],body,[pos;kw]))
-    text = _kr_own_draws(body,Set{Symbol}(n for n in locals if n ∉ pos && n ∉ kw))
     # A state's method assigns the state's fields; only its own temporaries are private.
     free || filter!(in(added),locals)
     # A default is an assignment the update makes when its caller omits the
@@ -2689,7 +2689,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     end
     named = Dict{Symbol,Any}(n => _default_path(x) for (n,x) in stated if x !== :nothing && _is_dotted_name(x))
     assigned = filter(d -> !isnothing(last(d)),defaults)
-    effects = Any[_kr_effects(text,env,writes,caller)]
+    effects = Any[_kr_effects(body,env,writes,caller)]
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
         push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () && $(_kr_effects(block,env,writes,caller))))
     end

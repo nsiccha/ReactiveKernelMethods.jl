@@ -124,8 +124,8 @@ const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normal
 
 _draw_kind(name::Symbol) = keys(_DRAW_METHODS)[findfirst(==(name), values(_DRAW_METHODS))]
 
-"""The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
-Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
+# Whether a draw can take its number from `generator`, as far as the build knows it.
+Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
     if generator isa Symbol
         # A stream that reaches the draw as one value is held as a record from here on, also a copy of one, as `mine` of
         # `mine = rng`, whose type is known by what it copies.
@@ -133,9 +133,13 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
     elseif generator isa _Part
         # While what a call can write is collected, a stream that no quantity holds by itself: its fields are asked for.
         T = _whole_type(s.source, generator)
-        isnothing(T) || (generator = NamedTuple{fieldnames(T)}(fieldnames(T)))
+        return !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
     end
-    generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter) ||
+    generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter)
+end
+"""The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
+Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
+    _is_stream(s, generator) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
@@ -143,16 +147,13 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         get(s.source.types, like, Any) <: AbstractArray{Float32}
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
-# What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`), where its stream begins
-# with a name that the text of the update assigns itself and that is no argument of it (`_kr_own_draws`). No statement
-# has run by then. So `mine` of `mine = (; r..., counter=0)` holds no stream yet, and the draw writes nothing that was
-# there before the call. Whether a stream is there is asked where the draw is built. If the name holds a named tuple
-# already, as a record or as one value (`root` is what it stands for), the draw is noted or refused as every other is.
-Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(root), @nospecialize(args::Tuple))
-    told(x) = x isa NamedTuple || x isa Symbol && !isnothing(_whole_type(s.source, x))
-    generator = getfield(args, 1)
-    (generator === () || generator isa Symbol) && !told(generator) && !told(root) && return
-    _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+# What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
+# has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here
+# writes nothing: `mine` of `mine = (; r..., counter=0)` has no value yet, and `p.rng` can be `nothing` under
+# `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`).
+Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
+    _is_stream(s, getfield(args, 1)) && _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+    nothing
 end
 
 # ---- The built-in samplers ----------------------------------------------

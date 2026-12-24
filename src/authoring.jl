@@ -199,6 +199,13 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
             _layout_rule!(only,s,(out,),(input,))
             _layout_rule!(only,s,(input,),(out,))
         end
+    else
+        # A source of types alone, as the first pass over a free update has: the copy of a named tuple has its type, so
+        # that a draw from it and a write into it find its fields (`_whole_type`).
+        for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
+            T = _whole_type(s,input)
+            isnothing(T) || get!(s.types,out,T)
+        end
     end
     length(lhs)==1 ? Assign(only(lhs),only(rhs)) : Publish(lhs,rhs)
 end
