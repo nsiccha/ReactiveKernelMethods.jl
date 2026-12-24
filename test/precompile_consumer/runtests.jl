@@ -60,12 +60,13 @@ RKM.prepare_julia(program, prototypes; gradient=:eval)
 println("TEXT\t", length(RKM.jax_nuts_source(RKM.reactive_nuts_method(; value_and_gradient=target, rule=:blackjax))))
 """
 
-# A first transition after `FIRST_NUTS`, for two targets no image has seen: one handed
-# to `transition!` as the handle of `bind_julia_oracle`, then one as the function itself,
-# which `transition!` binds.
+# A first transition after `FIRST_NUTS`, for three targets no image has seen: one handed
+# to `transition!` as the handle of `bind_julia_oracle`, one as the function itself, which
+# `transition!` binds, and one that asks for a transition of its own.
 const FIRST_TRANSITION = raw"""
 bound_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 direct_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
+own_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
 arguments = Tuple(NamedTuple{inputs}(prototypes))
 destinations() = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, outputs)
@@ -73,6 +74,7 @@ bound = NamedTuple{outputs}(RKM.transition!(workspace, destinations(), RKM.bind_
 direct = NamedTuple{outputs}(RKM.transition!(workspace, destinations(), direct_target!; inputs=arguments))
 println("BOUND\t", bound.n_states, ' ', bound.position)
 println("DIRECT\t", direct.n_states, ' ', direct.position)
+RKM.transition!(workspace, destinations(), RKM.specialize_julia_oracle(own_target!); inputs=arguments)
 """
 
 # The shipped example as it stands, and then what the image says of itself.
@@ -149,6 +151,9 @@ mktempdir() do dir
             # call too, so the image should hold its entry, which no run has shown yet.)
             @test !any(line -> occursin("_BoundJuliaOracle", line), entries)
             @test !any(line -> occursin("direct_target!", line), entries)
+            # The two lines above, and the example's empty list below, say something only
+            # where the trace does name a transition that is compiled here. This one is.
+            @test any(line -> occursin("own_target!", line), entries)
         end
 
         @testset "the shipped NUTS example compiles no transition where the image has the workload" begin
