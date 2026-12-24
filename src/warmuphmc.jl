@@ -1056,10 +1056,10 @@ end
     logdensity = returned[1]
     gradient = returned[2]
 end
-# The same where only a run gives the value, as that of a function. An array has a first and a second entry too, and a
-# chain would go on with them.
+# The same where only a run gives the value, as that of a function. An array of numbers has a first and a second entry
+# too, and a chain would go on with them.
 @traceable _two_results(returned) = returned
-@traceable _two_results(returned::Union{Number,AbstractArray}) = throw(ArgumentError(
+@traceable _two_results(returned::Union{Number,AbstractArray{<:Number}}) = throw(ArgumentError(
     "a warm-up's target returned one value in place of the log density and its gradient"))
 @kernel _checked_parts(returned) = begin
     logdensity = _two_results(returned)[1]
@@ -1088,7 +1088,7 @@ Base.@nospecializeinfer function _known_result(@nospecialize(kernel::PureKernel)
     spec, result = getfield(kernel, :spec), getfield(kernel, :want)
     number, array = "one number: the gradient is missing", "one array: the log density is missing"
     S = _port_type(getfield(spec, :ports)[result])
-    S === Any || return S <: Number ? number : S <: AbstractArray ? array :
+    S === Any || return S <: Number ? number : S <: AbstractArray{<:Number} ? array :
         S <: Union{Tuple,NamedTuple} ? :pair : :unknown
     plan = ReactiveKernels.plan(spec; have=getfield(kernel, :have), want=(result,))
     length(plan.have) == length(examples) || return :unknown
@@ -1101,7 +1101,7 @@ Base.@nospecializeinfer function _known_result(@nospecialize(kernel::PureKernel)
     end
     value isa Union{Tuple,NamedTuple} && return :pair
     value isa Number && return number
-    value isa AbstractArray || return :unknown
+    value isa AbstractArray{<:Number} || return :unknown
     # The layout of `transpose(q) * q` is an array of one entry, and its value a number.
     length(value) == 1 ? "one value: the other part is missing" : array
 end
