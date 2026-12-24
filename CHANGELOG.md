@@ -545,12 +545,14 @@ compiled Julia.
     The keyword is refused with a diagonal metric and under BlackJAX's rule,
     each with the reason.
   **Breaking:** under `rule=:dynamichmc` and `rule=:stan` a dense method of
-  `reactive_nuts_method` has eight quantities more among its inputs: the
-  velocities at the two ends of the runs `path`, `pending`, `half` and
-  `waiting` (`path_v_first`, `path_v_last` and so on). So has `INPUTS` of its
-  JAX module. The outputs are unchanged. State made with the package's
-  builders, and `bind_nuts`, need no change. The tree of the one-step form
-  has the fields of 0.1.91 under both of its metrics.
+  `reactive_nuts_method` has two new quantities among its inputs:
+  `pending_v_first` and `pending_v_last`, the velocities at the two ends of
+  the runs that wait, arrays that the method fills one height at a time. So
+  has `INPUTS` of its JAX module. The velocities at the two ends of the runs
+  `path`, `half` and `waiting` are workspace that the method writes before
+  it reads it, and no list names them. The outputs are unchanged. State made
+  with the package's builders, and `bind_nuts`, need no change. The tree of
+  the one-step form has the fields of 0.1.91 under both of its metrics.
 - `nuts_advance_state(method, position, max_depth)` is new: the first tree of
   a method from `nuts_advance_method`, with its layout read off the method, so
   that the two cannot disagree. `nuts_advance_state(position, max_depth;
@@ -588,7 +590,7 @@ compiled Julia.
   result are unchanged: the scheduled program is line for line the one it
   was, without the inputs it never read.
 
-  | Form | Rule | Metric | Inputs before | Inputs now |
+  | Form | Rule | Metric | Listed before the change | Listed now |
   | :-- | :-- | :-- | --: | --: |
   | `reactive_nuts_method` | DynamicHMC's, Stan's | diagonal | 194 | 14 |
   | | | dense | 196 | 16 |
@@ -602,6 +604,11 @@ compiled Julia.
   | | | low-rank, `keep_velocities=true` | 209 | 27 |
   | | BlackJAX's | diagonal | 83 | 22 |
   | | | low-rank | 85 | 24 |
+
+  The first column is the length of a list just before this change. It is not
+  that of 0.1.94 in every row: there the one-step form by DynamicHMC's rule
+  with a diagonal metric listed 197 names, and a transition by BlackJAX's rule
+  with a diagonal metric the 72 of the table.
 
   A transition by DynamicHMC's rule with a diagonal metric had 73 inputs in
   0.1.89 and 197 in 0.1.91. Its 14 are `key`, `position`, `inverse_mass`,
