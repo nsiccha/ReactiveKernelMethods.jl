@@ -32,15 +32,32 @@
 #   errors with probability 5.7e-7 where the mean of the draws is normal, and
 #   up to 1.5e-6 for a square at an ESS of 1000 (a scaled chi-square, by the
 #   Wilson-Hilferty approximation; 6.7e-7 at 8000). The 21 comparisons of the
-#   two cases together: about 1.5e-5. The seeds are fixed, so a run repeats:
-#   that is the chance for each change that moves the random stream, about one
-#   in 70,000.
+#   two cases together: about 1.5e-5, one in 70,000. That is the chance of the
+#   21 deviations alone, with every ESS taken as known. An estimated ESS has
+#   an error of its own, some 4 % to 9 % at 16,000 draws by a rough estimate,
+#   which moves the 5 by half of that and raises the chance by a tenth to a
+#   half. Both fits must also end with every chain admitted, and no number
+#   says how often a correct warm-up does. The seeds are fixed, so a run
+#   repeats on one machine, and there the chance is for each change that
+#   moves the random stream. No run has shown that two machines give one fit
+#   the same draws; where they do not, the chance is for each run.
 # - What it can catch: a comparison fails nine times in ten once the truth is
 #   5 + 1.28 = 6.28 standard errors from the reference. For a mean that is
 #   6.28 / sqrt(ESS) standard deviations, for a variance 6.28 sqrt(2 / ESS) of
 #   itself. Each set says what that is for its case. A sampler that is wrong
 #   by less passes. Each run prints every ESS, so the smallest fault it would
-#   have caught can be read off its log.
+#   have caught can be read off its log. For a variance and a share the two
+#   sides differ, because the fault changes the spread of the estimate too: at
+#   an ESS of 2000 a variance 20 % too small is caught 95 times in 100 and one
+#   20 % too large 86 times.
+# - What passes all the same, beside a fault below those numbers: nothing
+#   here says that the cells of the second case adapted (the run prints each
+#   chain's control and its count of centring updates, and holds only that
+#   the method reports them); the first case's posterior has no correlation,
+#   so the entries of the dense metric off its diagonal get no work.
+# - Chains that are copies of one another would pass most of the time, since
+#   the ESS counts them as separate chains. `hold_draws` holds that no two
+#   chains have the same draws.
 # - What a failure shows: a whitened quantity is a score, and no quantity of
 #   the model. Where a comparison fails, the run also prints each coordinate's
 #   mean and standard deviation over the draws beside the reference's. Those
@@ -224,11 +241,17 @@ and its effective sample size at least `DRAWS_ESS_FLOOR`. Prints each row, so
 a run's log has every ESS and every deviation. Where a row fails, it also
 prints the mean and standard deviation of each of the model's coordinates
 over the draws beside those of `reference` (`mean`, `sd`): printed, not held.
+It also holds that no two chains have the same draws: the ESS would count
+copies as separate chains.
 """
 function hold_draws(label, fit, rows, reference)
     chains, n = length(fit["lengths"]), Int(fit["lengths"][1])
     @test (label, all(==(n), fit["lengths"])) == (label, true)
     total = chains * n
+    all(==(n), fit["lengths"]) && let draws = fit_draws(fit)
+        @test (label, :chains_differ, allunique([draws[:, (c - 1) * n + 1:c * n] for c in 1:chains])) ==
+            (label, :chains_differ, true)
+    end
     println("draws of ", label, ": ", chains, " chains of ", n, ", chains ", fit["statuses"], ", ", fit["rounds"],
             " rounds, seconds ", fit["timing"])
     failed = false

@@ -294,6 +294,15 @@ end
                 native = q -> LogDensityProblems.logdensity(exported.problem, q)
                 @test constant_gap(native, reference.logdensity, 4) < 1e-9
                 @test constant_gap(reference.factored, reference.logdensity, 4) < 1e-9
+                # The part of the map that is summed over a grid, held by a grid five times as coarse:
+                # the two tail points, and the score of the log scale at them and between them.
+                coarse = group_scale_reference(data.y, Int.(levelcode.(data.g)), 0.2, 1.5, 2.0;
+                    grid=range(-40.0, 8.0; step=0.01))
+                @test maximum(abs, collect(coarse.tails) .- collect(reference.tails)) < 1e-3
+                for s in (reference.tails[1], 0.0, reference.tails[2])
+                    q = [1.5, s, 0.0, 0.0]
+                    @test (s, abs(coarse.white(q)[1] - reference.white(q)[1]) < 1e-3) == (s, true)
+                end
                 if isempty(python)
                     @test_skip "set RK_JAX_PYTHON to hold the draws of the export in distribution"
                     return
@@ -302,6 +311,10 @@ end
                 @test !isnothing(fit)
                 isnothing(fit) && return
                 draws = fit_draws(fit)
+                # The method reports each chain's centring. Whether a control left its start is printed
+                # with the fit's chains and not held: no run has shown yet where a correct fit ends.
+                @test !isempty(fit["outcomes"]) &&
+                    all(o -> haskey(o, "control") && haskey(o, "centering_updates"), fit["outcomes"])
                 hold_draws("warmuphmc, adaptive centring", fit,
                     [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
                     reference)

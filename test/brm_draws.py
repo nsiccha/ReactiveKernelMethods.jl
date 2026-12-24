@@ -56,6 +56,16 @@ else:
 job = FitJob("draws", bundle.metadata["inputs"], seed)
 ledger = run_fits(bundle, [job], output / "fit", batch_size=1, segment_draws=segment_draws)
 attempt = ledger["attempts"][job.fit_id]
+# Each chain's outcome before anything is asked of the fit: where the quorum
+# leaves a chain out, the log says which chain and in what state.
+REPORTED = ("chain", "status", "phase", "retained_draws", "step_size", "sampling_divergences", "control",
+            "centering_updates")
+outcomes = []
+if (output / "fit" / attempt["group"] / "manifest.json").exists():
+    outcomes = [{name: outcome[name] for name in REPORTED if name in outcome}
+                for outcome in Store(output / "fit" / attempt["group"]).manifest()["fits"][job.fit_id]["outcomes"]]
+for outcome in outcomes:
+    print(f"{kind}: " + ", ".join(f"{name} {value}" for name, value in outcome.items()), flush=True)
 assert attempt["status"] == "complete", attempt
 fit = admitted_draws(output / "fit", job.fit_id)
 manifest = Store(output / "fit" / attempt["group"]).manifest()
@@ -63,7 +73,8 @@ sampled = np.asarray(fit["draws"])
 assert sampled.shape == (sum(fit["lengths"]), len(bundle.coordinates)) and np.all(np.isfinite(sampled))
 record = dict(kind=kind, names=list(bundle.coordinates), draws=sampled.tolist(),
               chains=[int(c) for c in fit["chains"]], lengths=[int(n) for n in fit["lengths"]],
-              statuses=[o.get("status") for o in fit["outcomes"]], rounds=int(manifest["rounds"]),
+              statuses=[o.get("status") for o in fit["outcomes"]], outcomes=outcomes,
+              rounds=int(manifest["rounds"]),
               timing={k: round(float(v), 2) for k, v in fit["batch_timing"].items()})
 (output / "draws.json").write_text(json.dumps(record))
 print(f"{kind}: {len(record['chains'])} of {chains} chains admitted with {record['lengths']} draws in "
