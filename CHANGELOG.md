@@ -284,12 +284,13 @@ this file. An entry that breaks something a dependant relies on says
   (`pair = (a, b)` and `return pair`).
 - **A kernel that returns one number is refused when the method is built,** in
   words that say that its gradient is missing and what to return. So is one
-  that returns one array. `fixed_dense_method` raised for one number at the
-  first evaluation, and took the first two entries of an array as the log
-  density and the gradient. The build knows what a kernel returns from its
-  text, which it does not run, or from a type that the text declares. Where
+  that returns one array of numbers. The build knows what a kernel returns from
+  its text, which it does not run, or from a type that the text declares. Where
   neither says it, as for the value of a function, the first evaluation refuses
-  one number and one array.
+  the two. `fixed_dense_method` took kernels before. It refused a value that
+  its build knew with the words "inconsistent sampler layout". For the value of
+  a function it raised at the first evaluation if that was one number, and took
+  the first two entries of an array as the log density and the gradient.
 - **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
   NUTS module does, where that is not under the name `value_and_gradient`:
   `None` for a kernel, and for a black box of another name that name. `bind`

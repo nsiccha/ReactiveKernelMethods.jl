@@ -133,6 +133,30 @@ end
     pair = unit_pair(position)
     return pair
 end
+# The two in a list, which is an array and yet no array of numbers.
+@traceable unit_list(position) = Any[-dot(position, position) / 2, -position]
+@kernel returning_called_list(position, control) = begin
+    return unit_list(position)
+end
+@kernel returning_list(position, control) = begin
+    return [-dot(position, position) / 2, -position]
+end
+@kernel returning_typed_list(position, control) = begin
+    pair::Vector{Any} = unit_list(position)
+    return pair
+end
+@testset "a warm-up takes the two results from a list: $label" for (label, build) in
+        (("diagonal", diagonal), ("dense", dense))
+    plain = build(kernel_target())
+    names, a = warmuphmc_carried(plain.method), plain.fresh()
+    run!(a, plain.method.method)
+    for target in (returning_called_list, returning_list, returning_typed_list)
+        listed = build(target)
+        b = listed.fresh()
+        run!(b, listed.method.method)
+        @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, listed.method)))
+    end
+end
 @testset "a warm-up takes the kernel itself, with the boundary of its text: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
     plain = build(kernel_target())
@@ -210,8 +234,15 @@ end
         (("diagonal", diagonal), ("dense", dense))
     for target in (only_called_gradient, only_named_call, only_called_density)
         (; method, fresh) = build(target)
-        @test occursin("returned one value in place of the log density and its gradient",
-            refusal(() -> run!(fresh(), method.method)))
+        words = "returned one value in place of the log density and its gradient"
+        @test occursin(words, refusal(() -> run!(fresh(), method.method)))
+        # A module of it says so too, or there is none.
+        text = try
+            jax_source(method, warmuphmc_carried(method))
+        catch
+            nothing
+        end
+        @test isnothing(text) || occursin(words, text)
     end
 end
 @testset "a text that does not fit the chain is refused for that" begin
