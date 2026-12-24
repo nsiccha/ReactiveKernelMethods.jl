@@ -1106,14 +1106,15 @@ Add this repository's `python/` directory and Treebars' `python/` directory to
 Export a BRM model with bounded output using `export_brm_method`. It is a
 function of this package, and its methods are in an extension that Julia loads
 once BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
-LogDensityProblems are loaded. A session that holds an `RKBRMI` model has the
-first two and LogDensityProblems loaded. Before the extension is loaded, the
-error of a call names the packages that are missing. Choose `kind`; there is
-no default:
+LogDensityProblems are loaded. BayesianRegressionModels loads
+LogDensityProblems, so a script need not name it. A session that holds an
+`RKBRMI` model lacks only WarmupHMC and Enzyme. Before the extension is
+loaded, the error of a call names the packages that are missing. Choose
+`kind`; there is no default:
 
 ```julia
 using ReactiveKernelMethods, BayesianRegressionModels, ReactiveKernelsPPL
-using WarmupHMC, Enzyme, LogDensityProblems
+using WarmupHMC, Enzyme
 # WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
 export_brm_method("my-export", rk; kind=:warmuphmc)
 # Adaptive centring, also run by WarmupHMCBundle

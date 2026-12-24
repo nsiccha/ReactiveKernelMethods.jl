@@ -112,6 +112,13 @@ end
 _package_extension_loaded(extension::Symbol) = Base.get_extension(@__MODULE__, extension) !== nothing
 _listed(names) = join(names, ", ", " and ")
 
+# A package that others of the same extension load. LogDensityProblems stands
+# in `[deps]` of BayesianRegressionModels and of WarmupHMC, so it is loaded
+# with either. Julia refuses `using` for a package that the caller's project
+# does not list, so the advice does not name it beside a package that loads it.
+const _PACKAGE_EXTENSION_LOADED_BY = Dict("LogDensityProblems" => ("BayesianRegressionModels", "WarmupHMC"))
+_loaded_by_one_of(name, names) = any(in(names), get(_PACKAGE_EXTENSION_LOADED_BY, name, ()))
+
 # What a call of `f` says while `extension` is not loaded, and `nothing` once
 # it is: a call that no method takes then gets Julia's own words. `loaded`
 # says whether a package is loaded in this session, or `nothing` where that
@@ -125,9 +132,12 @@ function _package_extension_sentence(f, extension::Symbol, loaded, extension_loa
     one = length(names) == 1
     defined = "`$(nameof(f))` is defined once $(_listed(names)) $(one ? "is" : "are") loaded. "
     known = [loaded(id) for id in waited]
-    all(there -> there isa Bool, known) || return defined *
-        (one ? "Add `using $(only(names))` if it is not loaded yet." :
-            "Add `using` for each of them that is not loaded yet.")
+    if !all(there -> there isa Bool, known)
+        one && return defined * "Add `using $(only(names))` if it is not loaded yet."
+        brought = [name for name in names if _loaded_by_one_of(name, names)]
+        return defined * "Add `using` for each of them that is not loaded yet" *
+            (isempty(brought) ? "." : "; loading the others loads $(_listed(brought)) too.")
+    end
     absent = [name for (name, there) in zip(names, known) if !there]
     # Julia loads an extension as soon as the last of its packages is loaded.
     # Where it did not, loading the extension raised an error.
@@ -137,7 +147,9 @@ function _package_extension_sentence(f, extension::Symbol, loaded, extension_loa
         "and `Base.retry_load_extensions()` tries again."
     which = length(absent) < length(names) ? "Not loaded here: $(_listed(absent))." :
         one ? "It is not loaded here." : "None of them is loaded here."
-    defined * which * " Add `using $(join(absent, ", "))`."
+    brought = [name for name in absent if _loaded_by_one_of(name, absent)]
+    defined * which * " Add `using $(join(setdiff(absent, brought), ", "))`" *
+        (isempty(brought) ? "." : ", which loads $(_listed(brought)) too.")
 end
 
 # A `MethodError` of one of these functions carries the sentence. Julia 1.10

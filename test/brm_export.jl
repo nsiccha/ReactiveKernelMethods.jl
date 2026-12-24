@@ -58,13 +58,22 @@ end
     defined = "\n`export_brm_method` is defined once BayesianRegressionModels, ReactiveKernelsPPL, " *
         "WarmupHMC, Enzyme and LogDensityProblems are loaded. "
     nothing_loaded = defined * "None of them is loaded here. Add `using BayesianRegressionModels, " *
-        "ReactiveKernelsPPL, WarmupHMC, Enzyme, LogDensityProblems`."
+        "ReactiveKernelsPPL, WarmupHMC, Enzyme`, which loads LogDensityProblems too."
     @test hint(plain; loaded=Returns(false)) == hint(keywords; loaded=Returns(false)) == nothing_loaded
     # A caller who holds a model of BRM has three of the five loaded.
     @test hint(keywords; loaded=id -> !(id.name in ("WarmupHMC", "Enzyme"))) ==
         defined * "Not loaded here: WarmupHMC and Enzyme. Add `using WarmupHMC, Enzyme`."
     @test hint(plain; loaded=id -> id.name != "Enzyme") ==
         defined * "Not loaded here: Enzyme. Add `using Enzyme`."
+    # The advice leaves LogDensityProblems out only beside a package that
+    # loads it, and each package that is said to load it depends on it.
+    @test hint(plain; loaded=id -> !(id.name in ("Enzyme", "LogDensityProblems"))) ==
+        defined * "Not loaded here: Enzyme and LogDensityProblems. Add `using Enzyme, LogDensityProblems`."
+    loading = Dict("BayesianRegressionModels" => BayesianRegressionModels, "WarmupHMC" => WarmupHMC)
+    for (name, others) in rkm._PACKAGE_EXTENSION_LOADED_BY, other in others
+        depends = TOML.parsefile(joinpath(pkgdir(loading[other]), "Project.toml"))["deps"]
+        @test (other, name, haskey(depends, name)) == (other, name, true)
+    end
     # All five are loaded and the extension is not: its loading failed.
     failed = hint(plain; loaded=Returns(true))
     @test startswith(failed, defined * "All of them are loaded here, and the extension " *
@@ -78,7 +87,8 @@ end
     # Where the one the package asks has no answer, for all packages or for
     # one, the sentence still names what to load and leaves out which is
     # missing.
-    unknown = defined * "Add `using` for each of them that is not loaded yet."
+    unknown = defined * "Add `using` for each of them that is not loaded yet; " *
+        "loading the others loads LogDensityProblems too."
     @test hint(plain; loaded=Returns(nothing)) == unknown
     @test hint(keywords; loaded=id -> id.name == "Enzyme" ? nothing : true) == unknown
     @test hint(MethodError(brm_centering_kernels, (nothing,)); loaded=Returns(nothing)) ==
