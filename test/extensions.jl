@@ -861,6 +861,21 @@ end
         folded = 100 * half + 10 * rest
     end
 end
+# A second name for a record that a header names. `pair` is a group of the method that stands for its
+# inputs `u` and `v`, and after `mine = pair` the field `mine` holds that same record: no copy of it, and
+# no record of the observer's own. The observer reads through `mine` and writes nothing through it.
+@kernel renames_pair(pair) = begin
+    mine = pair
+    after_pace!(; at) = begin
+        seen = mine.left + mine.right + at
+    end
+end
+@kernel writes_renamed(pair) = begin
+    mine = pair
+    after_pace!(; at) = begin
+        mine.left = at
+    end
+end
 
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
@@ -897,6 +912,32 @@ end
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+@testset "a second name for a record of the header's is no record of the observer's own" begin
+    pieces = R._KernelPieces((paces,); points=(:after_pace!,))
+    inputs = (; k=2, u=7, v=8)
+    # `pair` is a group that stands for inputs alone, which a header may name (`_check_header`).
+    built(observer) = begin
+        ctx = R.MethodSource(; inputs)
+        ctx, R.kernel_method(ctx, merge(pieces, observer), :pace!; groups=(; pair=(; left=:u, right=:v)))
+    end
+    # Read through the second name: built, and the values are the method's inputs. 7 + 8 + 3.
+    ctx, method = built(renames_pair)
+    out = R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), (:at, :seen)))
+    @test out.at == 3
+    @test out.seen == 18
+    # Written through the second name: refused at the point, as a write through `pair` itself is. The
+    # record's values are the method's, whatever name the observer's text has for the record.
+    text = try
+        built(writes_renamed)
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("at the point `after_pace!` the observer `writes_renamed` writes `u`, which is not its own", text)
+    @test occursin("`u` is a value of `pair`, a name in its header: an extension reads that and never assigns it, also not " *
+        "through another name for it, as `mine = pair` gives one", text)
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----
