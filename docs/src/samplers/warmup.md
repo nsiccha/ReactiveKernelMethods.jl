@@ -198,6 +198,7 @@ examples = NamedTuple{carried}(map(name -> read!(state, name), carried))
 workspace = prepare_julia(program, merge(method.prototypes, examples); data=method.data)
 ```
 
+- Another dataset has the names, the types and the numbers of axes of the example. Data of another kind are refused by the name of their entry, as in "`data.counts` holds Float64 values, and Int64 values in the data that the method was built with": in Julia where a chain's state is made and where a compiled round is called, in Python by `prepare_data`. Python compares integers with integers and floating-point numbers with floating-point numbers, and leaves their width to NumPy.
 - The module of `jax_source(method, carried)` takes them once. `prepare_data` computes on the host what depends on the data alone, such as `centre` above, and `bind` returns the module for them:
 
 ```python

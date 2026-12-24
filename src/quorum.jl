@@ -23,7 +23,10 @@ model's data. The method may not write one. Every chain of a batch holds the
 same dataset, and a chain does not carry it from round to round: a compiled
 round takes it as declared data (`prepare_julia(program, prototypes;
 data=method.data)`), and an emitted module once, through `bind`
-(`jax_source(method, carried)`).
+(`jax_source(method, carried)`). `data` too is a tuple of names, or one name.
+Where the method has `prototypes`, another dataset has the names, the types and
+the numbers of axes of the one there, and any lengths. Data of another kind are
+refused by the name of the entry.
 """
 struct QuorumMethod
     method::MethodSpec
@@ -77,7 +80,7 @@ struct QuorumMethod
                 throw(ArgumentError("the common quantity $name must be a source quantity"))
             name == verdict && throw(ArgumentError("the verdict is each chain's own, not common"))
         end
-        data = collect(Symbol, data)
+        data = collect(Symbol, data isa Symbol ? (data,) : data)
         allunique(data) || throw(ArgumentError("a data quantity is named once"))
         if !isempty(data)
             written = Set{Symbol}()
@@ -104,6 +107,50 @@ struct QuorumMethod
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
             synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs)
     end
+end
+
+# What sets the data `value` of a run apart from `example`, the data that the method was built with: one sentence
+# about the entry `name` for "... in the data that the method was built with", or `nothing`. A compiled round asks the
+# same of its declared data (`_julia_data_layout`), and an emitted module what of it is not NumPy's own choice
+# (`_JAX_DATA_CHECK`).
+Base.@nospecializeinfer function _data_fault(name::String, @nospecialize(example), @nospecialize(value))
+    if example isa NamedTuple && value isa NamedTuple
+        keys(value) == keys(example) || return "`$name` has the fields ($(join(keys(value), ", "))), and " *
+            "($(join(keys(example), ", ")))"
+        for field in keys(example)
+            fault = _data_fault("$name.$field", example[field], value[field])
+            isnothing(fault) || return fault
+        end
+        return nothing
+    elseif example isa Tuple && value isa Tuple
+        length(value) == length(example) || return "`$name` has $(_counted(length(value), "entry", "entries")), and " *
+            _counted(length(example), "entry", "entries")
+        for i in eachindex(example)
+            fault = _data_fault("$name[$i]", example[i], value[i])
+            isnothing(fault) || return fault
+        end
+        return nothing
+    elseif example isa AbstractArray && value isa AbstractArray
+        eltype(value) === eltype(example) || return "`$name` holds $(eltype(value)) values, and " *
+            "$(eltype(example)) values"
+        ndims(value) == ndims(example) || return "`$name` has $(_counted(ndims(value), "axis", "axes")), and " *
+            _counted(ndims(example), "axis", "axes")
+        return nothing
+    end
+    typeof(value) === typeof(example) ? nothing :
+        "`$name` is of type $(typeof(value)), and of type $(typeof(example))"
+end
+_counted(n, one, many) = "$n $(n == 1 ? one : many)"
+
+# Refuse data of another kind than the method's own. The interpreter would run with them, and a compiled round and an
+# emitted module would not.
+Base.@nospecializeinfer function _check_data(q::QuorumMethod, name::Symbol, @nospecialize(value))
+    examples = q.prototypes
+    !isnothing(examples) && haskey(examples, name) || return nothing
+    fault = _data_fault(String(name), examples[name], value)
+    isnothing(fault) || throw(ArgumentError("$fault in the data that the method was built with. Other data of a model " *
+        "have the same names, types and numbers of axes, and any lengths"))
+    nothing
 end
 
 """
@@ -175,8 +222,8 @@ end
 
 Each chain needs a distinct `MethodState`. Separate chains may use identical
 inputs and keys. The chains must agree in the method's `common` quantities and
-in its `data`. Chains that hold the same arrays agree without a comparison of
-their entries.
+in its `data`, which are of the kind that the method was built with. Chains that
+hold the same arrays agree without a comparison of their entries.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states),
@@ -203,6 +250,7 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         value = read!(first(states), name)
         for state in states
             other = read!(state, name)
+            _check_data(q, name, other)
             other === value || isequal(other, value) || throw(ArgumentError(
                 "the chains of a batch have the same data, and `$name` differs between them"))
         end

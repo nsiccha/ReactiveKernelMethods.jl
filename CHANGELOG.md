@@ -174,14 +174,25 @@ this file. An entry that breaks something a dependant relies on says
   function of a module without its data raises. `jax_source(method)` refuses
   such a method, and so does `rkm_bundle`, which gives a fit's data to the
   bundle's model.
+- **Data of another kind than the prototype's are refused by the name of
+  their entry,** as in "`data.counts` holds Float64 values, and Int64 values
+  in the data that the method was built with". The names, the types and the
+  numbers of axes stay; lengths are free. `warmuphmc_state` and `quorum_state`
+  refuse them in Julia, and a compiled round does so in words of its own. In
+  JAX `prepare_data` refuses an integer where the prototype has a
+  floating-point number, and the other way round, because NumPy would cast
+  1.5 to 1 without a word. It leaves the width of a number to NumPy, and
+  refuses an integer that the prototype's type does not hold. `bind` refuses
+  data that `prepare_data` did not return.
 - **`QuorumMethod(...; data)` names the source quantities that stay the same
-  for a run.** It refuses one that the method writes, and `quorum_state`
-  refuses chains with different data.
+  for a run,** as a tuple or as one name. It refuses one that the method
+  writes, and `quorum_state` refuses chains with different data.
 - `fixed_dense_method` and the NUTS methods take no `logdensity`.
 - `test/warmuphmc_log_density.jl` holds the chain to that of a black box with
   a gradient written by hand: on the interpreter, as compiled Julia and, where
   `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed
-  and a changing centring frame on the interpreter.
+  and a changing centring frame. The move into a new frame runs on the
+  interpreter and in JAX.
 
 ### A warm-up takes a target that is a kernel
 
@@ -193,7 +204,8 @@ this file. An entry that breaks something a dependant relies on says
   needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
   JAX module has no target to bind. `control` holds the chain's centring
   controls. A kernel that reads a model's data takes them as a third input
-  (next entry).
+  (the entry before this one). Its names are its own: `have=(:q, :control)`
+  and `have=(:control, :q)` both take the position first.
 - **Breaking for `fixed_dense_method`: both warm-ups check such a kernel when
   they are built.** The builder declares the kernel's inputs as vectors of the
   prototype's element type, which `jax_source` needs. It refuses a kernel with
@@ -201,9 +213,12 @@ this file. An entry that breaks something a dependant relies on says
   and one whose declared types do not hold a chain's vectors.
   `fixed_dense_method` took a kernel before and checked none of this, and Julia
   does not read the declared types when it runs a round. What to change: give
-  the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
-  and leave `types` out. A kernel whose text ends in two results, as names or
-  as expressions (`return -dot(q, q) / 2, -q`), is taken as before.
+  a `PureKernel` `have=(:position, :control)` and
+  `want=(:logdensity, :gradient)`, and leave `types` out. Give what `@kernel`
+  defines a header of two inputs, the position first, without types, and end
+  its text in `return logdensity, gradient`. A kernel whose text ends in two
+  results, as names or as expressions (`return -dot(q, q) / 2, -q`), is taken
+  as before.
 - **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
   NUTS module does, where that is not under the name `value_and_gradient`:
   `None` for a kernel, and for a black box of another name that name. `bind`

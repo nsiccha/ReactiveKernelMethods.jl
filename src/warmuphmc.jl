@@ -852,7 +852,9 @@ name.
 `data` is a named tuple of the model's data, for a target that reads them
 ([`warmuphmc_method`](@ref)). It is the last field of the prototype and an example: a chain's state is
 made from a prototype with the data of its fit, as in `merge(prototype, (; data=other))`, whose arrays
-may have other sizes. Without `data` the prototype has no such field.
+may have other lengths. Names, types and numbers of axes are those of the example, and
+[`warmuphmc_state`](@ref) refuses other ones by the name of the entry. Without `data` the prototype has
+no such field.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -1067,8 +1069,8 @@ end
 # with the data behind the controls where the prototype has data, of the type `D`.
 # A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
 # the method, so it is checked here: its inputs take a chain's position, its centring controls and the data, and it
-# has two results. The chain's own names in another order are refused, because position and controls are both vectors
-# and nothing later would tell.
+# has two results. Two or more of the chain's own names in another order are refused, because position and controls are
+# both vectors and nothing later would tell.
 # A kernel without a `PureKernel` around it has the inputs and the results of its text, as in every method.
 # A kernel that names its results gives them in the order it names them, as every method takes them.
 # A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
@@ -1084,7 +1086,7 @@ Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}
     names, swapped = _symbol_names(have), (:gradient, :logdensity)
     chain = isnothing(D) ? (:position, :control) : (:position, :control, :data)
     !isnothing(names) && length(names) == length(chain) && want isa Tuple && length(want) == 2 &&
-        !_chain_names_moved(names, chain) && want != swapped && results != swapped || throw(ArgumentError(
+        !_chain_order_moved(names, chain) && want != swapped && results != swapped || throw(ArgumentError(
         "a kernel given as `value_and_gradient` takes " * (isnothing(D) ? "the position and the centring controls" :
             "the position, the centring controls and the prototype's `data`") * " and returns the log " *
         "density and its gradient, each in this order; this one takes $have and returns $given"))
@@ -1095,8 +1097,12 @@ Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}
     _check_chain_types("value_and_gradient", spec, declared, types)
     PureKernel(spec, getfield(target, :prepared), have, want, types, getfield(target, :callee))
 end
-# Whether a kernel has a name of the chain's at another place than the chain's own.
-_chain_names_moved(names, chain) = any(i -> names[i] in chain && names[i] !== chain[i], eachindex(chain))
+# Whether a kernel has its inputs in another order than the chain. Its names are its own, so one name of the chain's at
+# another place says nothing (`have=(:control, :q)` calls the position `control`). Two of them do.
+function _chain_order_moved(names, chain)
+    known = [i for i in eachindex(chain) if names[i] in chain]
+    length(known) > 1 && any(i -> names[i] !== chain[i], known)
+end
 
 # What a kernel declares for its inputs holds what a chain gives it, `types` by the kernel's names.
 Base.@nospecializeinfer function _check_chain_types(keyword, @nospecialize(spec), @nospecialize(declared),
@@ -1505,7 +1511,8 @@ with `key` as the chain's root key:
 the start position and the diagonal of the initial covariance as inverse mass.
 Position, inverse mass and control must match the prototype's vector shapes.
 The chain owns its copies of those inputs. The `data` of the prototype it
-holds as they are, so the chains of a fit share one dataset.
+holds as they are, so the chains of a fit share one dataset. Data of another
+kind than the method was built with are refused.
 The first round evaluates the target there and runs the initial step-size search.
 """
 function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
@@ -1516,6 +1523,7 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
     graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
     _whmc_check_inputs(method, prototype)
+    foreach(name -> _check_data(method, name, prototype[name]), method.data)
     values = merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
         (; chain_key=_whmc_root_key(prototype.chain_key, key)))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)

@@ -27,6 +27,11 @@ The `data` of a method stay the same for a run, so no chain state holds them:
 `prepare_data(*DATA)` computes on the host what depends on the data alone, and
 `bind(data=prepare_data(...))` returns the module for these data, beside a
 target that `bind` is given. A function of a module without its data raises.
+Where the method has prototypes, `prepare_data` refuses data of another kind
+than theirs by the name of the entry: an integer where they have a
+floating-point number or the other way round, an integer that their type does
+not hold, another number of axes, or other names. The width of a number is
+NumPy's own choice and is not compared.
 `bind` is a plain function of its arguments. A caller that has one compiled
 function for many datasets binds inside of it, and the prepared data are an
 argument of that function:
@@ -94,7 +99,7 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     end
     println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")
     println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
-    isempty(data) || _emit_quorum_data(out, data, !isnothing(q.between))
+    isempty(data) || _emit_quorum_data(out, data, !isnothing(q.between), protos)
     # A program reads the data as keywords after the carried values.
     prepared(program) = isempty(data) ? "" : ", **_prepared(\"$program\")"
     println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
@@ -202,20 +207,108 @@ function _check_data_binding(program::ResolvedMethod)
     nothing
 end
 
+const _NumPyNumber = Union{Bool,Base.BitInteger64,Float16,Float32,Float64,ComplexF32,ComplexF64}
+# What `_data_fault` of the emitted module reads: the kind of data that are like an example of type `T`, as a Python
+# literal. Numbers have a NumPy type and a number of axes, a record the kind of each field by its name, and a list of
+# rows the kind of a row. The module asks nothing of what it would not cast (`("any",)`).
+_data_kind(@nospecialize(T)) =
+    T <: _NumPyNumber && isconcretetype(T) ? _data_numbers(T, 0) :
+    T <: AbstractArray ? _data_array_kind(T, eltype(T)) :
+    T <: Tuple && isconcretetype(T) ? _data_product_kind("tuple", [_data_kind(F) for F in fieldtypes(T)]) :
+    T <: NamedTuple && isconcretetype(T) ? _data_product_kind("record",
+        ["($(_jax_name(name)), $(_data_kind(F)))" for (name, F) in zip(fieldnames(T), fieldtypes(T))]) :
+    "(\"any\",)"
+_data_array_kind(@nospecialize(T), @nospecialize(E)) =
+    E <: _NumPyNumber && isconcretetype(E) ? _data_numbers(E, ndims(T)) :
+    ndims(T) == 1 && isconcretetype(E) && E <: Union{AbstractArray,Tuple,NamedTuple} ? "(\"rows\", $(_data_kind(E)))" :
+    "(\"any\",)"
+_data_product_kind(form, parts) = "(\"$form\", ($(join(parts, ", "))$(isempty(parts) ? "" : ",")))"
+_data_numbers(@nospecialize(T), axes) = "(\"numbers\", \"$(_numpy_type(T))\", $axes)"
+_numpy_type(@nospecialize(T)) = T <: Complex ? "complex$(8 * sizeof(T))" : lowercase(string(nameof(T)))
+
+# The check of an emitted module's `prepare_data`, with the words of `_data_fault` in `src/quorum.jl`. NumPy casts what
+# it is given to the type that the programs read, so data of another kind are asked for before that.
+const _JAX_DATA_CHECK = raw"""
+import numpy as np
+
+def _counted(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+def _data_type(value):
+    sized = isinstance(value, (tuple, list, dict)) or np.ndim(value) > 0
+    return f"of type {type(value).__name__}" + (f" with {_counted(len(value), 'entry', 'entries')}" if sized else "")
+
+def _data_fault(name, value, kind):
+    # What sets `value` apart from the data that the method was built with, or None.
+    form = kind[0]
+    if form == "any":
+        return None
+    if form == "record":
+        fields = tuple(field for field, _ in kind[1])
+        if isinstance(value, dict):
+            given = (*(f for f in fields if f in value), *(f for f in value if f not in fields))
+        elif isinstance(value, (tuple, list)) and (hasattr(value, "_fields") or len(value) == len(fields)):
+            given = getattr(value, "_fields", fields)
+        else:
+            return f"`{name}` is {_data_type(value)}, and a record of ({', '.join(fields)})"
+        if given != fields:
+            return f"`{name}` has the fields ({', '.join(map(str, given))}), and ({', '.join(fields)})"
+        values = [value[f] for f in fields] if isinstance(value, dict) else value
+        parts = [(f"{name}.{f}", v, k) for (f, k), v in zip(kind[1], values)]
+    elif form == "tuple":
+        if not isinstance(value, (tuple, list)) or len(value) != len(kind[1]):
+            return f"`{name}` is {_data_type(value)}, and a tuple of {_counted(len(kind[1]), 'entry', 'entries')}"
+        parts = [(f"{name}[{i}]", v, k) for i, (v, k) in enumerate(zip(value, kind[1]))]
+    elif form == "rows":
+        if not hasattr(value, "__iter__"):
+            return f"`{name}` is {_data_type(value)}, and a list of rows"
+        parts = [(f"{name}[{i}]", row, kind[1]) for i, row in enumerate(value)]
+    else:
+        return _numbers_fault(name, np.asarray(value), np.dtype(kind[1]), kind[2])
+    return next((fault for part in parts if (fault := _data_fault(*part)) is not None), None)
+
+def _numbers_fault(name, array, dtype, axes):
+    if array.ndim != axes:
+        return f"`{name}` has {_counted(array.ndim, 'axis', 'axes')}, and {_counted(axes, 'axis', 'axes')}"
+    # A list without entries says nothing about their type.
+    if not array.size:
+        return None
+    if array.dtype.kind.replace("u", "i") != dtype.kind.replace("u", "i"):
+        return f"`{name}` holds {array.dtype} values, and {dtype} values"
+    if dtype.kind in "iu":
+        limits = np.iinfo(dtype)
+        if int(array.min()) < limits.min or int(array.max()) > limits.max:
+            return f"`{name}` holds integers that do not fit {dtype}, its type"
+    return None
+
+def _check_data(name, value, kind):
+    fault = _data_fault(name, value, kind)
+    if fault is not None:
+        raise ValueError(f"{fault} in the data that the method was built with. Other data of a model have the same "
+                         "names, kinds of numbers and numbers of axes, and any lengths")
+"""
+
 # The module's `DATA` and `prepare_data`, over those of its programs, and what a program is handed of the bound data.
-function _emit_quorum_data(out, data, between::Bool)
-    used = union(Set{String}(_JAX_RESERVED), ("_round", "_summary", "_between"))
-    arguments = join((_jax_fresh!(used, name) for name in data), ", ")
+# `protos` has the data that the method was built with, by the quantity's name.
+function _emit_quorum_data(out, data, between::Bool, protos::NamedTuple)
+    used = union(Set{String}(_JAX_RESERVED), ("_round", "_summary", "_between", "_check_data"))
+    names = [_jax_fresh!(used, name) for name in data]
+    arguments = join(names, ", ")
     programs = between ? ("round", "summary", "between") : ("round", "summary")
     entries = join(("\"$program\": _$program.prepare_data($arguments)" for program in programs), ",\n            ")
+    checks = join(("    _check_data($(_jax_name(name)), $argument, $(_data_kind(typeof(protos[name]))))\n"
+        for (name, argument) in zip(data, names) if haskey(protos, name)))
+    isempty(checks) || println(out, _JAX_DATA_CHECK)
     println(out, "DATA = (", join((_jax_name(name) for name in data), ", "), ",)\n")
     println(out, """def prepare_data($arguments):
     \"\"\"The data `DATA`, the same for every chain and round, for `bind(data=...)`.
 
     Computes once, on the host, what each program of the module reads of them.\"\"\"
-    return {$entries}
+$(checks)    return {$entries}
 
 _data = bindings.get("data")
+if _data is not None and not (isinstance(_data, dict) and set(_data) == {$(join(repr.(programs), ", "))}):
+    raise ValueError("`bind` takes the data as `prepare_data` returns them: `bind(data=prepare_data($arguments))`")
 
 def _prepared(program):
     if _data is None:
