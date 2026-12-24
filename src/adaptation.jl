@@ -52,8 +52,8 @@ _dual_averaging_fields(::Type{T}) where {T} =
     (; mu=zero(T), m=1, hbar=zero(T), log_step=zero(T), log_step_bar=zero(T))
 
 # What the chain of `warmuphmc_method` uses of the step-size rule it holds. A
-# state that gives these can be held in place of `dual_averaging` (not public
-# yet, kernel_extensions.jl).
+# state that gives these can be held in place of `dual_averaging`
+# (`step_size_rule`, kernel_extensions.jl).
 #
 #   - `inputs`: the chain gives the target acceptance rate as `target`.
 #   - `offered`: a header may also name `epoch_transitions`, the number of

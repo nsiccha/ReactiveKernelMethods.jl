@@ -1531,6 +1531,12 @@ R.nuts_pieces(::PatientRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
 # A rule that brings an observer of its own: DynamicHMC's texts, and a count of the states visited.
 struct CountedRule <: R.NUTSRule end
 R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule(), metric), leaf_count)
+# The same on Stan's texts, which are DynamicHMC's with another test of a turn.
+struct StanCountedRule <: R.NUTSRule end
+R.nuts_pieces(::StanCountedRule, metric::Val) = merge(R.nuts_pieces(R.StanRule(), metric), leaf_count)
+# The same on BlackJAX's texts. A rule type of another package takes DynamicHMC's kernels, so these pieces are refused.
+struct BlackJAXCountedRule <: R.NUTSRule end
+R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJAXRule(), metric), leaf_count)
 
 @testset "a describing type chooses the texts, beside the Symbols" begin
     target = ext_target()
@@ -1552,6 +1558,25 @@ R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
     @test method_text(build(rule=CountedRule())) == method_text(build(observers=(leaf_count,)))
     @test method_text(build(rule=CountedRule(), observers=(energy_watch,))) ==
         method_text(build(observers=(leaf_count, energy_watch)))
+    # A rule type of another package takes DynamicHMC's kernels. On Stan's texts it is the method that the
+    # keyword gives beside `StanRule()`.
+    @test method_text(build(rule=StanCountedRule())) == method_text(build(rule=R.StanRule(), observers=(leaf_count,)))
+    # On BlackJAX's texts it is refused, in words that name what its author has: the two rules to build on.
+    text = try
+        build(rule=BlackJAXCountedRule())
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's", text)
+    @test occursin("BlackJAXCountedRule()", text)
+    @test occursin("so the two are of one rule. A rule type of another package takes DynamicHMC's kernels in this " *
+        "version: build its pieces with `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`", text)
+    @test !occursin("nuts_family", text)
+    # A method of BlackJAX's rule takes the observer by the keyword, under the Symbol and under the type.
+    blackjax = method_text(build(rule=:blackjax, observers=(leaf_count,)))
+    @test occursin("visited", blackjax) && blackjax != method_text(build(rule=:blackjax))
+    @test method_text(build(rule=R.BlackJAXRule(), observers=(leaf_count,))) == blackjax
     # A layer goes on top of a rule that is itself a layer.
     @test method_text(build(rule=R.StanRule(), layers=(patient_turns,))) ==
         method_text(build(layers=(R.stan_turns, patient_turns)))
@@ -1901,6 +1926,9 @@ end
     @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's, `:dynamichmc`", text)
     text = refused(() -> builders.fixed(pieces=R.nuts_pieces(R.DynamicHMCRule(), :dense)))
     @test occursin("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`", text)
+    # Under a rule of the package the advice names that rule, and no name that a caller does not have.
+    @test occursin("so the two are of one rule: build the pieces with `nuts_pieces` on that rule", text)
+    @test !occursin("nuts_family", text)
 end
 
 # ---- Every target ------------------------------------------------------------

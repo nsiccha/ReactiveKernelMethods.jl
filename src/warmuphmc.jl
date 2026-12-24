@@ -1171,7 +1171,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
-    # rule (not public yet) is bound under that name, and the prototype carries
+    # rule (`step_size_rule`) is bound under that name, and the prototype carries
     # its inputs as `da_<name>` (`warmuphmc_prototype(...; step_size_rule, step_size_start)`).
     # The prototype is the one of this rule, whichever rule it is.
     _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule")
