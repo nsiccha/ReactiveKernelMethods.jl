@@ -852,6 +852,29 @@ admitted chain is left out when a far better sibling finishes. Statuses are
 `stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
 quorum), plus the transient `running` and `awaiting_reference`.
 
+With `min_completed` below the number of chains, which chains are kept depends
+on when they finish, and that can depend on where they are: long trees take
+long. What this does to the kept draws, for three of four chains (the default
+of `WarmupHMCBundle`):
+
+- Where every chain explores the posterior, the mean of the kept draws moves
+  by at most 0.6 of its standard error, towards places with short trees. This
+  bound takes the chains' means and finishing times as jointly normal. It is
+  reached only if a quantity alone decides the finishing time; at a correlation
+  of 0.5 it is 0.3. One fit cannot show it. An average over hundreds of fits
+  can.
+- Where the chains disagree, the one that is left out can be the odd one. A
+  single chain in a mode with slower trees ends as `unfinished`, the three that
+  are kept agree, and R-hat over them can be good. The score speaks against them
+  only if the running chain has at least 64 draws and lies in a mode with far
+  more mass, by the limits above.
+
+`run_fits` computes its diagnostics from the kept chains. Look at every chain's
+status in `admitted_draws(...)["outcomes"]`; the draws of an `unfinished` chain
+are in the trace, which `rkm_trace.posterior_blocks(store, fit_manifest,
+include_excluded=True)` reads. `min_completed=chains` waits for every chain and
+selects none by its time, as the native `run!` does by default.
+
 Three details differ from WarmupHMC:
 
 - The batch is judged after each lockstep round, so many chains can come up
@@ -1235,7 +1258,8 @@ round once, without a row for each fit: an index array that every fit shares
 then indexes as in a single fit. Data that differs is stacked over the fits. A
 batch of one fit shares everything. The two layouts are two programs, so the
 draws for the same seeds can differ between them. The batch manifest's
-`shared_inputs` names the inputs that were passed once.
+`shared_inputs` names the inputs that were passed once, as the prepared data
+names them: a ragged input has several names there.
 
 What is compared is each array that `prepare_data` returns, after the cast to
 the export's precision, by its type, shape and bytes. There is no tolerance,
