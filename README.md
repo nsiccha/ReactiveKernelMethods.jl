@@ -1155,7 +1155,11 @@ policy remain with the consumer. Preparation runs once per fit. Compatible
 prepared shapes, dtypes and static values are grouped, sorted by fit ID and
 batched as fits × chains. Each fit owns its quorum and tuning. No padding is
 used; a final smaller batch compiles at its actual size. Duplicate IDs fail.
-Batches with the same prepared shapes and length share one compilation. The
+A prepared input that is equal in every fit of a batch, bit for bit, is passed
+to the compiled round once, without a row for each fit: an index array that
+every fit shares then indexes as in a single fit. Inputs that differ are stacked
+over the fits. Batches with the same prepared shapes and length, and the same
+inputs shared, share one compilation. The
 bundle keeps it for later `run_fits` calls in the same process, so a study that
 calls the runner repeatedly should reuse one bundle object.
 
