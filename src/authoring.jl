@@ -50,9 +50,12 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
     s
 end
 # `bodies` are the instructions of the methods built from `s`. They say which
-# sizes that decided a branch are sizes of the entries (`_entry_conditions`).
+# sizes that decided a branch are sizes of the entries (`_entry_conditions`),
+# and whether a bank's length is a number that every run has as the example has
+# it (`_check_bank_lengths`).
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
+    _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
         conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
 end
@@ -426,12 +429,10 @@ function _source_literal(s,n,value)
     isnothing(s.layouts) || _record_layout!(s,n,value)
     SetValue(_source_slot(s,n),value)
 end
-# The index of a loop has the type of the numbers up to its count. It has no one
-# value, and its layout is a zero, as that of a number that an equation computes.
 function _source_index(s,n,count)
     if !isnothing(s.layouts)
         _layout_rule!(s,(n,),(count,)) do args
-            zero(eltype(1:only(args)))
+            one(eltype(1:only(args)))
         end
     end
     _source_slot(s,n)
