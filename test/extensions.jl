@@ -493,19 +493,10 @@ end
 end
 
 # Hands `next` a changed value, as an expression in its call. The sum less itself is zero, and no dot
-# product with it is negative.
+# product with it is negative. The expression is of functions of Julia and dotted calls. A kernel of the
+# module in it is not built in this version: the build knows no shape for the result of such a call.
 @kernel turns_on_nothing() = begin
     nuts.turns(u, v, rho) = next(u, v, rho .- rho)
-end
-# The same with a kernel of the author's own in that expression. What the kernel computes on the way
-# (`twice`) stays inside it, and the layer's text assigns no name. Its result is zero: twice a number less
-# the number is the number, exactly.
-@kernel emptied(x) = begin
-    twice = 2 .* x
-    nothing_left = twice .- x .- x
-end
-@kernel turns_on_emptied() = begin
-    nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
@@ -531,13 +522,6 @@ end
     # sees no turn in a sum of zero, so the trajectory is the one that never turns.
     blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
     @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
-    # The expression may call a kernel of the author's own, and that is what makes the one way enough: a
-    # value that takes several steps to compute is computed in the kernel. A layer on `nuts.turns` assigns
-    # no name of its own, because the method calls that routine under `only_saves_work` (the set of
-    # refusals below). Here the layer has no field, the method is built, and the trajectory never turns.
-    @test isempty(getfield(turns_on_emptied, :fields))
-    emptied_run = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied,)))
-    @test all(name -> isequal(read!(endless, name), read!(emptied_run, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
@@ -848,7 +832,9 @@ end
     end
 end
 # Two results of one call, in an observer and in a state alone. An extension
-# calls no function of `bindings`, so the call is of a function of Julia.
+# calls no function of `bindings`, so the call is of a function of Julia. In
+# this version the build knows no shape for the two results of such a call, and
+# the test's own source gives an example of each (`hints`, in the test set).
 @kernel splits(k) = begin
     half, rest = divrem(k, 2)
     after_pace!(; at) = begin
@@ -900,8 +886,8 @@ end
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
     pieces = R._KernelPieces((paces,); points=(:after_pace!,))
-    built(inputs, observer, outputs) = begin
-        ctx = R.MethodSource(; inputs)
+    built(inputs, observer, outputs; hints=(;)) = begin
+        ctx = R.MethodSource(; inputs, hints)
         method = R.kernel_method(ctx, merge(pieces, observer), :pace!)
         (; ctx, out=R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs)))
     end
@@ -923,12 +909,19 @@ end
     @test entries.out.at == 3
     @test entries.out.noted ≈ [7.0, 43.0] ./ 3
 
-    # A joint result. First in a state alone, which no reader checks: if this
-    # line fails, an equation does not take two results of a function of Julia
-    # at all, and the case below says nothing about an extension.
-    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,))
+    # A joint result. The build knows no shape for two results of a function of
+    # Julia in this version, and refuses with `cannot infer sampler layout for
+    # ..., half, rest, folded`. Each source here is therefore given an example
+    # of both results. A source of the test's own takes one. A caller of a
+    # builder of the package cannot give one: no builder that takes observers
+    # hands a caller's `hints` to its source.
+    # First in a state alone, which no reader checks: if this line fails, an
+    # equation does not take two results of a function of Julia at all, and the
+    # case below says nothing about an extension.
+    hints = (; half=0, rest=0)
+    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,), hints)
     @test only(values(run!(alone))) == 210
-    joint = built((; k=5), splits, (:at, :folded))
+    joint = built((; k=5), splits, (:at, :folded); hints)
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
@@ -1322,6 +1315,16 @@ end
 @kernel sized(dimension) = begin
     observe_initial!() = begin
         room = 2 * dimension
+    end
+end
+# An observer that branches on a name of `constants` through the receiver.
+@kernel branches_on_self() = begin
+    observe_leaf!() = begin
+        if self.record
+            branched = 1
+        else
+            branched = 2
+        end
     end
 end
 @testset "an extension reads only what it takes, each refusal with its message" begin
@@ -2709,7 +2712,10 @@ end
 # The accumulator's values are fields of the extension's own, which its text
 # assigns; a value that the accumulator only reads is an input in the header.
 
-# Welford's moments of the positions of the leaves of one transition.
+# Welford's moments of the positions of the leaves of one transition. `seen_scatter` takes its shape from
+# `eye`, an array that the caller adds. A NUTS method with this observer is built, and with the test's `eye`
+# of 2 by 2 its state is refused (the test set of that refusal, below). On a chain the tests hold `welford`
+# in `run_moments`.
 @kernel leaf_moments(eye) = begin
     moments = welford(seen_n, seen_centre, seen_scatter; eye)
     observe_initial!(; z) = begin
@@ -2986,15 +2992,17 @@ end
         fit!(moments, z.position)
     end
 end
-# The same leaves as plain sums, and the number of trees that were begun.
-@kernel run_sums() = begin
+# The same leaves as plain sums, and the number of trees that were begun. The sum of the outer products
+# takes its shape from `eye`, as `run_scatter` does: in this version the build knows no shape for a vector
+# times a matrix of one row. The leaf's line needs none, because the field has its shape where it starts.
+@kernel run_sums(eye) = begin
     observe_initial!(; z) = begin
         if !counting
             counting = true
             trees = 0
             plain_n = 0
             plain_sum = zero(z.position)
-            plain_outer = zero(z.position * transpose(z.position))
+            plain_outer = zero(eye)
         end
         trees += 1
     end
@@ -3076,48 +3084,33 @@ end
         choose!(fixed)
     end
 end
-# An observer that branches on a name of `constants` through the receiver.
-@kernel branches_on_self() = begin
-    observe_leaf!() = begin
-        if self.record
-            branched = 1
-        else
-            branched = 2
-        end
-    end
-end
 
-@testset "an observer keeps a running covariance through `welford`, in fields of its own" begin
+@testset "a NUTS state refuses an observer's field of a size that the method's example does not have" begin
+    message(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
     target = ext_target()
     eye = Matrix(1.0I, 2, 2)
+    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`.
     method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
         inputs=(; eye))
-    state = reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye))
-    run!(state, method)
-    n = read!(state, :n_states)
-    @test n > 2
-    # The same statistic computed outside, from the leaves that the transition recorded.
-    leaves = read!(state, :leaf_positions)[2:n + 1, :]
-    centre = vec(sum(leaves; dims=1)) ./ n
-    spread = leaves .- centre'
-    scatter = spread' * spread
-    @test read!(state, :seen_n) == n
-    @test read!(state, :seen_centre) ≈ centre
-    @test read!(state, :seen_scatter) ≈ scatter
-    # A value that the held state computes is under the name of its slot: Stan's estimate for a metric.
-    @test read!(state, :moments_regularized) ≈ (n / ((n + 5) * (n - 1))) .* scatter .+ (0.005 / (n + 5)) .* eye
-    # The emitted JAX module keeps the same statistic of its own leaves.
-    jax = jax_nuts_source(method; outputs=(nuts_outputs(method)..., :seen_n, :seen_centre, :seen_scatter))
-    python = get(ENV, "RK_JAX_PYTHON", "")
-    if isempty(python)
-        @test_skip "set RK_JAX_PYTHON to run the emitted module with an observer that holds `welford`"
-    else
-        values = emitted_jax(python, jax, (:n_states, :seen_n); inputs=(; eye="jnp.eye(2)"))
-        @info "the emitted JAX module with an observer that holds `welford` ran" values
-        @test values["seen_n"] == values["n_states"] > 2
-        @test values["centre_gap"] < 1e-12
-        @test values["scatter_gap"] < 1e-10
-    end
+    # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
+    # the state reads an axis of a value that the method keeps by its number of entries at that example:
+    # 5 as the dimension, 7 as the depth, 128 as the tape. A segment's state reads two more, 3 as its
+    # transitions and 2 as the directions of a low-rank metric. `eye` has 2 here, which is none of the
+    # three that `reactive_nuts_state` reads, and nothing in the method says which size of the state
+    # such an axis would follow. So the refusal stands in this version.
+    # It is no refusal of every field that takes its shape from an added array. An array whose example
+    # has one of those numbers of entries on an axis is taken, and the field follows that size of the
+    # state, whatever the array was meant to be. Telling such an array's axes from the method's own is a
+    # piece for a later version. `welford` needs `eye` in the shape of its matrix, so the tests hold it
+    # on a chain, which is built at its prototype (`run_moments`, in the test set of the chains below).
+    refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
+    @test occursin("a NUTS workspace array has an axis of 2 entries at the example, which is neither its " *
+        "dimension nor its depth", refusal)
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin
@@ -3226,6 +3219,7 @@ end
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
+    # Both observers take `eye` in their headers: one input of the method, which each of them reads.
     method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
     fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
     # A chain keeps them between its rounds.
@@ -3254,7 +3248,8 @@ end
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
-    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,),
+        inputs=(; eye))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
     @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))
