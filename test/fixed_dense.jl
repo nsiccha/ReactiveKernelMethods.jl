@@ -57,8 +57,14 @@ end
         build(update) = compile_state_transition(DenseWindowPieces.step_size_rule, update,
             (; acceptance=T(0.5), settings..., held(start)...); outputs=(state..., :step_size))
         again, adapt, adapt_used = build(:again!), build(:adapt!), build(:adapt_used!)
-        restarted = run!(again; held(start)..., da_log_step_bar=log(T(0.7)))
+        # `again!` restarts the state from the step size it keeps. Once an update has run, at iteration
+        # two or later, that is the exponential of the average, whatever the step of the next transition.
+        restarted = run!(again; held(start)..., da_m=2, da_log_step_bar=log(T(0.7)))
         @test values(restarted)[1:5] === values(dual_averaging_restart(exp(log(T(0.7)))))
+        # A state at the iteration of its restart has averaged no step: its `log_step_bar` is the zero
+        # of the restart. It keeps the step size it was restarted from, and not `exp(0) = 1`.
+        unmoved = run!(again; held(start)...)
+        @test values(unmoved)[1:5] === values(dual_averaging_restart(exp(log(T(0.3)))))
         # Stan's update as DynamicHMC and WarmupHMC run it: the first one is iteration two, and the
         # average takes the step this update proposes.
         ours, theirs = held(start), start
