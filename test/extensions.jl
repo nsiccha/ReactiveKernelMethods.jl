@@ -2932,6 +2932,26 @@ end
     end
 end
 
+# `nuts_segment_method` has a keyword of the same name that takes another thing, a pure kernel.
+@testset "a segment refuses the warm-up's kind of step-size rule in the package's words" begin
+    said(f) = try
+        f()
+        "built"
+    catch err
+        err isa ArgumentError ? sprint(showerror, err) : "a $(typeof(err))"
+    end
+    text = said(() -> nuts_segment_method(; value_and_gradient=ext_target(), step_size_rule=kept_step))
+    @test occursin("the `step_size_rule` of `nuts_segment_method` is a `PureKernel` that the segment calls after " *
+        "every transition, as `dual_averaging_rule(float_type)` is, and got the state `kept_step`", text)
+    @test occursin("is the step-size rule of `warmuphmc_method` and `warmuphmc_prototype`", text)
+    # The type of a state is no public name, and the refusal does not print it.
+    @test !occursin("_KernelState", text)
+    text = said(() -> nuts_segment_method(; value_and_gradient=ext_target(), step_size_rule=:dual_averaging))
+    @test occursin("as `dual_averaging_rule(float_type)` is, and got a `Symbol`", text)
+    # The rule that the keyword takes is taken as before.
+    @test said(() -> nuts_segment_method(; value_and_gradient=ext_target(), step_size_rule=dual_averaging_rule(Float64))) == "built"
+end
+
 @testset "an input of an extension's own reaches a state that it holds where it is given" begin
     target = ext_target()
     given = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(gives_limit,),

@@ -373,6 +373,13 @@ this file. An entry that breaks something a dependant relies on says
   field. The refusal now says that the observer is in the method twice and
   where the first one came from, and `merge` refuses to add to pieces an
   extension that they hold.
+- **`nuts_segment_method` refuses a rule state in words.** Its
+  `step_size_rule` is a `PureKernel`, as `dual_averaging_rule(float_type)`
+  is, and the keyword of the same name on `warmuphmc_method` takes a state.
+  A state given to the segment was stopped by the type on the keyword, with
+  Julia's error and the type of the state in it. The segment now refuses it
+  in words that name `dual_averaging_rule` and say where a rule state is
+  taken, and the manual says which builders take one.
 - **A rule type without its parentheses gets a word about them.**
   `rule=StanRule` is refused as before, by every builder with a `rule`, and
   the refusal now ends "a rule type is given as a value of it,

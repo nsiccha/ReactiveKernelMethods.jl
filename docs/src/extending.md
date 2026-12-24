@@ -172,7 +172,9 @@ A rule may hold a state in its own text, and that state may be the package's dua
 code("test/extensions.jl"; from=r"^@kernel holds_averaging", to=r"^end$", limit=12)
 ```
 
-A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told. `fixed_dense_method` has no such keyword.
+A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told.
+
+A rule state is taken by `warmuphmc_method` and by `warmuphmc_prototype`. `fixed_dense_method` has no such keyword. `nuts_segment_method` has a keyword of the same name that takes another thing: a `PureKernel` that the segment calls after every transition, as `dual_averaging_rule(float_type)` is. It refuses a rule state.
 
 ## Choose the texts of a NUTS method by a type
 

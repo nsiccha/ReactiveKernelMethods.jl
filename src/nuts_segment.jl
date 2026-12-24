@@ -240,11 +240,24 @@ ends of the runs `path`, `pending`, `half` and `waiting`, which
 [`nuts_segment_prototypes`](@ref) makes. With a diagonal metric and under
 `:blackjax` the keyword is refused.
 
+`step_size_rule` is a `PureKernel`, as [`dual_averaging_rule`](@ref) describes. The keyword of this
+name on [`warmuphmc_method`](@ref) takes another thing, a state with the updates `restart!` and `fit!`,
+which a segment refuses.
+
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
 """
 function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
-        step_size_rule::PureKernel=dual_averaging_rule(float_type),
+        step_size_rule=dual_averaging_rule(float_type),
         keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+    # The rule of a segment is a pure kernel. The warm-up's keyword of this name takes a state, so a state
+    # is what a caller may bring here: it is refused in words, and not by the type on the keyword, which
+    # would print the type of the state.
+    step_size_rule isa PureKernel || throw(ArgumentError(
+        "the `step_size_rule` of `nuts_segment_method` is a `PureKernel` that the segment calls after every " *
+        "transition, as `dual_averaging_rule(float_type)` is, and got " * (step_size_rule isa _KernelState ?
+            "the state `$(step_size_rule.name)`. A state with the updates `restart!` and `fit!` is the " *
+            "step-size rule of `warmuphmc_method` and `warmuphmc_prototype`, which hold it in place of their " *
+            "dual averaging" : "a `$(typeof(step_size_rule))`")))
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
     rule = _nuts_asked(rule, pieces)
     d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
