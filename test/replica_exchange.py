@@ -292,12 +292,16 @@ def check_resume(gaussian, methods, output):
 
 
 def check_stop_before_checkpoint(gaussian, methods, output):
-    """Stop a replica batch while its lanes are sized, then resume the run.
+    """Stop a replica batch before its first lane checkpoint is committed, then resume the run.
 
-    Sizing the lanes comes before the batch's first lane checkpoint, and on a
-    card it compiles the stages and can raise `MemoryError`. The resume must
-    start that batch again in its own folder and run the batch after it, and
-    both must give what a run that never stopped gives.
+    In two runs, at two places. The first is while the lanes are sized: that
+    comes before the batch's first lane checkpoint, and on a card it compiles
+    the stages and can raise `MemoryError`. The second is the first write of
+    arrays to the batch's folder, which is the lane checkpoint's own: the plan
+    of the lanes is known by then and nothing is committed yet. Either stop
+    must leave no manifest in the batch's folder. The resume must start that
+    batch again in its own folder and run the batch after it, and both must
+    give what a run that never stopped gives.
     """
     fixture = output / "early-stop"
     fixture.mkdir(parents=True)
@@ -311,26 +315,36 @@ def check_stop_before_checkpoint(gaussian, methods, output):
     options = dict(batch_size=1, segment_draws=bundle.segment_length)
     reference = run_fits(bundle, jobs, output / "never-stopped", **options)
     assert all(a["status"] == "complete" for a in reference["attempts"].values()), reference["attempts"]
-    run = output / "stopped-early"
-    with patch("rkm_replica.replica_lane_plan", side_effect=MemoryError("no room for one ladder")):
-        with np.testing.assert_raises_regex(MemoryError, "no room for one ladder"):
-            run_fits(bundle, jobs, run, **options)
-    stopped = fit_ledger(run)["attempts"]
-    assert stopped["fit0"]["status"] == "interrupted" and stopped["fit0"]["error_type"] == "MemoryError", stopped
-    assert stopped["fit1"]["status"] == "pending", stopped
-    ledger = run_fits(bundle, jobs, run, resume=True, **options)
-    assert ledger["attempts"] == reference["attempts"], ledger["attempts"]
-    for job in jobs:
-        group = ledger["attempts"][job.fit_id]["group"]
-        store = Store(run / group)
-        final = store.manifest()
-        # Nothing was committed to continue from: the batch ran from its start.
-        assert "resumed_at_rounds" not in final and "lane_state" not in final
-        assert not list(store.directory.glob("*.npz"))
-        expected = Store(output / "never-stopped" / group).manifest()
-        assert final["fits"] == expected["fits"] and final["rounds"] == expected["rounds"], job.fit_id
-    print("stopped while the first batch's lanes were sized: the resume ran that batch from its start and "
-          "the batch after it, each with the trace blocks and outcomes of a run that never stopped")
+    stops = (
+        ("while the first batch's lanes were sized", "stopped-early", MemoryError("no room for one ladder"),
+         lambda error: patch("rkm_replica.replica_lane_plan", side_effect=error)),
+        ("at the first write of the first batch's lane checkpoint", "stopped-at-the-checkpoint",
+         OSError("no room for the checkpoint"), lambda error: patch.object(Store, "write_arrays", side_effect=error)))
+    for where, name, error, stop in stops:
+        run = output / name
+        with stop(error) as stopped_at:
+            with np.testing.assert_raises_regex(type(error), str(error)):
+                run_fits(bundle, jobs, run, **options)
+            assert stopped_at.call_count == 1, (where, stopped_at.call_count)
+        stopped = fit_ledger(run)["attempts"]
+        assert stopped["fit0"]["status"] == "interrupted", stopped
+        assert stopped["fit0"]["error_type"] == type(error).__name__, stopped
+        assert stopped["fit1"]["status"] == "pending", stopped
+        # The stop left no manifest: nothing says that this batch can be continued.
+        assert not (run / stopped["fit0"]["group"] / "manifest.json").exists(), where
+        ledger = run_fits(bundle, jobs, run, resume=True, **options)
+        assert ledger["attempts"] == reference["attempts"], ledger["attempts"]
+        for job in jobs:
+            group = ledger["attempts"][job.fit_id]["group"]
+            store = Store(run / group)
+            final = store.manifest()
+            # Nothing was committed to continue from: the batch ran from its start.
+            assert "resumed_at_rounds" not in final and "lane_state" not in final
+            assert not list(store.directory.glob("*.npz"))
+            expected = Store(output / "never-stopped" / group).manifest()
+            assert final["fits"] == expected["fits"] and final["rounds"] == expected["rounds"], job.fit_id
+        print(f"stopped {where}: no manifest was left, the resume ran that batch from its start and "
+              "the batch after it, each with the trace blocks and outcomes of a run that never stopped")
 
 
 def check_centering(export, methods, output):
