@@ -60,11 +60,12 @@ function _check_packages(fits)
     try
         fits._environment()
     catch err
-        err isa PyException || rethrow()
-        throw(ArgumentError("device=:gpu: RKM's fit runner cannot record its Python environment. It needs " *
-            "BlackJAX and the packages of `python/requirements-fits.txt` in PythonCall's Python: " *
-            "`python -m pip install blackjax -r $(joinpath(pkgdir(RKM), "python", "requirements-fits.txt"))`. " *
-            "Python said: " * sprint(showerror, err)))
+        err isa PyException && pyisinstance(err.v, pyimport("importlib.metadata").PackageNotFoundError) || rethrow()
+        # PythonCall's own Python. The one on the path is often another.
+        python, requirements = pyimport("sys").executable, joinpath(pkgdir(RKM), "python", "requirements-fits.txt")
+        throw(ArgumentError("device=:gpu: PythonCall's Python lacks a package that RKM's fit runner needs. " *
+            "Install BlackJAX and the packages of `python/requirements-fits.txt` there: " *
+            "`$python -m pip install blackjax -r $requirements`. Python said: " * sprint(showerror, err)))
     end
     nothing
 end

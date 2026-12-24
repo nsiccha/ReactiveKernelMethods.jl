@@ -125,13 +125,23 @@ end
 @testset "Julia's GPU sampler names the packages that its Python lacks" begin
     fits = EXT._python().fits
     @test EXT._check_packages(fits) === nothing
-    missing_package = pyimport("importlib.metadata").PackageNotFoundError("arviz-stats")
-    patch = pyimport("unittest.mock").patch("importlib.metadata.version", side_effect=missing_package)
-    patch.start()
-    try
-        @test_throws r"requirements-fits\.txt.*arviz-stats"s EXT._check_packages(fits)
-    finally
-        patch.stop()
+    # What the check throws if Python raises `failure` where it looks up a package's version.
+    function thrown(failure)
+        patch = pyimport("unittest.mock").patch("importlib.metadata.version", side_effect=failure)
+        patch.start()
+        try
+            EXT._check_packages(fits)
+            nothing
+        catch err
+            err
+        finally
+            patch.stop()
+        end
     end
+    err = thrown(pyimport("importlib.metadata").PackageNotFoundError("arviz-stats"))
+    @test err isa ArgumentError && occursin("No package metadata was found for arviz-stats", err.msg)
+    @test occursin("`$(pyimport("sys").executable) -m pip install blackjax -r ", err.msg)
+    # Any other failure keeps Python's own words.
+    @test thrown(pybuiltins.OSError("no such device")) isa PyException
 end
 end
