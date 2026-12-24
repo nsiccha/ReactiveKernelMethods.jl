@@ -1,6 +1,7 @@
 # One fixed-metric NUTS transition, emitted to portable C++ and called from a
 # generated C11 host through the RK record header. Deterministic synthetic
-# inputs and supplied variates only: no chain, fit or inference comparison.
+# inputs, with supplied variates or a stream's key: no chain, fit or inference
+# comparison.
 module PortableNUTS
 using Test, Random
 using LinearAlgebra: dot, Diagonal
@@ -87,19 +88,19 @@ end
 # One C11 program: every parity case, then every failure. A failure prints its
 # status and whether the call left the output record and every buffer exactly
 # as they were.
-function host_source(name, cases, expected; failures=())
+function host_source(name, cases, expected; failures=(), entry=ENTRY)
     decl, body = String[], IOBuffer()
     for (k, (args, out)) in enumerate(zip(cases, expected))
         println(body, "static void case_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
         println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
-        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), ENTRY)
+        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
         foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
         println(body, "  int status = $name(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
         foreach(n -> emit_print(body, "$k $n", "out.rk_result.rk_$n", out[n]), keys(out))
         println(body, "}")
     end
     for (k, f) in enumerate(failures)
-        refusal!(body, decl, name, "failure", k, NamedTuple{ENTRY}(f.args), f.outputs; f.spare)
+        refusal!(body, decl, name, "failure", k, NamedTuple{entry}(f.args), f.outputs; f.spare)
     end
     calls = vcat(["case_$k" for k in eachindex(cases)], ["failure_$k" for k in eachindex(failures)])
     host_program(decl, String(take!(body)), calls)
@@ -213,5 +214,67 @@ end
             @test lines[("failure", "$k")] == "status $(f.status) unchanged 1"
         end
     end
+end
+
+# With a stream an entry takes the chain's key and the number of a transition
+# in place of the tapes, and draws inside the call. A normal number takes the
+# C library's logarithm, which can differ from Julia's in the last bit
+# (`portable_c_host.jl`). A transition carries that to a coordinate next to
+# zero, so a value has an allowance of its own there.
+const DRAWN_ATOL = 1e-12
+# Every value that a call returned, and the status of each call it must refuse.
+function drawn_parity(source, header, name, all_cases, expected, refused; entry)
+    broken = [(; args, outputs=expected[end], spare=Dict{Symbol,Int}()) for args in refused]
+    lines = output_lines(compile_and_run(source, header,
+        host_source(name, all_cases, expected; failures=broken, entry)))
+    check(k, path, value) = @test parity(lines, k, path, value; atol=DRAWN_ATOL)
+    check(k, path, value::NamedTuple) = foreach(n -> check(k, "$path.$n", value[n]), keys(value))
+    for (k, out) in enumerate(expected)
+        @test lines[("case", "$k")] == "status 0"
+        foreach(n -> check(k, "$n", out[n]), keys(out))
+    end
+    for k in eachindex(broken)
+        @test lines[("failure", "$k")] == "status 1 unchanged 1"
+    end
+end
+
+@testset "portable NUTS transition from a stream, compiled: $metric" for metric in (:diagonal, :dense)
+    graph = method(:dynamichmc, metric, :stream)
+    entry = (:chain_key, :transition, ENTRY[2:end]...)
+    # Another chain and another transition in every case, and a key below zero.
+    all_cases = [(; chain_key=Int64((-1)^k * 1_000_003k), transition=2k - 1, a[ENTRY[2:end]]...)
+                 for (k, a) in enumerate(cases(metric))]
+    expected = map(args -> native(graph, args), all_cases)
+    @test all(((args, out),) -> out.transition == args.transition + 1, zip(all_cases, expected))
+    a = all_cases[end]
+    refused = [merge(a, (; transition=0)), merge(a, (; max_depth=-1)), merge(a, (; gradient=a.gradient[1:end-1]))]
+    source = nuts_cpp_source(graph; all_cases[1]...)
+    # Neither a key nor a number is in the emitted text.
+    @test source == nuts_cpp_source(graph; a...)
+    drawn_parity(source, nuts_cpp_header(graph; a...), :nuts_transition, all_cases, expected, refused; entry)
+end
+
+@testset "portable NUTS segment from a stream, compiled" begin
+    graph = nuts_segment_method(; value_and_gradient=TARGET, randomness=nuts_randomness(:stream))
+    program = resolve_method(graph; valid=nuts_segment_inputs(graph), outputs=nuts_segment_outputs(graph))
+    function made(args)
+        values = nuts_segment_prototypes(graph; args...)
+        NamedTuple{program.outputs}(run_resolved(program, map(n -> values[n], program.inputs)...))
+    end
+    entry = (:chain_key, :first_transition, :position, :logdensity, :gradient, :step_size, :inverse_mass,
+        :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
+    a = case(Xoshiro(20261224), 3, 4, :diagonal)
+    whole = (; chain_key=Int64(17), first_transition=1, a.position, a.logdensity, a.gradient, step_size=0.4,
+        a.inverse_mass, adaptation=(; dual_averaging_state(0.4)..., adapting=true), a.control, n_transitions=6,
+        a.max_depth, a.divergence_threshold)
+    # The whole segment, its first part, and the rest from the state that the first part returned.
+    part = merge(whole, (; n_transitions=2))
+    rest = merge(whole, made(part)[(:position, :logdensity, :gradient, :step_size, :adaptation, :first_transition)],
+        (; n_transitions=4))
+    all_cases = [whole, part, rest]
+    expected = map(made, all_cases)
+    @test expected[3].position == expected[1].position && expected[3].first_transition == 7
+    drawn_parity(nuts_segment_cpp_source(graph; whole...), nuts_segment_cpp_header(graph; whole...), :nuts_segment,
+        all_cases, expected, [merge(whole, (; first_transition=0))]; entry)
 end
 end

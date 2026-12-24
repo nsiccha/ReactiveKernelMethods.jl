@@ -12,6 +12,7 @@ module NUTSStream
 using Test, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernels: @kernel, random_fold, random_uniform, random_bool, random_normals, rk_cholesky_lower
 import ReactiveKernelMethods as RKM
+import JSON
 
 include("portable_gaussian.jl")
 
@@ -304,7 +305,8 @@ end
     variates = columns(Float64, KEY, 1:2)
     run = (; options..., adapting(Float64)..., n_transitions=2)
     segments = (tape=segment_method(nothing), stream=segment_method(stream))
-    steps = map(randomness -> nuts_advance_method(; value_and_gradient=TARGET, randomness), (tape=nothing, stream=stream))
+    steps = map(randomness -> nuts_advance_method(; value_and_gradient=TARGET, randomness),
+        (tape=nothing, stream=stream))
     for (forms, prototypes, values, number) in ((segments, nuts_segment_prototypes, run, :first_transition),
             (steps, nuts_advance_prototypes, options, :transition))
         named(number_given) = NamedTuple{(number,)}((number_given,))
@@ -340,6 +342,152 @@ end
     @test values.transition === 5
     # On a method with a stream the name is the method's.
     @test_throws ArgumentError transition_method(:stream; observers=(numbered,), inputs=(; transition=5))
+end
+
+# ---- The emitted entries -------------------------------------------------
+
+@testset "the portable entry of one transition, $rule, $metric, $T" for (rule, metric, T) in cases(:diagonal, :dense)
+    options = entry(T, metric)
+    tape, stream = transition_method.((:injected_graph, :stream); rule, metric, float_type=T)
+    expected = played(tape, options, 3)
+    now = (; options..., expected[2].position, expected[2].logdensity, expected[2].gradient)
+    kernel = nuts_transition_kernel(stream; now..., chain_key=KEY)
+    @test kernel.have == (:chain_key, :transition, :position, :logdensity, :gradient, :step_size, :inverse_mass,
+        :control, :max_depth, :divergence_threshold)
+    @test nuts_transition_kernel(stream; cached=false, options..., chain_key=KEY).have ==
+        filter(name -> name ∉ (:logdensity, :gradient), kernel.have)
+    given = (; now..., divergence_threshold=T(1000), chain_key=Int64(KEY), transition=3)
+    entered(values) = invoke_kernel(kernel, map(name -> values[name], kernel.have)...)
+    out = entered(given)
+    @test keys(out) == nuts_outputs(stream)
+    @test isequal(out[nuts_outputs(tape)], expected[3]) && out.transition === 4
+    @test_throws "counts a chain's transitions from 1" entered(merge(given, (; transition=0)))
+    @test_throws DimensionMismatch entered(merge(given, (; gradient=now.gradient[1:end-1])))
+end
+
+@testset "a portable entry draws from a stream or reads tapes" begin
+    # The default mode calls Julia's own generator, which no other target has.
+    @test_throws "nuts_randomness(:stream)" nuts_transition_kernel(transition_method(:native);
+        entry(Float64, :diagonal)..., key=UInt64(1))
+end
+
+# Emission to JAX needs the types of the target's arguments.
+typed_target(::Type{T}) where {T} = PureKernel(portable_gaussian; have=(:position, :control),
+    want=(:logdensity, :gradient), types=(; position=Vector{T}, control=Vector{T}))
+jax_method(mode, ::Type{T}=Float64; more...) where {T} = reactive_nuts_method(; value_and_gradient=typed_target(T),
+    float_type=T, randomness=nuts_randomness(mode), more...)
+
+@testset "the module of one transition names the chain and imports nothing of the package" begin
+    stream, tape = jax_nuts_source.(jax_method.((:stream, :injected)))
+    @test occursin("\nDRAWS_FROM_STREAM = True\n", stream) && !occursin("DRAWS_FROM_STREAM", tape)
+    @test occursin("\ndef pack_inputs(chain_key, transition, position,", stream)
+    @test occursin("\ndef pack_inputs(key, position,", tape)
+    @test !occursin("rkm_", stream)
+end
+
+# A value for Python: its type, its size and its numbers by row. JSON has no
+# number for an infinite one.
+stored(x::Union{Tuple,NamedTuple}) = Dict("tuple" => [stored(v) for v in x])
+stored(x::AbstractArray) = Dict("dtype" => string(eltype(x)), "shape" => collect(size(x)),
+    "values" => written.(vec(permutedims(x, ndims(x):-1:1))))
+stored(x::Number) = Dict("dtype" => string(typeof(x)), "values" => written(x))
+written(x::AbstractFloat) = isfinite(x) ? x : string(x)
+written(x) = x
+by_name(x::NamedTuple) = Dict(String(name) => stored(value) for (name, value) in pairs(x))
+
+# What both entries return of a transition.
+const COMPARED = (:position, :logdensity, :gradient, :depth, :n_states, :diverged, :acceptance_rate)
+
+# The module of one transition, and a chain from its first transition on.
+function write_transitions(directory, name, metric, ::Type{T}, n) where {T}
+    options = entry(T, metric)
+    write(joinpath(directory, "$name.py"), jax_nuts_source(jax_method(:stream, T; metric)))
+    logdensity, gradient = gaussian(options.position, options.control)
+    expected = played(transition_method(:injected_graph; metric, float_type=T), options, n)
+    first_state = (; options.position, logdensity, gradient, options.step_size, options.inverse_mass, options.control)
+    Dict("name" => name, "chain_key" => KEY, "max_depth" => DEPTH, "start" => by_name(first_state),
+        "expected" => [by_name(out[COMPARED]) for out in expected])
+end
+
+# One leapfrog step of a caller that maps over chains. `draws` is a chain's key
+# or its tapes: the two entries take the same arguments in the same order.
+module Caller
+using ReactiveKernelMethods: @kernel
+@kernel chain(position0) = begin
+    position = position0
+end
+@kernel step!(s; tree, draws, number, logdensity, gradient, step_size, inverse_mass, control, max_depth,
+        divergence_threshold) = begin
+    result = advance(tree, draws, number, s.position, logdensity, gradient, step_size, inverse_mass, control,
+        max_depth, divergence_threshold)
+    s.position = result[2]
+    return result
+end
+end
+
+# The one-step entry for a batch of chains, each with a key of its own and at
+# a transition of its own. The same chains read their variates in a second
+# module, whose time Python reports beside the first one's.
+function write_batch(directory, n)
+    options, chains = start(Float64, :diagonal), [(KEY + lane, 1 + 2lane) for lane in 0:3]
+    same = (; tree=nuts_advance_state(options.position, DEPTH), options.logdensity, options.gradient,
+        options.step_size, options.inverse_mass, options.control, options.max_depth, divergence_threshold=1000.0)
+    function emitted(name, kernel, lanes)
+        example = (; position0=options.position, first(lanes)..., same...)
+        result = invoke_kernel(kernel, example.tree, example.draws, example.number, example.position0,
+            map(field -> example[field], kernel.have[5:end])...)
+        step = compile_state_transition(Caller.chain, Caller.step!, example; bindings=(; advance=kernel),
+            hints=(; result), outputs=(:result,))
+        # A check that fails is one of its chain alone, as the README has it for a map over chains.
+        write(joinpath(directory, "$name.py"), jax_source(step; data=(:max_depth,), runtime_checks=:checkify))
+        Dict("name" => name, "fields" => collect(String.(keys(result))),
+            "lanes" => [by_name(merge(example, lane)) for lane in lanes])
+    end
+    kernel(; draws...) = nuts_advance_kernel(; value_and_gradient=TARGET, options..., draws...)
+    stream = [(; draws=root, number) for (root, number) in chains]
+    tape = [(; draws=columns(Float64, root, number:number+n-1), number=1) for (root, number) in chains]
+    expected = map(chains) do (root, number)
+        done = played(transition_method(:injected_graph), entry(Float64, :diagonal), n;
+            variates=t -> tapes(root, number + t - 1))
+        [by_name(out[COMPARED]) for out in done]
+    end
+    Dict("max_depth" => DEPTH, "first" => last.(chains), "expected" => expected,
+        "stream" => emitted("step_stream", kernel(; randomness=nuts_randomness(:stream), chain_key=KEY), stream),
+        "tapes" => emitted("step_tapes", kernel(; variates=first(tape).draws), tape))
+end
+
+@testset "the entries in JAX" begin
+    if haskey(ENV, "RK_JAX_PYTHON")
+        mktempdir() do directory
+            # A `Float32` chain has no run behind it, here as in the warm-ups
+            # (`test/warmup_draws.jl`): a 32-bit module holds what a fold
+            # gives as one of JAX's typed keys, and the entry takes an
+            # integer. Python tries it and the test reports what happened.
+            single = try
+                write_transitions(directory, "single", :diagonal, Float32, 3)
+            catch error
+                sprint(showerror, error)
+            end
+            cases = Dict("transitions" => [write_transitions(directory, String(metric), metric, Float64, 4)
+                    for metric in (:diagonal, :dense)],
+                "batch" => write_batch(directory, 4),
+                "single" => single isa String ? nothing : single)
+            write(joinpath(directory, "cases.json"), JSON.json(cases))
+            script = joinpath(@__DIR__, "nuts_stream.py")
+            environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
+                "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
+            @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
+            file = joinpath(directory, "single.json")
+            answer = single isa String ? Dict("outcome" => "not emitted", "words" => single) :
+                isfile(file) ? JSON.parsefile(file) : Dict("outcome" => "no answer", "words" => "")
+            println("one transition, Float32, in JAX: ", answer["outcome"], ". ", answer["words"])
+            outcome = answer["outcome"]
+            @test outcome in ("agrees", "differs", "refused", "not emitted")
+            @test outcome == "agrees" broken=(outcome != "agrees")
+        end
+    else
+        @test_skip "set RK_JAX_PYTHON to run the entries that draw from a stream in JAX"
+    end
 end
 
 end
