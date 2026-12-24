@@ -50,7 +50,6 @@ _refuse(what, instead) = throw(ArgumentError("a kernel update cannot use $what; 
 
 const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
-_is_literal(x) = x isa Union{Bool,Number}
 _strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
     _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
 _statements(x) = Meta.isexpr(x, :block) ? copy(x.args) : Any[x]
@@ -230,6 +229,36 @@ end
 _is_entry_index(i) = _is_dotted_name(i) ||
     (Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[3] === 1 && _is_dotted_name(i.args[2]))
 
+# The places `at` of the arguments `args` in the order in which Julia computes
+# them: from left to right, and those after a `;` last. Julia's syntax tree has
+# the part after the `;` first.
+_in_order(args, at=eachindex(args)) = Int[Int[i for i in at if !Meta.isexpr(args[i], :parameters)];
+    Int[i for i in at if Meta.isexpr(args[i], :parameters)]]
+
+# Can a step inside the later argument `x` overwrite what `a` reads? Before a
+# positional argument with a step every value is held. A draw writes only its
+# generator, so before a keyword that draws only what reads the generator is
+# held: a table of data is not copied, and a value that the build fixes, which
+# no name can take in an update, stays where it is.
+function _overwrites(s, x, a)
+    Meta.isexpr(x, (:kw, :parameters)) || return _writes_state(s, x)
+    read = _syntax_names!(Set{Symbol}(), a)
+    apart(call) = first(call.args) in values(_DRAW_METHODS) && _kr_root(call.args[2]) ∉ read
+    writes(y) = y isa Expr && y.head !== :-> &&
+        ((_is_method_call(s, y) && first(y.args) ∉ s.pure && !apart(y)) || any(writes, y.args))
+    writes(x)
+end
+# The argument `x` with the values that it reads now, under a name of their own.
+function _hold!(s, out, x)
+    Meta.isexpr(x, :kw, 2) && return Expr(:kw, first(x.args), _hold!(s, out, last(x.args)))
+    Meta.isexpr(x, :..., 1) && return Expr(:..., _hold!(s, out, only(x.args)))
+    _reads_quantity(s, x) && x ∉ s.fresh ? _save!(s, out, x) : x
+end
+# A number, a function, a `Symbol` and `nothing` are no quantity, and an
+# anonymous function reads its names when it is called.
+_reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_name(s, x) :
+    x isa Expr && x.head !== :-> && any(a -> _reads_quantity(s, a), x.head === :call ? x.args[2:end] : x.args)
+
 # Move the steps of `x` in front of the statement that uses it, in Julia's
 # order of evaluation.
 function _lift!(s, out, x)
@@ -270,15 +299,15 @@ function _lift!(s, out, x)
         _refuse("a method, a draw or the field of an entry inside a generator",
             "write a loop over its range and make each of them a statement there")
     end
+    # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
+    x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
-    operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
-    for i in operands
+    operands = _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
+        x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
+    for (n, i) in enumerate(operands)
         args[i] = _lift!(s, out, args[i])
-        # A later call can overwrite a quantity that Julia has already read.
-        if any(a -> _writes_state(s, a), x.args[i+1:end]) && x.head ∉ (:kw, :parameters) &&
-                !_is_literal(args[i]) && args[i] ∉ s.fresh && !_is_function_name(s, args[i])
-            args[i] = _save!(s, out, args[i])
-        end
+        # A later argument can overwrite a quantity that Julia has already read.
+        any(j -> _overwrites(s, x.args[j], args[i]), operands[n+1:end]) && (args[i] = _hold!(s, out, args[i]))
     end
     Expr(x.head, args...)
 end
@@ -321,7 +350,7 @@ function _method_call!(s, out, x)
         _save!(s, out, a, stem)
     end
     positional, keywords = Any[], Any[]
-    for a in x.args[2:end]
+    for a in x.args[_in_order(x.args, 2:length(x.args))]
         if Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw)
             for kw in (a.head === :kw ? (a,) : a.args)
                 Meta.isexpr(kw, :...) && _refuse("splatted keywords in $(first(x.args))", "name each keyword")

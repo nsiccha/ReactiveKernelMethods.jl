@@ -621,7 +621,7 @@ this file. An entry that breaks something a dependant relies on says
   with a cached target is given the target with the position" and, for a row
   that `data` names, "a step whose energy error is not finite is not taken".
 
-### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken and sets no scale from a few positions
+### MCLMC refuses a start that is not finite, and its tuning tries the step size at the new scale, counts the steps not taken and sets no scale from a few positions
 
 - **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
   the position, the log density or its gradient is not finite.** From such a
@@ -650,30 +650,53 @@ this file. An entry that breaks something a dependant relies on says
   other. They stand after `rng`. **Breaking for Python callers of the JAX
   module that unpack its results into eight names:** there are eleven now;
   take them by name from `OUTPUTS`.
-- **Breaking: a second stage of fewer than ten positions leaves the scale**
-  that the tuning was given, as a stage of one position did. In 0.1.95 two
-  positions set it: each coordinate got half of its move from the one to the
-  other, which is near zero where the direction hardly pointed, and such a
-  coordinate hardly moved again. A step that was not taken gives no position.
-  The docstring says how long the stage should be; ten is where it begins to
-  estimate. A stage of ten positions or more gives the scale it gave.
-- **Documented: what the returned step size is after a short third stage.**
-  The numbers are not changed. With `n_length = 0` it is the size carried over
-  from the second stage, with no step taken at the new scale, and where the
-  scales of a few coordinates changed most it is far too small, by about 40
-  times on a Gaussian with one standard deviation of 100 among ones. After a
-  stage shorter than `n_averaged` it is the average over that stage's few
-  estimates. Give the third stage more steps than `n_averaged`, also where you
-  sample with the length `sqrt(d)`.
+- **Fixed: the step size that the tuning returns after a short third stage.
+  With `n_length = 0` it can be tens of times larger than before.** Where the
+  second stage set the scale, 0.1.95 divided the step size by the root mean
+  square of new scale over old, and forgot the rule's estimates. The widest
+  coordinate sets that number, and the narrowest one the step size: on a
+  Gaussian with the standard deviations 0.01, 1, 1, 1 and 1 the size came out
+  about 50 times too small, and with `n_length = 0` it was returned. With a
+  third stage of one step the size was that step's one estimate, up to ten
+  times too large. A third stage of 50 steps or more hid both.
+  - The step size and the rule's estimates are now converted to the new scale
+    by the rule's own law, and the last fifth of the second stage's steps, at
+    least five, runs at the new scale with the rule going on. No call of the
+    target is added, and the scale comes from the first four fifths.
+  - The returned size was so tried at the returned scale. In 98 of 100 runs on
+    four Gaussians it was between 0.5 and 1.4 times the size that the rule
+    settles at, after a second stage of 100 or 300 steps and no third one, and
+    between 0.5 and 1.8 times it after one of 15 to 30 steps.
+  - Every tuning whose second stage sets a scale returns other digits. The
+    inputs, the outputs and what a call refuses are the same.
+  - To sample with the length `sqrt(d)`, pass `n_length = 0`: the returned
+    length is `sqrt(d)`, and the third stage is not needed for the step size.
+- **Breaking: a second stage of fewer than fifteen steps leaves the scale**
+  that the tuning was given, as a stage of one step did, and so does a longer
+  one whose first part has fewer than ten positions. In 0.1.95 two positions
+  set it: each coordinate got half of its move from the one to the other,
+  which is near zero where the direction hardly pointed, and such a coordinate
+  hardly moved again. A step that was not taken gives no position. The
+  docstring says how long the stage should be; fifteen is where it begins to
+  estimate.
+- **Fixed: a kick straight against the direction can no longer end the call.**
+  Where a step of about `8 sqrt(d - 1)` or longer in the unit of the scale
+  started exactly at the mode of a round target, rounding could put the
+  argument of a `log1p` below -1. That was a `DomainError` in Julia, a failed
+  runtime check in JAX, which ends the call for every chain of a batch, and an
+  error status in C++. Such a step is now not taken, in every form.
 - **Corrected in the entry of 0.1.95 below:** it said that a test holds the
   tuned step size's energy error variance per dimension "at its target". The
   test holds it between a quarter of the target and four times it, which is
   within 26% in the step size, after stages of 2000, 20,000 and 5000 steps.
 - Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
-  counts the steps it did not take, for each stage", "a second stage of fewer
-  than ten positions leaves the scale", "a step of the third stage that is not
-  taken adds no distance" and the sets of the JAX modules and of the compiled
-  C++.
+  counts the steps it did not take, for each stage", "the second stage tries
+  the step size at the scale it sets", "a second stage of fewer than fifteen
+  steps leaves the scale", "a step of the third stage that is not taken adds no
+  distance" and the sets of the JAX modules and of the compiled C++. "a step
+  evaluates the target once for each drift" now holds the number of places at
+  which a step's program calls the target: two, and a third where the start is
+  not given.
 - **Tests alone: steps that are not taken, in every form.** Until now only the
   interpreter ran one. Compiled Julia is held to the interpreter on a target
   with a wall, for the step and for a tuning whose later stages have steps of
@@ -809,6 +832,9 @@ this file. An entry that breaks something a dependant relies on says
 
   The same for `r = other` and `r = f(r)`. A draw before such a line would
   move the caller's stream, and one after it the new one.
+- **One more text is refused with them:** `g((r=1, b=2))`, where `r` is such
+  an argument. A named tuple without a `;` inside a call counts as an
+  assignment to `r` in this version. Write `g((; r=1, b=2))`.
 - **Up to 0.1.95 the line did one of two things, and nothing said which.**
   - Where an update of the state draws from the stream by its name, writes
     a field of it, or hands it to an update with `!`, as in `f!(rng)`, the
@@ -829,6 +855,32 @@ this file. An entry that breaks something a dependant relies on says
   value was refused, in the words that "this step was given none", and so
   was a free update that is given a number or an array beside the stream.
   Both are built.
+- Tested in `test/update_syntax.jl`.
+
+### A method without `!` does not write into a stream that it was given
+
+- **Breaking: such a method of a state is no longer built.** A method
+  without `!` that writes a field of an argument which holds a stream or
+  another named tuple, as in `r.counter = 0` and `r.counter += 1`, or copies
+  into it with `copy!(r, q)` or `r .= q`, is refused where its call is
+  built, whether the build holds the argument as a record or as one value. A
+  phase point and a state that the caller holds count as named tuples, here
+  and in the section above.
+- **Up to 0.1.95 what such a line did depended on how the build held the
+  stream.**
+  - Held as a record (see the section above for when), it overwrote the
+    caller's stream.
+  - Held as one value, `r.counter = 0` moved the stream for the draws that
+    followed in the same transition, and the transition gave the stream back
+    as it was. `copy!(r, q)` and `r .= q` changed a copy that the call held.
+- **What to change:** give the new value a name of its own,
+  `mine = (; r..., counter=0)`, and draw from that. Or name the method with
+  `!` if it is to change what it is given: an update that hands a stream to
+  such a method has it changed.
+- Not asked: what a method without `!` writes through an update that it
+  calls, as in `f!(r)`; a write into an array that it is given, which
+  changes the call's copy as before; and a routine that a layer puts in
+  place of another.
 - Tested in `test/update_syntax.jl`.
 
 ### An update can call the function whose name it assigns
@@ -858,6 +910,29 @@ this file. An entry that breaks something a dependant relies on says
 - An argument of the update is no such name. A call of it calls what the
   update was given.
 - Tested in `test/update_syntax.jl`.
+
+### The arguments of a call are computed in Julia's order
+
+- **Breaking, and a wrong result in 0.1.95: a text with a draw in a positional
+  argument and one after the `;` of the same call gives other numbers for the
+  same key.** In `update!(z, randn(rng); scale=randn(rng))` the first draw went
+  to `scale`, and nothing said so. Julia computes the arguments from left to
+  right and those after a `;` last, so the first draw is the positional
+  argument's now. None of the 914 `@kernel` texts of this repository has the
+  form, by a count with Julia's parser, so no sampler of the package draws
+  other numbers.
+  - The same holds for every argument that is a step, as in
+    `update!(z, step!(a); scale=step!(a))`, and for the defaults of arguments
+    that a call leaves out: of `f!(z, u=randn(rng); v=randn(rng))` the default
+    of `u` draws first.
+  - An argument keeps the value that it read when an argument after the `;`
+    changes it. A call of a Julia function, `f(rng.counter; noise=randn(rng))`
+    or `f(n; k=step!(z))`, took the value from after the draw or the step.
+  - To keep the old numbers, take the draws in the old order first:
+    `scale = randn(rng); update!(z, randn(rng); scale)`.
+- A call of a Julia function with a draw or a step in a positional argument and
+  anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
+  Julia's "invalid syntax" where the text was defined.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
@@ -953,6 +1028,40 @@ this file. An entry that breaks something a dependant relies on says
   number the run then computed. What to write: a state of one's own and a
   chain take the computed length as an input; a NUTS state follows the depth
   and `2^depth` alone.
+- **The refusal of a name without a shape shows the equation.** It said
+  `supply exemplars in hints=(name=value, ...)`, also from a builder that
+  has no `hints`. It still begins with `cannot infer sampler layout for`
+  and the names, and then shows an equation whose result the build has no
+  shape for, as in `half = sorted_of(x)`. It names two ways out: in an
+  update, an earlier line that starts the name from a value whose shape is
+  known, as `half = zero(x)` does; or an example in `hints`, where the
+  function that builds the method takes them.
+- **Fixed: a kernel of the module with the name of a function of Base.** Its
+  result was given the shape and the type that Base's function has. With
+  `cld` a kernel of the module that divides, `cld(k, n)` counted as an
+  integer. It now has those that the kernel's own equations give.
+  **Breaking** where Base's shape happened to fit and the kernel's equations
+  give none, as for a kernel `vec` whose text is `sort(x)`: the method was
+  built, and is refused now with `cannot infer sampler layout for`. Start
+  the result from a value of its shape on an earlier line of the update, as
+  in `y = zero(x)` before `y = vec(x)`, or give an example of it in `hints`,
+  where the function that builds the method takes them.
+- **New: three more forms of an equation have a shape.** A method with one of
+  them was refused with `cannot infer sampler layout for`, unless another
+  equation or an example in `hints` gave the shape. The build asks for them
+  only where a value would be left without one, so a method that was built
+  before keeps its shapes. One read changes: an index `i` that is such a
+  product, as in `x[i]`, was taken for one index and is a vector of them.
+  - A vector times a matrix of one row, as in `zero(x * transpose(x))`.
+    `x * x'` and a product of three factors with an array among them still
+    have none: write `2 * (x * transpose(x))`.
+  - Several numbers that a function of Julia returns together, as in
+    `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
+    `minmax` and `sincos` are.
+  - A kernel of the module with one result, as in `y = mine(x)`. Its
+    arguments are names, as before: `mine(2 .* x)` is refused where the text
+    is defined. So a layer can hand `next` a value that takes several steps
+    to compute, as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also
@@ -1391,9 +1500,11 @@ this file. An entry that breaks something a dependant relies on says
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
     step's row of kicks and drifts. In 0.1.95 it was computed at the start of
-    each round after the first, and before the last kick. The target still
-    stands at two places: the first round is set apart as before, for the log
-    density, which is read after the row and in no round.
+    each round after the first, and before the last kick. The target stands
+    at two places where the value at the start is given (`cached`): after the
+    drift of the first round, which is set apart for the log density, read
+    after the row and in no round, and after the drift of the later rounds.
+    Where it is not given there is a third place, at the start.
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
     hold such a step. The target stands at seven places as before, one of
     them before the first stage.

@@ -315,6 +315,10 @@ end
         taken = rows[1]
     end
 end
+# A copy of the second input. The test hands it a group of two values for the first.
+@kernel takes_a_pair(pair, m) = begin
+    beside = m
+end
 # Every form of a length that is taken. Each update writes and reads the last entry that the length gives with
 # `n = 3` and `sizes.count = 5`, so an array with fewer entries fails.
 @kernel knows_its_length(x, n, sizes, wide) = begin
@@ -677,10 +681,19 @@ end
 end
 
 # Hands `next` a changed value, as an expression in its call. The sum less itself is zero, and no dot
-# product with it is negative. The expression is of functions of Julia and dotted calls. A kernel of the
-# module in it is not built in this version: the build knows no shape for the result of such a call.
+# product with it is negative.
 @kernel turns_on_nothing() = begin
     nuts.turns(u, v, rho) = next(u, v, rho .- rho)
+end
+# The same with a kernel of the author's own in that expression. What the kernel computes on the way
+# (`twice`) stays inside it, and the layer's text assigns no name. Its result is zero: twice a number less
+# the number is the number, exactly.
+@kernel emptied(x) = begin
+    twice = 2 .* x
+    nothing_left = twice .- x .- x
+end
+@kernel turns_on_emptied() = begin
+    nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
@@ -712,6 +725,13 @@ end
     # sees no turn in a sum of zero, so the trajectory is the one that never turns.
     blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
     @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
+    # The expression may call a kernel of the author's own, and that is what makes the one way enough: a
+    # value that takes several steps to compute is computed in the kernel. A layer on `nuts.turns` assigns
+    # no name of its own, because the method calls that routine under `only_saves_work` (the set of
+    # refusals below). Here the layer has no field, the method is built, and the trajectory never turns.
+    @test isempty(getfield(turns_on_emptied, :fields))
+    emptied_run = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied,)))
+    @test all(name -> isequal(read!(endless, name), read!(emptied_run, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
@@ -1021,10 +1041,9 @@ end
         noted = joined ./ at
     end
 end
-# Two results of one call, in an observer and in a state alone. An extension
-# calls no function of `bindings`, so the call is of a function of Julia. In
-# this version the build knows no shape for the two results of such a call, and
-# the test's own source gives an example of each (`hints`, in the test set).
+# Two results of one call, in an observer, in an equation of a state and in a
+# statement of its update. An extension calls no function of `bindings`, so the
+# call is of a function of Julia, whose results are numbers.
 @kernel splits(k) = begin
     half, rest = divrem(k, 2)
     after_pace!(; at) = begin
@@ -1035,6 +1054,36 @@ end
     half, rest = divrem(k, 2)
     go!() = begin
         folded = 100 * half + 10 * rest
+    end
+end
+@kernel splits_inside(k) = begin
+    go!() = begin
+        half, rest = divrem(k, 2)
+        folded = 100 * half + 10 * rest
+    end
+end
+@kernel turns_inside(x) = begin
+    go!() = begin
+        up, along = sincos(x)
+    end
+end
+# A vector times a matrix of one row: as the start of a field, and as the indices of a read. The build gives
+# such a product a shape in the second pass over the equations (`_layout_call_more`, src/source_layout.jl).
+@kernel sums_outer(x) = begin
+    go!() = begin
+        total = zero(x * transpose(x))
+        total = total .+ x * transpose(x)
+    end
+end
+@kernel picks_at(x, rows, unit) = begin
+    go!() = begin
+        at = vec(rows * transpose(unit))
+        picked = x[at]
+    end
+end
+@kernel times_matrix(x, A) = begin
+    go!() = begin
+        wide = x * A
     end
 end
 # A second name for a record that a header names. `pair` is a group of the method that stands for its
@@ -1079,8 +1128,8 @@ end
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
     pieces = R._KernelPieces((paces,); points=(:after_pace!,))
-    built(inputs, observer, outputs; hints=(;)) = begin
-        ctx = R.MethodSource(; inputs, hints)
+    built(inputs, observer, outputs) = begin
+        ctx = R.MethodSource(; inputs)
         method = R.kernel_method(ctx, merge(pieces, observer), :pace!)
         (; ctx, out=R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs)))
     end
@@ -1102,22 +1151,191 @@ end
     @test entries.out.at == 3
     @test entries.out.noted ≈ [7.0, 43.0] ./ 3
 
-    # A joint result. The build knows no shape for two results of a function of
-    # Julia in this version, and refuses with `cannot infer sampler layout for
-    # ..., half, rest, folded`. Each source here is therefore given an example
-    # of both results. A source of the test's own takes one. A caller of a
-    # builder of the package cannot give one: no builder that takes observers
-    # hands a caller's `hints` to its source.
-    # First in a state alone, which no reader checks: if this line fails, an
-    # equation does not take two results of a function of Julia at all, and the
-    # case below says nothing about an extension.
-    hints = (; half=0, rest=0)
-    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,), hints)
+    # A joint result. First in a state alone, which no reader checks: if this
+    # line fails, an equation does not take two results of a function of Julia at
+    # all, and the case below says nothing about an extension.
+    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,))
     @test only(values(run!(alone))) == 210
-    joint = built((; k=5), splits, (:at, :folded); hints)
+    joint = built((; k=5), splits, (:at, :folded))
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
+# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
+# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
+# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
+# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
+# the logger prints a longer value with its middle left out.
+ext_probe(f) = try
+    f()
+catch err
+    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
+end
+
+# How many equations the builds in `f` asked a second time for the shape of their result.
+function asked_again(f)
+    before = R._LAYOUTS_ASKED_AGAIN[]
+    f()
+    R._LAYOUTS_ASKED_AGAIN[] - before
+end
+
+@testset "a vector times a matrix of one row has a shape, which only a build that needs it asks for" begin
+    # The shape and the element type are those of Julia's product. Two arrays of flags have none: Julia's
+    # `a * transpose(b)` has flags and `a * permutedims(b)` integers, and the build does not tell the two apart.
+    for (a, b) in (([1.0, 2.0], [1.0, 2.0, 3.0]), (Float32[1, 2], [1.0]), ([1, 2], [3, 4]), ([true, false], [1.0]))
+        made, product = R._outer_example(a, permutedims(b)), a * transpose(b)
+        @test typeof(made) === typeof(product) && size(made) == size(product)
+    end
+    @test R._outer_example([true], permutedims([true])) === R._unknown_layout
+    @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
+
+    # As the start of a field, without an example of it. The numbers are 2 x x'.
+    x = [1.0, 2.0, 3.0]
+    summed = Ref{Any}()
+    @test asked_again(() -> summed[] = compile_state_transition(sums_outer, :go!, (; x); outputs=(:total,))) > 0
+    @test only(values(run!(summed[]))) ≈ x * x'
+    # As the indices of a read. The build asks what `at` is before it has all shapes: read as one index, a
+    # vector of them would give a number.
+    picks = compile_state_transition(picks_at, :go!, (; x, rows=[3, 1], unit=[1]); outputs=(:picked,))
+    @test only(values(run!(picks))) == [3.0, 1.0]
+    # A matrix with more rows is no such product, in Julia either.
+    @test_throws "a vector of 2 entries times a matrix of 2 rows; the matrix needs one row, as `transpose(y)` has" (
+        compile_state_transition(times_matrix, :go!, (; x=[1.0, 2.0], A=ones(2, 2)); outputs=(:wide,)))
+    # A transition whose shapes the first pass knows asks nothing again.
+    @test asked_again(() -> compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,),
+        hints=(; half=0, rest=0))) == 0
+    # A read that needs `j` asks for its equation alone: `i` has its value from its second equation.
+    source = R.MethodSource(; inputs=(; x))
+    equation!(out, text, inputs...) =
+        R._layout_rule!(R._MathLayout(Symbol[inputs...], Any[text], R), source, (out,), inputs)
+    equation!(:i, :(x * transpose(x)), :x)
+    equation!(:i, :(zero(x)), :x)
+    equation!(:j, :(x * transpose(i)), :x, :i)
+    @test asked_again(() -> R._layout_so_far(source, :j)) == 1
+end
+
+@testset "several numbers that a function of Julia returns together have a shape" begin
+    # The shape is that of the results, and the function is not run. A function that is not pure, one of an
+    # array and one that returns an array have none.
+    @test R._joint_example(divrem, Any[5, 2]) === (0, 0)
+    @test R._joint_example(frexp, Any[8.0]) === (0.0, 0)
+    @test all(x -> x === R._unknown_layout, (R._joint_example(x -> (x, rand()), Any[1.0]),
+        R._joint_example(extrema, Any[[1.0, 2.0]]), R._joint_example(x -> (x, [x]), Any[1.0]), R._joint_example(sin, Any[1.0])))
+    splits_five = compile_state_transition(splits_inside, :go!, (; k=5); outputs=(:folded,))
+    @test only(values(run!(splits_five))) == 210
+    turns = compile_state_transition(turns_inside, :go!, (; x=0.3); outputs=(:up, :along))
+    @test all(isapprox.(Tuple(values(run!(turns))), (sin(0.3), cos(0.3))))
+    # A probe, nothing asserted: whether the package writes a JAX module that calls the two functions. The
+    # package has no translation of its own for either, and no page says what a caller meets.
+    integers = ext_probe(() -> (jax_source(splits_five); "written"))
+    angles = ext_probe(() -> (jax_source(turns); "written"))
+    @info "probe: two results of a function of Julia, as text of a JAX module" divrem = integers sincos = angles
+    @test integers isa String && angles isa String
+end
+
+# A kernel whose own text has a form of the second pass, and calls a kernel. One whose result has no shape.
+@kernel squares_of(x, y) = begin
+    gap = x .- y
+    squares = gap * transpose(gap)
+end
+@kernel spread_of(x, y) = begin
+    around = squares_of(x, y)
+    halved = around ./ 2
+end
+@kernel sorted_of(x) = begin
+    ordered = sort(x)
+end
+@kernel two_of(x) = begin
+    once = x .+ 1
+    twice = 2 .* x
+    return once, twice
+end
+# Two kernels with names of Base, whose results have another shape and another type than Base's have.
+# They stand in a module of their own, so that the names are Base's in the rest of this file.
+module NamedAsBase
+using ReactiveKernelMethods: @kernel
+@kernel vec(x) = begin
+    square = x * transpose(x)
+end
+@kernel cld(k, n) = begin
+    share = k / n
+end
+@kernel calls_them(x, k, n) = begin
+    go!() = begin
+        table = vec(x)
+        part = cld(k, n)
+        parts = zero(x) .+ part
+    end
+end
+end
+@kernel calls_spread(x, y) = begin
+    go!() = begin
+        half = spread_of(x, y)
+    end
+end
+@kernel calls_sorted(x) = begin
+    go!() = begin
+        half = sorted_of(x)
+    end
+end
+
+# The same line after one that gives the name a shape, and an equation of a state.
+@kernel starts_sorted(x) = begin
+    go!() = begin
+        half = zero(x)
+        half = sorted_of(x)
+    end
+end
+@kernel holds_sorted(x) = begin
+    ordered = sort(x)
+    go!() = begin
+        x = x .+ ordered
+    end
+end
+
+@testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
+    x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
+    @test size(R._kernel_example(spread_of, Any[x, y])) == (3, 3)
+    @test typeof(R._kernel_example(emptied, Any[Float32[1, 2]])) === Vector{Float32}
+    # Another number of arguments, a kernel with several results, and an equation without a shape.
+    @test all(e -> e === R._unknown_layout, (R._kernel_example(emptied, Any[x, y]), R._kernel_example(two_of, Any[x]),
+        R._kernel_example(sorted_of, Any[x])))
+    # A kernel of the module with the name of a function of Base has its own shape, and not that function's.
+    named = compile_state_transition(NamedAsBase.calls_them, :go!, (; x, k=5, n=2); outputs=(:table, :part, :parts))
+    @test values(run!(named)) == (x * x', 2.5, [2.5, 2.5, 2.5])
+    @test values(transition!(prepare_julia(named))) == (x * x', 2.5, [2.5, 2.5, 2.5])
+    half = compile_state_transition(calls_spread, :go!, (; x, y); outputs=(:half,))
+    @test only(values(run!(half))) ≈ (x .- y) * (x .- y)' ./ 2
+end
+
+@testset "the refusal of a name without a shape shows the equation, and both ways out that it names build the method" begin
+    x = [3.0, 1.0, 2.0]
+    refused(state, outputs) = try
+        compile_state_transition(state, :go!, (; x); outputs)
+        "a method was built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    ways(name) = "In an update, an earlier line can start the name from a value whose shape is known, as " *
+        "`$name = zero(x)` does. Where the function that builds the method takes `hints`, an example of the value does " *
+        "it too: `hints=(; $name=value)`"
+    # A kernel with an equation that the build has no shape for is refused at the line that calls it.
+    @test refused(calls_sorted, (:half,)) == "cannot infer sampler layout for half: the build knows no shape for the " *
+        "result of `half = sorted_of(x)`. " * ways("half")
+    @test refused(holds_sorted, (:x,)) == "cannot infer sampler layout for ordered: the build knows no shape for the " *
+        "result of `ordered = sort(x)`. " * ways("ordered")
+    # The build writes the equation of a read at a vector of indices itself, with names of its own.
+    read = R._MathLayout([:x, :i], Any[:(x[i, :])], R)
+    @test R._equation_text(read, (:A, :rows), (:picked,)) == "picked = A[rows, :]"
+    @test R._equation_text(read, (Symbol("#record3"), :rows), (:picked,)) === nothing
+    started = compile_state_transition(starts_sorted, :go!, (; x); outputs=(:half,))
+    @test only(values(run!(started))) == [1.0, 2.0, 3.0]
+    hinted = compile_state_transition(calls_sorted, :go!, (; x); outputs=(:half,), hints=(; half=x))
+    @test only(values(run!(hinted))) == [1.0, 2.0, 3.0]
+    held = compile_state_transition(holds_sorted, :go!, (; x); outputs=(:x,), hints=(; ordered=x))
+    @test only(values(run!(held))) == [4.0, 3.0, 5.0]
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin
@@ -1182,18 +1400,6 @@ end
         held = copy(z)
         seen = held.logdensity
     end
-end
-
-# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
-# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
-# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
-# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
-# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
-# the logger prints a longer value with its middle left out.
-ext_probe(f) = try
-    f()
-catch err
-    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
 end
 
 @testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin
@@ -1999,6 +2205,10 @@ end
         NamedTuple{outputs}(run_resolved(program, map(name -> prototypes[name], program.inputs)...))
     end
 
+    # The builds of this set down to the two leaf steps, and the two chains below, know every shape in the first
+    # pass over their equations, so no equation is asked again (`asked_again`). The fixed-metric chain holds
+    # `welford`, whose equation for a sum of outer products has no shape in that pass and needs none.
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     # A segment of three transitions. The observer starts again at every
     # transition, so it holds the leaves of the last one.
     segment(; kwargs...) = begin
@@ -2038,6 +2248,7 @@ end
     # An input of the extension's own is given by example, and then to every call.
     counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
     @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
 
     # Probes, nothing asserted: `counts_unstarted` updates a field that its text never starts. No test and
     # no page said what that meets on a builder that is no chain. One line of the log for each builder.
@@ -2077,6 +2288,7 @@ end
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
     unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     warm = warmuphmc_method(; value_and_gradient=unit, observers=(leaf_count,),
         prototype=warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
             max_tree_depth=3, segment_evaluations=8, segment_length=8))
@@ -2084,6 +2296,7 @@ end
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
     @test haskey(dense.method.graph.index, :visited)
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.
     text = try
@@ -3560,16 +3773,15 @@ end
     end
 end
 # The same leaves as plain sums, and the number of trees that were begun. The sum of the outer products
-# takes its shape from `eye`, as `run_scatter` does: in this version the build knows no shape for a vector
-# times a matrix of one row. The leaf's line needs none, because the field has its shape where it starts.
-@kernel run_sums(eye) = begin
+# starts from such a product, so its shape is that of a vector times a matrix of one row.
+@kernel run_sums() = begin
     observe_initial!(; z) = begin
         if !counting
             counting = true
             trees = 0
             plain_n = 0
             plain_sum = zero(z.position)
-            plain_outer = zero(eye)
+            plain_outer = zero(z.position * transpose(z.position))
         end
         trees += 1
     end
@@ -3661,9 +3873,13 @@ end
     end
     target = ext_target()
     eye = Matrix(1.0I, 2, 2)
-    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`.
+    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`. In the update of
+    # `welford` it is added to a product of 5 by 5. That product has a shape in the second pass alone, and this
+    # build does not get there, so nothing compares the two.
+    asked = R._LAYOUTS_ASKED_AGAIN[]
     method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
         inputs=(; eye))
+    @test R._LAYOUTS_ASKED_AGAIN[] == asked
     # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
     # the state reads an axis of a value that the method keeps by its number of entries at that example:
     # 5 as the dimension, 7 as the depth, 128 as the tape. A segment's state reads two more, 3 as its
@@ -3742,6 +3958,13 @@ end
         @test only(values(run!(built))) == 4.0
         @test only(values(transition!(prepare_julia(built)))) == 4.0
     end
+    # The build tells the inputs of an equation by their places. A name of the equation that stands for a group
+    # of two inputs moves the next one, so there the equation says nothing of a length.
+    pairs_up = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
+    trace = R._LengthTrace(R.MethodSource(; inputs=(; a=1, b=2, n=3)), Set([:a, :b, :n]), Dict{Symbol,Vector{Any}}())
+    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Dict{Symbol,Tuple}())
+    @test end_of((:a, :n)) === (:n,)
+    @test end_of((:a, :b, :n)) === nothing
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
     copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
     @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
@@ -3850,7 +4073,6 @@ end
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
-    # Both observers take `eye` in their headers: one input of the method, which each of them reads.
     method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
     fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
     # A chain keeps them between its rounds.
@@ -3879,8 +4101,7 @@ end
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
-    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,),
-        inputs=(; eye))
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
     @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))

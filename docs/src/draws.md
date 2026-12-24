@@ -39,7 +39,7 @@ A value that a caller may want to supply is an argument of the update, and its d
 code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentum")
 ```
 
-`hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written: the momentum takes the first numbers of the stream and the uniform the next one.
+`hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written, as in Julia: the momentum takes the first numbers of the stream and the uniform the next one.
 
 `transition!(prepared, generator)` with a Julia generator takes one key from it for the step. An error in the other inputs is found first and leaves the generator as it was.
 
@@ -50,6 +50,8 @@ A draw can stand anywhere in the body. This is the HMC step with each draw where
 ```@eval kernels
 code("examples/random_draws.jl"; from=r"^@kernel hmc_in_body!", to=r"^end$", limit=12)
 ```
+
+Two draws in one call come in Julia's order: the arguments from left to right, and those after a `;` last. In `f(randn(rng); scale=randn(rng))` the first number is the positional argument's.
 
 A draw in a loop or a branch moves the stream on only when it runs. The first update below draws until a value lies between `low` and `high`. The second takes an exponential draw only when a coin shows heads.
 
