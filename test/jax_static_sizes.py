@@ -136,6 +136,11 @@ refused("`cfg.modes` holds 2.5, which int64 does not hold", lambda cfg: fixed.pr
         {"n": 3, "modes": [2.5, 3]})
 (O,) = data.transition(np.zeros((3, 4)), **data.prepare_data(2.0))
 np.testing.assert_array_equal(O, np.zeros(5))
+# Rows that can be read only once: the check hands on what it read.
+rowed = importlib.import_module("rowed_data")
+rows = [[1, 2], [3]]
+assert total(rowed, rows) == total(rowed, (row for row in rows)) == total(rowed, map(tuple, rows)) == 3.0
+refused("`rows[1]` holds 2.5, which int64 does not hold", rowed.prepare_data, iter([[1], [2.5]]))
 # 1.5 is refused for every integer scalar, because this package cannot tell the ways apart. 0.1.95 made 1 of it in
 # `k` above, which sets a size, and in `shift`, which the transition is handed. It read 1.5 in `step`, with which
 # `prepare_data` computes, and in `moves.by`, an entry of a record: a later rule that takes those two starts here.
@@ -160,6 +165,10 @@ try:
     assert total(counted_single, table) == 16.0
     refused("holds 3000000000, which int32 does not hold. Without its 64-bit mode", counted_single.prepare_data,
             {**table, "counts": [3000000000, 0, 0]})
+    # A finite number stays finite, and one that is not zero does not become zero.
+    for value in (1e300, 1e-300):
+        refused(f"`table.weights` holds {value}, which float32 does not hold. This module holds float64 values as",
+                counted_single.prepare_data, {**table, "weights": [0.5, value, 1.5]})
 finally:
     jax.config.update("jax_enable_x64", True)
 

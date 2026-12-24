@@ -180,6 +180,14 @@ end
     return total
 end
 
+# Rows of their own lengths, which a caller may give as a generator.
+@traceable row_count(rows) = length(rows)
+@kernel rowed!(s, rows, scale) = begin
+    n = row_count(rows)
+    total = scale * n
+    return total
+end
+
 # Integers of the data on three ways: `shift` is handed to the transition, `prepare_data` computes with `step`, and
 # `moves.by` is handed over in its record.
 @traceable by_record(x, moves) = x + moves.by
@@ -355,6 +363,12 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
         "(\"weights\", (\"numbers\", \"float64\", 1)),)), strict=False)", counted_source)
     # An integer scalar becomes a static one, as `int(1.5)` is 1. A module without data has no word of them.
     @test occursin("_check_data(\"k\", k, (\"numbers\", \"int64\", 0), strict=False)", data_source)
+    rowed = compile_state_transition(S.phase, S.rowed!, (; X0, rows=[[1, 2], [3]], scale);
+        hints=(; n=2, total=0.0), outputs=(:total,))
+    @test run!(rowed) == (; total=3.0)
+    rowed_source = jax_source(rowed; data=(:rows,))
+    @test occursin("    rows = _check_data(\"rows\", rows, (\"rows\", (\"numbers\", \"int64\", 1)), strict=False)",
+        rowed_source)
     shifted = compile_state_transition(S.phase, S.shifted!, (; X0, shift=1, step=2, moves=(; by=3), scale);
         hints=(; recorded=0.0), outputs=(:moved, :stepped, :recorded))
     @test run!(shifted) == (; moved=2.5, stepped=6.0, recorded=4.5)
@@ -373,7 +387,10 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     # With data declared, the calls of kernels that read no data emit as before.
     repeated_data_source = jax_source(repeated; data=(:scale,))
     @test occursin("DATA = (\"scale\",)", repeated_data_source)
+    # In double precision a floating-point scalar is not cast, and in single precision it is.
     @test !occursin("_check_data(\"scale\"", repeated_data_source)
+    @test occursin("_check_data(\"scale\", scale, (\"numbers\", \"float64\", 0, \"float32\"), strict=False)",
+        jax_source(repeated; data=(:scale,), float_type=Float32))
 
     # Literal locals are static as well, also for a bound kernel that declares
     # `Int64` arguments (snag jax-nuts-variate-44b97653).
@@ -413,6 +430,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "counted_data.py"), counted_source)
             write(joinpath(dir, "counted_single.py"), counted_single)
             write(joinpath(dir, "shifted_data.py"), shifted_source)
+            write(joinpath(dir, "rowed_data.py"), rowed_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)

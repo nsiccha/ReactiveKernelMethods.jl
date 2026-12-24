@@ -146,6 +146,12 @@ end
     return log_posterior
 end
 counts(n) = (; observations(n).x, counts=[mod(i, 3) for i in 1:n])
+# Its running sum depends on the data alone, so a module computes it once, on the host.
+@kernel running_density(parameters, observed) = begin
+    passed = cumsum(observed.counts)
+    log_posterior = -sum(abs2, observed.x * parameters .- passed) / 2
+    return log_posterior
+end
 
 # A fraction where the model counts would be an integer after a cast, 1.5 the count 1. No form of the method casts it.
 @testset "data of another kind are refused by the name of their entry" begin
@@ -243,6 +249,9 @@ end
         "(\"b\", (\"numbers\", \"int64\", 1)),))"
     @test single([1.5f0]) == kind([1.5f0]) == "(\"numbers\", \"float32\", 1)"
     @test kind(Real[1]) == kind(["a"]) == kind('a') == kind(big"1.0") == "(\"any\",)"
+    # ReactiveKernels casts every other integer to 64 bits.
+    @test kind(Int128[1]) == kind(Integer[1]) == "(\"numbers\", \"int64\", 1)"
+    @test RKM._data_kind(Integer) == "(\"numbers\", \"int64\", 0)" && kind(Union{}[]) == "(\"any\",)"
 end
 
 @testset "the chains of a quorum have one dataset" begin
@@ -460,6 +469,9 @@ end
     # The module knows the kind of its data: the entries, their types and their numbers of axes.
     @test all(source -> occursin("_check_data(\"data\", data, (\"record\", ((\"x\", (\"numbers\", \"float64\", 2)), " *
         "(\"y\", (\"numbers\", \"float64\", 1)),)))", source), (inside, bound))
+    # It asks what it was given, and hands on what each of its programs computed of that when it is asked, too.
+    @test all(source -> count("return _check_handed({", source) == count("def prepare_data(", source) - 1 > 0,
+        (inside, bound))
     @test occursin("(\"x\", (\"numbers\", \"float64\", 2, \"float32\"))",
         emitted(diagonal(Float32; data, logdensity=regression, ad_backend=AD).method))
     # `bind(data=…)` gives the module its data, so a black box has another name.
@@ -486,6 +498,8 @@ end
         data = counts(6)
         write(joinpath(directory, "counts.py"), emitted(diagonal(; data, logdensity=count_density, ad_backend=AD).method))
         write(joinpath(directory, "counts.json"), JSON.json((; x=[collect(row) for row in eachrow(data.x)], data.counts)))
+        write(joinpath(directory, "running.py"),
+            emitted(diagonal(; data, logdensity=running_density, ad_backend=AD).method))
         # The check alone, for the forms of data that no module here reads.
         example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a",
             span=Span(0.5, 2), spans=[Span(0.5, 2)], recorded=Recorded([1]))
