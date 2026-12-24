@@ -827,6 +827,25 @@ end
     end
 end
 
+# ---- names that the lowering gives too -----------------------------------
+# The lowering calls what `total` returns `result`, and the call inside the expression of `apart!` `value`. Neither
+# text names the state's inputs of these names, which are arrays, while the two values are numbers.
+@kernel lowering_names(result, value, v, x) = begin
+    total(u) = sum(u)
+    apart!() = begin
+        x = 2 * total(v) + 1
+    end
+    both!() = begin
+        apart!()
+        x += sum(result) + sum(value)
+    end
+    # What `opaque` gives has no layout that the build can find.
+    size_of(u) = opaque(u)
+    unseen!() = begin
+        x = size_of(v)
+    end
+end
+
 # ---- calls with keywords, and anonymous functions ------------------------
 @traceable shifted(x; scale, by=0.0) = scale * x + by
 @traceable weighted(u; scale, w) = scale * u * w
@@ -3135,6 +3154,23 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end
         end
     end
+end
+
+@testset "An input may have a name that the lowering gives a value of its own" begin
+    inputs = (; result=[1.0 2.0; 3.0 4.0], value=[10.0, 20.0, 30.0], v=[1.0, 2.0], x=0.0)
+    build(name; given=inputs, kw...) = compile_state_transition(UpdateSyntax.lowering_names, name, given; outputs=(:x,), kw...)
+    for (name, expected) in ((:apart!, 7.0), (:both!, 77.0))
+        s = build(name)
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+    # The kernel of the method, which C++ is written from, spells the input `result` as its port `v_result`.
+    kernel = resolved_kernel(build(:both!))
+    @test :v_result in kernel.have_names && :value in kernel.have_names && :result ∉ kernel.have_names
+    # An input's example still gives a layout to a value of the lowering's that no equation gives one, as before.
+    bindings = (; opaque=u -> sum(abs2, u))
+    s = build(:unseen!; given=(; inputs..., result=0.0), bindings)
+    @test only(values(run!(s))) == 5.0
 end
 
 @testset "Calls with keywords and anonymous functions" begin

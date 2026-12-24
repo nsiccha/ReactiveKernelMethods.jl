@@ -361,6 +361,21 @@ written into) is cut here to what this rule adds.
   assigns. It reads `g((; r=1, b=2))` now, which is the same in Julia. Up to
   0.1.95 a free update that is given a record named `r` was refused for it,
   in words about `r = ...`, and a state counted both names among its fields.
+- **Fixed: an input or a field may be named `result` or `value`.** The
+  lowering gives these names to values of its own: `result` to what a method
+  returns, `value` to a call inside an expression. The example of an input
+  with such a name was taken for the example of these values too. Where the
+  two had other types or shapes, as an array beside a number, the build was
+  refused ("inconsistent sampler layout"), and an extension with such a name
+  was refused in words of its own. The same held for the names that it gives
+  to parts of an expression, as `record` or `entry`.
+  - **In C++ an input named `result` has the field `rk_v_result`** in the
+    record of inputs, in `cpp_source` and in every NUTS entry. The record of
+    the results stays `rk_result`. A kernel of the method (`resolved_kernel`,
+    `nuts_transition_kernel`, `nuts_segment_kernel`) has the port `v_result`
+    for it. Up to 0.1.95 `resolved_kernel` refused such an input. Everywhere
+    else, as in `inputs=(; result=1)` and in the arguments of the emitted JAX
+    entry, the input keeps its name.
 - **A NUTS transition no longer takes `half_weight` and `half_accept` at
   entry.** The text that seeds a tree assigns both now, under every rule.
   `nuts_inputs` of a transition by DynamicHMC's rule with a diagonal metric

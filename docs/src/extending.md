@@ -80,7 +80,7 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
-In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record, and a field left unset is 0.
+In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record, and a field left unset is 0. The field of an input is its name behind `rk_`, as in `rk_limit`. The record of the results is `rk_result`, so an input named `result` has the field `rk_v_result`.
 
 ## Keep a running statistic
 

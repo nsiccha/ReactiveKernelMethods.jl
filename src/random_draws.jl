@@ -130,7 +130,7 @@ _draw_kind(name::Symbol) = keys(_DRAW_METHODS)[findfirst(==(name), values(_DRAW_
 Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
     if generator isa Symbol
         # A stream that reaches the draw as one value is held as a record from here on.
-        T = get(s.source.types, generator, Any)
+        T = _type_so_far(s.source, generator)
         T <: NamedTuple && isconcretetype(T) && (generator = _unpack!(s.source, generator))
     end
     # `()` is a name of the routine itself, while what a call can write is collected: a stream that it made.
@@ -139,7 +139,7 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
     single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) &&
-        get(s.source.types, like, Any) <: AbstractArray{Float32}
+        _type_so_far(s.source, like) <: AbstractArray{Float32}
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
 

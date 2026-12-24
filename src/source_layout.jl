@@ -20,7 +20,12 @@ _layout_tuple(args) = Tuple(args)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
+    # The example of an input or a hint whose name the lowering gave to a value of its own too, as `result` or `value`,
+    # under the quantity of that value (`_kernel_expanded`). The two have nothing to do with each other, so the example
+    # is asked only where no equation gives the value a layout: that of an opaque result, say.
+    spares::Dict{Symbol,Any}
 end
+_SourceLayouts(values, rules) = _SourceLayouts(values, rules, Dict{Symbol,Any}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -85,6 +90,31 @@ function _record_layout!(s, name::Symbol, @nospecialize(value))
     true
 end
 
+# The type of the quantity `x` as far as it is known while the bodies are built. For a quantity with a spare example it is
+# that of the layout which the equations written so far give, and else that of the example.
+function _type_so_far(s, x::Symbol)
+    haskey(s.types, x) && return s.types[x]
+    isnothing(s.layouts) || !haskey(s.layouts.spares, x) ? Any : typeof(something(_layout_found(s, x)))
+end
+# `to` is a copy of `from`: it has its type where that is known, and else its spare example.
+function _same_type!(s, to::Symbol, from::Symbol)
+    if haskey(s.types, from)
+        s.types[to] = s.types[from]
+    elseif !isnothing(s.layouts) && haskey(s.layouts.spares, from)
+        s.layouts.spares[to] = s.layouts.spares[from]
+    end
+    nothing
+end
+# The next of `names` that takes its spare example, where no rule can go on: one that has no layout in `found` and that
+# none of the `waiting` rules gives, or else the first without one.
+function _next_spare(layouts::_SourceLayouts, names, found::Dict{Symbol,Any}, waiting)
+    isempty(layouts.spares) && return nothing
+    left = Symbol[n for n in names if haskey(layouts.spares, n) && !haskey(found, n)]
+    isempty(left) && return nothing
+    given = Set{Symbol}(n for rule in waiting for n in rule.outputs)
+    left[something(findfirst(n -> n ∉ given, left), 1)]
+end
+
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
     isnothing(s.layouts) || push!(s.layouts.rules, _LayoutRule(inputs, outputs, infer))
     nothing
@@ -106,7 +136,22 @@ function _resolve_layouts!(s)
         end
         iszero(missing[i]) && push!(ready, i)
     end
-    while !isempty(ready)
+    # A layout that is new wakes the rules that waited for it.
+    function given!(n, @nospecialize(value))
+        _record_layout!(s,n,value) || return
+        for i in get(waiting,n,())
+            missing[i] -= 1
+            iszero(missing[i]) && push!(ready,i)
+        end
+    end
+    while true
+        if isempty(ready)
+            n = _next_spare(layouts, (q.name for q in s.quantities), layouts.values,
+                (rule for (i,rule) in enumerate(layouts.rules) if missing[i] > 0))
+            isnothing(n) && break
+            given!(n,layouts.spares[n])
+            continue
+        end
         rule = layouts.rules[pop!(ready)]
         result = rule.infer(Any[layouts.values[n] for n in rule.inputs])
         result === _unknown_layout && continue
@@ -114,17 +159,13 @@ function _resolve_layouts!(s)
         values isa Tuple && length(values) == length(rule.outputs) ||
             throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
         for (n,value) in zip(rule.outputs,values)
-            _layout_known(value) || continue
-            _record_layout!(s,n,value) || continue
-            for i in get(waiting,n,())
-                missing[i] -= 1
-                iszero(missing[i]) && push!(ready,i)
-            end
+            _layout_known(value) && given!(n,value)
         end
     end
     absent = [q.name for q in s.quantities if !haskey(layouts.values,q.name)]
     isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
     empty!(layouts.rules)
+    empty!(layouts.spares)
     nothing
 end
 
@@ -155,7 +196,12 @@ function _layout_found(s, name::Symbol)
     found = copy(layouts.values)
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
-        isnothing(k) && return nothing
+        if isnothing(k)
+            n = _next_spare(layouts, sort!(collect(seen)), found, rules)
+            isnothing(n) && return nothing
+            found[n] = layouts.spares[n]
+            continue
+        end
         rule = popat!(rules, k)
         result = rule.infer(Any[found[n] for n in rule.inputs])
         result === _unknown_layout && continue

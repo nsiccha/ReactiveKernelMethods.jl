@@ -86,7 +86,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
         q = _quantity(ctx, n)
         to = copies[n] = _free_slot(ctx, get(names, n, Symbol(stem, :_, n)))
         _source_slot(ctx, to)
-        haskey(ctx.types, n) && (ctx.types[to] = ctx.types[n])
+        _same_type!(ctx, to, n)
         _layout_rule!(only, ctx, (to,), (n,))
         if !_is_root(ctx, n) && is_grounded(n)
             dependencies = map(d -> reaches(d) ? copy!(d) : d, q.dependencies)
@@ -106,7 +106,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
             haskey(copies, x) || return names[x]
             x in placed || (push!(placed, x); return copies[x])
             to = _source_slot(ctx, _free_slot(ctx, path))
-            haskey(ctx.types, x) && (ctx.types[to] = ctx.types[x])
+            _same_type!(ctx, to, x)
             _layout_rule!(only, ctx, (to,), (x,))
             return to
         end
@@ -255,7 +255,7 @@ end
 """The quantity `x.field` of a quantity that holds a named tuple."""
 function _project!(ctx, x::Symbol, field::Symbol)
     get!(ctx.projections, x => field) do
-        T = get(ctx.types, x, Any)
+        T = _type_so_far(ctx, x)
         T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
             "$x has no field $field; available fields: $(fieldnames(T))"))
         T === Nothing && throw(ArgumentError(
@@ -274,7 +274,7 @@ end
 
 """Hold the named tuple in `x` as a record whose fields can be written."""
 function _unpack!(ctx, x::Symbol)
-    T = get(ctx.types, x, Any)
+    T = _type_so_far(ctx, x)
     T <: NamedTuple && isconcretetype(T) || return x
     record = NamedTuple{fieldnames(T)}(map(fieldnames(T)) do field
         name = _project!(ctx, x, field)

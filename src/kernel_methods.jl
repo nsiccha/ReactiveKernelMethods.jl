@@ -22,14 +22,17 @@ struct _KernelRoutine{F,W}
     # Of those names the ones with a read that an assignment may not have reached, each with the lines of these reads
     # (`_kr_check_own`). The scheduler decides, and refuses in these words (`_unassigned_own`).
     open::Vector{Pair{Symbol,String}}
+    # The names among `locals` that the lowering gave, as `result` for what the text returns and `value`
+    # for a call inside an expression. The author's own values can have the same names (`_kernel_expanded`).
+    added::Tuple
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing,
-        Pair{Symbol,String}[])
+        Pair{Symbol,String}[], ())
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open, r.added)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -399,7 +402,7 @@ _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 # The copy that holds the value argument `name`, bound to `slot`, across a call.
 function _kernel_hold(s, prefix, name, slot)
     saved = Symbol(prefix, :arg_, name)
-    haskey(s.source.types,slot) && (s.source.types[saved] = s.source.types[slot])
+    _same_type!(s.source,saved,slot)
     known = s.source.build.frame.values
     haskey(known,slot) && (known[saved] = known[slot])
     _source_copy(s.source,saved,slot)::Assign
@@ -507,7 +510,7 @@ end
 # whether the build holds it as a record or as one value: a text means the same in both.
 Base.@nospecializeinfer function _check_own_argument(s, f::_KernelRoutine, name::Symbol, @nospecialize(told))
     if told isa Symbol
-        T = get(s.source.types, told, Any)
+        T = _type_so_far(s.source, told)
         T <: NamedTuple && isconcretetype(T) || return
     else
         _holds_record(told) || return
@@ -552,9 +555,16 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         # An example that the caller gave under the name is the example of the routine's name too
         # (`hints`). An input of that name is not, for a method of a state without `!`: the name is the
         # method's own, also where the state has a value of it, and has a shape of its own (`_kr_owns`).
-        if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name) &&
-                (isnothing(f.own) || name ∉ s.source.entries)
-            _record_layout!(s.source,slot,s.source.layouts.values[name])
+        # Nor is it where the lowering gave the routine's name, as `result` or `value`, and the author has
+        # a value of that name: the two have nothing to do with each other. The example is kept as a spare
+        # one, for a routine's value that no equation gives a layout.
+        layouts = s.source.layouts
+        if !isnothing(layouts) && haskey(layouts.values, name)
+            if name in f.added && (name in s.source.entries || name in s.source.build.assigned || _declared(s.source, name))
+                layouts.spares[slot] = layouts.values[name]
+            elseif isnothing(f.own) || name ∉ s.source.entries
+                _record_layout!(s.source,slot,layouts.values[name])
+            end
         end
         if haskey(formals,name)
             given = formals[name]
@@ -2276,6 +2286,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     # A default is an assignment the update makes when its caller omits the
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
+    made = collect(Symbol,added)
     stated, defaults = defaults, Pair{Symbol,Any}[]
     for (n,x) in stated
         # `rng = nothing`: the caller may leave the argument out, and it then has no value.
@@ -2286,6 +2297,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         block, _, fresh = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
         append!(reserved,fresh)
         append!(locals,fresh)
+        append!(made,fresh)
         push!(defaults,n => block)
     end
     assigned = filter(d -> !isnothing(last(d)),defaults)
@@ -2315,7 +2327,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false)))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(owned),
-        QuoteNode(open))
+        QuoteNode(open),QuoteNode(Tuple(made)))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

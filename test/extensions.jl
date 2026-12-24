@@ -551,10 +551,12 @@ end
     # One input has the name of a variable of `pack_inputs`, `counter`: the
     # entry takes the added inputs before it assigns a variable of its own.
     counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, layers=(patient_turns,),
-        observers=(leaf_count, error_count, tally), inputs=(; limit=0.5, counter=0))
-    jax = jax_nuts_source(counted; outputs=(nuts_outputs(counted)..., :visited, :exceeded, :total))
-    @test occursin("max_depth, divergence_threshold, limit, counter):\n    rk_added = (" *
-        "_rk_added(\"limit\", limit, \"f\", 0, position), _rk_added(\"counter\", counter, \"i\", 0, position))\n", jax)
+        observers=(leaf_count, error_count, tally, takes_result, takes_value),
+        inputs=(; limit=0.5, counter=0, result=1, value=[0.5, 0.25]))
+    jax = jax_nuts_source(counted; outputs=(nuts_outputs(counted)..., :visited, :exceeded, :total, :kept, :shares))
+    @test occursin("max_depth, divergence_threshold, limit, counter, result, value):\n    rk_added = (" *
+        "_rk_added(\"limit\", limit, \"f\", 0, position), _rk_added(\"counter\", counter, \"i\", 0, position), " *
+        "_rk_added(\"result\", result, \"i\", 0, position), _rk_added(\"value\", value, \"f\", 1, position))\n", jax)
     @test occursin("        rk_added[1],  # counter\n", jax)
     # The module takes them through one function, which a module without such an input does not have.
     @test occursin("\ndef _rk_added(name, value, kind, ndim, position):\n", jax)
@@ -564,11 +566,13 @@ end
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
     else
-        values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total); inputs=(; limit=1e-3, counter=7))
+        values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total, :kept, :shares);
+            inputs=(; limit=1e-3, counter=7, result=3, value=[1.5, 0.25]))
         @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
         @test values["depth"] >= 4
         @test values["visited"] == values["n_states"]
         @test values["total"] == values["visited"] + 7
+        @test (values["kept"], values["shares"]) == (6, 1.75)
         @test 0 < values["exceeded"] == values["tape_exceeded"]
         @test values["bound_same"] == 1
     end
@@ -1278,17 +1282,25 @@ end
         spoil!(inverse)
     end
 end
-# The two names that the method's own text uses for a routine's value, as an
-# input and as a field. They are not free until the lowering keeps its layouts
-# apart from an input's name; then these refusals and their tests go.
+# The two names that the lowering gives a routine's value in the method's own text, each as an input of an observer's
+# own, and one as a field. In the method they stand for numbers and for arrays of the position's length, and here
+# `result` is an integer and `value` an array of another length.
 @kernel takes_result(result) = begin
     observe_initial!() = begin
         kept = 2 * result
     end
 end
+@kernel takes_value(value) = begin
+    observe_initial!() = begin
+        shares = sum(value)
+    end
+end
 @kernel keeps_value() = begin
     observe_initial!() = begin
         value = 0
+    end
+    observe_leaf!() = begin
+        value += 1
     end
 end
 # Takes a record apart by its fields' names, which an extension's text does not
@@ -1499,12 +1511,16 @@ end
     @test occursin("at the point `observe_initial!` the observer `spoils_told` writes `inverse_mass`, which is not its own", text)
     @test occursin("`inverse_mass` is an input in its header: an extension reads that and never assigns it", text)
 
-    # `result` and `value` are the method's own names for a routine's value.
-    @test occursin("the observer `takes_result` takes `result` in its header: the method's own text uses `result` and " *
-        "`value` for a routine's value; choose another name for the input",
-        message(() -> build(observers=(takes_result,), inputs=(; result=1))))
-    @test occursin("the observer `keeps_value` keeps a field named `value`: the method's own text uses `result` and " *
-        "`value` for a routine's value; choose another name for the field", message(() -> build(observers=(keeps_value,))))
+    # `result` and `value` are free, also as the name of a field, though the method's own text gives them to a
+    # routine's value.
+    named = build(observers=(takes_result, takes_value), inputs=(; result=1, value=[0.5, 0.25]))
+    state = reactive_nuts_state(named; EXT_ARGS..., inputs=(; result=3, value=[1.5, 0.25]))
+    run!(state, named)
+    @test (read!(state, :kept), read!(state, :shares)) === (6, 1.75)
+    counted = build(observers=(keeps_value,))
+    state = reactive_nuts_state(counted; EXT_ARGS...)
+    run!(state, counted)
+    @test read!(state, :value) == read!(state, :n_states) > 0
     # A record taken apart by names is not taken yet; the refusal says which spellings are.
     text = message(() -> build(observers=(splits_named,)))
     @test occursin("at the point `observe_leaf!` the observer `splits_named` writes `a`, which is not its own", text)
@@ -1731,14 +1747,6 @@ end
     # the method is built.
     @test occursin("the state `inner_rule_reader`, which an extension holds, names `da_t`, which it does not take",
         refused(() -> builders.warmup(observers=(holds_rule_reader,))))
-    # The header refuses `result` and `value` on a builder that takes a prototype
-    # too, before it asks whether the name is an input of the method.
-    @test occursin("the observer `takes_result` takes `result` in its header: the method's own text uses `result` and " *
-        "`value` for a routine's value; choose another name for the input",
-        refused(() -> builders.warmup(observers=(takes_result,))))
-    @test occursin("the observer `keeps_value` keeps a field named `value`: the method's own text uses `result` and " *
-        "`value` for a routine's value; choose another name for the field",
-        refused(() -> builders.warmup(observers=(keeps_value,))))
     # Nor does a state that an extension holds get a field of the prototype as its slot.
     @test occursin("the observer `holds_segment` would hold a value of `segment` as `segment_evaluations`, which is an " *
         "input of the method; give the state it holds another name than `segment`",
@@ -1915,12 +1923,13 @@ end
 # another target and its own variates and is run above.
 
 # One call of an entry of the portable record ABI as a C11 program: the inputs
-# `entry` of `args`, a buffer for every array of `out`, one line for each value.
+# `entry` of `args`, a buffer for every array of `out`, one line for each value. The record of the results is
+# `rk_result`, so an input of that name is the field `rk_v_result`.
 function one_call(name, entry, args, out)
     decl, body = String[], IOBuffer()
     println(body, "static void case_1(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
     println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
-    foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
+    foreach(n -> assign!(body, decl, "in.rk_$(n === :result ? :v_result : n)", args[n]), entry)
     foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
     println(body, "  int status = $name(&in, &out);\n  printf(\"case 1 status %d\\n\", status);")
     foreach(n -> emit_print(body, "1 $n", "out.rk_result.rk_$n", out[n]), keys(out))
@@ -1935,8 +1944,9 @@ warm_bytes(workspace, destinations, arguments::A) where {A} =
     (transition!(workspace, destinations, nothing; inputs=arguments);
      @allocated transition!(workspace, destinations, nothing; inputs=arguments))
 
-# The method and one transition of it: the arguments of its entry, the value
-# of the extension's input, and what the interpreter returns.
+# The method and one transition of it: the arguments of its entry, the values
+# of the extensions' inputs, and what the interpreter returns. Two of the
+# inputs have the names that the lowering gives a routine's value.
 function extended_transition()
     position, control = [0.3, -0.2, 0.5], [0.8, 1.1, 0.6]
     logdensity, gradient = gaussian(position, control)
@@ -1944,14 +1954,15 @@ function extended_transition()
     key = ([0.4, -0.7, 0.2], Bool[1, 0, 1, 1], collect(range(0.05, 0.95; length=(1 << depth) - 1)), [0.3, 0.6, 0.2, 0.8])
     args = (; key, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
         max_depth=depth, divergence_threshold=1000.0)
-    own = (; limit=1e-3)
+    own = (; limit=1e-3, result=3, value=[1.5, 0.25])
     build(; kwargs...) = reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(:injected_graph), kwargs...)
-    extended = build(layers=(patient_turns,), observers=(energy_watch, leaf_count, error_count), inputs=(; limit=0.5))
-    outputs = (nuts_outputs(extended)..., :worst, :energies, :visited, :exceeded)
+    extended = build(layers=(patient_turns,), observers=(energy_watch, leaf_count, error_count, takes_result, takes_value),
+        inputs=(; limit=0.5, result=1, value=[0.5, 0.25]))
+    outputs = (nuts_outputs(extended)..., :worst, :energies, :visited, :exceeded, :kept, :shares)
     state = reactive_nuts_state(extended; args..., inputs=own)
     run!(state, extended)
     expected = NamedTuple{outputs}(map(name -> read!(state, name), outputs))
-    (; standard=build(), extended, outputs, entry=(R._NUTS_ARGUMENTS..., :limit), args, own, expected)
+    (; standard=build(), extended, outputs, entry=(R._NUTS_ARGUMENTS..., keys(own)...), args, own, expected)
 end
 
 @testset "every target takes a layer, observers and an input of an observer's own" begin
@@ -1974,6 +1985,7 @@ end
     errors = expected.energies[1] .- expected.energies[2:n + 1]
     @test expected.worst ≈ maximum(abs, errors)
     @test 0 < expected.exceeded == count(>(own.limit), abs.(errors))
+    @test (expected.kept, expected.shares) === (6, 1.75)
     same(got) = all(name -> isequal(got[name], expected[name]), outputs)
 
     # The scheduled program, interpreted and as compiled Julia.
@@ -1990,7 +2002,7 @@ end
     # The entry that makes its workspace itself: the extension's input is an
     # argument behind the entry's own, and the result carries what is named.
     portable = nuts_transition_kernel(extended; outputs, args..., inputs=own)
-    @test portable.have == entry
+    @test portable.have == map(name -> name === :result ? :v_result : name, entry)
     given = merge(args, own)
     @test same(invoke_kernel(portable, map(name -> given[name], entry)...))
     @test keys(invoke_kernel(nuts_transition_kernel(extended; args..., inputs=own), map(name -> given[name], entry)...)) ==
@@ -2010,17 +2022,17 @@ end
     # `inputs` names nothing else.
     @test occursin("this method has the input `limit`, which an extension added",
         refused(() -> reactive_nuts_prototypes(extended; args...)))
-    @test occursin("`inputs` names `step_size`, and the inputs that an extension added to this method are (:limit,)",
-        refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; limit=0.1, step_size=0.2))))
+    @test occursin("`inputs` names `step_size`, and the inputs that an extension added to this method are (:limit, :result, :value)",
+        refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; own..., step_size=0.2))))
     @test occursin("`inputs` names `limit`, and no extension added an input to this method",
         refused(() -> reactive_nuts_prototypes(standard; args..., inputs=own)))
     # Its value is taken as the entry takes its own: a number is converted to
     # the type of the builder's example, and a value of another kind is refused.
-    @test reactive_nuts_prototypes(extended; args..., inputs=(; limit=1)).limit === 1.0
+    @test reactive_nuts_prototypes(extended; args..., inputs=(; own..., limit=1)).limit === 1.0
     @test occursin("the input `limit` of this method is a `Float64`, as the example given to its builder was, and the " *
-        "value given here is a `String`", refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; limit="small"))))
+        "value given here is a `String`", refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; own..., limit="small"))))
     # C cannot refuse a field that the caller left unset, so the header says what it is then.
-    @test occursin("/* `rk_limit`: added by an extension of this method, behind the entry's own inputs.\n" *
+    @test occursin("/* `rk_limit`, `rk_v_result`, `rk_value`: added by an extension of this method, behind the entry's own inputs.\n" *
         "   The caller sets each one. A field left unset in a zeroed record is 0, and the call runs with 0. */\n" *
         "typedef struct nuts_transition_inputs {", header)
     @test !occursin("added by an extension", nuts_cpp_header(standard; args...))
@@ -2052,17 +2064,18 @@ end
         (; method, outputs, expected, got, bytes=warm_bytes(workspace, destinations, arguments))
     end
     usual = segment()
+    limit = own[(:limit,)]
     watched = segment(layers=(patient_turns,), observers=(leaf_count, error_count), inputs=(; limit=0.5),
-        given=own, more=(:visited, :exceeded))
+        given=limit, more=(:visited, :exceeded))
     @test all(name -> isequal(usual.got[name], usual.expected[name]), usual.outputs)
     @test all(name -> isequal(watched.got[name], watched.expected[name]), watched.outputs)
     # The layer takes every tree to the depth limit; the observer holds the last one's leaves.
     @test watched.expected.visited == watched.expected.gradient_counts[end] == (1 << depth) - 1
     @test watched.bytes == usual.bytes == 0
     # Its entry takes the input behind its own arguments too.
-    portable = nuts_segment_kernel(watched.method; outputs=watched.outputs, a..., inputs=own)
+    portable = nuts_segment_kernel(watched.method; outputs=watched.outputs, a..., inputs=limit)
     @test last(portable.have) === :limit
-    got = invoke_kernel(portable, map(name -> merge(a, own)[name], portable.have)...)
+    got = invoke_kernel(portable, map(name -> merge(a, limit)[name], portable.have)...)
     @test all(name -> isequal(got[name], watched.expected[name]), watched.outputs)
 end
 
