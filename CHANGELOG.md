@@ -681,14 +681,21 @@ decoherence length are estimated, which holds those two.
   and the held-out panel's project of this repository do for
   `LogDensityProblems`. An environment that had `LogDensityProblems` through
   this package alone no longer gets it.
-- Three floors of `[compat]` go down to what the package's own code asks of
-  the dependency: `Preferences` from 1.4 to 1, `RuntimeGeneratedFunctions`
-  from 0.5.27 to 0.5.13 and `SpecialFunctions` from 2.9.2 to 2. The first and
-  the last are now the floors of ReactiveKernels. `RuntimeGeneratedFunctions`
-  stops at 0.5.13 because `get_expression`, which `julia_expr` calls, is in
-  no earlier version.
-- An environment that holds `RuntimeGeneratedFunctions` 0.5.13 to 0.5.26 or
-  `Preferences` 1.0.0 to 1.3.0 may now hold this package, as far as the rest
+- Three floors of `[compat]` go down: `Preferences` from 1.4 to 1,
+  `RuntimeGeneratedFunctions` from 0.5.27 to 0.5.25 and `SpecialFunctions`
+  from 2.9.2 to 2. The first and the last are now the floors of
+  ReactiveKernels, and every name the package's code uses of the two is in
+  the lowest version.
+- `RuntimeGeneratedFunctions` stops at 0.5.25 for a repair, not for a name:
+  `get_expression`, the youngest name the package uses, is in 0.5.13. By the
+  repair's own words and its change, in 0.5.24 a thread that makes a
+  generated function and a thread that calls one for the first time could
+  wait for each other without end: the first holds the lock of the cache of
+  bodies and waits for Julia's compiler lock, the second holds the compiler
+  lock and waits for the cache's. 0.5.25 reads the cache without the lock
+  (its pull request 143).
+- An environment that holds `RuntimeGeneratedFunctions` 0.5.25 or 0.5.26, or
+  `Preferences` 1.0.0 to 1.3.0, may now hold this package, as far as the rest
   of it admits that `Preferences`: JLLWrappers 1.3.0 and later, which the
   library of `SpecialFunctions` brings in, ask 1.2.1.
 - For `SpecialFunctions` the bound admits 2.0.0, and the versions that are
@@ -698,7 +705,7 @@ decoherence length are estimated, which holds those two.
 - The lower versions are held by reading and not by a run. Each name the
   package uses was read in the public tag of the lowest version: in
   Preferences 1.0.0 `@load_preference` and that it records the key for the
-  image, in RuntimeGeneratedFunctions 0.5.13 `init`,
+  image, in RuntimeGeneratedFunctions 0.5.25 `init`,
   `@RuntimeGeneratedFunction` and `get_expression`, in SpecialFunctions 2.0.0
   `besselix`. A round resolves the newest version that the bounds admit: the
   round of 0.1.93 ran with Preferences 1.6.1, RuntimeGeneratedFunctions
