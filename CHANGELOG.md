@@ -189,6 +189,8 @@ this file. An entry that breaks something a dependant relies on says
     order says nothing there. In Julia the fields of a named tuple have the
     prototype's order.
   - `bind` refuses data that `prepare_data` did not return.
+  - `jax_source(method, carried)` refuses data with a struct among its own
+    fields, as a node of a tree is, because their entries have no end.
   - `prepare_julia(program, prototypes; data)` names the entry for every
     method. Before, its words were "expected a data array with element type
     Int64 and 1 dimensions".
@@ -201,6 +203,33 @@ this file. An entry that breaks something a dependant relies on says
   `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed
   and a changing centring frame. The move into a new frame runs on the
   interpreter and in JAX.
+
+### The JAX module of a method refuses data that a cast would change
+
+- **Breaking: `prepare_data` of `jax_source(program; data)` refuses a value
+  that would become another number,** with a `ValueError` that names the entry:
+  "`table.counts` holds 1.5, which int64 does not hold". The data are cast to
+  the types that the method reads, and nothing said where that changes them.
+  0.1.95 went on with other data than it was given:
+  - 1.5 in an array of integers became 1, NaN became the lowest integer, and 2
+    in an array of Booleans became `True`;
+  - 1.5 for an integer scalar that sets a size or a branch became 1. One that
+    does neither was read as 1.5, and is refused too, as compiled Julia does;
+  - an integer that the type does not hold, such as 2^63 for `Int64`, became
+    another integer;
+  - an integer of more than 32 bits that the transition is handed became
+    another integer in JAX without its 64-bit mode, as a module of
+    `float_type=Float32` usually runs;
+  - a Python named tuple with the method's fields in another order had its
+    entries taken for one another.
+- What to change: give the data in the types of the method's prototypes, turn
+  JAX's 64-bit mode on for large integers, and give a record as a dictionary.
+- Every other call is taken as before: whole floating-point numbers for
+  integers, integers for floating-point numbers, another width, a dictionary
+  with further entries, a tuple in the order of the fields. A floating-point
+  number is rounded to the method's type, as in Julia.
+- The text of every module with declared data has this check. A module without
+  is unchanged.
 
 ### A warm-up takes a target that is a kernel
 

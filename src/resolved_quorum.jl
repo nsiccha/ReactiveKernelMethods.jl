@@ -90,11 +90,19 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     end
     isempty(data) || foreach(((_, program),) -> _check_data_binding(program), programs)
     protos = something(q.prototypes, (;))
+    asked = all(name -> haskey(protos, name), data)     # by this module, or else by each program
+    for name in data
+        entry = haskey(protos, name) ? _data_in_itself(String(name), typeof(protos[name])) : nothing
+        isnothing(entry) || throw(ArgumentError("`$entry` in the data holds a struct that is among its own fields, " *
+            "as a node of a tree is. A JAX module asks every entry of other data for its kind, and here there is no " *
+            "last entry. Give the numbers of such a struct in arrays, such as one with the parent of each node"))
+    end
     out = IOBuffer()
     println(out, "import jax\nimport jax.numpy as jnp\n")
     for (name, program) in programs
         println(out, "def $name(bindings):")
-        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks, data))
+        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks, data,
+            check_data=!asked))
         println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS",
             isempty(data) ? "" : ", prepare_data=prepare_data", ")\n")
     end
@@ -208,118 +216,10 @@ function _check_data_binding(program::ResolvedMethod)
     nothing
 end
 
-const _NumPyNumber = Union{Bool,Base.BitInteger64,Float16,Float32,Float64,ComplexF32,ComplexF64}
-# What `_check_data` of the emitted module reads: the kind of data that are like an example of type `T`, as a Python
-# literal. Numbers have a NumPy type and a number of axes, a record the kind of each field by its name, and a list of
-# rows the kind of a row. A struct whose fields ReactiveKernels casts (`_record_struct`) has kinds as a record does,
-# and takes no dictionary: the module reads it by the places of its fields. Nothing else is cast, and nothing is asked
-# of it (`("any",)`). Numbers that a module of `float_type` holds in another type than the data's own name both.
-_data_kind(@nospecialize(T), float_type=Float64) =
-    T <: _NumPyNumber && isconcretetype(T) ? _data_numbers(T, 0, float_type) :
-    ReactiveKernels._record_struct(T) ? _data_product_kind("struct", _data_field_kinds(T, float_type)) :
-    T <: AbstractArray ? _data_array_kind(T, eltype(T), float_type) :
-    T <: Tuple && isconcretetype(T) ?
-        _data_product_kind("tuple", [_data_kind(F, float_type) for F in fieldtypes(T)]) :
-    T <: NamedTuple && isconcretetype(T) ? _data_product_kind("record", _data_field_kinds(T, float_type)) :
-    "(\"any\",)"
-_data_array_kind(@nospecialize(T), @nospecialize(E), float_type) =
-    E <: _NumPyNumber && isconcretetype(E) ? _data_numbers(E, something(_data_axes(T), "None"), float_type) :
-    _data_axes(T) == 1 && isconcretetype(E) &&
-        (E <: Union{AbstractArray,Tuple,NamedTuple} || ReactiveKernels._record_struct(E)) ?
-        "(\"rows\", $(_data_kind(E, float_type)))" : "(\"any\",)"
-# A field may be declared as an array without its number of axes, as `AbstractArray{Float64}` is.
-_data_axes(@nospecialize(T)) = hasmethod(ndims, Tuple{Type{T}}) ? ndims(T) : nothing
-_data_field_kinds(@nospecialize(T), float_type) =
-    ["($(_jax_name(name)), $(_data_kind(F, float_type)))" for (name, F) in zip(fieldnames(T), fieldtypes(T))]
-_data_product_kind(form, parts) = "(\"$form\", ($(join(parts, ", "))$(isempty(parts) ? "" : ",")))"
-function _data_numbers(@nospecialize(T), axes, float_type)
-    held = _held_type(T, float_type)
-    "(\"numbers\", \"$(_numpy_type(T))\", $axes$(held === T ? "" : ", \"$(_numpy_type(held))\""))"
-end
-_numpy_type(@nospecialize(T)) = T <: Complex ? "complex$(8 * sizeof(T))" : lowercase(string(nameof(T)))
-# ReactiveKernels casts a floating-point number to the module's type, and leaves a `Float32` one as it is.
-_held_type(@nospecialize(T), float_type) = T <: Union{Integer,Float32,ComplexF32} ? T :
-    T <: Complex ? Complex{float_type} : float_type
-
-# The check of an emitted module's `prepare_data`, with the words of `_data_fault` in `src/quorum.jl`. NumPy casts what
-# it is given to the type that the programs read, so data of another kind are refused before that. A module in single
-# precision holds floating-point numbers in 32 bits, and JAX does so with every number unless its 64-bit mode is on, so
-# what does not fit there is refused too.
-const _JAX_DATA_CHECK = raw"""
-import jax
-import numpy as np
-
-def _counted(n, one, many):
-    return f"{n} {one if n == 1 else many}"
-
-def _data_type(value):
-    sized = isinstance(value, (tuple, list, dict)) or np.ndim(value) > 0
-    return f"of type {type(value).__name__}" + (f" with {_counted(len(value), 'entry', 'entries')}" if sized else "")
-
-def _other_data(fault):
-    return ValueError(f"{fault} in the data that the method was built with. Other data of a model have the same "
-                      "names, kinds of numbers and numbers of axes, and any lengths")
-
-def _check_data(name, value, kind):
-    # Refuse a `value` that is no data of `kind`, the kind of the data that the method was built with.
-    form = kind[0]
-    if form in ("record", "struct"):
-        fields, by_name = tuple(field for field, _ in kind[1]), form == "record" and isinstance(value, dict)
-        if by_name:
-            given = (*(f for f in fields if f in value), *(f for f in value if f not in fields))
-        elif isinstance(value, (tuple, list)) and (hasattr(value, "_fields") or len(value) == len(fields)):
-            given = getattr(value, "_fields", fields)
-        else:
-            shape = "record" if form == "record" else "tuple"
-            raise _other_data(f"`{name}` is {_data_type(value)}, and a {shape} of ({', '.join(fields)})")
-        if given != fields:
-            raise _other_data(f"`{name}` has the fields ({', '.join(map(str, given))}), and ({', '.join(fields)})")
-        for i, (field, child) in enumerate(kind[1]):
-            _check_data(f"{name}.{field}", value[field if by_name else i], child)
-    elif form == "tuple":
-        if not isinstance(value, (tuple, list)) or len(value) != len(kind[1]):
-            raise _other_data(f"`{name}` is {_data_type(value)}, and a tuple of "
-                              f"{_counted(len(kind[1]), 'entry', 'entries')}")
-        for i, child in enumerate(kind[1]):
-            _check_data(f"{name}[{i}]", value[i], child)
-    elif form == "rows":
-        if not hasattr(value, "__iter__"):
-            raise _other_data(f"`{name}` is {_data_type(value)}, and a list of rows")
-        for i, row in enumerate(value):
-            _check_data(f"{name}[{i}]", row, kind[1])
-    elif form == "numbers":
-        _check_numbers(name, np.asarray(value), np.dtype(kind[1]), kind[2], np.dtype(kind[3] if kind[3:] else kind[1]))
-
-def _check_numbers(name, array, dtype, axes, cast):
-    # The data have `dtype` values, which the module casts to `cast`.
-    if axes is not None and array.ndim != axes:
-        raise _other_data(f"`{name}` has {_counted(array.ndim, 'axis', 'axes')}, and {_counted(axes, 'axis', 'axes')}")
-    # A list without entries says nothing about their type.
-    if not array.size:
-        return
-    if array.dtype.kind.replace("u", "i") != dtype.kind.replace("u", "i"):
-        # Integers become floating-point numbers, and not the other way round.
-        upward = np.can_cast(array.dtype, dtype, "same_kind")
-        converts = f", which `np.asarray(values, np.{dtype})` converts," if upward else ","
-        raise _other_data(f"`{name}` holds {array.dtype} values{converts} and {dtype} values")
-    held = jax.dtypes.canonicalize_dtype(cast)
-    if held.kind not in "iuf":
-        return
-    limits = np.finfo(held) if held.kind == "f" else np.iinfo(held)
-    low, high = (float(limits.min), float(limits.max)) if held.kind == "f" else (limits.min, limits.max)
-    finite = array[np.isfinite(array)]
-    for number in (finite.min().item(), finite.max().item()) if finite.size else ():
-        if not low <= number <= high:
-            because = (f". Without its 64-bit mode (`jax_enable_x64`) JAX holds {cast} values as {held}" if held != cast
-                       else f". This module holds {dtype} values as {held}" if held != dtype
-                       else ", the type in the data that the method was built with")
-            raise ValueError(f"`{name}` holds {number}, which {held} does not hold{because}")
-"""
-
 # The module's `DATA` and `prepare_data`, over those of its programs, and what a program is handed of the bound data.
 # `protos` has the data that the method was built with, by the quantity's name.
 function _emit_quorum_data(out, data, between::Bool, protos::NamedTuple, float_type)
-    used = union(Set{String}(_JAX_RESERVED), ("_round", "_summary", "_between", "_check_data"))
+    used = union(Set{String}(_JAX_RESERVED), ("_round", "_summary", "_between"))
     names = [_jax_fresh!(used, name) for name in data]
     arguments = join(names, ", ")
     programs = between ? ("round", "summary", "between") : ("round", "summary")
