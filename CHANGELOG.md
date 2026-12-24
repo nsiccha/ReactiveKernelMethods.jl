@@ -611,7 +611,9 @@ second stage; the decoherence length of the third stage as 0.4 of the distance
 of the mean of `n / n_eff`, from that stage's own positions and step sizes and
 the package's estimator, with coordinates of unequal sizes and one that does
 not move; a step that is not taken where the energy error is not finite,
-and the rule's half step size after it; a compiled step that allocates
+and the rule's half step size after it; a third stage whose first four steps
+are not taken, which add no distance to its length, with the step size after
+two that failed; a compiled step that allocates
 nothing; and the number of times a step and a tuning call a target that is a
 Julia function, with the number of places that the tuning's scheduled program
 calls it from.

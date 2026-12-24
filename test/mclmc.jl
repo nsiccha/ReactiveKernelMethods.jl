@@ -387,6 +387,38 @@ end
     @test isnan(RKM.mean_inverse_effective_sample_size(repeat(START, 1, n), n))
 end
 
+@testset "a step of the third stage that is not taken adds no distance" begin
+    # From the centre of a ball of the radius 2 the path of a step is a straight line: at its
+    # middle the gradient points straight back, and a kick does not turn a direction that lies
+    # along the gradient. So a step from the centre ends as far out as its step size, and it is
+    # taken below the size 2 and not above it. The stage begins at 16, and after each step that
+    # fails the rule proposes 8, then 4.46, 2.65 and 1.64: four steps are not taken, and the
+    # fifth is.
+    n, forgetting = 20, 49 / 51
+    ball = mclmc_tuning_method(; value_and_gradient=walled, control=4.0, position=zeros(3), rng=random_stream(19),
+        n_step_size=0, n_scale=0, n_length=n, step_size=16.0)
+    # As in the set before: a call of t steps returns the position of the column t and the step
+    # size of the step t + 1.
+    ends = [kept(run!(ball; position=zeros(3), n_length=t)) for t in 0:n]
+    path = reduce(hcat, [e.position for e in ends])
+    positions, step_sizes = path[:, 2:end], [e.step_size for e in ends[1:n]]
+    @test all(isfinite, step_sizes) && all(>(0), step_sizes)
+    # Two estimates of a step size twice too large. The earlier one counts with the weight that
+    # forgets, (n_averaged - 1) / (n_averaged + 1), and the two have one confidence.
+    @test step_sizes[1:3] ≈ [16, 8, 8 * ((64 + forgetting) / (1 + forgetting))^(-1 / 6)] rtol = 1e-12
+    # A step that is not taken leaves the position.
+    taken = [path[:, t] != path[:, t+1] for t in 1:n]
+    @test !any(taken[1:4]) && taken[5]
+    @test norm(path[:, 6]) ≈ step_sizes[5] rtol = 1e-12
+    elapsed = sum(step_sizes[taken])
+    ess = [RKM.effective_sample_size(positions[i, :], 1, n) for i in 1:3]
+    @test all(isfinite, ess) && all(>(0), ess)
+    @test ends[end].decoherence_length ≈ 0.4 * elapsed * sum(1 ./ ess) / 3 rtol = 1e-9
+    # The four steps that failed had the sizes 16, 8, 4.46 and 2.65: counted, they would add
+    # 31 to the distance.
+    @test sum(step_sizes) > elapsed + 31
+end
+
 @testset "the lengths of the stages are values of a call" begin
     # What a caller writes as a keyword is an input of a call under the same name.
     @test issubset((:n_step_size, :n_scale, :n_length, :energy_error_target, :n_averaged, :trust), keys(TUNING.inputs))

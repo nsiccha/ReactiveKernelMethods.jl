@@ -234,6 +234,10 @@ end
 # (n + 1) / 2 together, and only equal deviations reach it. Counted, such a
 # coordinate would be the slowest of all, with every step of the stage for
 # one effective draw, and would lengthen the result.
+#
+# Positions that differ in their last places only are counted, and rounding
+# sets their size as well: of sixty copies of 0.3 with one a last place up it
+# is 1.0003. It takes steps at the sixteenth digit of a position to get there.
 @traceable function mean_inverse_effective_sample_size(draws, n)
     V = zeros(size(draws, 2))
     total = 0.0
@@ -474,8 +478,9 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    its positions do not set: the estimator gives `n` positions at most the
    size `n log10(n)`, which is below `n` for fewer than ten, and two, three
    or four positions of a coordinate that moved get that bound whatever they
-   are. The length is then 0.66, 0.28 or 0.17 of the distance of the stage's
-   steps, whatever the target. From five steps on the positions can set it.
+   are, unless they differ in their last places only. The length is then
+   0.66, 0.28 or 0.17 of the distance of the stage's steps, whatever the
+   target. From five steps on the positions can set it.
 
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
