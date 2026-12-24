@@ -67,12 +67,18 @@ def agreement(trace, names, threshold, *, on_block=None):
 # When an unfinished chain disagrees with the admitted ones (`compare`). A
 # coordinate is judged where the chain's scores have an ESS of at least 25: the
 # mean of 25 independent standard normal scores has a standard error of 0.2, so
-# a shift of more than 1 is more than five of them. The ESS is an estimate, and
-# among a thousand coordinates of a short, slow chain some come out far too
-# large. `_effective_draws`, `_shifts` and `compare` each hold one guard against
-# that; test/left_out_chain.py has a healthy chain for each.
+# a shift of more than 1 is more than five of them.
+#
+# The ESS is an estimate. Of a slow chain some come out far too large, and
+# effects that share a slow scale or mean look settled when the scale and the
+# mean are not. So one coordinate speaks against the admitted chains only if the
+# chain has settled as a whole: 80 % of the locations are judged, and none has
+# an ESS below 10 by the correlation of neighbouring draws. That one is steady
+# enough to be asked of every coordinate, but blind to a slow part under noise.
 _LARGEST_SHIFT = 1.0
 _SMALLEST_ESS = 25.0
+_SETTLED_SHARE = 0.8
+_SLOWEST_ESS = 10.0
 _FEWEST_DRAWS = 8
 
 
@@ -87,38 +93,33 @@ def _normal_scores(admitted, values):
     return ndtri((twice + 1) / (2 * (admitted.shape[1] + 1)))
 
 
-def _effective_draws(scores):
-    """The ESS of each row's mean by ArviZ, or by the correlation of neighbouring draws if that gives less.
-
-    ArviZ adds up autocorrelations. For a few dozen slow draws that sum is
-    mostly noise, while neighbouring draws show plainly that the chain is slow.
-    """
-    from arviz_stats.base import array_stats
-    draws = scores.shape[1]
+def _neighbours_ess(scores):
+    """The ESS of each row's mean if the row were an AR(1) with the correlation of its neighbouring draws."""
     centred = scores - scores.mean(axis=1, keepdims=True)
-    neighbours = (centred[:, 1:] * centred[:, :-1]).sum(axis=1) / (centred**2).sum(axis=1)
-    # Equal scores have no correlation: a chain that never moves, or one that
-    # lies outside all admitted draws.
-    neighbours[scores.min(axis=1) == scores.max(axis=1)] = 0
-    ess = array_stats.ess(scores[:, None, :], chain_axis=1, draw_axis=2, method="mean")
-    return np.minimum(np.minimum(ess, draws), draws * (1 - neighbours) / (1 + neighbours))
+    correlation = (centred[:, 1:] * centred[:, :-1]).sum(axis=1) / (centred**2).sum(axis=1)
+    # Equal scores have none: a chain that never moves, or one that lies
+    # outside all admitted draws.
+    correlation[scores.min(axis=1) == scores.max(axis=1)] = 0
+    return scores.shape[1] * np.minimum((1 - correlation) / (1 + correlation), 1)
 
 
 def _shifts(admitted, values):
-    """How far ``values`` lie from ``admitted`` in location and in spread, and the ESS of either: (2, coordinates).
+    """How far ``values`` lie from ``admitted``, with the ESS by ArviZ and by neighbouring draws: (3, 2, coordinates).
 
-    The location's shift is the mean normal score of the values, the spread's
-    that of their distances from the admitted draws' median. The scores are
-    bounded, so a heavy tail does not decide them.
-
-    A slow chain has been to few places and looks narrow, so a spread is not
-    known better than the location of the same coordinate.
+    Each comes for the location and for the spread. The location's shift is the
+    mean normal score of the values, the spread's that of their distances from
+    the admitted draws' median. The scores are bounded, so a heavy tail does not
+    decide them.
     """
+    from arviz_stats.base import array_stats
     median = np.median(admitted, axis=1)[:, None]
-    scores = [_normal_scores(a, v) for a, v in
-              ((admitted, values), (np.abs(admitted - median), np.abs(values - median)))]
-    location, spread = map(_effective_draws, scores)
-    return np.stack([s.mean(axis=1) for s in scores]), np.stack([location, np.minimum(location, spread)])
+    found = []
+    for a, v in ((admitted, values), (np.abs(admitted - median), np.abs(values - median))):
+        scores = _normal_scores(a, v)
+        found.append((scores.mean(axis=1),
+                      array_stats.ess(scores[:, None, :], chain_axis=1, draw_axis=2, method="mean"),
+                      _neighbours_ess(scores)))
+    return np.stack(found, axis=1)
 
 
 def compare(admitted, chain, names, *, on_block=None):
@@ -128,10 +129,10 @@ def compare(admitted, chain, names, *, on_block=None):
     ``log_density``. A coordinate, or the log density, is off where its location
     or spread is shifted by more than 1 (``_shifts``). The ``result`` is
 
-    - ``disagrees`` where one that is judged is off and the draws settle the
-      location of at least half of them;
-    - ``unchecked`` where they settle fewer, or where one is off that cannot be
-      judged;
+    - ``disagrees`` where one that is judged is off and the chain has settled as
+      a whole (``_SETTLED_SHARE`` and ``_SLOWEST_ESS``);
+    - ``unchecked`` where one is off otherwise, or where fewer than half of the
+      locations are judged;
     - ``agrees`` otherwise.
 
     ``not_judged`` counts the others, the log density among them.
@@ -145,23 +146,26 @@ def compare(admitted, chain, names, *, on_block=None):
     if (len(chain["draws"]) < _FEWEST_DRAWS or not len(admitted["draws"]) or
             not all(np.isfinite(t[k]).all() for t in (admitted, chain) for k in ("draws", "log_density"))):
         return unchecked
-    shift, size = np.empty((2, total)), np.empty((2, total))
+    found = np.empty((3, 2, total))
     with np.errstate(invalid="ignore", divide="ignore"):
         for start in range(0, len(names), 32):
             stop = min(start + 32, len(names))
             if on_block is not None:
                 on_block(start, stop)
-            shift[:, start:stop], size[:, start:stop] = _shifts(
-                np.ascontiguousarray(admitted["draws"][:, start:stop].T),
-                np.ascontiguousarray(chain["draws"][:, start:stop].T))
-        shift[:, -1:], size[:, -1:] = _shifts(admitted["log_density"][None], chain["log_density"][None])
+            found[..., start:stop] = _shifts(np.ascontiguousarray(admitted["draws"][:, start:stop].T),
+                                             np.ascontiguousarray(chain["draws"][:, start:stop].T))
+        found[..., -1:] = _shifts(admitted["log_density"][None], chain["log_density"][None])
+    shift, neighbours = found[0], found[2]
+    size = np.minimum(found[1], neighbours)
+    # Effects with a slow scale in common look narrow or wide together, under
+    # noise that hides the scale. The log density moves with it.
+    size[1] = np.minimum(size[1], size[0, -1])
     judged = size >= _SMALLEST_ESS
     off = np.abs(shift) > _LARGEST_SHIFT
     location, spread = (int(n) for n in np.count_nonzero(~judged, axis=1))
-    # A chain that is slow in most coordinates proves nothing by one of them.
-    settled = 2 * location <= total
+    settled = judged[0].mean() >= _SETTLED_SHARE and neighbours[0].min() >= _SLOWEST_ESS
     result = ("disagrees" if settled and (off & judged).any() else
-              "unchecked" if off.any() or not settled else "agrees")
+              "unchecked" if off.any() or 2 * location > total else "agrees")
     # The largest shift, of those that are judged where one of them decided.
     among = judged if result == "disagrees" else np.ones_like(judged)
     measure, index = np.unravel_index(np.argmax(np.where(among, np.abs(shift), -1)), shift.shape)

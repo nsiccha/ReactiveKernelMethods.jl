@@ -28,6 +28,22 @@ KEPT, DRAWS, WIDTH, CAPACITY = 3, 1000, 3, 100
 UNFINISHED = dict(status="unfinished", restarts=1)
 
 
+# Healthy chains that would read `disagrees` if one settled coordinate were enough.
+SLOW = (("alone", 100, 0.99, 200, 5), ("scale", 10, 0.9, 60, 2), ("mean", 10, 0.95, 60, 0))
+
+
+def effects(kind, groups, rng, draws, correlation):
+    """Draws of 1,000 effects and of a factor for each group, which moves as an AR(1). An effect is fresh noise,
+    alone or with its group's factor as its log scale or as 30 % of its variance."""
+    factors, noise = rng.standard_normal((draws, groups)), rng.standard_normal((draws, 1000))
+    for t in range(1, draws):
+        factors[t] = correlation * factors[t - 1] + np.sqrt(1 - correlation**2) * factors[t]
+    own = factors[:, np.arange(1000) % groups]
+    q = dict(alone=noise, scale=np.exp(own) * noise, mean=np.sqrt(0.3) * own + np.sqrt(0.7) * noise)[kind]
+    density = -(noise**2).sum(axis=1) / 2 - (factors**2).sum(axis=1) / 2 - (own.sum(axis=1) if kind == "scale" else 0)
+    return dict(draws=np.concatenate([q, factors], axis=1), log_density=density)
+
+
 class LeftOutChainTest(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -134,22 +150,22 @@ class LeftOutChainTest(unittest.TestCase):
         self.assertEqual(entry["not_judged"], dict(location=0, spread=WIDTH))
 
     def test_a_healthy_slow_chain_in_a_large_model(self):
-        # Among 1,000 coordinates the ESS of some comes out far too large. Each
-        # of these chains samples the kept chains' distribution, and reads
-        # `disagrees` without the guard named beside it.
-        kept = np.random.default_rng(0).standard_normal((KEPT * DRAWS, 1000))
-        some = np.where(np.arange(1000) < 100, 0.99, 0.0)
-        for guard, correlation, draws, seed in (
-                ("the correlation of neighbouring draws", some, 200, 38),
-                ("no spread is known better than its location", some, 200, 2),
-                ("half of the locations are judged", np.full(1000, 0.7), 40, 35)):
-            with self.subTest(guard=guard):
-                q = np.random.default_rng(seed).standard_normal((draws, 1000))
-                for t in range(1, draws):
-                    q[t] = correlation * q[t - 1] + np.sqrt(1 - correlation**2) * q[t]
-                result = compare(*(dict(draws=x, log_density=-(x**2).sum(axis=1) / 2) for x in (kept, q)),
-                                 [f"x{i}" for i in range(1000)])
+        # Each chain samples the kept chains' distribution. Some of its
+        # coordinates look settled and shifted, by chance or since the slow
+        # scale or mean that they share is hidden under their fresh noise.
+        for kind, groups, correlation, draws, seed in SLOW:
+            with self.subTest(kind=kind):
+                kept = effects(kind, groups, np.random.default_rng(0), KEPT * DRAWS, 0)
+                slow = effects(kind, groups, np.random.default_rng(seed), draws, correlation)
+                result = compare(kept, slow, [f"x{i}" for i in range(1000 + groups)])
                 self.assertEqual(result["result"], "unchecked", result)
+
+    def test_another_mode_in_a_large_model(self):
+        kept = effects("alone", 10, np.random.default_rng(0), KEPT * DRAWS, 0)
+        other = effects("alone", 10, np.random.default_rng(1), 200, 0)
+        other["draws"][:, 700] += 6
+        result = compare(kept, other, [f"x{i}" for i in range(1010)])
+        self.assertEqual((result["result"], result["worst"]["coordinate"]), ("disagrees", "x700"))
 
     def test_too_few_draws_are_unchecked(self):
         for draws in (0, 3, 7, 12):
