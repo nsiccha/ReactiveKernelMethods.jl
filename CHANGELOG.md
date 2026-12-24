@@ -88,10 +88,37 @@ this file. An entry that breaks something a dependant relies on says
     different names of `constants` with the same value for a field is
     refused too. It was built, and right, since the field was left out: give
     the two states the same name, or assign the other fields one by one.
+  - **Breaking:** the second form, `copy!!(gate, spare)`, is refused in the
+    same words. 0.1.95 built it: it wrote the value of `spare.enabled` to a
+    quantity of the name `fast`, and the updates of `gate` went on by what
+    `constants` gives.
   - **What is copied as before:** a field that is the same quantity in
     both, so two states that were given the same name of `constants`; a
     field that an equation of each of the two fixed to the same value; and
     every field that the build does not know.
+  - **A save and a restore are built as before:** `saved = gate`, and later
+    `copy!(gate, saved)` or `gate = saved`, also from a copy of `saved`.
+    What `saved` has for `enabled` is the value of `fast`, so the restore
+    leaves the field alone.
+    - **Breaking:** where any statement of the method gives `saved.enabled`
+      another value, as `saved.enabled = v` or `saved = spare` do, the
+      restore is refused, wherever that statement stands: "a copy gives
+      `gate.enabled` the value of `saved_enabled`, and the build decides by
+      `gate.enabled`, which is true, fixed when the method is built.
+      `saved_enabled` was made as a copy of that value, and another
+      statement of this method gives it a value of the run". 0.1.95 built
+      such a text and left the field out. That was right where the statement
+      ran after the restore. Take another name for the second value.
+  - **The same for an entry of a bank,** `rows = Vector{typeof(gate)}(undef,
+    n)`, `rows[1] = gate` and `gate = rows[1]`. Up to 0.1.95 such a bank was
+    refused unless an equation of the method read `fast` as a number. Where
+    one did, `gate = rows[1]` wrote the entry to `fast` itself, also the
+    entry of another state.
+    - **Breaking:** an entry with another value of a field that is fixed when
+      the method is built, as from another table of `constants`, is refused
+      by a bank that was declared with the first: "every entry of the bank
+      rows must have the fields it was declared with". 0.1.95 stored it, and
+      a read of the entry gave the value of the declaration.
   - The advice of the refusal of `t = other` in a free update, "write
     `copy!(t, ...)` to overwrite its fields", holds: the copy is built
     unless it meets a field that the build knows, and then it says which.
@@ -112,10 +139,20 @@ this file. An entry that breaks something a dependant relies on says
     `gate = spare` in an update, for `copy!(t, other)` in a free update
     that is given the two, and for a copy into any other record whose
     field is a quantity of the run.
-  - **The second form, `copy!!(gate, spare)`,** is asked the same between
-    states that another state holds, in both directions. It made a quantity
-    of the name `fast` that nothing sets, and copied from it or into it. So
-    a text can meet the refusal of the entry above here too.
+  - **The same through a copy under a new name:** `snap = spare` and then
+    `copy!(gate, snap)`, also through `(; spare..., a=b)`, through a copy of
+    `snap`, and through an entry of a bank. In 0.1.95 `snap.enabled` was a
+    name without a value, and the copy into `gate` left the field out.
+    `snap.enabled` is a value of the run now, so a text can read it, and can
+    assign it before the copy: `gate` then takes the assigned value.
+  - **The same for a field that an equation of `spare` fixed,** such as
+    `enabled = cfg.on` with a table `cfg` of `constants`.
+  - **The second form, `copy!!(gate, spare)`,** sets the value too. It made a
+    quantity of the name `fast` that nothing sets, and copied from it.
+  - **A function that takes the state whole has the field.** In
+    `y = f(spare)`, `x.enabled` in `f` was refused in 0.1.95 as a field that
+    is not there, unless an equation of the method read `fast` as a number.
+    The same for a number that an equation of the state fixed.
   - **The texts that are hit:** a copy of a whole record whose source has a
     name of `constants` for a field, with a `Bool` or an integer for its
     value, where the target's field is a quantity of the run and no
@@ -131,10 +168,29 @@ this file. An entry that breaks something a dependant relies on says
     run gives one by one, as in `gate.field = spare.field`". Up to 0.1.95
     the field was left out of the copy without a word. A text that read the
     field afterwards went on with the value from before the copy, and a text
-    that did not need the field was built and right.
+    that did not need the field was built and right. The same for a field
+    that an equation of `spare` fixed as `nothing`, and for a copy that was
+    made of `spare`. `snap = spare` itself is built, and so is
+    `copy!(spare, snap)`.
 
   No text of the package had the form, and none of its tests. For the
   packages that use this one, the reading is the one above.
+- **Fixed, and a result changes: what a held state computes is its own,
+  whatever name `constants` has.** A state holds the field `steps` of a state
+  held as `warm` as `warm_steps`. With `constants=(; warm_steps=100)`, every
+  equation that read `steps` in the text of that state, and every read of
+  `warm.steps` in the holder's, got 100 in 0.1.95, whatever the held state had
+  computed. An update of the held state that assigned the field was refused.
+  Now `warm.steps` is the state's own value, and `warm_steps` in the holder's
+  text is the 100. The same for the fields of a phase point, of a named tuple
+  and of a copy.
+  - **As before, and as the docstring says:** an *input* of the held state
+    that the holder does not pass takes the holder's value of that name, and
+    one of `constants` too. `gate = switched(; a)` with
+    `constants=(; gate_enabled=true)` is on.
+
+  No name that the package gives in `constants` is spelled like a value of a
+  state it holds.
 - **Fixed, and one result changes: a field two dots deep is the inner
   state's.** Where a state that is held as `m` holds a state `inner` in
   turn, the text that holds `m` names that state as `m.inner`. The
@@ -188,9 +244,10 @@ this file. An entry that breaks something a dependant relies on says
     - A function that takes the held state whole has the record as a field
       now. Every value of the record is computed for such a call, also a
       gradient.
-    - A copy between two states that hold records of different fields under
-      one name was built without them, and is refused now: "incompatible
-      reactive fields".
+    - **Breaking:** a copy between two states that hold records of different
+      fields under one name is refused now: "incompatible reactive fields".
+      0.1.95 built it and left the records out, which was right for a text
+      that did not need them. Copy the other fields one by one.
     - A record that only an update of the held state makes, as in
       `run = (; first, last)`, is not reached so: a copy still leaves it out.
 

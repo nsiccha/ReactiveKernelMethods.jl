@@ -1700,6 +1700,237 @@ end
         add!(plain)
     end
 end
+# The same copies through a name of their own: `snap = spare`, and then `gate` from `snap`. `snap` keeps `true`
+# for `enabled`, which `fast` of `constants` gives, as a value of the run, so a text can also assign it.
+@traceable chosen(x) = ifelse(x.enabled, 10 * x.a, -x.a)
+@kernel holds_copies(a, b, flag) = begin
+    gate = switched(; a, enabled=flag)
+    spare = switched(; a=b, enabled=fast)
+    go!() = begin
+        snap = spare
+        copy!(gate, snap)
+        add!(gate)
+    end
+    named!() = begin
+        snap = spare
+        gate = snap
+        add!(gate)
+    end
+    handed!() = begin
+        snap = spare
+        take_all!(gate, snap)
+        add!(gate)
+    end
+    by_value!() = begin
+        snap = spare
+        copy!!(gate, snap)
+        add!(gate)
+    end
+    of_copy!() = begin
+        snap = spare
+        later = snap
+        copy!(gate, later)
+        add!(gate)
+    end
+    spread!() = begin
+        snap = (; spare..., a=b)
+        copy!(gate, snap)
+        add!(gate)
+    end
+    changed!() = begin
+        snap = spare
+        snap.enabled = b > 100
+        copy!(gate, snap)
+        add!(gate)
+    end
+    # A function of the module that takes the state whole has the field too.
+    function_of!() = begin
+        a = chosen(spare)
+    end
+end
+# A save and a restore of a state that was given `fast`. What `saved` keeps for `enabled` is what the build knows
+# of `gate.enabled`, so the restore leaves that field alone. Where the text gives `saved.enabled` another value,
+# anywhere in the method, it is refused.
+@kernel holds_saved(a, b, flag, n) = begin
+    gate = switched(; a, enabled=fast)
+    spare = switched(; a=b, enabled=flag)
+    go!() = begin
+        saved = gate
+        a += 5
+        copy!(gate, saved)
+        add!(gate)
+    end
+    named!() = begin
+        saved = gate
+        a += 5
+        gate = saved
+        add!(gate)
+    end
+    by_value!() = begin
+        saved = gate
+        a += 5
+        copy!!(gate, saved)
+        add!(gate)
+    end
+    of_copy!() = begin
+        saved = gate
+        older = saved
+        a += 5
+        copy!(gate, older)
+        add!(gate)
+    end
+    in_loop!() = begin
+        for i in 1:n
+            saved = gate
+            a += 5
+            if i > 1
+                gate = saved
+            end
+        end
+        add!(gate)
+    end
+    in_bank!() = begin
+        rows = Vector{typeof(gate)}(undef, n)
+        rows[1] = gate
+        a += 5
+        gate = rows[1]
+        add!(gate)
+    end
+    into_spare!() = begin
+        rows = Vector{typeof(spare)}(undef, n)
+        rows[1] = gate
+        spare = rows[1]
+        add!(spare)
+    end
+    changed!() = begin
+        saved = gate
+        saved.enabled = flag
+        copy!(gate, saved)
+        add!(gate)
+    end
+    taken!() = begin
+        saved = gate
+        saved = spare
+        copy!(gate, saved)
+        add!(gate)
+    end
+    changed_later!() = begin
+        saved = gate
+        for i in 1:n
+            copy!(gate, saved)
+            saved.enabled = flag
+        end
+        add!(gate)
+    end
+    bank_of_others!() = begin
+        rows = Vector{typeof(gate)}(undef, n)
+        rows[1] = spare
+        gate = rows[1]
+        add!(gate)
+    end
+end
+# An update that is told `family`. The call alone makes a quantity of that name.
+@kernel raise_by_one!(t, how) = begin
+    t.a += 1
+end
+# The same with `family`, a `Symbol`, for `step`: a copy keeps it for a restore, a text can give the copy a value
+# of the run in its place, and no other field takes it.
+@kernel holds_saved_step(a, b, level) = begin
+    plain = stepped(; a, step=level)
+    named = stepped(; a=b, step=family)
+    restored!() = begin
+        saved = named
+        b += 5
+        copy!(named, saved)
+    end
+    # The same after a call that is told the name.
+    told!() = begin
+        raise_by_one!(plain, family)
+        saved = named
+        b += 5
+        copy!(named, saved)
+    end
+    given!() = begin
+        snap = named
+        snap.step = level
+        copy!(plain, snap)
+        add!(plain)
+    end
+    go!() = begin
+        snap = named
+        copy!(plain, snap)
+        add!(plain)
+    end
+end
+# What an equation of the held state fixed is known in the same way: `enabled` of `ruled` is a field of a table of
+# `constants`, and `centring` of `centre` is `nothing`.
+@kernel ruled_by(a, cfg) = begin
+    enabled = cfg.on
+    add!() = begin
+        if enabled
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+@kernel shifted_by(a, centring) = begin
+    add!() = begin
+        a += centring
+    end
+end
+@kernel holds_ruled(a, b, flag) = begin
+    gate = switched(; a, enabled=flag)
+    ruled = ruled_by(; a=b, cfg=rule)
+    go!() = begin
+        copy!(gate, ruled)
+        add!(gate)
+    end
+    restored!() = begin
+        saved = ruled
+        b += 5
+        copy!(ruled, saved)
+        add!(ruled)
+    end
+end
+@kernel holds_unshifted(a, b, shift, prior) = begin
+    plain = shifted_by(; a, centring=shift)
+    centre = centred_part(; a=b, prior)
+    go!() = begin
+        copy!(plain, centre)
+        add!(plain)
+    end
+end
+# `constants` has a name with the spelling of a value that a held state keeps, `warm_steps` beside `warm.steps`.
+# The two have nothing to do with each other.
+@kernel paced(n) = begin
+    steps = 2 * n
+    grow!() = begin
+        n += steps
+    end
+end
+@kernel holds_counted(n, k, out) = begin
+    warm = paced(; n)
+    other = paced(; n=k)
+    read!() = begin
+        out = warm.steps + warm_steps
+    end
+    grown!() = begin
+        grow!(warm)
+        out = n
+    end
+    copied!() = begin
+        copy!(other, warm)
+        out = other.steps
+    end
+end
+# An input of a held state that nobody gives is the holder's name with that spelling, one of `constants` among them.
+@kernel holds_ungiven_gate(a) = begin
+    gate = switched(; a)
+    go!() = begin
+        add!(gate)
+    end
+end
 # A field through the receiver is what the name alone is in that text: `self.seen` in a method of a state,
 # and `t.seen` in a free update that was given the state whole. In a state that another state holds that
 # is the held state's own value, here `inner_seen`, and not the holder's `seen`.
@@ -1813,6 +2044,11 @@ end
         take_n!(inner)
         out = twice_total(inner)
     end
+    # A bank holds numbers and arrays, and no holder.
+    banked!() = begin
+        rows = Vector{typeof(inner)}(undef, 2)
+        rows[1] = inner
+    end
 end
 # Two dots deep, `m.inner.owner` is `m`, for the text that holds `m`: its `n`, and not the outer `n`.
 @kernel holds_holder(n, seen) = begin
@@ -1822,6 +2058,23 @@ end
     end
     two_dots!() = begin
         seen = m.inner.owner.n
+    end
+    # `snap` is a copy of `m`, and the holder of `snap.inner` is `snap`.
+    copied!() = begin
+        snap = m
+        m.n = seen
+        seen = snap.inner.owner.n
+    end
+    copy_written!() = begin
+        snap = m
+        snap.inner.owner.n = 1.0
+        seen = snap.n
+    end
+    copy_of_copy!() = begin
+        snap = m
+        later = snap
+        snap.n = seen
+        seen = later.inner.owner.n
     end
 end
 # A call with a dot finds the update of the held state, one dot deep in a free update as well. `hoist!` is an
@@ -2648,6 +2901,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     spans(update) = owned(S.holds_spans, update, (; a=1.0, b=3.0, x=2.0, out=0.0), (:out,))
     copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
         outputs=(:a, :flag), constants=(; fast=true))
+    through_copy(update; flag=false) = compile_state_transition(S.holds_copies, update, (; a=1.0, b=2.0, flag);
+        outputs=(:a, :flag), constants=(; fast=true))
+    saves(update, outputs=(:a,)) = compile_state_transition(S.holds_saved, update, (; a=1.0, b=2.0, flag=false, n=2);
+        outputs, constants=(; fast=true))
+    steps_of(update, outputs) = compile_state_transition(S.holds_saved_step, update, (; a=1.0, b=2.0, level=4.0);
+        outputs, constants=(; family=:normal))
+    rules(update, outputs) = compile_state_transition(S.holds_ruled, update, (; a=1.0, b=2.0, flag=false);
+        outputs, constants=(; rule=(; on=true)))
+    counts(update) = compile_state_transition(S.holds_counted, update, (; n=3.0, k=5.0, out=0.0); outputs=(:out,),
+        constants=(; warm_steps=100))
     @testset "$name" for (name, build, expected) in [
             # A copy from a held state whose field stands for a name of `constants` into one whose field is a
             # value of the run sets that value: `flag` is `true` after it, and `add!` takes the arm for it.
@@ -2658,6 +2921,37 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_copy_in_free_update_sets_constant", () -> copies_back(:handed!), (3.0, true)),
             ("held_copy_by_value_sets_constant", () -> copies_back(:by_value!), (3.0, true)),
             ("held_copy_sets_constant_told_elsewhere", () -> copies_back(:told_elsewhere!), (3.0, true)),
+            # The same through a copy under a new name, which was built in 0.1.95 and left the field out: `flag`
+            # stayed as it was. Two were right or refused there: `held_copy_of_changed_copy`, where the text assigns
+            # the field of the copy, and `held_function_has_constant`, where the function had no such field.
+            ("held_copy_of_copy_sets_constant", () -> through_copy(:go!), (3.0, true)),
+            ("held_assignment_of_copy_sets_constant", () -> through_copy(:named!), (3.0, true)),
+            ("held_copy_of_copy_in_free_update", () -> through_copy(:handed!), (3.0, true)),
+            ("held_copy_of_copy_by_value", () -> through_copy(:by_value!), (3.0, true)),
+            ("held_copy_of_copy_of_copy", () -> through_copy(:of_copy!), (3.0, true)),
+            ("held_copy_of_spread_sets_constant", () -> through_copy(:spread!), (3.0, true)),
+            ("held_copy_of_changed_copy", () -> through_copy(:changed!; flag=true), (12.0, false)),
+            ("held_function_has_constant", () -> through_copy(:function_of!), (20.0, false)),
+            # A save and a restore: `a` is 1.0 again, and `add!` takes the arm for `fast`.
+            ("held_saved_and_restored", () -> saves(:go!), (2.0,)),
+            ("held_saved_and_assigned", () -> saves(:named!), (2.0,)),
+            ("held_saved_and_restored_by_value", () -> saves(:by_value!), (2.0,)),
+            ("held_saved_twice_and_restored", () -> saves(:of_copy!), (2.0,)),
+            ("held_saved_and_restored_in_loop", () -> saves(:in_loop!), (7.0,)),
+            ("held_saved_in_bank", () -> saves(:in_bank!), (2.0,)),
+            ("held_from_bank_sets_constant", () -> saves(:into_spare!, (:b, :flag)), (2.0, true)),
+            ("held_saved_symbol_restored", () -> steps_of(:restored!, (:a, :b)), (1.0, 2.0)),
+            ("held_saved_symbol_restored_after_a_call", () -> steps_of(:told!, (:a, :b)), (2.0, 2.0)),
+            ("held_copy_given_value_for_symbol", () -> steps_of(:given!, (:a, :b)), (6.0, 2.0)),
+            # What an equation of the held state fixed. In 0.1.95 the first gave (12.0, false).
+            ("held_copy_sets_fixed", () -> rules(:go!, (:a, :flag)), (3.0, true)),
+            ("held_fixed_saved_and_restored", () -> rules(:restored!, (:b,)), (3.0,)),
+            # `warm.steps` is 6 and `warm_steps` of `constants` is 100. The first two gave 200 and 103 in 0.1.95.
+            ("held_value_spelt_as_constant_read", () -> counts(:read!), (106.0,)),
+            ("held_value_spelt_as_constant_in_update", () -> counts(:grown!), (9.0,)),
+            ("held_value_spelt_as_constant_copied", () -> counts(:copied!), (6.0,)),
+            ("held_input_from_constant_of_its_spelling", () -> compile_state_transition(S.holds_ungiven_gate, :go!, (; a=1.0);
+                outputs=(:a,), constants=(; gate_enabled=true)), (2.0,)),
             # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
             # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first
             # gave (5.0, 2.0) and the second left `seen` at 5.0.
@@ -2680,6 +2974,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             # The holder is itself held: its `n` is `m_n`. In 0.1.95 the first took the outer `n`, and gave 7.0.
             ("held_holder_kept", () -> owned(S.holds_holder, :outer!, held_kept, (:m_inner_total,)), (5.0,)),
             ("held_holder_two_dots", () -> owned(S.holds_holder, :two_dots!, held_kept, (:seen,)), (5.0,)),
+            # In a copy of the holder the holder is the copy.
+            ("copied_holder_read", () -> owned(S.holds_holder, :copied!, held_kept, (:seen, :m_n)), (5.0, 0.0)),
+            ("copied_holder_written", () -> owned(S.holds_holder, :copy_written!, held_kept, (:seen, :m_n)), (1.0, 5.0)),
+            ("copied_holder_copied", () -> owned(S.holds_holder, :copy_of_copy!, held_kept, (:seen, :m_n)), (5.0, 5.0)),
             # One dot deep in a free update, where the held state and the module both have the update. In
             # 0.1.95 the free one ran, and gave 12.0.
             ("one_dot_call_own_update", () -> owned(S.holds_hoisted, :go!, (; x=0.0, inner_n=2.0), (:inner_n,)), (3.0,)),
@@ -3173,6 +3471,28 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 "`gate.field = spare.field`" compile_state_transition(S.holds_stepped, update,
                 (; a=1.0, b=2.0, level=4.0); outputs=(:a,), constants=(; family=:normal))
         end
+        # The same through a copy under a new name, and for what an equation of the held state fixed as `nothing`.
+        @test_throws "a copy gives `level` the value of `snap_step`, a copy of `family`, and `constants` gives `family` as " *
+            ":normal, fixed when the method is built, which is no value of the run" compile_state_transition(
+            S.holds_saved_step, :go!, (; a=1.0, b=2.0, level=4.0); outputs=(:a,), constants=(; family=:normal))
+        @test_throws "a copy gives `shift` the value of `centre_centring`, which is nothing, fixed when the method is built, " *
+            "and no value of the run" compile_state_transition(S.holds_unshifted, :go!,
+            (; a=1.0, b=2.0, shift=4.0, prior=nothing); outputs=(:a,))
+        # A state that was given `fast` is restored from a copy of itself. Where the method gives the copy
+        # another value for the field, before the restore or after it in a loop, there is nothing to restore it by.
+        restores(update) = compile_state_transition(S.holds_saved, update, (; a=1.0, b=2.0, flag=false, n=2);
+            outputs=(:a,), constants=(; fast=true))
+        for update in (:changed!, :taken!, :changed_later!)
+            @test_throws "a copy gives `gate.enabled` the value of `saved_enabled`, and the build decides by `gate.enabled`, " *
+                "which is true, fixed when the method is built. `saved_enabled` was made as a copy of that value, and " *
+                "another statement of this method gives it a value of the run" restores(update)
+        end
+        @test_throws "a copy gives `gate.enabled` the value of `rows_enabled`, and the build decides by `gate.enabled`" restores(
+            :bank_of_others!)
+        # A bank like a state that was given its holder whole. Up to here it ended in a recursion without an end.
+        @test_throws "the bank rows is declared like a state that was given its holder whole, in `owner`, and an entry of a " *
+            "bank holds numbers and arrays" compile_state_transition(S.holds_part, :banked!,
+            (; n=5.0, out=0.0, inner_total=0.0, spare_total=1.0); outputs=(:out,))
         # A write two dots deep is asked as the write one dot deep is, and names the field as the state
         # that holds it does.
         @test_throws "`centre.centring` is nothing, fixed when the method is built, and takes a value of the run here; " *

@@ -177,9 +177,14 @@ mutable struct _BuildFacts
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
+    constants::Dict{Symbol,Any}      # the names of `constants` that give one value => the value (`_known_name`)
+    fixed::Dict{Symbol,Any}          # a name in a held state's record whose field an equation of that state fixed => the `_Built`
+    kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
+    returned::Vector{Any}            # the copies that give a field which the build knows its own value again (`_check_returned`)
+    holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[])
+    Set{Symbol}(), Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -282,7 +287,10 @@ Base.@nospecializeinfer _kernel_slots(s, @nospecialize(x)) = x isa Union{Tuple,N
     Tuple(Any[_kernel_slots(s, getfield(x,i)) for i in 1:nfields(x)]) : _kernel_slots(x)
 
 Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecialize(dest), @nospecialize(src))
-    if dest isa _Built || src isa _Built
+    if dest isa _KernelWhole && src isa _KernelWhole
+        # Each of the two was given its holder whole in this field (`_KernelWhole`). That is no value of the run, so a
+        # copy of the values leaves each with the holder it has.
+    elseif dest isa _Built || src isa _Built
         # A field fixed at build is no value of the run: both records hold it already.
         dest === src || throw(ArgumentError("a record with $(_built_text(dest)) cannot take $(_built_text(src)) in the same field: " *
             "what a field is when the method is built does not change while it runs"))
@@ -294,9 +302,6 @@ Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecia
         length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
         for k in fields
-            # Each of the two was given its holder whole under this name (`_KernelWhole`). That is no value of
-            # the run, so a copy of the values leaves each with the holder it has.
-            getfield(dest,k) isa _KernelWhole && getfield(src,k) isa _KernelWhole && continue
             _kernel_copy_fields!(outputs,inputs,getfield(dest,k),getfield(src,k))
         end
     elseif dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} && nfields(dest) == nfields(src)
@@ -314,10 +319,14 @@ end
 Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecialize(src))
     dest isa Symbol && _kernel_unfixed(s, dest, dest)
     # A state that another state holds is copied as `copy!` copies it: its fields are asked what the build
-    # knows of them, and take what it knows of the other's (`_kernel_copy_record`).
+    # knows of them, and take what it knows of the other's (`_kernel_copy_record`). The same for a record with a
+    # field that the build knows, as a copy of such a state under a new name has.
     for x in (dest, src)
-        x isa NamedTuple && !isnothing(_kernel_held(s, x)) && return _kernel_copy_record(s, dest, src)
+        _holds_record(x) || continue
+        known = any(n -> !isnothing(_known_origin(s.source, n)), _record_slots(x))
+        (known || x isa NamedTuple && !isnothing(_kernel_held(s, x))) && return _kernel_copy_record(s, dest, src)
     end
+    dest isa Symbol && src isa Symbol && (src = _known_quantity(s, src))
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs,inputs,dest,src)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
@@ -775,6 +784,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # Nor does an extension assign a field of its own where the method only saves work.
     isnothing(pieces) || _check_guarded(env, pieces, bodies)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
+    _check_returned(ctx, bodies)
     # A record of the state is returned as one named tuple. A name that holds
     # `nothing`, and a table of `constants` alone, is no value of the run.
     outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
@@ -827,6 +837,7 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
     _check_named(env, nothing)   # for a routine bound in place of another (kernel_extensions.jl)
     # A number fixed at build that an equation reads is set before the first step.
     isempty(env.prologue) || (body = Sequence(env.prologue..., body))
+    _check_returned(ctx, Any[body])
     for (n, record) in env.records
         record isa _KernelBank || get!(results, n, record)
     end
