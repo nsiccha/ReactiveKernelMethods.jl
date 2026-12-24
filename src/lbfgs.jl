@@ -40,11 +40,13 @@
     end
 end
 
+# The place in the ring of pairs of the j-th newest one, where the newest pair stands at `newest` and the ring has
+# `history_length` places. A function of the module, which the text of every state that reads the pairs calls with
+# these three: a state's own function without `!` is a name of that state's text alone.
+@traceable _ring_place(newest, j, history_length) = ifelse(newest < j, newest - j + 1 + history_length, newest - j + 1)
+
 @kernel _lbfgs_path(position, control, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) = begin
-    # The place in the ring of pairs of the j-th newest one.
-    place(j) = ifelse(newest < j, newest - j + 1 + history_length, newest - j + 1)
-
     # ℓ and g at the first point, H = I, and no pair.
     start!() = begin
         if random_start
@@ -80,7 +82,7 @@ end
     direction!() = begin
         direction = gradient
         for j in 1:stored
-            at = place(j)
+            at = _ring_place(newest, j, history_length)
             kept = history[at]
             weight = kept.rate * dot(kept.shift, direction)
             weights[at] = weight
@@ -92,7 +94,7 @@ end
             direction = scale .* direction
         end
         for j in 1:stored
-            at = place(stored - j + 1)
+            at = _ring_place(newest, stored - j + 1, history_length)
             kept = history[at]
             weight = weights[at]
             direction = direction .+ (weight - kept.rate * dot(kept.drop, direction)) .* kept.shift

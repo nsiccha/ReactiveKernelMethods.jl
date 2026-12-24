@@ -31,7 +31,7 @@
         log_volume = sum(log.(scale)) / 2
         rank = stored
         for i in 1:rank
-            at = place(rank - i + 1)
+            at = _ring_place(newest, rank - i + 1, history_length)
             kept = history[at]
             along = kept.shift
             across = along
