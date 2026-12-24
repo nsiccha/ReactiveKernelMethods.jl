@@ -196,7 +196,8 @@ end
 # the one place that says it. The constructors call it on the keywords they were given, and every call on its
 # entry (`_checks_entry`), so a call refuses what the constructor refuses, in the same words. A record holds the
 # names that its method has, and a name that it lacks is not asked for. Only numbers are held to these: a value
-# that is no number is refused where the entry's types are checked.
+# that is no number is refused after them, by the constructor's conversion or, at a call, by `_number_as_built`,
+# which both ways of running go through.
 function _check_settings(x::NamedTuple)
     if haskey(x, :history_length) && x.history_length isa Real
         x.history_length >= 1 || throw(ArgumentError("history_length must be at least one pair"))
@@ -261,6 +262,9 @@ function _lbfgs_start(position::Vector{T}, rng, init_radius, max_tries) where T
     (; rng, init_radius=T(init_radius), max_tries=Int(max_tries)), (_finite_start,), (; random_start=true)
 end
 
+# The names of the settings among these inputs of a build: every one but the stream.
+_settings_of(inputs::NamedTuple...) = filter(!=(:rng), keys(merge(inputs...)))
+
 const _LBFGS_OUTPUTS = (:position, :logdensity, :gradient, :direction, :converged, :iterations, :evaluations)
 
 """
@@ -278,7 +282,8 @@ of the transition, so a call can change them without a new build; `history_lengt
 are fixed when the method is built. They are no inputs of `run!` and `transition!`, which refuse `history_length`
 at a call by name, nor of the JAX module and the C++ entry, whose texts hold the number of pairs as a number: the
 pairs are stored in arrays that have the rows of the build. `run!` and `transition!` hold a setting of a call to
-what this constructor asks of it, and refuse it in the same words. The JAX module and the C++ source take the
+what this constructor asks of it, and refuse it in the same words; they convert it as this constructor does, so
+`first_step = 1` is taken by a method for `Float64` as for `Float32`. The JAX module and the C++ source take the
 numbers they are given.
 The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`
 of another length with a `DimensionMismatch` that names it. `control` is not held to the build: the method only
@@ -340,7 +345,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
     # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's
     # key from a Julia generator at the call.
-    ascent = _checks_entry(ascent, _check_settings; sized=(:position,))
+    ascent = _checks_entry(ascent, _check_settings; sized=(:position,), numbers=_settings_of(settings, start))
     drawn.random_start ? draws_from(ascent, :rng) : _refuses_generator(ascent, "this `lbfgs_method` was built " *
         "without `init_radius`, so it draws no start and takes no Julia generator; call it without one, or build " *
         "it with `init_radius` and `rng = random_stream(key)` for a start that is drawn")
@@ -370,5 +375,5 @@ function finite_start_method(; value_and_gradient, position::AbstractVector{Floa
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
-    draws_from(_checks_entry(drawn, _check_settings; sized=(:position,)), :rng)
+    draws_from(_checks_entry(drawn, _check_settings; sized=(:position,), numbers=_settings_of(start)), :rng)
 end

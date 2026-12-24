@@ -184,25 +184,46 @@ end
 _julia_lazy_bank(x::Array{T,N}) where {T,N} = isbitstype(T) ? _LazyBank{T,N}(nothing, size(x)) : _julia_buffer(x)
 _julia_lazy_bank(x) = _julia_buffer(x)
 
-function _julia_check(layout::_JuliaArray{T}, value, dest) where T
-    value isa AbstractArray{T} || throw(ArgumentError("expected an array with element type $T"))
-    axes(value) == layout.axes || throw(DimensionMismatch("Julia transition array axes"))
+# Where a checked value stands: the entry input `name`, the destination of the output `name`, or a result inside the
+# driver, which has no name here. A refusal begins with it, so a caller who gives many inputs by keyword reads which
+# one was wrong; a value inside a record is refused under the name of the record's input.
+struct _JuliaPlace
+    name::Symbol
+    dest::Bool
+end
+const _JULIA_RESULT = _JuliaPlace(Symbol(""), false)
+_julia_place(p::_JuliaPlace) = p === _JULIA_RESULT ? "a result inside the transition" :
+    p.dest ? "the destination of `$(p.name)`" : "`$(p.name)`"
+@noinline _julia_refuse(place, words...) = throw(ArgumentError(string(_julia_place(place), ": ", words...)))
+@noinline _julia_refuse_axes(place, given, built) = throw(DimensionMismatch(string(_julia_place(place),
+    ": an array has the axes $given, and the method is built for the axes $built",
+    place === _JULIA_RESULT || place.dest ? "" : "; build a method for each size, or name the input in " *
+        "`data` of `prepare_julia` where the method only hands it on")))
+
+function _julia_check(layout::_JuliaArray{T}, value, place) where T
+    value isa AbstractArray{T} ||
+        _julia_refuse(place, "expected an array with element type ", T, ", got a value of type ", typeof(value))
+    axes(value) == layout.axes || _julia_refuse_axes(place, axes(value), layout.axes)
     nothing
 end
-function _julia_check(::_JuliaScalar{T}, value, dest) where T
-    (dest ? value === nothing : value isa T) || throw(ArgumentError(
-        dest ? "use nothing as the destination of a scalar" : "expected a scalar of type $T"))
+function _julia_check(::_JuliaScalar{T}, value, place) where T
+    if place.dest
+        value === nothing || _julia_refuse(place, "use nothing as the destination of a scalar")
+    else
+        value isa T ||
+            _julia_refuse(place, "expected a scalar of type ", T, ", got a value of type ", typeof(value))
+    end
     nothing
 end
-function _julia_check(layout::_JuliaCholesky, value, dest)
+function _julia_check(layout::_JuliaCholesky, value, place)
     value isa _DenseCholesky && value.uplo == layout.uplo && value.info == layout.info ||
-        throw(ArgumentError("expected a Cholesky factorization matching the prototype"))
-    _julia_check(layout.factors, value.factors, dest)
+        _julia_refuse(place, "expected a Cholesky factorization matching the prototype")
+    _julia_check(layout.factors, value.factors, place)
 end
-_julia_check_fields(layout, value, dest) = (_julia_map((l, v) -> _julia_check(l, v, dest), layout, value); nothing)
-_julia_check(l::NTuple{N,Any}, v::NTuple{N,Any}, d) where N = _julia_check_fields(l, v, d)
-_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d) where K = _julia_check_fields(l, v, d)
-_julia_check(::_JuliaProduct, v, d) = throw(ArgumentError("Julia transition tuple does not match its prototype"))
+_julia_check_fields(layout, value, place) = (_julia_map((l, v) -> _julia_check(l, v, place), layout, value); nothing)
+_julia_check(l::NTuple{N,Any}, v::NTuple{N,Any}, place) where N = _julia_check_fields(l, v, place)
+_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, place) where K = _julia_check_fields(l, v, place)
+_julia_check(::_JuliaProduct, v, place) = _julia_refuse(place, "the tuple or record does not match its prototype")
 
 # An entry input declared data (`prepare_julia(...; data)`) is the same for
 # every call of a run, but another dataset of the model gives its arrays other
@@ -215,9 +236,9 @@ _julia_data_layout(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_d
 # arrays, these can hold references, including rows of different lengths.
 _julia_data_layout(::AbstractArray{T,N}) where {T,N} = _JuliaDataArray{T,N}()
 _julia_data_layout(x) = _julia_layout(x)
-function _julia_check(::_JuliaDataArray{T,N}, value, dest) where {T,N}
-    value isa AbstractArray{T,N} ||
-        throw(ArgumentError("expected a data array with element type $T and $N dimensions"))
+function _julia_check(::_JuliaDataArray{T,N}, value, place) where {T,N}
+    value isa AbstractArray{T,N} || _julia_refuse(place, "expected a data array with element type ", T, " and ", N,
+        " dimensions, got a value of type ", typeof(value))
     nothing
 end
 
@@ -246,20 +267,20 @@ end
 end
 
 # A result leaf that is a data leaf passes with the data's own axes.
-_julia_check(layout, value, dest, leaves) = _julia_check(layout, value, dest)
-function _julia_check(layout::_JuliaArray{T}, value::AbstractArray, dest, leaves) where T
+_julia_check(layout, value, place, leaves) = _julia_check(layout, value, place)
+function _julia_check(layout::_JuliaArray{T}, value::AbstractArray, place, leaves) where T
     value isa AbstractArray{T} && _julia_is_leaf(value, leaves) && return nothing
-    _julia_check(layout, value, dest)
+    _julia_check(layout, value, place)
 end
-function _julia_check(layout::_JuliaCholesky, value::_DenseCholesky, dest, leaves)
+function _julia_check(layout::_JuliaCholesky, value::_DenseCholesky, place, leaves)
     value.uplo == layout.uplo && value.info == layout.info ||
-        throw(ArgumentError("expected a Cholesky factorization matching the prototype"))
-    _julia_check(layout.factors, value.factors, dest, leaves)
+        _julia_refuse(place, "expected a Cholesky factorization matching the prototype")
+    _julia_check(layout.factors, value.factors, place, leaves)
 end
-_julia_check_fields(layout, value, dest, leaves) =
-    (_julia_map((l, v) -> _julia_check(l, v, dest, leaves), layout, value); nothing)
-_julia_check(l::NTuple{N,Any}, v::NTuple{N,Any}, d, leaves) where N = _julia_check_fields(l, v, d, leaves)
-_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d, leaves) where K = _julia_check_fields(l, v, d, leaves)
+_julia_check_fields(layout, value, place, leaves) =
+    (_julia_map((l, v) -> _julia_check(l, v, place, leaves), layout, value); nothing)
+_julia_check(l::NTuple{N,Any}, v::NTuple{N,Any}, place, leaves) where N = _julia_check_fields(l, v, place, leaves)
+_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, place, leaves) where K = _julia_check_fields(l, v, place, leaves)
 
 # Return the retained value. Scalars stay in locals, including the scalar
 # components of a joint (value, gradient) recipe.
@@ -917,13 +938,13 @@ function _julia_array_refs!(refs, @nospecialize(value), expr)
 end
 
 @generated function _julia_outputs!(layouts::NTuple{N,Any}, destinations, values) where N
-    checks = [:(_julia_check(layouts[$i],values[$i],false)) for i in 1:N]
+    checks = [:(_julia_check(layouts[$i],values[$i],_JULIA_RESULT)) for i in 1:N]
     results = [:(_julia_store!(destinations[$i],values[$i])) for i in 1:N]
     Expr(:block,checks...,Expr(:tuple,results...))
 end
 # With declared data, a result that holds a data array returns that array.
 @generated function _julia_outputs!(layouts::NTuple{N,Any}, destinations, values, leaves) where N
-    checks = [:(_julia_check(layouts[$i],values[$i],false,leaves)) for i in 1:N]
+    checks = [:(_julia_check(layouts[$i],values[$i],_JULIA_RESULT,leaves)) for i in 1:N]
     results = [:(_julia_store!(destinations[$i],values[$i],leaves)) for i in 1:N]
     Expr(:block,checks...,Expr(:tuple,results...))
 end
@@ -1190,7 +1211,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     for (i, name) in enumerate(program.inputs)
         value = _julia_value(p, name)
         arg = :(args[$i])
-        push!(setup, :(_julia_check(ws.inputs[$i], $arg, false)))
+        push!(setup, :(_julia_check(ws.inputs[$i], $arg, _JuliaPlace($(QuoteNode(name)), false))))
         if name in live_entry
             # A data input's arrays become the leaves the driver borrows, so
             # they take their bank's concrete types also when no kernel reads them.
@@ -1214,7 +1235,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     direct = _julia_direct_outputs(program, prototypes, data, _destinations)
     for (i, name) in enumerate(program.outputs)
         dest = :(out[$i])
-        push!(setup, :(_julia_check(ws.outputs[$i], $dest, true)))
+        push!(setup, :(_julia_check(ws.outputs[$i], $dest, _JuliaPlace($(QuoteNode(name)), true))))
         if haskey(direct, name)
             T = typeof(getfield(_destinations, i))
             push!(setup, :($dest isa $T || throw(ArgumentError(

@@ -138,15 +138,17 @@ end
 # What the entry of a call is held to by a transition of `_checks_entry`. Each array that the method sizes its
 # results by has the axes that it had where the method was built, and the refusal names the input. `settings(entry)`
 # then gets the entry by name, the values of the call over those of the build, and throws for an entry that the
-# method refuses.
-struct _EntryCheck{F,A<:NamedTuple}
+# method refuses. Last, each number of `numbers`, which holds the build's, takes the type that it has there. The
+# check returns the entry that the call runs on.
+struct _EntryCheck{F,A<:NamedTuple,N<:NamedTuple}
     settings::F
     axes::A
+    numbers::N
 end
-function (check::_EntryCheck)(entry)
+@inline function (check::_EntryCheck)(entry)
     _hold_axes(check.axes, entry)
     check.settings(entry)
-    nothing
+    NamedTuple{keys(entry)}(resolved_inputs(entry, _numbers_as_built(check.numbers, entry)))
 end
 _any_settings(entry) = nothing
 function _built_axes(inputs::NamedTuple, sized::Tuple{Vararg{Symbol}})
@@ -167,17 +169,33 @@ end
 @noinline _refuse_axes(name, given, built) = throw(DimensionMismatch(
     "`$name` has the axes $given, and the method is built for the axes $built; build a method for each size"))
 
+# The numbers of a call in the types of the build, as a constructor converts its keywords: any real number where the
+# build has a floating-point number, and any integer where it has an integer. So `first_step = 1` is the step of
+# length one in both ways of running, and a method for `Float32` computes in `Float32` whatever the call writes.
+@generated function _numbers_as_built(built::NamedTuple{names}, entry) where names
+    values = map(name -> :(_number_as_built($(QuoteNode(name)), getfield(built, $(QuoteNode(name))),
+        getfield(entry, $(QuoteNode(name))))), names)
+    :(NamedTuple{$names}(($(values...),)))
+end
+@inline _number_as_built(name, ::T, value::Real) where {T<:AbstractFloat} = T(value)
+@inline _number_as_built(name, ::T, value::Integer) where {T<:Integer} = T(value)
+@noinline _number_as_built(name, ::T, value) where T = throw(ArgumentError(
+    "`$name` is $(repr(value)), of type $(typeof(value)), and the method takes $(T <: Integer ? "an integer" :
+        "a real number") there"))
+
 # The transition that holds the entry of every call to `settings` and the arrays named in `sized` to the build's axes
 # (`_EntryCheck`). A constructor that calls the same function on its keywords then refuses at a call what it refuses
 # where the method is built, in the same words. `sized` names the arrays that the method sizes its results by, as a
 # position: the interpreter runs a method on the storage of the build, so without their axes it takes one of another
 # length and returns a result that is partly the build's. An array that the method only hands on, as a control that
-# goes to the target, is not named there: `prepare_julia(method; data)` lets a call give it at another length. The
-# check runs before a key is taken from a generator, and before compiled Julia holds the layout to the build.
-function _checks_entry(s::SamplerTransition{Names}, settings=_any_settings;
-        sized::Tuple{Vararg{Symbol}}=()) where Names
+# goes to the target, is not named there: `prepare_julia(method; data)` lets a call give it at another length.
+# `numbers` names the settings that the constructor converts, and a call then converts them too
+# (`_numbers_as_built`). The check runs before a key is taken from a generator, and before compiled Julia holds the
+# layout to the build.
+function _checks_entry(s::SamplerTransition{Names}, settings=_any_settings; sized::Tuple{Vararg{Symbol}}=(),
+        numbers::Tuple{Vararg{Symbol}}=()) where Names
     exemplars = getfield(s, :exemplars)
-    check = _EntryCheck(settings, _built_axes(s.inputs, sized))
+    check = _EntryCheck(settings, _built_axes(s.inputs, sized), NamedTuple{numbers}(s.inputs))
     SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(s.draw),
         typeof(s.random_inputs),typeof(check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient,
         s.draw, s.random_inputs, check)
@@ -262,8 +280,8 @@ end
 @inline _one_stream(draw, updates, rng) = rng
 
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
-    entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
-    isnothing(s.check) || s.check(entry)
+    given = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
+    entry = isnothing(s.check) ? given : s.check(given)
     # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`), and
     # not beside the stream that the key would replace (`_one_stream`).
     rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? _one_stream(s.draw, updates, rng) :

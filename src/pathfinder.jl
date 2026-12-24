@@ -325,7 +325,8 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
             drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
-    draws_from(_checks_entry(path, _check_settings; sized=(:position, :draws, :log_ratios, :resampled)), :rng)
+    draws_from(_checks_entry(path, _check_settings; sized=(:position, :draws, :log_ratios, :resampled),
+        numbers=(_settings_of(settings, start)..., :n_draws_elbo)), :rng)
 end
 
 """

@@ -297,6 +297,7 @@ end
     for run in path_ways()
         @test_throws "n_draws_elbo must be at least one" run((; rng=random_stream(1), n_draws_elbo=0))
         @test_throws "max_trials must be at least one" run((; rng=random_stream(1), max_trials=0))
+        @test_throws "`n_draws_elbo` is 1.5, of type Float64" run((; rng=random_stream(1), n_draws_elbo=1.5))
         # The number of pairs is fixed where the method is built: a call that names it is refused by name.
         @test_throws "no input of this method: `history_length`" run((; rng=random_stream(1), history_length=20))
         # A position of another length than the build's is refused at the entry, by name.

@@ -622,6 +622,32 @@ this file. An entry that breaks something a dependant relies on says
   compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
   start that is drawn, and what the constructor refuses".
 
+### A call converts a setting as the constructor does, and compiled Julia names the input that it refuses
+
+- **`run!` and `transition!` of `lbfgs_method`, `finite_start_method` and
+  `pathfinder_method` give a setting the type that the constructor gives it:**
+  any real number where the method has a floating-point number, any integer
+  where it has an integer. `transition!(prepared; first_step = 1)`, as the
+  docstring writes the default, was refused with "expected a scalar of type
+  Float64", and a method for `Float32` refused a tolerance written as `1e-3`.
+- **Breaking, for `run!` alone:** it took a number of any type and computed in
+  it, so `max_trials = 2.5` ran, and a method for `Float32` searched in
+  `Float64` where a call gave a `Float64` setting. The first is refused now,
+  by name, and the second runs in `Float32` as compiled Julia does. Write an
+  integer where the constructor asks for one.
+- **For every method, what compiled Julia refuses at a call names the input,**
+  or the destination, and says what it got: "`control`: an array has the axes
+  (Base.OneTo(5),), and the method is built for the axes (Base.OneTo(3),);
+  build a method for each size, or name the input in `data` of
+  `prepare_julia` where the method only hands it on". It said "Julia
+  transition array axes". The types of the exceptions are as they were; a
+  test that matches the old words needs the new ones.
+- Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
+  with a large offset", "a density that is no Gaussian, and single precision",
+  "a uniform start, drawn again until the density is finite" and the forms'
+  set; `test/pathfinder_method.jl`, "a start that is drawn, and what the
+  constructor refuses".
+
 ### A generator given to a method that draws nothing is refused in words that say so
 
 - `transition!(prepare_julia(lbfgs_method(; value_and_gradient, position)), generator)`
