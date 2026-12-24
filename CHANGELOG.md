@@ -832,6 +832,9 @@ this file. An entry that breaks something a dependant relies on says
 
   The same for `r = other` and `r = f(r)`. A draw before such a line would
   move the caller's stream, and one after it the new one.
+- **One more text is refused with them:** `g((r=1, b=2))`, where `r` is such
+  an argument. A named tuple without a `;` inside a call counts as an
+  assignment to `r` in this version. Write `g((; r=1, b=2))`.
 - **Up to 0.1.95 the line did one of two things, and nothing said which.**
   - Where an update of the state draws from the stream by its name, writes
     a field of it, or hands it to an update with `!`, as in `f!(rng)`, the
@@ -852,6 +855,32 @@ this file. An entry that breaks something a dependant relies on says
   value was refused, in the words that "this step was given none", and so
   was a free update that is given a number or an array beside the stream.
   Both are built.
+- Tested in `test/update_syntax.jl`.
+
+### A method without `!` does not write into a stream that it was given
+
+- **Breaking: such a method of a state is no longer built.** A method
+  without `!` that writes a field of an argument which holds a stream or
+  another named tuple, as in `r.counter = 0` and `r.counter += 1`, or copies
+  into it with `copy!(r, q)` or `r .= q`, is refused where its call is
+  built, whether the build holds the argument as a record or as one value. A
+  phase point and a state that the caller holds count as named tuples, here
+  and in the section above.
+- **Up to 0.1.95 what such a line did depended on how the build held the
+  stream.**
+  - Held as a record (see the section above for when), it overwrote the
+    caller's stream.
+  - Held as one value, `r.counter = 0` moved the stream for the draws that
+    followed in the same transition, and the transition gave the stream back
+    as it was. `copy!(r, q)` and `r .= q` changed a copy that the call held.
+- **What to change:** give the new value a name of its own,
+  `mine = (; r..., counter=0)`, and draw from that. Or name the method with
+  `!` if it is to change what it is given: an update that hands a stream to
+  such a method has it changed.
+- Not asked: what a method without `!` writes through an update that it
+  calls, as in `f!(r)`; a write into an array that it is given, which
+  changes the call's copy as before; and a routine that a layer puts in
+  place of another.
 - Tested in `test/update_syntax.jl`.
 
 ### A named tuple or a random stream that a method writes comes back as written
@@ -987,26 +1016,43 @@ this file. An entry that breaks something a dependant relies on says
 
 ### The arguments of a call are computed in Julia's order
 
-- **Breaking, and a wrong result in 0.1.95: a text with a draw in a positional
-  argument and one after the `;` of the same call gives other numbers for the
-  same key.** In `update!(z, randn(rng); scale=randn(rng))` the first draw went
-  to `scale`, and nothing said so. Julia computes the arguments from left to
-  right and those after a `;` last, so the first draw is the positional
-  argument's now. None of the 914 `@kernel` texts of this repository has the
-  form, by a count with Julia's parser, so no sampler of the package draws
-  other numbers.
-  - The same holds for every argument that is a step, as in
-    `update!(z, step!(a); scale=step!(a))`, and for the defaults of arguments
-    that a call leaves out: of `f!(z, u=randn(rng); v=randn(rng))` the default
-    of `u` draws first.
-  - An argument keeps the value that it read when an argument after the `;`
-    changes it. A call of a Julia function, `f(rng.counter; noise=randn(rng))`
-    or `f(n; k=step!(z))`, took the value from after the draw or the step.
-  - To keep the old numbers, take the draws in the old order first:
+- **Breaking, and a wrong result in 0.1.95: a call with a draw or a step in one
+  argument could compute the others in the wrong order.** The build computed
+  what stands after the `;` before the positional arguments, and nothing said
+  so. Julia computes the arguments from left to right and those after a `;`
+  last, and so does the build now. No sampler of the package draws other
+  numbers: Julia's parser finds these forms in the repository only in the tests
+  of this change. With `step!`, an update that writes `n`:
+  - `update!(z, randn(rng); scale=randn(rng))`: the first draw went to `scale`,
+    and is the positional argument's now.
+  - `update!(z, step!(a); scale=2n)` computed `2n` before the step, and does so
+    after it now. `update!(z, 2n; scale=step!(a))` is the other way round.
+  - In a call of a Julia function, `f(2n; k=step!(a))` and
+    `f(x; by=n, k=step!(a))` read `n` after the step, and do so before it now.
+  - `f!(z, u=randn(rng); v=randn(rng))`, called without both: the default of
+    `v` drew first, and that of `u` does now.
+  - To keep the old numbers, write the old order out:
     `scale = randn(rng); update!(z, randn(rng); scale)`.
+- **Breaking: the default of an argument before the `;` cannot read an argument
+  after it.** In `f!(z, n=2k; k=3)` the default of `n` took the 3. As in Julia,
+  `k` is there what the name means outside the call. The other way round is
+  repaired: in `f!(z, n=2; k=2n)` the default of `k` took `n` from outside.
+  - The defaults in the header of a state are declared in this order too. They
+    are equations and draw nothing, so a number or an array is what it was. A
+    default that names another one which is a named tuple or `nothing` has to
+    come after it.
+- A name that stands alone before the `;` is read when the call is made, as in
+  0.1.95 and in Julia up to 1.13: `f(rng.counter; noise=randn(rng))` gives `f`
+  the counter after the draw.
+- **Not repaired: a name that stands alone is read after a step beside it, where
+  Julia reads it before.** This holds in `update!(z, rng.counter, randn(rng))`,
+  in `update!(z; before=rng.counter, noise=randn(rng))`, in a named tuple and in
+  a `return` of several values. The draws are right.
 - A call of a Julia function with a draw or a step in a positional argument and
   anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
   Julia's "invalid syntax" where the text was defined.
+- A value that `constants` fixes can stand before a step in one expression, as
+  in `bucket.rounds * step!(a)`. The build refused it.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 

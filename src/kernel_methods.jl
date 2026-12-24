@@ -17,11 +17,14 @@ struct _KernelRoutine{F,W}
     # For a method of a state whose name has no `!`, the names of its arguments that its text assigns,
     # as in `x = 2x` (`_check_own_argument`). Empty for every other routine.
     assigned::Tuple
+    # For such a method, the names of its arguments into which its text writes, as in `x.a = 1` and `copy!(x, y)`
+    # (`_check_given_argument`). Empty for every other routine.
+    written::Tuple
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
-    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing, ())
+    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing, (), ())
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.assigned)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.assigned, r.written)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -167,8 +170,9 @@ mutable struct _BuildFrame
     homes::Dict{Symbol,Any}          # a name that holds a value of the build => what it stood for before
     floor::Int                       # the branches and loops of the run that were open where the update began
     own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
+    early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
 end
-_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}())
+_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(), Set{Symbol}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -601,15 +605,26 @@ end
 # is refused for every named tuple, whether the build holds it as a record or as one value: a text means the same in
 # both.
 Base.@nospecializeinfer function _check_own_argument(s, f::_KernelRoutine, name::Symbol, @nospecialize(told))
-    if told isa Symbol
-        T = get(s.source.types, told, Any)
-        T <: NamedTuple && isconcretetype(T) || return
-    else
-        _holds_record(told) || return
-    end
+    _holds_named_tuple(s, told) || return
     throw(ArgumentError("`$name = ...` in `$(f.name)` gives another value to the name of an argument that holds a named " *
         "tuple or a stream. Give the new value a name of its own, as in `mine = (; $name..., field=value)`, and use that " *
         "from there on"))
+end
+# The same method writes into that argument. Where the build holds the caller's as a record, the write is the caller's.
+# Where it holds one value, `r.counter = 0` moves the stream for the draws of this transition, and the caller gets it back
+# as it was; `copy!(r, q)` changes the copy that the call holds. An array is handed over in a copy, as for an assignment.
+Base.@nospecializeinfer function _check_given_argument(s, f::_KernelRoutine, name::Symbol, @nospecialize(told))
+    _holds_named_tuple(s, told) || return
+    throw(ArgumentError("the method `$(f.name)` writes into its argument `$name`, which holds a named tuple or a stream. " *
+        "A method without `!` changes nothing that it is given. Give the new value a name of its own, as in " *
+        "`mine = (; $name..., field=value)`, and use that from there on; or name the method `$(f.name)!` if it is to " *
+        "change what it is given"))
+end
+# Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
+Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))
+    told isa Symbol || return _holds_record(told)
+    T = get(s.source.types, told, Any)
+    T <: NamedTuple && isconcretetype(T)
 end
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
@@ -631,6 +646,9 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     scope = _kernel_subscope(s, copy(formals))
     for name in _julia_names(f.assigned)
         haskey(formals, name) && _check_own_argument(s, f, name, formals[name])
+    end
+    for name in _julia_names(f.written)
+        haskey(formals, name) && _check_given_argument(s, f, name, formals[name])
     end
     for name in _julia_names(f.locals)
         haskey(formals, name) && _holds_record(formals[name]) && throw(ArgumentError(
@@ -2181,6 +2199,11 @@ function _kr_block(x, env, line, caller, derived)
         known = _kr_begin_static(env,_kr_static(last(assignment.args),env))
         return _kr_call(:_kernel_noted,env,QuoteNode(name),known,
             Expr(:->,Expr(:tuple),_kr_block(assignment,env,line,caller,derived)))
+    elseif x.head === :kr_early
+        # Statements, after the build is told the names of `_hold!` among them (`_BuildFrame`).
+        names, statements = x.args
+        code = _kr_block(statements,env,line,caller,derived)
+        return isempty(names) ? code : Expr(:block,_kr_call(:_kernel_early!,env,QuoteNode(names)),code)
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)
@@ -2332,6 +2355,24 @@ function _kernel_locals!(names, x)
     end
     foreach(a -> _kernel_locals!(names,a), x.args)
     nothing
+end
+
+# The names of `arguments` into which the lowered text `x` writes itself: it assigns a field or an entry of one, or
+# copies into it, also with `r .= q`. What an update that it calls writes is not among them.
+function _kr_written_arguments!(names, x, arguments)
+    x isa Expr && x.head ∉ (:generator,:->) || return names
+    note(t) = (root = _kr_root(t); root isa Symbol && root in arguments && root ∉ names && push!(names,root))
+    part(t) = t isa Expr && note(t)
+    if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
+        lhs = first(x.args)
+        foreach(x.head === :.= ? note : part, Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
+    elseif x.head === :kr_call
+        foreach(part, first(x.args))
+    elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES
+        note(x.args[2])
+    end
+    foreach(a -> _kr_written_arguments!(names,a,arguments), x.args)
+    names
 end
 
 # ---- An argument that is assigned and not read again -----------------------
@@ -2622,28 +2663,29 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
-    body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    body, returns, added, early = _lower_method(caller,name,[pos;kw],body; methods,pure)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
-    # A method of a state without `!` changes nothing, and that is asked of the arguments it assigns.
+    # A method of a state without `!` changes nothing, and that is asked of the arguments it assigns or writes into.
     own_arguments = changes ? () : Tuple(n for n in unique(locals) if n in pos || n in kw)
+    written = changes ? () : Tuple(_kr_written_arguments!(Symbol[],body,[pos;kw]))
     text = _kr_own_draws(body,Set{Symbol}(n for n in locals if n ∉ pos && n ∉ kw))
     # A state's method assigns the state's fields; only its own temporaries are private.
     free || filter!(in(added),locals)
     # A default is an assignment the update makes when its caller omits the
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
-    stated, defaults = defaults, Pair{Symbol,Any}[]
+    stated, defaults, held = defaults, Pair{Symbol,Any}[], Dict{Symbol,Any}()
     for (n,x) in stated
         # `rng = nothing`: the caller may leave the argument out, and it then has no value.
         if x === :nothing
             push!(defaults,n => nothing)
             continue
         end
-        block, _, fresh = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        block, _, fresh, held[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
         append!(reserved,fresh)
         append!(locals,fresh)
         push!(defaults,n => block)
@@ -2669,7 +2711,9 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
     built = _kr_mark_known(body,once,added,env)
     # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
-    built = _kr_block(built,env,line,caller,false)
+    built = _kr_block(Expr(:kr_early,early,built),env,line,caller,false)
+    # The names that hold a value in the text of a default, as in the body.
+    map!(((n,block),) -> n => isnothing(block) ? block : Expr(:kr_early,held[n],block),defaults,defaults)
     refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
     isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
     isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
@@ -2681,7 +2725,8 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,with_name(n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false))))
-            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments))
+            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
+        QuoteNode(written))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,
@@ -2708,7 +2753,8 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
   its methods changes it. `compile_state_transition(name, :method, inputs)`
   builds one of its methods. A method named with a final `!` changes the
   state. One without changes nothing and returns its value; where an argument
-  of it holds a stream or another named tuple, it does not assign that name.
+  of it holds a stream or another named tuple, it does not assign that name
+  and writes no field of it.
   A method is written `method(args) = ...` or `function method(args) ... end`,
   without a return type and without `where`.
 - **A definition named with a final `!` and without methods is a free

@@ -931,9 +931,10 @@ end
 end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
-# those after a `;` last. What one of them has read stays as it was read when a
-# later one changes it.
-@kernel argument_order(n, x) = begin
+# those after a `;` last. A value that one of them has computed stays when a later
+# one changes what it was computed from. The methods stand here once, for the state and for
+# Julia, where they are functions inside one that has the fields as its variables.
+const ORDER = quote
     tick!() = begin
         n += 1
         return 2n
@@ -944,15 +945,39 @@ end
     weigh_defaults!(a=tick!(); k=tick!()) = begin
         x = a + 10k
     end
+    # A default after the `;` can read an argument before it.
+    weigh_read!(a=tick!(); k=2a) = begin
+        x = a + 10k
+    end
     update!() = weigh!(tick!(); k=tick!(), l=tick!())
+    computed!() = weigh!(tick!(); k=3n)
     defaults!() = weigh_defaults!()
+    default_reads!() = weigh_read!()
     read_first!() = begin
+        x = shifted(1.0n; scale=tick!())
+    end
+    # A name that stands alone before the `;` is read when the call is made.
+    read_by_call!() = begin
         x = shifted(n; scale=tick!())
     end
     read_keyword!() = begin
         x = shifted(1.0; by=n, scale=tick!())
     end
 end
+@eval @kernel argument_order(n, x) = $ORDER
+@eval function julia_order(method, n, x)
+    $(ORDER.args...)
+    getfield((; update!, computed!, defaults!, default_reads!, read_first!, read_by_call!, read_keyword!), method)()
+    (x, n)
+end
+# The same in the header of a state.
+const HEADER = :(header_order(n, twice=2n; six=3twice))
+@eval @kernel $HEADER = begin
+    add!() = begin
+        n += six
+    end
+end
+@eval $(Expr(:call, :julia_header, HEADER.args[2:end]...)) = (n + six,)
 
 # ---- what the build decides -----------------------------------------------
 # A branch whose condition is known when the method is built has only its
@@ -1178,6 +1203,33 @@ end
     fixed_assigned!() = begin
         flag = bucket.structured
         flag = a > 0
+    end
+end
+
+# A value that the build fixed, before a step of the same call. Nothing that the step writes changes it, so
+# the name in which the syntax pass holds what the call read stands for the value itself (`_hold!`).
+@kernel fixed_beside_a_step(a, n, bucket) = begin
+    counted!() = begin
+        n += 1
+        return 1.0n
+    end
+    before_keyword!() = begin
+        a += shifted(bucket.rounds; scale=counted!())
+    end
+    keyword!() = begin
+        a += shifted(a; by=bucket.rounds, scale=counted!())
+    end
+    operand!() = begin
+        a += bucket.rounds * counted!()
+    end
+    choice!() = begin
+        a += shifted(bucket.structured ? bucket.rounds : n; scale=counted!())
+    end
+    add!(v=shifted(bucket.rounds; scale=counted!())) = begin
+        a += v
+    end
+    default!() = begin
+        add!()
     end
 end
 
@@ -1485,6 +1537,26 @@ end
         other = rand(r)
         return coin + 10 * other
     end
+    zeroed(r) = begin
+        r.counter = 0
+        coin = rand(r)
+        return coin
+    end
+    advanced(r) = begin
+        coin = rand(r)
+        r.counter += 1
+        return coin
+    end
+    spread(r, other) = begin
+        r .= other
+        coin = rand(r)
+        return coin
+    end
+    copied(r, other) = begin
+        copy!(r, other)
+        coin = rand(r)
+        return coin
+    end
     halved(x) = begin
         x = x / 2
         return x
@@ -1493,6 +1565,18 @@ end
         u = 2 .* u
         total = sum(u)
         return total
+    end
+    zero!() = begin
+        y += zeroed(rng)
+    end
+    advance!() = begin
+        y += advanced(rng)
+    end
+    spread!() = begin
+        y += spread(rng, rng)
+    end
+    take!() = begin
+        y += copied(rng, rng)
     end
     restart!() = begin
         y += restarted(rng)
@@ -1538,10 +1622,53 @@ end
         end
         return coin
     end
+    zeroed(r) = begin
+        r.counter = 0
+        coin = rand(r)
+        return coin
+    end
+    advanced(r) = begin
+        coin = rand(r)
+        r.counter += 1
+        return coin
+    end
+    spread(r, other) = begin
+        r .= other
+        coin = rand(r)
+        return coin
+    end
+    copied(r, other) = begin
+        copy!(r, other)
+        coin = rand(r)
+        return coin
+    end
     onward(r) = begin
         mine = (; r..., counter=r.counter + 5)
         coin = rand(mine)
         return coin
+    end
+    zero!() = begin
+        y += zeroed(rng)
+    end
+    advance!() = begin
+        y += advanced(rng)
+    end
+    spread!() = begin
+        y += spread(rng, rng)
+    end
+    take!() = begin
+        y += copied(rng, rng)
+    end
+    # A write into a record of the method's own.
+    stepped(r) = begin
+        mine = (; r..., counter=r.counter + 4)
+        mine.counter += 1
+        coin = rand(mine)
+        return coin
+    end
+    step!() = begin
+        y += stepped(rng)
+        y += rand(rng)
     end
     restart!() = begin
         y += restarted(rng)
@@ -1552,6 +1679,14 @@ end
     end
     late!() = begin
         y += late(rng)
+    end
+    # The name with `!`, as the refusal says: the caller's stream begins again.
+    zeroed!(r) = begin
+        r.counter = 0
+    end
+    begin_again!() = begin
+        zeroed!(rng)
+        y += rand(rng)
     end
     onward!() = begin
         y += onward(rng)
@@ -1588,6 +1723,26 @@ end
     pull!() = begin
         draws_below!(__self__, y)
         draws_below!(__self__, y)
+    end
+end
+# The same stream below a state that the state holds and that the text assigns anew after the draw. A held state shares
+# what it is given, so the draw is of the caller's stream. (A phase point has a copy.)
+@kernel scaled_state(p, x) = begin
+    level = p.scale * x
+    lift!() = begin
+        level += 1
+    end
+end
+@kernel given_in_state(y, p, x) = begin
+    noise = scaled_state(p, x)
+    spare = scaled_state(p, x)
+    jump!(by) = begin
+        y += by * rand(noise.p.rng)
+        noise = spare
+    end
+    pull!() = begin
+        jump!(y)
+        jump!(y)
     end
 end
 # An argument that the call leaves out, whose default is the state's stream.
@@ -3264,6 +3419,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         values=(; log_scale=[1.0, 3.0], other=[5.0]), prior=nothing, n=2)
     with = (; without..., prior=(; shift=4.0))
     part(update, inputs=without; constants=fixed) = compile_state_transition(S.parts, update, inputs; outputs=(:a,), constants)
+    beside_step(update) = compile_state_transition(S.fixed_beside_a_step, update, (; a=1.0, n=2, bucket=(; weight=0.5));
+        outputs=(:a,), constants=(; bucket=(; structured=true, rounds=3)))
     under(fast) = compile_state_transition(S.constant_named_by_build, :add!, (; a=1.0, b=5.0); outputs=(:a,), constants=(; fast))
     decided = [
         "build_constant" => (build(:constant!), (2.0,), 0),
@@ -3288,6 +3445,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # takes the arm that `constants` chooses, `2 * b` or `3 * b`, and the update has `nothing` for the name.
         "build_equation_under_constant" => (under(true), (11.0,), 0),
         "build_equation_under_constant_false" => (under(false), (16.0,), 0),
+        "build_fixed_before_keyword" => (beside_step(:before_keyword!), (10.0,), 0),
+        "build_fixed_keyword" => (beside_step(:keyword!), (7.0,), 0),
+        "build_fixed_operand" => (beside_step(:operand!), (10.0,), 0),
+        "build_fixed_choice" => (beside_step(:choice!), (10.0,), 0),
+        "build_fixed_in_default" => (beside_step(:default!), (10.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
     ]
@@ -3427,10 +3589,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "given_default" => (owned(S.average, :default!, (; m=1.0, rate=2.0), (:m,)), (3.0,), 0),
         "expression_keyword" => (free(S.double_step!, (; phase..., stepsize=h), (:q, :p)), twice, 2),
         # `tick!` adds one to n and returns 2n.
-        "order_of_an_update" => (owned(S.argument_order, :update!, (; n=0.0, x=0.0), (:x, :n)), (2.0 + 40.0 + 600.0, 3.0), 0),
-        "order_of_defaults" => (owned(S.argument_order, :defaults!, (; n=0.0, x=0.0), (:x, :n)), (2.0 + 40.0, 2.0), 0),
-        "order_read_first" => (owned(S.argument_order, :read_first!, (; n=3.0, x=0.0), (:x, :n)), (8.0 * 3.0, 4.0), 0),
-        "order_read_keyword" => (owned(S.argument_order, :read_keyword!, (; n=3.0, x=0.0), (:x, :n)), (8.0 + 3.0, 4.0), 0),
+        (string("order_", chop(string(method))) => (owned(S.argument_order, method, (; n, x=0.0), (:x, :n)), S.julia_order(method, n, 0.0), 0)
+            for (method, n) in ((:update!, 0.0), (:computed!, 0.0), (:defaults!, 0.0), (:default_reads!, 0.0),
+                (:read_first!, 3.0), (:read_by_call!, 3.0), (:read_keyword!, 3.0)))...,
+        "order_in_a_header" => (owned(S.header_order, :add!, (; n=1.0), (:n,)), S.julia_header(1.0), 0),
         "passed_update" => (free(S.passed_step!, (; phase..., stepsize=h), (:q, :p); more=(; step_f=S.leapfrog!)), fwd, 2),
         "value_method" => (owned(S.returned, :value!, (; a=1.0, b=0.25), (:a,)), (0.5,), 0),
         "update_condition" => (owned(S.returned, :condition!, (; a=1.0, b=0.25), (:a,)), (102.0,), 0),
@@ -4531,7 +4693,7 @@ end
     @test_throws "`to = ...` in name_another! would name another record" build(:names_another!)
 end
 
-@testset "a method without `!` does not assign the name of an argument that holds a stream" begin
+@testset "a method without `!` does not assign the name of an argument that holds a stream, and does not write into it" begin
     drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
     rng = random_stream(3, 2)
     one_value(name) = compile_state_transition(UpdateSyntax.given_stream, name, (; y=4.0, v=[1.0, 2.0], rng); outputs=(:y, :v))
@@ -4543,6 +4705,15 @@ end
         @test_throws "`r = ...` in `$method` gives another value to the name of an argument that holds a named tuple or a " *
             "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" build(name)
     end
+    # A write into the stream: up to 0.1.95 `zero!` set the caller's counter in `given_record`. In `given_stream` the
+    # caller's next draw came from the new counter and the stream came back as it was, and `take!` changed a copy.
+    @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
+            (name, method) in ((:zero!, "zeroed"), (:advance!, "advanced"), (:take!, "copied"),
+                (:spread!, "spread"))
+        @test_throws "the method `$method` writes into its argument `r`, which holds a named tuple or a stream. A method " *
+            "without `!` changes nothing that it is given. Give the new value a name of its own, as in " *
+            "`mine = (; r..., field=value)`, and use that from there on; or name the method `$(method)!`" build(name)
+    end
     # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
     # number and an array are handed over in a copy.
     @testset "$name, held as $held" for (held, name, s, expected) in (
@@ -4551,6 +4722,8 @@ end
             ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
+            ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
+            ("a record", :begin_again!, record(:begin_again!), 4 + drawn(0)),
             ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
         @test first(values(run!(s))) == expected
         @test first(values(transition!(prepare_julia(s)))) == expected
@@ -4568,6 +4741,8 @@ end
             ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), false),
             ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), true),
             ("below the whole state", UpdateSyntax.given_below, (; y=4.0, p), (once + once * drawn(3), moved), true),
+            ("below a held state", UpdateSyntax.given_in_state, (; y=4.0, p, x=2.0),
+                (once + once * drawn(3), moved, 2.0), true),
             ("as a default", UpdateSyntax.given_default, (; y=4.0, rng=random_stream(3, 2)),
                 (4 + drawn(2) + drawn(3), random_stream(3, 4)), true))
         s = try
