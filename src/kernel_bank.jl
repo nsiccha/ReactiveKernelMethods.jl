@@ -460,8 +460,7 @@ _kernel_write!(writes, bank::_KernelBank) = _kernel_write!(writes, bank.slots)
 function _kernel_storage(s, rename=identity)
     slots = Symbol[]
     add!(x::Symbol) = push!(slots, rename(x))
-    add!(::_Built) = nothing
-    add!(@nospecialize(x)) = foreach(add!, x)
+    add!(@nospecialize(x)) = x isa _Built ? nothing : foreach(add!, x)
     for name in sort!(Symbol[n for (n, x) in s.records if x isa _KernelBank])
         add!(s.records[name].slots)
     end
