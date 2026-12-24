@@ -176,12 +176,21 @@ Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
     _BuiltSize(axis == 0 ? length(x.value) : size(x.value, axis), x.root, x.fields, axis)
 end
 
+# The outcome of a comparison of sizes. A NUTS method with a text of an extension is built at two examples of
+# different sizes (`_NUTSBuild`, nuts_state.jl). The second build takes the outcomes of the first one, in their
+# order. So both take the same arms and have the same values, and the first example alone decides a branch.
+function _compared!(facts::_BuildFacts, holds::Bool)
+    isempty(facts.before) || (holds = popfirst!(facts.before))
+    push!(facts.compared, holds)
+    holds
+end
+
 Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
     (a === _not_built || b === _not_built) && return _not_built
     if a isa _BuiltSize || b isa _BuiltSize
         sized(x) = x isa _BuiltSize || (x isa Integer && !(x isa Bool))
         sized(a) && sized(b) || return _not_built
-        holds = op(_size_number(a), _size_number(b))::Bool
+        holds = _compared!(s.source.build, op(_size_number(a), _size_number(b))::Bool)
         side(x) = x isa _BuiltSize ? x : Int(x)
         push!(s.source.build.reading, _SizeTest(holds ? nameof(op) : _SIZE_OPPOSITES[nameof(op)], side(a), side(b)))
         return holds

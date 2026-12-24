@@ -9,6 +9,164 @@
 # A low-rank metric has 2 directions at the example and a segment 3 transitions.
 const _NUTS_EXAMPLE = (; dimension=5, max_depth=7, directions=2, transitions=3)
 
+# A method with a text of an extension is built at a second example too
+# (`_nuts_from`). Such a text can write a size of its own, and an array of 5
+# entries is then no position. Each axis is read by its two numbers: 5 and 18
+# are the dimension, and 5 and 5 a fixed size of 5.
+#
+# The step from the first number to the second tells the sizes apart. No two
+# have the same step: 1 for the depth, 11 for the directions, 13 for the
+# dimension, 17 for the transitions and 128 for the `2^depth` states of a
+# trajectory. One size plus or minus a number keeps that size's step, so it is
+# never read as another size. These steps also keep the sum of two sizes, their
+# product, and up to three times one of them, moved by up to 3, from being read
+# as a third. Steps of 1, 2, 3 and 4 do not. The depth has the least step,
+# since a trajectory's states double with it. An axis of an array that the
+# caller adds has a step of its own (`_own_step`).
+const _NUTS_SECOND = (; dimension=18, max_depth=8, directions=13, transitions=20)
+_with_tape(example) = (; example..., tape=1 << example.max_depth)
+
+# The steps for what a caller adds, one for each axis of an array and one for
+# each integer: the primes 2, 3, 5, 7, 19 and so on, without the three above.
+function _own_step(k::Int)
+    taken = map(-, values(_NUTS_SECOND), values(_NUTS_EXAMPLE))
+    step = 1
+    while k > 0
+        step += 1
+        step in taken || any(p -> iszero(step % p), 2:isqrt(step)) || (k -= 1)
+    end
+    step
+end
+
+# What an axis of an array that a NUTS method keeps follows in a state. It is
+#   - an integer: the axis always has that many entries;
+#   - `:dimension`, `:max_depth`, `:tape` (the `2^max_depth` states of the
+#     longest trajectory), `:transitions` or `:directions`: a size of the method;
+#   - an `_ArgumentAxis`: the axis of an array that is given for an added input.
+#     Axes that had one number in the caller's example are one size, so `of` can
+#     have several, `name => axis` each;
+#   - an `_OtherAxis`: none of these. `name` is the added integer that the axis
+#     has as many entries as, if there is one.
+struct _ArgumentAxis
+    of::Vector{Pair{Symbol,Int}}
+end
+struct _OtherAxis
+    first::Int
+    second::Int
+    name::Union{Nothing,Symbol}
+end
+# The layout of an array with what each axis follows, in place of its size at the example.
+struct _AxesLayout{T,N}
+    axes::NTuple{N,Any}
+end
+
+# A kept layout with what its axes follow. `read` tells it from the numbers of
+# one axis at the two examples, which `a` and `b` are the layouts of.
+function _with_axes(@nospecialize(a), @nospecialize(b), read)
+    a isa Tuple && return Tuple(Any[_with_axes(a[i], b[i], read) for i in 1:nfields(a)])
+    a isa NamedTuple && return NamedTuple{fieldnames(typeof(a))}(_with_axes(Tuple(a), Tuple(b), read))
+    a isa _ArrayLayout || return a
+    T, n = first(typeof(a).parameters), length(a.dims)
+    _AxesLayout{T,n}(ntuple(i -> read(a.dims[i], b.dims[i]), n))
+end
+# Of a method without a text of an extension, which is built once: its axes
+# have the numbers of the first example, and 1 is a fixed size.
+function _single_axis(n::Int, ::Int)
+    sizes = _with_tape(_NUTS_EXAMPLE)
+    at = n == 1 ? nothing : findfirst(==(n), values(sizes))
+    n == 1 ? 1 : isnothing(at) ? _OtherAxis(n, n, nothing) : keys(sizes)[at]
+end
+
+# The examples of a caller's inputs for the second build, and what each pair of
+# numbers stands for. The first build has the caller's own examples. An array
+# or an integer inside a tuple is moved too, and nothing follows it.
+#
+# Axes of the caller's arrays that have one number in the first example have one
+# in the second: a text may multiply a 3 x 3 matrix by a vector of 3. An axis of
+# one entry stays one, since Julia repeats it beside any other.
+function _second_example(added::NamedTuple)
+    here, there = _with_tape(_NUTS_EXAMPLE), _with_tape(_NUTS_SECOND)
+    pairs = Dict{Pair{Int,Int},Any}((here[n] => there[n]) => n for n in keys(here))
+    taken, steps = Ref(0), Dict{Int,Int}()
+    step() = _own_step(taken[] += 1)
+    function axis(n::Int, name, i::Int)
+        n == 1 && return 1
+        m = n + get!(step, steps, n)
+        isnothing(name) || push!(get!(() -> _ArgumentAxis(Pair{Symbol,Int}[]), pairs, n => m).of, name => i)
+        m
+    end
+    function moved(@nospecialize(x), name)
+        if x isa AbstractArray
+            larger = similar(x, Int[axis(size(x, i), name, i) for i in 1:ndims(x)]...)
+            return eltype(typeof(x)) <: Number ? fill!(larger, zero(eltype(typeof(x)))) : larger
+        elseif x isa Base.BitInteger
+            y = (x + step()) % typeof(x)
+            isnothing(name) || !(0 <= x < y <= typemax(Int)) || (pairs[Int(x) => Int(y)] = _OtherAxis(Int(x), Int(y), name))
+            return y
+        elseif x isa Tuple
+            return Tuple(Any[moved(v, nothing) for v in x])
+        elseif x isa NamedTuple
+            return NamedTuple{fieldnames(typeof(x))}(moved(Tuple(x), nothing))
+        end
+        x
+    end
+    NamedTuple{keys(added)}(Tuple(Any[moved(added[n], n) for n in keys(added)])), pairs
+end
+
+# What the builds of one NUTS method share. `source` makes the source of the
+# method at an example, with the inputs that the caller adds. The fields have
+# no parameters, so Julia compiles the functions that take this once and not
+# for each target (`test/builder_new_target.jl`).
+struct _NUTSBuild
+    source::Any
+    pieces::_KernelPieces
+    entry::Symbol
+    bindings::NamedTuple
+    constants::NamedTuple
+    groups::NamedTuple
+    kept::Tuple
+end
+# The method at one example, and the outcomes of its comparisons of sizes. With
+# those of an earlier build as `before` it decides as that build did.
+Base.@nospecializeinfer function _nuts_built(b::_NUTSBuild, example::NamedTuple, @nospecialize(added::NamedTuple),
+        before::Vector{Bool})
+    source = b.source(example, added)::MethodSource
+    append!(source.build.before, before)
+    method = only(_pieces_method(source, b.pieces, (b.entry,), b.bindings; b.constants, b.groups,
+        phases=(; z=euclidean_phasepoint), b.kept))::MethodSpec
+    method, source.build.compared
+end
+
+# Whether a method has a text that this package did not write.
+_nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize(observers), @nospecialize(added)) =
+    !isnothing(pieces) || layers !== () || observers !== () || added !== (;) || _rule_of_another_package(rule)
+
+# The method of a NUTS builder. The package's own texts keep arrays of the
+# method's sizes alone, and one build reads them by one number. A method with
+# another text is built twice. It is the first of the two, and its graph keeps
+# what each axis follows. The second is dropped.
+Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool)
+    method, compared = _nuts_built(b, _NUTS_EXAMPLE, added, Bool[])
+    extended || return method
+    larger, pairs = _second_example(added)
+    again = try
+        _nuts_built(b, _NUTS_SECOND, larger, compared)[1]
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        throw(ArgumentError(_one_size_only(err.msg)))
+    end
+    read(m::Int, n::Int) = m == n ? m : get(() -> _OtherAxis(m, n, nothing), pairs, m => n)
+    layouts, others = method.graph.layouts, again.graph.layouts
+    for name in collect(keys(layouts))
+        layouts[name] = _with_axes(layouts[name], others[name], read)
+    end
+    method
+end
+_one_size_only(said) = "a text of an extension fits the sizes of the example this NUTS method was built at, and no " *
+    "other: $said. An array given in `inputs` has a size of its own, which a state takes from the value that is " *
+    "given there. The text cannot combine it, entry by entry, with an array that has the size of the position or " *
+    "of the depth, and a fixed number of entries cannot stand for one of these either"
+
 # Values that only the bound functions read: the key and what the randomness
 # makes of it, and the target's control. They have no layout of their own.
 const _NUTS_OPAQUE = (:key, :tree_key, :subtree_key, :choice_key, :control)
@@ -26,14 +184,15 @@ _nuts_tape(::Type{T}, rows, d) where {T} = (; leaf_positions=zeros(T, rows, d), 
 # `added` are the examples of the inputs that the builder's caller adds for an
 # extension. They join the source behind the method's own inputs, and none has
 # a name that the source has by then (`_add_inputs!`, kernel_extensions.jl).
-function _nuts_source(::Type{T}, metric, record; inputs=(;), added=(;), hints=(;)) where {T}
-    d, depth = _NUTS_EXAMPLE
+function _nuts_source(::Type{T}, metric, record; example=_NUTS_EXAMPLE, inputs=(;), added=(;), hints=(;)) where {T}
+    d, depth = example.dimension, example.max_depth
     q = zeros(T, d)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
     entry = (; step_size=one(T), max_depth=depth, divergence_threshold=one(T), tape...)
     results = (; kinetic_velocity=q, drift_velocity=q, momentum0=q, tree_key=nothing, subtree_key=nothing,
         choice_key=nothing, forward=false, take=false)
-    source = _phase_source(T, metric; before=(; key=nothing), inputs=merge(entry, inputs), hints=merge(results, hints))
+    source = _phase_source(T, metric; example, before=(; key=nothing), inputs=merge(entry, inputs),
+        hints=merge(results, hints))
     for name in _NUTS_OPAQUE
         source.types[name] = Any
     end
@@ -45,8 +204,8 @@ end
 # low-rank metric's value is derived from its three entry arguments, and the
 # phase point reads it where the other metrics read `inverse_mass`
 # (`_metric_groups`).
-function _phase_source(::Type{T}, metric; before=(;), inputs=(;), hints=(;)) where {T}
-    d, k = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.directions
+function _phase_source(::Type{T}, metric; example=_NUTS_EXAMPLE, before=(;), inputs=(;), hints=(;)) where {T}
+    d, k = example.dimension, example.directions
     q = zeros(T, d)
     mass = metric === :dense ? Matrix{T}(LinearAlgebra.I, d, d) : ones(T, d)
     lowrank = metric === :lowrank ? (; metric_directions=zeros(T, d, k), metric_variances=ones(T, k)) : (;)
@@ -77,52 +236,94 @@ Base.@nospecializeinfer function _nuts_bindings(::Type{T}, rule, metric, @nospec
     NamedTuple{(:target, keys(rest)...)}((value_and_gradient, values(rest)...))
 end
 
-# A kept layout as a value for other sizes. `sizes` maps each size of the
-# example to its size here, and all values of one layout share one array of
+# A kept layout as a value for other sizes. `size_of` gives the number of
+# entries of an axis here, and all values of one layout share one array of
 # `made`. Numbers start at zero and flags at false.
-function _nuts_sized(@nospecialize(x), sizes, made)
+function _nuts_sized(@nospecialize(x), size_of, made)
     x isa Number && return zero(x)
-    x isa Union{Tuple,NamedTuple} && return map(v -> _nuts_sized(v, sizes, made), x)
-    x isa _ArrayLayout || return x
-    T, dims = first(typeof(x).parameters), map(n -> _nuts_size(sizes, n), x.dims)
+    x isa Union{Tuple,NamedTuple} && return map(v -> _nuts_sized(v, size_of, made), x)
+    x isa _AxesLayout || return x
+    T, dims = first(typeof(x).parameters), Tuple(Int[size_of(a) for a in x.axes])
     get!(() -> zeros(T, dims), made, (T, dims))
 end
-# The size here of an axis that has `n` entries at the example. An axis is read by that number alone, so
-# the refusal says the number it met and the numbers that are read: whatever the text of an observer
-# computed the size from, a number that is none of them has no size of the state to follow.
-_nuts_size(sizes, n) = get(sizes, n) do
-    d, depth = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.max_depth
-    further = sort!(Int[k for k in keys(sizes) if k ∉ (1, d, depth, 1 << depth)])
-    throw(ArgumentError("a value that this NUTS method keeps has an axis of $n entries at the example the method " *
-        "was built at. A NUTS state reads an axis by its number of entries at that example and follows three " *
-        "sizes: $d entries are the dimension, $depth the depth and $(1 << depth) the `2^depth` states of the " *
-        "longest trajectory" * (isempty(further) ? "" :
-            " (this method's state follows $(join(further, " and ")) entries too, for sizes of its own)") *
-        ". An axis of 1 stays 1. $n is none of these, so a field of an observer with such an axis is refused here, " *
-        "whether its text takes the size from a fixed number or from a value given in `inputs`. Give the field one " *
-        "of the three sizes, or hold it in a chain (`warmuphmc_method`, `fixed_dense_method`), which is built at " *
-        "its prototype"))
+
+# The refusal of an axis that a state or an entry has no size for.
+function _no_size(@nospecialize(axis))
+    held = "a value that this NUTS method keeps has an axis "
+    chain = "hold the field in a chain (`warmuphmc_method`, `fixed_dense_method`), which is built at its prototype"
+    axis isa Symbol && return ArgumentError(held * "with one entry for each of the $axis, which this state does not have")
+    axis isa _ArgumentAxis && return ArgumentError(held * "that follows the input `$(first(first(axis.of)))`, which an " *
+        "extension added and which this entry does not read. Name an output that is computed from it")
+    isnothing(axis.name) || return ArgumentError(held * "with as many entries as the input `$(axis.name)` says. A " *
+        "NUTS state takes no size from a number that is given in `inputs`. Give an array of that size there and " *
+        "start the field from it, as `zero(x)`, or " * chain)
+    here, there = _with_tape(_NUTS_EXAMPLE), _with_tape(_NUTS_SECOND)
+    both(n) = "($(here[n]) and $(there[n]))"
+    ArgumentError(held * "of a size that a state cannot follow: $(axis.first) entries at the first example that a " *
+        "method is built at, and $(axis.second) at the second. A state follows the dimension $(both(:dimension)), " *
+        "the depth $(both(:max_depth)), the `2^depth` states of the longest trajectory $(both(:tape)), an axis of " *
+        "an array given in `inputs`, and a number of entries that the text fixes. Give the field such a size, or " *
+        chain)
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all
-# but its entry, the opaque values and the tape.
+# but its entry, the opaque values and the tape. Every array says what its axes
+# follow (`_AxesLayout`).
 function _nuts_kept(graph::MethodGraph)
     isnothing(graph.layouts) && throw(ArgumentError("this method was not built by a NUTS constructor"))
-    Pair{Symbol,Any}[q.name => graph.layouts[q.name] for q in graph.quantities
-        if haskey(graph.layouts, q.name) && q.name ∉ _NUTS_OPAQUE]
+    Pair{Symbol,Any}[q.name => _with_axes(graph.layouts[q.name], graph.layouts[q.name], _single_axis)
+        for q in graph.quantities if haskey(graph.layouts, q.name) && q.name ∉ _NUTS_OPAQUE]
 end
 
 # Those values for positions of length d and trees of at most `depth`
-# doublings. `more` maps further sizes of the example. With `only`, the values
-# of those names alone.
-function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...; only=nothing)
-    # An axis of 2^max_depth has one entry per state of the longest trajectory,
-    # as the tape has and as an observer's array may have.
-    sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth,
-        1 << _NUTS_EXAMPLE.max_depth => 1 << depth, more...)
+# doublings. `more` has further sizes by name (`transitions`, `directions`), and
+# `inputs` the values given for the inputs that an extension added. With
+# `only`, the values of those names alone.
+function _nuts_workspace(graph::MethodGraph, d, depth; more::NamedTuple=(;), inputs::NamedTuple=(;), only=nothing)
+    sizes = (; dimension=d, max_depth=depth, tape=1 << depth, more...)
+    function size_of(@nospecialize(axis))::Int
+        axis isa Int && return axis
+        axis isa Symbol && haskey(sizes, axis) && return sizes[axis]
+        axis isa _ArgumentAxis || throw(_no_size(axis))
+        given = filter(a -> haskey(inputs, first(a)), axis.of)
+        isempty(given) && throw(_added_missing(first(first(axis.of))))
+        found = Int[size(_added_value(graph, name, inputs[name]), i) for (name, i) in given]
+        allequal(found) || throw(DimensionMismatch(_one_size_said(given, join(found, ", ", " and "))))
+        first(found)
+    end
     made = Dict{Any,Any}()
-    Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph)
+    Dict{Symbol,Any}(n => _nuts_sized(x, size_of, made) for (n, x) in _nuts_kept(graph)
         if isnothing(only) || n in only)
+end
+# Of axes that a method takes for one size, for the refusal of values that have
+# several there.
+_one_size_said(of, found="different numbers") = "a value that this NUTS method keeps has the size of " *
+    "$(join(("axis $i of `$name`" for (name, i) in of), ", ", " and ")): the examples that its builder was given have " *
+    "one number of entries there. The values given here have $found. Give them one size, or build the method with " *
+    "examples that differ there"
+# What an axis follows, for an entry that makes the arrays itself: an integer,
+# a size of one transition, or an axis of an argument. `read` are the added
+# inputs that the entry has as arguments.
+function _entry_follows(@nospecialize(axis), read)
+    (axis isa Int || axis in (:dimension, :max_depth, :tape)) && return axis
+    axis isa _ArgumentAxis || throw(_no_size(axis))
+    given = filter(a -> first(a) in read, axis.of)
+    isempty(given) ? throw(_no_size(axis)) : _ArgumentAxis(given)
+end
+# The axes of arguments that such an entry takes for one size, and has to
+# compare: those that size one of the arrays `names`, which it makes.
+function _entry_compares(graph::MethodGraph, names, read)
+    found = Vector{Pair{Symbol,Int}}[]
+    function visit(@nospecialize(x))
+        x isa Union{Tuple,NamedTuple} && return foreach(visit, x)
+        x isa _AxesLayout || return
+        for a in x.axes
+            of = a isa _ArgumentAxis ? _entry_follows(a, read).of : continue
+            length(of) > 1 && of ∉ found && push!(found, of)
+        end
+    end
+    foreach(((n, x),) -> n in names && visit(x), _nuts_kept(graph))
+    found
 end
 
 # What each input of the resolved transition is at entry, for an entry that
@@ -132,8 +333,7 @@ end
 # and the controls; the tape of a recording method is made inside.
 const _NUTS_ARGUMENTS = (:key, :position, :logdensity, :gradient, :step_size, :inverse_mass, :control,
     :max_depth, :divergence_threshold)
-# An array of zeros. Each axis is `:dimension`, `:max_depth`, `:tape` (the
-# 2^max_depth rows of the tape) or a number.
+# An array of zeros. Each axis is one of `_entry_follows`.
 struct _Zeros
     eltype::Type
     dims::Tuple
@@ -147,16 +347,13 @@ end
 const _NUTS_KEY_STARTS = (; tree_key=_KeyStart(:tree), subtree_key=_KeyStart(:leaves), choice_key=_KeyStart(:doubling))
 function _nuts_starts(graph::MethodGraph, inputs)
     T = eltype(_nuts_metric(graph))
-    kept = Dict{Symbol,Any}(_nuts_kept(graph))
-    axis(n) = n == _NUTS_EXAMPLE.dimension ? :dimension : n == _NUTS_EXAMPLE.max_depth ? :max_depth :
-        n == 1 << _NUTS_EXAMPLE.max_depth ? :tape : n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
+    kept, added = Dict{Symbol,Any}(_nuts_kept(graph)), _nuts_added(graph, inputs)
     function start(@nospecialize(x))
         x isa Number && return zero(x)
         x isa Tuple && return map(start, x)
-        x isa _ArrayLayout && return _Zeros(first(typeof(x).parameters), map(axis, x.dims))
+        x isa _AxesLayout && return _Zeros(first(typeof(x).parameters), map(a -> _entry_follows(a, added), x.axes))
         throw(ArgumentError("no entry value for a $(typeof(x)) of the NUTS workspace"))
     end
-    added = _nuts_added(graph, inputs)
     Pair{Symbol,Any}[name => (name in _NUTS_ARGUMENTS || name in added ? name :
             haskey(_NUTS_KEY_STARTS, name) ? _NUTS_KEY_STARTS[name] :
             name in _NUTS_TAPES ? _Zeros(T, name in (:leaf_positions, :leaf_gradients) ? (:tape, :dimension) : (:tape,)) :
@@ -480,7 +677,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     (logdensity === nothing) == (gradient === nothing) ||
         throw(ArgumentError("supply logdensity and gradient together"))
     gradient === nothing || size(gradient) == (d,) || throw(DimensionMismatch("gradient"))
-    values = _nuts_workspace(graph, d, depth)
+    values = _nuts_workspace(graph, d, depth; inputs)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? values[:gradient] : convert(Vector{T}, gradient)
     injected = key isa Tuple{AbstractVector, AbstractVector{Bool}, AbstractVector, AbstractVector}

@@ -12,6 +12,7 @@ module KernelExtensions
 using LinearAlgebra: I, dot
 using Random: Xoshiro
 using Test
+import JSON
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 # The accumulators of the package, which an extension holds as a state of the method does.
@@ -58,7 +59,7 @@ end
 # and what an observer's arrays hold. `inputs` are the inputs that an extension
 # added: `pack_inputs` takes them behind its own arguments, and so does the
 # step of the package's helper `rkm_nuts.bind_nuts`, which is run beside it.
-function emitted_jax(python, source, names; inputs=(;))
+function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.position)
     more = join(", $name=$value" for (name, value) in pairs(inputs))
     mktempdir() do directory
         write(joinpath(directory, "extended.py"), source)
@@ -76,7 +77,7 @@ function emitted_jax(python, source, names; inputs=(;))
                 return -jnp.dot(q, q) / 2, -q
 
             compiled = extended.bind(eval=joint)
-            q = jnp.asarray($(repr(EXT_ARGS.position)), dtype=jnp.float64)
+            q = jnp.asarray($(repr(position)), dtype=jnp.float64)
             args = extended.pack_inputs(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
                 jnp.ones_like(q), (), $(EXT_ARGS.max_depth), 1000.0$more)
             out = dict(zip(compiled.OUTPUTS, jax.jit(compiled.transition)(*args)))
@@ -93,6 +94,10 @@ function emitted_jax(python, source, names; inputs=(;))
                 spread = leaves - centre
                 print("centre_gap", float(jnp.max(jnp.abs(out["seen_centre"] - centre))))
                 print("scatter_gap", float(jnp.max(jnp.abs(out["seen_scatter"] - spread.T @ spread))))
+            if "over" in out:
+                edges, errors = $(get(inputs, :edges, "None")), jnp.abs(out["energy_errors"][1:n + 1])
+                print("over_gap", float(jnp.max(jnp.abs(out["over"] - jnp.sum(errors[:, None] > edges, axis=0)))))
+                print("margin_gap", float(jnp.max(jnp.abs(out["margin"] - (errors[-1] - edges)))))
             if "exceeded" in out:
                 limit = $(get(inputs, :limit, 0.0))
                 print("tape_exceeded", int(jnp.sum(jnp.abs(out["energy_errors"][1:n + 1]) > limit)))
@@ -3642,9 +3647,8 @@ end
 # assigns; a value that the accumulator only reads is an input in the header.
 
 # Welford's moments of the positions of the leaves of one transition. `seen_scatter` takes its shape from
-# `eye`, an array that the caller adds. A NUTS method with this observer is built, and with the test's `eye`
-# of 2 by 2 its state is refused (the test set of that refusal, below). On a chain the tests hold `welford`
-# in `run_moments`.
+# `eye`, an array that the caller adds, and a state gives it the size of the `eye` that the state is given.
+# On a chain the tests hold `welford` in `run_moments`.
 @kernel leaf_moments(eye) = begin
     moments = welford(seen_n, seen_centre, seen_scatter; eye)
     observe_initial!(; z) = begin
@@ -3655,6 +3659,58 @@ end
     observe_leaf!(; z) = begin
         fit!(moments, z.position)
     end
+end
+# How many leaves are off in energy by more than each of the `edges`, and how far the last one is from them.
+# The second field is written at a leaf alone, so an entry that returns it makes its start.
+@kernel over_edges(edges) = begin
+    observe_initial!() = begin
+        over = zero(edges)
+    end
+    observe_leaf!(; energy_error) = begin
+        over = over .+ (abs(energy_error) .> edges)
+        margin = abs(energy_error) .- edges
+    end
+end
+# A field that has the size of two arrays, and a number of two arrays that need not agree.
+@kernel weighs_edges(edges, weights) = begin
+    observe_leaf!(; energy_error) = begin
+        weighted = weights .* (abs(energy_error) .- edges)
+    end
+end
+@kernel sums_tables(edges, weights) = begin
+    observe_leaf!(; energy_error) = begin
+        summed = sum(edges) + sum(weights) * energy_error
+    end
+end
+# A table that has to have the size of the position.
+@kernel weighs_position(weights) = begin
+    observe_leaf!(; z) = begin
+        weighed = sum(weights .* z.position)
+    end
+end
+# A field of the squared dimension, and one of as many entries as a given number says.
+@kernel keeps_products() = begin
+    observe_leaf!(; z) = begin
+        products = vec(z.position * transpose(z.position))
+    end
+end
+@kernel counts_rows(rows) = begin
+    observe_initial!(; z) = begin
+        highest = zero(z.energy)
+        by_row = Vector{typeof(highest)}(undef, rows)
+        by_row[1] = z.energy
+    end
+end
+# A method of the caller's own that runs a segment through the segment's entry, with the table of its observer.
+@kernel owns_position(position0) = begin
+    position = position0
+end
+@kernel runs_segment!(s; variates, logdensity, gradient, step_size, inverse_mass, adaptation, control, n_transitions,
+        max_depth, divergence_threshold, edges) = begin
+    seg = segment(variates, s.position, logdensity, gradient, step_size, inverse_mass, adaptation, control,
+        n_transitions, max_depth, divergence_threshold, edges)
+    s.position = seg[8]
+    return seg
 end
 # Dual averaging of the leaves' acceptance rates towards `aim`. The energy error that a leaf's point
 # passes is the energy at the start of the transition less the leaf's. NUTS accepts no single leaf: the
@@ -4013,7 +4069,7 @@ end
     end
 end
 
-@testset "a NUTS state refuses an observer's field of a size that the method's example does not have" begin
+@testset "a NUTS state refuses an observer's field of a size that it cannot follow" begin
     message(f) = try
         f()
         ""
@@ -4021,42 +4077,39 @@ end
         sprint(showerror, err)
     end
     target = ext_target()
-    eye = Matrix(1.0I, 2, 2)
-    # The method is built: at its example `seen_scatter` has the shape of the caller's `eye`. In the update of
-    # `welford` it is added to a product of 5 by 5. That product has a shape in the second pass alone, and this
-    # build does not get there, so nothing compares the two.
-    asked = R._LAYOUTS_ASKED_AGAIN[]
-    method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
-        inputs=(; eye))
-    @test R._LAYOUTS_ASKED_AGAIN[] == asked
-    # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
-    # the state reads an axis of a value that the method keeps by its number of entries at that example:
-    # 5 as the dimension, 7 as the depth, 128 as the tape. A segment's state reads two more, 3 as its
-    # transitions and 2 as the directions of a low-rank metric. `eye` has 2 here, which is none of the
-    # three that `reactive_nuts_state` reads, and nothing in the method says which size of the state
-    # such an axis would follow. So the refusal stands in this version.
-    # It is no refusal of every field that takes its shape from an added array. An array whose example
-    # has one of those numbers of entries on an axis is taken, and the field follows that size of the
-    # state, whatever the array was meant to be. Telling such an array's axes from the method's own is a
-    # piece for a later version. `welford` needs `eye` in the shape of its matrix, so the tests hold it
-    # on a chain, which is built at its prototype (`run_moments`, in the test set of the chains below).
-    refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
-    # The refusal says the number of entries it met and the three that a state follows.
-    follows = "A NUTS state reads an axis by its number of entries at that example and follows three sizes: 5 " *
-        "entries are the dimension, 7 the depth and 128 the `2^depth` states of the longest trajectory. An axis of " *
-        "1 stays 1."
-    @test occursin("a value that this NUTS method keeps has an axis of 2 entries at the example the method was " *
-        "built at. " * follows * " 2 is none of these", refusal)
-    @test occursin("whether its text takes the size from a fixed number or from a value given in `inputs`", refusal)
-
-    # The same without an added array: a field of ten entries, a fixed number in the observer's text.
-    fixed = message(() -> begin
-        watched = reactive_nuts_method(; value_and_gradient=target, observers=(ten_bins,))
-        reactive_nuts_state(watched; EXT_ARGS...)
+    # A state follows the dimension, the depth, the `2^depth` states of the longest trajectory, an axis of an array
+    # that the caller gives, and a fixed number. A method with an extension is built at two examples, and a field
+    # whose axis is none of these at the two is refused by its state.
+    follows = "A state follows the dimension (5 and 18), the depth (7 and 8), the `2^depth` states of the longest " *
+        "trajectory (128 and 256), an axis of an array given in `inputs`, and a number of entries that the text fixes."
+    refused_state(observer, added, given) = message(() -> begin
+        reactive_nuts_state(reactive_nuts_method(; value_and_gradient=target, observers=(observer,), inputs=added);
+            EXT_ARGS..., inputs=given)
         "a state was made"
     end)
-    @test occursin("has an axis of 10 entries at the example the method was built at. " * follows *
-        " 10 is none of these", fixed)
+    squared = refused_state(keeps_products, (;), (;))
+    @test occursin("has an axis of a size that a state cannot follow: 25 entries at the first example that a method is " *
+        "built at, and 324 at the second. " * follows, squared)
+    # A number that is given is no size of a state either, whatever it is at the example.
+    for rows in (3, 5, 7)
+        counted = refused_state(counts_rows, (; rows), (; rows))
+        @test occursin("has an axis with as many entries as the input `rows` says. A NUTS state takes no size from a " *
+            "number that is given in `inputs`.", counted)
+    end
+    # Ten entries in the text are ten entries in every state.
+    fixed = reactive_nuts_method(; value_and_gradient=target, observers=(ten_bins,))
+    binned = reactive_nuts_state(fixed; EXT_ARGS...)
+    run!(binned, fixed)
+    @test size(read!(binned, :bins)) == (10,)
+    # A text that fits the first example alone is refused when the method is built.
+    alone = message(() -> begin
+        reactive_nuts_method(; value_and_gradient=target, observers=(weighs_position,), inputs=(; weights=ones(5)))
+        "a method was built"
+    end)
+    @test occursin("a text of an extension fits the sizes of the example this NUTS method was built at, and no other: ", alone)
+    @test occursin("An array given in `inputs` has a size of its own, which a state takes from the value that is given " *
+        "there. The text cannot combine it, entry by entry, with an array that has the size of the position or of the " *
+        "depth", alone)
     # A length is a name, an integer or a power such as `2^max_depth`. Another expression is refused when
     # the text is read, before there is a method.
     @test_throws "expected a reactive field or method argument, got max_depth + 1" macroexpand(@__MODULE__,
@@ -4117,6 +4170,198 @@ end
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
     copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
     @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
+end
+
+@testset "no size of the two examples of a NUTS method is another one, moved by a small number" begin
+    added = (; edges=zeros(4), weights=zeros(4), eye=zeros(5, 5), single=zeros(1, 6), rows=3)
+    larger, sizes = R._second_example(added)
+    every = collect(keys(sizes))
+    # The five of the method, an axis of 4 that two arrays have, those of 5 and 6, and the integer.
+    @test length(every) == 5 + 4
+    @test isempty(intersect(every, [(first(p) + by) => (last(p) + by) for p in every for by in (-2, -1, 1, 2)]))
+    @test allunique(last(p) - first(p) for p in every)
+    # An axis of 5 of the caller's is no dimension. Axes with one number stay one size, and an axis of 1 stays 1.
+    @test sizes[5 => 18] === :dimension && size(larger.eye) != (18, 18)
+    @test size(larger.edges) == size(larger.weights) != (4,)
+    @test size(larger.single, 1) == 1 && size(larger.single, 2) != 6
+    @test sizes[4 => length(larger.edges)].of == [:edges => 1, :weights => 1]
+end
+
+@testset "a NUTS state gives an observer's field the size of the array that the caller gives" begin
+    refused(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    # One method: the examples of its two arrays have none of the sizes that are given below.
+    added = (; eye=Matrix(1.0I, 4, 4), edges=zeros(6))
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(:injected_graph),
+        record_leaves=true, kwargs...)
+    method = build(observers=(leaf_moments, over_edges), inputs=added)
+    outputs = (nuts_outputs(method)..., :seen_n, :seen_centre, :seen_scatter, :over, :margin)
+    # One transition for positions of length `d`, and `eye` and `edges` for it.
+    function arguments(d, depth, edges)
+        position, control = collect(range(0.4, -0.5; length=d)), collect(range(0.8, 1.3; length=d))
+        logdensity, gradient = gaussian(position, control)
+        key = (collect(range(-0.6, 0.7; length=d)), Bool[isodd(i) for i in 1:depth],
+            collect(range(0.05, 0.95; length=(1 << depth) - 1)), collect(range(0.2, 0.7; length=depth)))
+        (; key, position, logdensity, gradient, step_size=0.35, inverse_mass=collect(range(0.8, 1.2; length=d)), control,
+            max_depth=depth, divergence_threshold=1000.0), (; eye=Matrix(1.0I, d, d), edges)
+    end
+    # What the fields have to hold, from the tape of the same transition in plain Julia.
+    function from_tape(read, edges)
+        n = read(:n_states)
+        leaves, errors = read(:leaf_positions)[2:n + 1, :], abs.(read(:energy_errors)[2:n + 1])
+        centre = vec(sum(leaves; dims=1)) ./ n
+        spread = leaves .- centre'
+        (; seen_n=n, seen_centre=centre, seen_scatter=spread' * spread, over=[Float64(count(>(e), errors)) for e in edges],
+            margin=errors[end] .- edges)
+    end
+    program = resolve_method(method; valid=nuts_inputs(method; outputs), outputs)
+    for (d, depth, edges) in ((3, 6, [1e-3, 1e-2]), (8, 4, [1e-4, 1e-3, 1e-2]))
+        args, own = arguments(d, depth, edges)
+        state = reactive_nuts_state(method; args..., inputs=own)
+        # A new state holds the fields at the sizes of what it was given.
+        @test size(read!(state, :over)) == size(edges) && size(read!(state, :seen_scatter)) == (d, d)
+        run!(state, method)
+        expected = NamedTuple{outputs}(map(name -> read!(state, name), outputs))
+        @test expected.n_states > 2
+        for (name, value) in pairs(from_tape(name -> expected[name], edges))
+            @test size(expected[name]) == size(value) && expected[name] ≈ value
+        end
+        same(got) = all(name -> isequal(got[name], expected[name]), outputs)
+        values = reactive_nuts_prototypes(method; args..., inputs=own)
+        taken = Tuple(map(name -> values[name], nuts_inputs(method; outputs)))
+        @test same(NamedTuple{outputs}(run_resolved(program, taken...)))
+        workspace = prepare_julia(check_program(program), values)
+        @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
+            inputs=taken)))
+        # The entry that makes its workspace itself sizes the start of `margin` by the argument.
+        portable = nuts_transition_kernel(method; outputs, args..., inputs=own)
+        given = merge(args, own)
+        @test same(invoke_kernel(portable, map(name -> given[name], portable.have)...))
+        d == 3 || continue
+        # C++, from a caller whose buffers have the sizes that the state has.
+        source = nuts_cpp_source(method; outputs, args..., inputs=own)
+        header = nuts_cpp_header(method; outputs, args..., inputs=own)
+        lines = output_lines(compile_and_run(source, header, one_call(:nuts_transition, portable.have, given, expected)))
+        @test lines[("case", "1")] == "status 0"
+        foreach(name -> @test(parity(lines, 1, "$name", expected[name])), outputs)
+    end
+
+    # A field that has the size of two arrays asks them to agree. Two arrays that no field follows need not.
+    pair = build(observers=(weighs_edges,), inputs=(; edges=zeros(4), weights=zeros(4)))
+    args, _ = arguments(3, 5, zeros(2))
+    fields = (nuts_outputs(pair)..., :weighted)
+    apart, together = (; edges=zeros(2), weights=ones(3)), (; edges=[0.1, 0.2], weights=[2.0, 3.0])
+    said = "a value that this NUTS method keeps has the size of axis 1 of `edges` and axis 1 of `weights`: the examples " *
+        "that its builder was given have one number of entries there. The values given here have "
+    @test occursin(said * "2 and 3. Give them one size", refused(() -> reactive_nuts_state(pair; args..., inputs=apart)))
+    whole = reactive_nuts_state(pair; args..., inputs=together)
+    run!(whole, pair)
+    portable = nuts_transition_kernel(pair; outputs=fields, args..., inputs=together)
+    call(own) = invoke_kernel(portable, map(name -> merge(args, own)[name], portable.have)...)
+    @test call(together).weighted == read!(whole, :weighted) && size(read!(whole, :weighted)) == (2,)
+    @test occursin(said * "different numbers", refused(() -> call(apart)))
+    tables = build(observers=(sums_tables,), inputs=(; edges=zeros(4), weights=zeros(4)))
+    free = reactive_nuts_state(tables; args..., inputs=apart)
+    run!(free, tables)
+    @test read!(free, :summed) != 0
+
+    # JAX draws for itself and takes the target of the other sets.
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    drawn = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(leaf_moments, over_edges), inputs=added)
+    jax = jax_nuts_source(drawn; outputs)
+    agree = jax_nuts_source(reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32,
+        observers=(weighs_edges,), inputs=(; edges=zeros(4), weights=zeros(4))); outputs=fields)
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted module with a field of an added array's size"
+    else
+        for position in ([0.3, -0.2], [0.3, -0.2, 0.5])
+            got = emitted_jax(python, jax, (:n_states, :seen_n); position,
+                inputs=(; eye="jnp.eye($(length(position)))", edges="jnp.asarray([1e-3, 1e-2, 1e-1])"))
+            @test got["n_states"] == got["seen_n"] > 1
+            @test max(got["centre_gap"], got["scatter_gap"], got["over_gap"], got["margin_gap"]) < 1e-12
+        end
+        replies = packed_jax(python, agree, (;), ("dict(edges=jnp.zeros(2), weights=jnp.zeros(3))",
+            "dict(edges=jnp.zeros(3), weights=jnp.zeros(3))"); given="edges=jnp.zeros(2), weights=jnp.zeros(2)")
+        @test length(replies) == 2
+        @test startswith(replies[1], "refused: " * said * "different numbers") && replies[2] == "taken"
+    end
+end
+
+@testset "probe, nothing asserted: what the second example adds to the build of a method" begin
+    added = (; limit=0.5)
+    pieces = R._nuts_method_pieces(:dynamichmc, :diagonal; pieces=nothing, layers=(), observers=(error_count,), added=keys(added))
+    # As `reactive_nuts_method` makes it.
+    build = R._NUTSBuild((example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
+        R._nuts_bindings(Float64, :dynamichmc, :diagonal, ext_target(), nuts_randomness()),
+        R._nuts_constants(:dynamichmc, :diagonal; record=false, observe=R._listens(pieces),
+            zero_turns=R._zero_turns(pieces, :dynamichmc)), (; point=R._POINT), ())
+    seconds(extended) = (R._nuts_from(build, added, extended); minimum(@elapsed(R._nuts_from(build, added, extended)) for _ in 1:5))
+    one_example, two_examples = seconds(false), seconds(true)
+    @info "probe: seconds for the build of a method with an observer" one_example two_examples ratio = two_examples / one_example
+end
+
+# Values as nuts_lowrank.py reads them: a matrix by its rows, a record by its names.
+json_rows(x::AbstractMatrix) = [json_rows(x[i, :]) for i in axes(x, 1)]
+json_rows(x::Union{AbstractVector,Tuple,NamedTuple}) = map(json_rows, x)
+json_rows(x) = x
+
+@testset "a segment's own entry sizes an observer's field by its argument" begin
+    transitions, depth = 4, 5
+    position, control = [0.3, -0.2, 0.5], [0.8, 1.1, 0.6]
+    logdensity, gradient = gaussian(position, control)
+    variates = (reshape(collect(range(-0.8, 0.9; length=3transitions)), 3, transitions),
+        Bool[isodd(i * j) for i in 1:depth, j in 1:transitions], fill(0.4, (1 << depth) - 1, transitions),
+        fill(0.3, depth, transitions))
+    a = (; variates, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7],
+        adaptation=(; dual_averaging_state(0.35)..., adapting=false), control, n_transitions=transitions,
+        max_depth=depth, divergence_threshold=1000.0)
+    own = (; edges=[1e-3, 1e-2])
+    method = nuts_segment_method(; value_and_gradient=TARGET, observers=(over_edges,), inputs=(; edges=zeros(6)))
+    outputs = (nuts_segment_outputs(method)..., :over, :margin)
+    program = resolve_method(method; valid=nuts_segment_inputs(method; outputs), outputs)
+    values = nuts_segment_prototypes(method; a..., inputs=own)
+    taken = Tuple(map(name -> values[name], nuts_segment_inputs(method; outputs)))
+    expected = NamedTuple{outputs}(run_resolved(program, taken...))
+    @test size(expected.over) == size(expected.margin) == (2,)
+    @test expected.over[1] >= expected.over[2] && 0 < expected.over[1] <= expected.gradient_counts[end]
+    same(got) = all(name -> isequal(got[name], expected[name]), outputs)
+    workspace = prepare_julia(check_program(program), values)
+    @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
+        inputs=taken)))
+    # The entry, alone and from C++.
+    portable = nuts_segment_kernel(method; outputs, a..., inputs=own)
+    given = merge(a, own)
+    result = invoke_kernel(portable, map(name -> given[name], portable.have)...)
+    @test same(result)
+    source = nuts_segment_cpp_source(method; outputs, a..., inputs=own)
+    header = nuts_segment_cpp_header(method; outputs, a..., inputs=own)
+    lines = output_lines(compile_and_run(source, header, one_call(:nuts_segment, portable.have, given, expected)))
+    @test lines[("case", "1")] == "status 0"
+    foreach(name -> @test(parity(lines, 1, "$name", expected[name])), outputs)
+    # The entry in a method of the caller's own, which is how a segment reaches JAX with supplied draws.
+    called = (; position0=position, (n => given[n] for n in portable.have if n !== :position)...)
+    bound = compile_state_transition(owns_position, runs_segment!, called;
+        bindings=(; segment=portable), hints=(; seg=result), outputs=(:seg,))
+    @test same(NamedTuple{outputs}(Tuple(transition!(prepare_julia(bound)).seg)))
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    data = (:n_transitions, :max_depth)
+    emitted = jax_source(bound; data)
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run a segment's entry with a field of an added array's size"
+    else
+        # The script of the low-rank segment, which also compares two modules. Here one module has both names.
+        mktempdir() do dir
+            foreach(name -> write(joinpath(dir, "$name.py"), emitted), ("bound_lowrank", "bound_diagonal"))
+            case = (; inputs=NamedTuple{bound.program.inputs}(merge(bound.prototypes, called)), expected=(; seg=expected))
+            write(joinpath(dir, "values.json"), JSON.json((; data=String.(data), cases=[json_rows(case)], unused=[])))
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "nuts_lowrank.py")) $dir`; stdout, stderr))
+        end
+    end
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin

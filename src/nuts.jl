@@ -663,10 +663,11 @@ Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and
     # added to them. No example has a name that the method has (`_add_inputs!`,
     # `_check_added`).
     added = _examples(T, inputs)
+    extended = _nuts_extended(rule, pieces, layers, observers, added)
     pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
-    only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),
-        _nuts_bindings(T, family, metric, value_and_gradient, randomness);
-        constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces),
+    source(example, added) = _nuts_source(T, metric, record_leaves; example, added)
+    _nuts_from(_NUTSBuild(source, pieces, :step!, _nuts_bindings(T, family, metric, value_and_gradient, randomness),
+        _nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces),
             zero_turns=_zero_turns(pieces, family)),
-        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT)))
+        (; point=_POINT), ()), added, extended)
 end

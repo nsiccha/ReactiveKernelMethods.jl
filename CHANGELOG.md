@@ -11,6 +11,35 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.97
 
+### The size of an observer's field in a NUTS state
+
+- **A NUTS state gives a field the size of the array that it is given.** An
+  observer's field that starts as `zero(edges)`, with `edges` an array of
+  `inputs`, has as many entries as the `edges` of the state, on every target.
+  The state refused it before, or took a number of the example for a size of
+  its own. So a NUTS method can hold `welford`, whose matrix has the shape of
+  its input `eye`.
+- **A fixed number of entries is that number in every state,** as the 10 of
+  `Vector{typeof(x)}(undef, 10)`, which was refused.
+- **Breaking: 5 entries are no longer the dimension, nor 7 the depth.** A
+  method with an extension was built at one example, of 5 coordinates and a
+  depth of 7, and its state read a field of 5 entries as one of the position's
+  size, 128 as the states of the longest trajectory and, on a segment, 3 as
+  the transitions. It is built at two examples now, and reads each axis by
+  both numbers.
+  - A fixed length of 5 stays 5. Where the field was meant to follow the
+    position, start it from the position, as `zero(z.position)`.
+  - A field from an added array of 5 has the size of the array that the state
+    is given. Give the state an array of the size that the field should have.
+  - A text that fits the first example alone is refused when the method is
+    built, as one that multiplies the position entry by entry by an added
+    array of 5.
+- **Two added arrays with one number of entries in the example count as one
+  size.** Where a field has that size and the values given later do not agree,
+  the state and the entries refuse them by name.
+- The build of a method with an extension takes longer, since it is made
+  twice. A method without one is built once, as before.
+
 ### The build of a method
 
 - **Breaking: `transpose(x) * y` of two vectors is a number, as in Julia.**
