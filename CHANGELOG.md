@@ -100,15 +100,16 @@ this file. An entry that breaks something a dependant relies on says
     `copy!(gate, saved)` or `gate = saved`, also from a copy of `saved`.
     What `saved` has for `enabled` is the value of `fast`, so the restore
     leaves the field alone.
-    - **Breaking:** where any statement of the method gives `saved.enabled`
-      another value, as `saved.enabled = v` or `saved = spare` do, the
-      restore is refused, wherever that statement stands: "a copy gives
-      `gate.enabled` the value of `saved_enabled`, and the build decides by
-      `gate.enabled`, which is true, fixed when the method is built.
-      `saved_enabled` was made as a copy of that value, and another
-      statement of this method gives it a value of the run". 0.1.95 built
-      such a text and left the field out. That was right where the statement
-      ran after the restore. Take another name for the second value.
+    - **Breaking:** where a statement that can run before the restore gives
+      `saved.enabled` another value, as `saved.enabled = v` or `saved =
+      spare` do, the restore is refused: "a copy gives `gate.enabled` the
+      value of `saved_enabled`, and the build decides by `gate.enabled`,
+      which is true, fixed when the method is built. `saved_enabled` was
+      made as a copy of that value, and a statement that can run before this
+      copy gives it another one". In a loop that is also a statement further
+      down. 0.1.95 built such a text and left the field out, so `gate` went
+      on by `fast`. A value that is given after the restore is built as
+      before.
   - **The same for an entry of a bank,** `rows = Vector{typeof(gate)}(undef,
     n)`, `rows[1] = gate` and `gate = rows[1]`. Up to 0.1.95 such a bank was
     refused unless an equation of the method read `fast` as a number. Where

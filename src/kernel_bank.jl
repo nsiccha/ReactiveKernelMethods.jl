@@ -133,13 +133,15 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
         dest = _bind_name!(s, target, _clone_record!(s, dest, bank.like))
     end
     # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
+    asked = length(ctx.build.returned)
     _kernel_copy_asked(s, dest, bank.slots)
-    Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
+    steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
             "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
-    end...)
+    end
+    _kernel_returned(ctx, asked, Sequence(steps...))
 end
 
 # `name[level] = value`.

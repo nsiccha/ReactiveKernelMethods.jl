@@ -180,7 +180,7 @@ mutable struct _BuildFacts
     constants::Dict{Symbol,Any}      # the names of `constants` that give one value => the value (`_known_name`)
     fixed::Dict{Symbol,Any}          # a name in a held state's record whose field an equation of that state fixed => the `_Built`
     kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
-    returned::Vector{Any}            # the copies that give a field which the build knows its own value again (`_check_returned`)
+    returned::Vector{Any}            # each copy that gives a field which the build knows its own value again (`_KnownAgain`)
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
@@ -784,7 +784,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # Nor does an extension assign a field of its own where the method only saves work.
     isnothing(pieces) || _check_guarded(env, pieces, bodies)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
-    _check_returned(ctx, bodies)
+    bodies = _check_returned(ctx, bodies)
     # A record of the state is returned as one named tuple. A name that holds
     # `nothing`, and a table of `constants` alone, is no value of the run.
     outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
@@ -837,7 +837,7 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
     _check_named(env, nothing)   # for a routine bound in place of another (kernel_extensions.jl)
     # A number fixed at build that an equation reads is set before the first step.
     isempty(env.prologue) || (body = Sequence(env.prologue..., body))
-    _check_returned(ctx, Any[body])
+    body = only(_check_returned(ctx, Any[body]))
     for (n, record) in env.records
         record isa _KernelBank || get!(results, n, record)
     end

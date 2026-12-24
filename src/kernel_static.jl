@@ -662,7 +662,8 @@ end
 # held states fixed to the same value: what the build knows there is the same before and after. So two
 # states that were given the same name of `constants` are copied, one into the other. The same where `src` is a copy
 # that was made of such a state, as in `saved = gate` and later `copy!(gate, saved)`: what it kept for the field is
-# what the build knows, unless the method gives it another value, which the end of the build tells (`_check_returned`).
+# what the build knows, unless a statement that runs before the copy gives it another value, which the finished body
+# tells (`_check_returned`).
 #
 # The fields are paired as the copy pairs them (`_kernel_copy_fields!`), and a record inside a record is
 # asked in turn, so a state that a held state holds is asked by its own scope.
@@ -750,7 +751,8 @@ end
 
 # Whether the name `n` stands for what the build knows as `known`. A name that a copy made can be given another
 # value by any text of the method, also by one that is built later and runs earlier, in a loop. So it is noted here,
-# with `said` for the field that takes the value, and asked when the bodies are built (`_check_returned`).
+# with `said` for the field that takes the value, the copy leaves a mark where it stands (`_kernel_returned`), and the
+# finished body is asked (`_check_returned`).
 function _known_again!(ctx, n::Symbol, @nospecialize(known), said::Symbol)
     _known_origin(ctx, n) === known || return false
     isnothing(_known_name(ctx, n)) && push!(ctx.build.returned, (n, known, said))

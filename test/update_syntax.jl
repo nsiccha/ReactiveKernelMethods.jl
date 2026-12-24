@@ -1749,8 +1749,8 @@ end
     end
 end
 # A save and a restore of a state that was given `fast`. What `saved` keeps for `enabled` is what the build knows
-# of `gate.enabled`, so the restore leaves that field alone. Where the text gives `saved.enabled` another value,
-# anywhere in the method, it is refused.
+# of `gate.enabled`, so the restore leaves that field alone. Where a statement that can run before the restore gives
+# `saved.enabled` another value, the restore is refused.
 @kernel holds_saved(a, b, flag, n) = begin
     gate = switched(; a, enabled=fast)
     spare = switched(; a=b, enabled=flag)
@@ -1821,6 +1821,36 @@ end
             saved.enabled = flag
         end
         add!(gate)
+    end
+    # The other value does not reach the restore: it comes after it, in the other arm, or before the next save.
+    changed_after!() = begin
+        saved = gate
+        a += 5
+        copy!(gate, saved)
+        add!(gate)
+        saved.enabled = flag
+        if !saved.enabled
+            a += 100
+        end
+    end
+    changed_beside!() = begin
+        saved = gate
+        a += 5
+        if flag
+            saved.enabled = flag
+        else
+            copy!(gate, saved)
+        end
+        add!(gate)
+    end
+    saved_again!() = begin
+        for i in 1:n
+            saved = gate
+            a += 5
+            copy!(gate, saved)
+            add!(gate)
+            saved.enabled = flag
+        end
     end
     bank_of_others!() = begin
         rows = Vector{typeof(gate)}(undef, n)
@@ -2938,6 +2968,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_saved_and_restored_by_value", () -> saves(:by_value!), (2.0,)),
             ("held_saved_twice_and_restored", () -> saves(:of_copy!), (2.0,)),
             ("held_saved_and_restored_in_loop", () -> saves(:in_loop!), (7.0,)),
+            ("held_saved_and_changed_after", () -> saves(:changed_after!), (102.0,)),
+            ("held_saved_and_changed_beside", () -> saves(:changed_beside!), (2.0,)),
+            ("held_saved_again_in_loop", () -> saves(:saved_again!), (3.0,)),
             ("held_saved_in_bank", () -> saves(:in_bank!), (2.0,)),
             ("held_from_bank_sets_constant", () -> saves(:into_spare!, (:b, :flag)), (2.0, true)),
             ("held_saved_symbol_restored", () -> steps_of(:restored!, (:a, :b)), (1.0, 2.0)),
@@ -3478,14 +3511,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "a copy gives `shift` the value of `centre_centring`, which is nothing, fixed when the method is built, " *
             "and no value of the run" compile_state_transition(S.holds_unshifted, :go!,
             (; a=1.0, b=2.0, shift=4.0, prior=nothing); outputs=(:a,))
-        # A state that was given `fast` is restored from a copy of itself. Where the method gives the copy
-        # another value for the field, before the restore or after it in a loop, there is nothing to restore it by.
+        # A state that was given `fast` is restored from a copy of itself. Where the copy can have another value for
+        # the field by then, given before the restore or further down in a loop, there is nothing to restore it by.
         restores(update) = compile_state_transition(S.holds_saved, update, (; a=1.0, b=2.0, flag=false, n=2);
             outputs=(:a,), constants=(; fast=true))
         for update in (:changed!, :taken!, :changed_later!)
             @test_throws "a copy gives `gate.enabled` the value of `saved_enabled`, and the build decides by `gate.enabled`, " *
                 "which is true, fixed when the method is built. `saved_enabled` was made as a copy of that value, and " *
-                "another statement of this method gives it a value of the run" restores(update)
+                "a statement that can run before this copy gives it another one" restores(update)
         end
         @test_throws "a copy gives `gate.enabled` the value of `rows_enabled`, and the build decides by `gate.enabled`" restores(
             :bank_of_others!)

@@ -233,13 +233,14 @@ function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
 end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src))
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src)
+    asked = length(s.source.build.returned)
     # No field of a state that another state holds which the build knows takes a value of the run.
     _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs, inputs, dest, src)
     # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
     _kernel_copy_known!(s, outputs, inputs, 1)
-    _copy_lanes(s.source, outputs, inputs)
+    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs))
 end
 
 # Assign records and ordinary values together, from the values held before.
@@ -247,7 +248,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     nfields(targets) == nfields(values) ||
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
     outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
-    records = false
+    records, asked = false, length(s.source.build.returned)
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
@@ -305,7 +306,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         length(outputs) == 1 && only(outputs) === only(inputs) && return Sequence()
         return _source_copy(s.source, Tuple(outputs), Tuple(inputs))
     end
-    _copy_lanes(s.source, outputs, inputs, forced)
+    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, forced))
 end
 
 # `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are.
@@ -663,49 +664,110 @@ _each_copy(f, x::Choose) = (_each_copy(f, x.yes); _each_copy(f, x.no))
 _each_copy(f, x::Repeat) = _each_copy(f, x.body)
 _each_copy(f, x::While) = (isnothing(x.test) || _each_copy(f, x.test); _each_copy(f, x.body))
 _each_copy(f, ::MethodInstruction) = nothing
-# Each write of a method: the name that is written, and the name whose value it takes, a `_Built` for a literal, or
-# `nothing` where the statement computes the value. An entry of a bank is written to the array that holds it.
-_each_given(f, ::Materialize) = nothing
-_each_given(f, x::Assign) = f(x.destination, x.source)
-_each_given(f, x::SetValue) = f(x.destination, _Built(x.value))
-_each_given(f, x::Union{Publish,CopyFields}) = foreach(f, x.destinations, x.sources)
-_each_given(f, x::Transition) = x.kernel isa _ReplaceSlice ? f(only(x.outputs), last(x.inputs)) :
-    x.kernel isa _ReadSlice ? f(only(x.outputs), first(x.inputs)) : foreach(n -> f(n, nothing), x.outputs)
-_each_given(f, x::Sequence) = foreach(i -> _each_given(f, i), x.instructions)
-_each_given(f, x::Choose) = (_each_given(f, x.yes); _each_given(f, x.no))
-_each_given(f, x::Repeat) = (isnothing(x.index) || f(x.index, nothing); _each_given(f, x.body))
-_each_given(f, x::While) = (isnothing(x.test) || _each_given(f, x.test); _each_given(f, x.body))
-_each_given(f, x::MethodInstruction) = _each_write(n -> f(n, nothing), x)
 
 # A state that was given `fast` of `constants` is saved and restored, `saved = gate` and `copy!(gate, saved)`. The
 # build goes by `fast` for `gate.enabled`, before the restore and after it, so `saved.enabled` must hold the value of
-# `fast` wherever the method runs: every write of it gives it that value. Any other write is refused, wherever it
-# stands in the text.
+# `fast` where the restore runs. Whether it does is a question of the order in which the statements run, and in a loop
+# one that stands further down runs before the restore of the next round. So the restore leaves this mark where it
+# stands, the finished body is asked, and the marks are taken out of it (`_check_returned`). They are the entries
+# `first` to `last` of `_BuildFacts.returned`.
+struct _KnownAgain <: MethodInstruction
+    first::Int
+    last::Int
+end
+_each_write(f, ::_KnownAgain) = nothing
+# The copy `x`, with the mark for what it has asked since `before`, the number of the entries at its start.
+function _kernel_returned(ctx, before::Int, x::MethodInstruction)
+    last = length(ctx.build.returned)
+    last == before ? x : Sequence(_KnownAgain(before + 1, last), x)
+end
+
+# The bodies without the marks, each of which was asked in its place.
 function _check_returned(ctx, bodies)
-    isempty(ctx.build.returned) && return
-    given = Dict{Symbol,Vector{Any}}()
+    facts = ctx.build
+    isempty(facts.returned) && return bodies
     for body in bodies
-        _each_given((n, from) -> push!(get!(Vector{Any}, given, n), from), body)
+        # A name that a copy made stands here with what was copied, as if the copy had run.
+        held = Dict{Symbol,Any}(name => last(kind) for (kind, name) in facts.literals)
+        for n in Iterators.flatten((keys(facts.constants), keys(facts.fixed), keys(facts.kept)))
+            known = _known_origin(ctx, n)
+            isnothing(known) || (held[n] = _known_value(ctx, known))
+        end
+        _known_after!(ctx, held, body)
     end
-    for (n, known, said) in ctx.build.returned
-        _gives_known(ctx, given, n, known, Set{Symbol}()) && continue
+    MethodInstruction[_without_marks(body) for body in bodies]
+end
+_without_marks(x::MethodInstruction) = x
+_without_marks(x::Sequence) =
+    Sequence(MethodInstruction[_without_marks(i) for i in x.instructions if !(i isa _KnownAgain)])
+_without_marks(x::Choose) = Choose(x.condition, _without_marks(x.yes), _without_marks(x.no))
+_without_marks(x::Repeat) = Repeat(x.count, _without_marks(x.body), x.index)
+_without_marks(x::While) = While(x.condition, _without_marks(x.body), isnothing(x.test) ? nothing : _without_marks(x.test))
+
+# `held` are the names that hold a value which the build knows, wherever the run comes from. Each statement changes it
+# to what they hold after the statement, and a mark asks it.
+function _known_after!(ctx, held, x::_KnownAgain)
+    for (n, known, said) in @view ctx.build.returned[x.first:x.last]
+        value = _known_value(ctx, known)
+        get(held, n, _not_built) === value && continue
         name = _local_name(n)
         throw(ArgumentError("a copy gives `$said` the value of `$name`, and the build decides by `$said`, which is " *
-            "$(repr(_known_value(ctx, known))), fixed when the method is built. `$name` was made as a copy of that value, " *
-            "and another statement of this method gives it a value of the run. Copy the fields that the run gives one by " *
-            "one, as in `gate.field = value`, or give the value of the run another name"))
+            "$(repr(value)), fixed when the method is built. `$name` was made as a copy of that value, and a statement " *
+            "that can run before this copy gives it another one. Copy the fields that the run gives one by one, as in " *
+            "`gate.field = value`, or give the other value another name"))
+    end
+    held
+end
+function _known_after!(ctx, held, x::Union{Publish,CopyFields})
+    # All are read before one is written.
+    values = Any[get(held, n, _not_built) for n in x.sources]
+    foreach((d, value) -> _now_holds!(held, d, value), x.destinations, values)
+    held
+end
+_known_after!(ctx, held, x::Assign) = _now_holds!(held, x.destination, get(held, x.source, _not_built))
+_known_after!(ctx, held, x::SetValue) =
+    get(held, x.destination, _not_built) == x.value ? held : _now_holds!(held, x.destination, x.value)
+function _known_after!(ctx, held, x::Transition)
+    # An entry of a bank: the array holds a value that the build knows while every entry does.
+    x.kernel isa _ReadSlice && return _now_holds!(held, only(x.outputs), get(held, first(x.inputs), _not_built))
+    if x.kernel isa _ReplaceSlice
+        n = only(x.outputs)
+        get(held, n, _not_built) === get(held, last(x.inputs), _not_built) || delete!(held, n)
+        return held
+    end
+    foreach(n -> delete!(held, n), x.outputs)
+    held
+end
+function _known_after!(ctx, held, x::MethodInstruction)
+    _each_write(n -> delete!(held, n), x)
+    held
+end
+_known_after!(ctx, held, x::Sequence) = (foreach(i -> _known_after!(ctx, held, i), x.instructions); held)
+function _known_after!(ctx, held, x::Choose)
+    other = _known_after!(ctx, copy(held), x.no)
+    _known_after!(ctx, held, x.yes)
+    _known_both!(held, other)
+end
+# A loop runs any number of rounds, also none. `held` only loses names, so this comes to an end.
+function _known_after!(ctx, held, x::Repeat)
+    while true
+        count, round = length(held), copy(held)
+        isnothing(x.index) || delete!(round, x.index)
+        _known_both!(held, _known_after!(ctx, round, x.body))
+        length(held) == count && return held
     end
 end
-function _gives_known(ctx, given::Dict{Symbol,Vector{Any}}, n::Symbol, @nospecialize(known), seen::Set{Symbol})
-    value = _known_value(ctx, known)
-    (_known_name(ctx, n) === known || get(ctx.build.literals, (typeof(value), value), nothing) === n) && return true
-    _known_origin(ctx, n) === known || return false
-    n in seen && return true
-    push!(seen, n)
-    all(get(given, n, ())) do from
-        from isa Symbol ? _gives_known(ctx, given, from, known, seen) : from isa _Built && from.value === value
+function _known_after!(ctx, held, x::While)
+    isnothing(x.test) || _known_after!(ctx, held, x.test)
+    while true
+        count, round = length(held), _known_after!(ctx, copy(held), x.body)
+        isnothing(x.test) || _known_after!(ctx, round, x.test)
+        _known_both!(held, round)
+        length(held) == count && return held
     end
 end
+_now_holds!(held, n::Symbol, @nospecialize(value)) = (value === _not_built ? delete!(held, n) : (held[n] = value); held)
+_known_both!(held, other) = filter!(p -> get(other, first(p), _not_built) === last(p), held)
 
 _rename(r, x::Materialize) = Materialize(r(x.quantity))
 _rename(r, x::Assign) = Assign(r(x.destination), r(x.source))
