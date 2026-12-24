@@ -77,8 +77,9 @@ this file. An entry that breaks something a dependant relies on says
   declared input.** Declared data stays the same for every call of a run,
   and `prepare_julia(...; data)` has refused a method that assigns a
   declared input since 0.1.55. `jax_source` took the declaration and wrote a
-  module, in which a kernel that read the input after the assignment could
-  be given the value that the run was prepared with. It refuses now, with
+  module. The module ran, and it gave wrong numbers where a kernel with a
+  specification read the input after the assignment: the kernel was given
+  the value that the run was prepared with. It refuses now, with
   the words of `prepare_julia`, which for an input `x` are "data input x is
   assigned by the method; data stays the same for every call of a run". The
   two ask one check, which looks at every instruction of the method, in
