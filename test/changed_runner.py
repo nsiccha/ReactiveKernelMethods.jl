@@ -11,16 +11,28 @@ only the digests see the copy.
 from contextlib import contextmanager
 from pathlib import Path
 import shutil
+import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import rkm_fits
 import rkm_replica
 
-RUNNER_FILES = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
-                "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
-                "rkm_compaction.py")
+RUNNER_FILES = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py",
+                "rkm_nuts_random.py", "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py",
+                "rkm_diagnostics.py", "rkm_compaction.py")
 REPLICA_FILES = ("rkm_replica.py", "rkm_replica_memory.py", "rkm_nuts_random.py")
+# Loaded with the runner and in no digest: `rkm_fits` hands `run_reader` on to a
+# caller who reads finished draws, and no fit calls it.
+NO_PART_OF_A_FIT = ("rkm_reader.py",)
+
+
+def loaded_runner_files():
+    """The files of the runner's directory that this process has imported."""
+    directory = Path(rkm_fits.__file__).parent
+    files = [Path(module.__file__) for name, module in list(sys.modules.items())
+             if name.startswith("rkm_") and getattr(module, "__file__", None)]
+    return {file.name for file in files if file.parent == directory}
 
 
 @contextmanager
@@ -43,8 +55,11 @@ def check_changed_files(resume, files):
     """``resume()`` is refused for a change of any one of ``files``. Returns what it gives for an equal copy.
 
     The equal copy comes first: where it were refused, the refusals after it
-    would say nothing about the changed byte.
+    would say nothing about the changed byte. A file that the runner loads
+    and no list above names fails first of all, so a new one is not missed.
     """
+    unnamed = loaded_runner_files() - {*RUNNER_FILES, *REPLICA_FILES, *NO_PART_OF_A_FIT}
+    assert not unnamed, f"the runner loads {sorted(unnamed)}: put each into a digest or say why it is no part of a fit"
     with runner_copy():
         result = resume()
     for name in files:
