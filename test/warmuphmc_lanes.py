@@ -13,6 +13,11 @@ A fit of one chain on one lane is checked beside them (`check_one_lane`): the
 rows its round is compiled at where command buffers apply, without a card,
 and the run with the idle row that such a round has. On a card it also holds
 that fit to the same round compiled without command buffers.
+
+A batch whose fits share a prepared input is checked too (`check_shared_inputs`):
+the round is given that input once, a later batch in which it differs does not
+take the kept round, and the batch's results are those of the same batch with
+every input stacked over the fits.
 """
 import sys
 
@@ -200,23 +205,27 @@ def check_starts(bundle_dir, job):
 
 
 class Compiled(Exception):
-    """Carries a round's rows out of the place where `run_lanes` would compile it."""
+    """Carries what a round was given out of the place where `run_lanes` would compile it.
+
+    Its arguments: the rows of the lanes, the rows of the states, the prepared
+    inputs, and the options the runner built its lane operations with.
+    """
 
 
 class _StopsAtTheRound:
     """Stands where `LaneExecutables` stands, and compiles nothing."""
     sync_flag = between_flag = None
 
-    def __init__(self, bundle, segment_draws):
-        pass
+    def __init__(self, bundle, segment_draws, **options):
+        self.options = options
+        # `run.lower` is where `run_lanes` compiles its round.
+        self.run = self
 
     def start(self, stacked, states, mask, fit, initial, key):
         return states
 
-    class run:
-        @staticmethod
-        def lower(stacked, fit, states, evaluations):
-            raise Compiled(len(fit), jax.tree.leaves(states)[0].shape[0])
+    def lower(self, stacked, fit, states, evaluations):
+        raise Compiled(len(fit), jax.tree.leaves(states)[0].shape[0], stacked, self.options)
 
 
 def check_one_lane(bundle_dir, job, output):
@@ -253,8 +262,8 @@ def check_one_lane(bundle_dir, job, output):
                     {job.fit_id: bundle.initial_values(job, prepared)}, {job.fit_id: keys},
                     lanes=lanes, segment_draws=bundle.segment_length, store=None)
             except Compiled as compiled:
-                lanes_given, states_given = compiled.args
-                assert lanes_given == states_given, compiled.args
+                lanes_given, states_given = compiled.args[:2]
+                assert lanes_given == states_given, compiled.args[:2]
                 return lanes_given
         raise AssertionError("run_lanes did not reach the compilation of its round")
 
@@ -308,6 +317,91 @@ def check_one_lane(bundle_dir, job, output):
           "of the same round compiled without them")
 
 
+def check_shared_inputs(bundle_dir, output):
+    """A prepared input that is equal in every fit of a batch is passed once.
+
+    The plan compiles nothing: the place where `run_lanes` compiles its round
+    reports the prepared inputs it was given and what the runner named as
+    shared. The scales are this model's one prepared leaf. Three fits with the
+    same scales give the round that leaf in its own shape, without a row for
+    each fit. Three fits with their own scales give it a row for each.
+
+    The compiled round is kept across batches under a signature, and a round
+    compiled for a shared leaf takes that leaf whole. So the signature names
+    the shared leaves; the shapes need not tell. Here a batch of as many fits
+    as the model has coordinates shares a leaf of that many rows, and a second
+    batch on the same bundle has a leaf of one row that differs in every fit.
+    Both give the round a leaf of the same shape, and the second must not take
+    the round that is kept for the first.
+
+    Then a batch that shares its leaf runs twice on this process's backend: as
+    it is, and with every leaf stacked over the fits, which is the layout from
+    before leaves were shared. Both must write the same trace blocks, outcomes,
+    diagnostics and round count, bit for bit.
+
+    A batch with a shared leaf beside one that differs is the centring
+    bundle's (`centring`: every fit has the same `y` and its own `sigma`), with
+    its transport between rounds and its resume.
+    """
+    def one():
+        return WarmupHMCBundle(bundle_dir, chains=1, min_completed=1, init="start")
+
+    def handed(bundle, jobs):
+        prepared = {j.fit_id: bundle.prepare(j.inputs) for j in jobs}
+        initials = {j.fit_id: bundle.initial_values(j, prepared[j.fit_id]) for j in jobs}
+        keys = {j.fit_id: jax.random.split(jax.random.key(j.seed), bundle.chains) for j in jobs}
+        with patch("rkm_lanes.LaneExecutables", _StopsAtTheRound):
+            try:
+                rkm_lanes.run_lanes(bundle, jobs, prepared, initials, keys, lanes=len(jobs),
+                    segment_draws=bundle.segment_length, store=None)
+            except Compiled as compiled:
+                stacked, options = compiled.args[2:]
+                return [tuple(np.shape(x)) for x in jax.tree.leaves(stacked)], options.get("shared")
+        raise AssertionError("run_lanes did not reach the compilation of its round")
+
+    d = len(one().coordinates)
+    rng = np.random.default_rng(11)
+    scales = np.exp(rng.uniform(-1, 1, d))
+    same = [FitJob(fit_id=f"same{i}", inputs=dict(scales=scales), seed=300 + i) for i in range(3)]
+    own = [FitJob(fit_id=f"own{i}", inputs=dict(scales=scales * (1 + i)), seed=300 + i) for i in range(3)]
+    shapes, shared = handed(one(), same)
+    assert shapes == [(d,)], f"the round is given the scales that every fit shares in the shape {shapes[0]}"
+    assert shared == (True,), shared
+    assert handed(one(), own) == ([(3, d)], (False,))
+
+    kept = one()
+    square = np.exp(rng.uniform(-1, 1, (d, d)))
+    whole = [FitJob(fit_id=f"whole{i}", inputs=dict(scales=square), seed=320 + i) for i in range(d)]
+    rows = [FitJob(fit_id=f"row{i}", inputs=dict(scales=square[i]), seed=320 + i) for i in range(d)]
+    first, second = handed(kept, whole), handed(kept, rows)
+    assert first == ([(d, d)], (True,)), first
+    assert second == ([(d, d)], (False,)) and len(kept.executables) == 2, \
+        f"a batch whose leaf differs between its fits took the round kept for a shared leaf: {second}"
+    print(f"a leaf that every fit shares reaches the round once, in the shape {(d,)}; a later batch in "
+          "which it differs gets a round of its own")
+
+    def committed(path, ledger):
+        attempts = ledger["attempts"]
+        assert all(a["status"] == "complete" for a in attempts.values()), attempts
+        manifest = Store(Path(path) / next(iter(attempts.values()))["group"]).manifest()
+        assert all(fit["traces"] for fit in manifest["fits"].values())
+        return manifest
+
+    options = dict(batch_size=3, segment_draws=one().segment_length, lanes=3)
+    once = Path(f"{output}-shared-leaf")
+    ledger = run_fits(one(), same, once, **options)
+    with patch("rkm_lanes.shared_leaves", lambda trees: (False,) * len(jax.tree.leaves(trees[0]))):
+        stacked = Path(f"{output}-shared-leaf-stacked")
+        reference = run_fits(one(), same, stacked, **options)
+    shared_run, stacked_run = committed(once, ledger), committed(stacked, reference)
+    assert shared_run["rounds"] == stacked_run["rounds"], (shared_run["rounds"], stacked_run["rounds"])
+    for job in same:
+        assert shared_run["fits"][job.fit_id] == stacked_run["fits"][job.fit_id], job.fit_id
+        assert ledger["attempts"][job.fit_id] == reference["attempts"][job.fit_id], job.fit_id
+    print(f"three fits with one shared leaf, {shared_run['rounds']} rounds: every trace block and outcome "
+          "is that of the batch with the leaf stacked over the fits")
+
+
 def main(bundle_dir, output):
     check_round_storage()
     bundle = WarmupHMCBundle(bundle_dir, chains=4, init="start")
@@ -319,6 +413,7 @@ def main(bundle_dir, output):
             for i in range(8)]
     check_starts(bundle_dir, jobs[0])
     check_one_lane(bundle_dir, jobs[0], output)
+    check_shared_inputs(bundle_dir, output)
     ledger = run_fits(bundle, jobs, output, batch_size=8, segment_draws=bundle.segment_length, lanes=12)
     attempts = ledger["attempts"]
     assert all(a["status"] == "complete" for a in attempts.values()), attempts
