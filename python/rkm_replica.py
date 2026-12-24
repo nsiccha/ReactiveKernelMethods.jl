@@ -12,8 +12,8 @@ import numpy as np
 from rkm_bundle import WarmupHMCBundle
 from rkm_checks import unchecked
 from rkm_jax import load_module
-from rkm_lanes import (Commits, LaneExecutables, settle_quorums, _WAITING, _reference, _round_blocks,
-                       _verdict_report)
+from rkm_lanes import (COMMAND_BUFFER_ROWS, Commits, LaneExecutables, settle_quorums, _WAITING, _reference,
+                       _round_blocks, _verdict_report)
 from rkm_nuts_random import momentum_and_tree
 from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import carry_arrays, carry_from_arrays, file_digest
@@ -276,11 +276,11 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
             count = int(s.busy.sum())
             # Geometric widths bound the number of compilations. Only compile a
             # narrower kernel if the pool stays sparse for eight rounds. Keep
-            # two rows even for the last temperature: at width one the CUDA
-            # command-buffer round can corrupt an otherwise valid phase.
+            # `COMMAND_BUFFER_ROWS` rows even for the last temperature, on
+            # every backend: `rkm_lanes` says why a round has no fewer.
             width = len(s.slots)
-            while width > 2 and count <= max(2, width // 4):
-                width = max(2, width // 4)
+            while width > COMMAND_BUFFER_ROWS and count <= max(COMMAND_BUFFER_ROWS, width // 4):
+                width = max(COMMAND_BUFFER_ROWS, width // 4)
             s.sparse_rounds = s.sparse_rounds + 1 if width < len(s.slots) else 0
             if s.sparse_rounds == 8:
                 take = np.r_[np.flatnonzero(s.busy), np.flatnonzero(~s.busy)[:width - count]]

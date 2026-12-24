@@ -1173,7 +1173,9 @@ and retain all requested draws. This changes seeded trajectories.
 Dense metrics require quadratic space per lane. Choose `lanes >= chains`
 so that one whole fit can reach the sharing step. Lanes refill between
 rounds while the queue has work. Empty lanes at the end of a batch can
-still cost device time. `segment_evaluations` defaults to `segment_draws`
+still cost device time. On a GPU a round has at least two rows
+(`rkm_lanes.COMMAND_BUFFER_ROWS`): a batch that takes one lane runs it
+beside a row that stays idle. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
 `value_and_gradient` to `fixed_dense_method` and start each

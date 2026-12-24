@@ -8,12 +8,18 @@ every fit must settle its quorum, chains must be refilled onto released lanes,
 and each fit's admitted draws must have the fit's scales. Each batch is then run
 again into `<output>-resumed`, stopped after a third of its rounds and resumed:
 it must reproduce the uninterrupted batch exactly.
+
+A fit of one chain on one lane is checked beside them (`check_one_lane`): the
+rows its round is compiled at where command buffers apply, without a card,
+and the run with the idle row that such a round has. On a card it also holds
+that fit to the same round compiled without command buffers.
 """
 import sys
 
 # Imports may read installed Julia package trees; never add bytecode there.
 sys.dont_write_bytecode = True
 
+from functools import partial
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,7 +32,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import FitJob, WarmupHMCBundle
-from rkm_fits import fit_ledger, run_fits
+from rkm_fits import admitted_draws, fit_ledger, run_fits
+import rkm_lanes
 from rkm_lanes import LaneExecutables
 from rkm_storage import Store
 
@@ -192,6 +199,115 @@ def check_starts(bundle_dir, job):
         initial(default, position=points)
 
 
+class Compiled(Exception):
+    """Carries a round's rows out of the place where `run_lanes` would compile it."""
+
+
+class _StopsAtTheRound:
+    """Stands where `LaneExecutables` stands, and compiles nothing."""
+    sync_flag = between_flag = None
+
+    def __init__(self, bundle, segment_draws):
+        pass
+
+    def start(self, stacked, states, mask, fit, initial, key):
+        return states
+
+    class run:
+        @staticmethod
+        def lower(stacked, fit, states, evaluations):
+            raise Compiled(len(fit), jax.tree.leaves(states)[0].shape[0])
+
+
+def check_one_lane(bundle_dir, job, output):
+    """A fit on one lane: the rows of its round, and the run with an idle row.
+
+    A round that is compiled with command buffers has at least
+    `rkm_lanes.COMMAND_BUFFER_ROWS` rows, and they apply on a card. The plan
+    needs no card: the process is told that its backend is a GPU, and the
+    place where `run_lanes` compiles its round reports the rows it was given
+    and stops the run there. On a CPU a round keeps the rows of its lanes.
+
+    The fit of one chain on one lane then runs on this process's backend twice,
+    with the rows of its lanes and with the rows of a card. Both must admit the
+    chain with all its draws. Whether they wrote the same trace blocks is
+    printed and not held: two compiled shapes are not promised the same
+    rounding. The run with the idle row is then stopped and resumed, and the
+    resume must reproduce it exactly, so a checkpoint carries the idle row.
+
+    On a card the fit is also run with its round compiled without command
+    buffers, at the same rows: phases, outcomes and trace blocks must be those
+    of the fit with them.
+    """
+    def one(chains=1):
+        return WarmupHMCBundle(bundle_dir, chains=chains, min_completed=1, init="start")
+
+    def rows(backend, lanes, chains):
+        bundle = one(chains)
+        prepared = bundle.prepare(job.inputs)
+        keys = jax.random.split(jax.random.key(job.seed), chains)
+        with patch("rkm_lanes.LaneExecutables", _StopsAtTheRound), \
+                patch("jax.default_backend", return_value=backend):
+            try:
+                rkm_lanes.run_lanes(bundle, [job], {job.fit_id: prepared},
+                    {job.fit_id: bundle.initial_values(job, prepared)}, {job.fit_id: keys},
+                    lanes=lanes, segment_draws=bundle.segment_length, store=None)
+            except Compiled as compiled:
+                lanes_given, states_given = compiled.args
+                assert lanes_given == states_given, compiled.args
+                return lanes_given
+        raise AssertionError("run_lanes did not reach the compilation of its round")
+
+    single = rows("gpu", 1, 1)
+    assert single > 1, f"with command buffers a one-lane round is compiled at {single} row"
+    assert single == rkm_lanes.COMMAND_BUFFER_ROWS == rows("gpu", 1, 4)
+    assert rows("gpu", 3, 4) == 3 and rows("gpu", 12, 4) == 4
+    assert rows("cpu", 1, 1) == 1 and rows("cpu", 3, 4) == 3
+    print(f"where command buffers apply, a one-lane round has {single} rows; on a CPU it has 1")
+
+    def fit(name, **options):
+        bundle = one()
+        path = Path(f"{output}-{name}")
+        ledger = run_fits(bundle, [job], path, batch_size=1, segment_draws=bundle.segment_length,
+                          lanes=1, **options)
+        attempt = ledger["attempts"][job.fit_id]
+        assert attempt["status"] == "complete", attempt
+        manifest = Store(path / attempt["group"]).manifest()
+        outcome, = manifest["fits"][job.fit_id]["outcomes"]
+        assert outcome["status"] == "admitted", outcome
+        draws = admitted_draws(path, job.fit_id)["draws"]
+        assert len(draws) == outcome["retained_draws"] == bundle.metadata["settings"]["n_draws"], outcome
+        return bundle, path, manifest, draws
+
+    _, _, plain, plain_draws = fit("one-row")
+    planned = []
+
+    def as_on_a_card(lanes):
+        planned.append(max(lanes, rkm_lanes.COMMAND_BUFFER_ROWS))
+        return planned[-1]
+
+    with patch("rkm_lanes.round_rows", as_on_a_card):
+        bundle, path, padded, padded_draws = fit("idle-row")
+        assert planned == [rkm_lanes.COMMAND_BUFFER_ROWS], planned
+        phases = [m["fits"][job.fit_id]["outcomes"][0]["phase"] for m in (padded, plain)]
+        assert phases[0] == phases[1], phases
+        same = padded["fits"] == plain["fits"]
+        print("one chain beside an idle row: admitted with all its draws;",
+              "the same trace blocks and outcomes as on one row" if same else
+              f"its draws differ from those on one row by at most {np.abs(padded_draws - plain_draws).max():.3g}")
+        check_resume(bundle, [job], path, padded, batch_size=1, lanes=1)
+
+    if jax.default_backend() != "gpu":
+        print("no card in this process: the one-lane fit with command buffers was not run")
+        return
+    with patch("rkm_lanes.LaneExecutables", partial(LaneExecutables, command_buffers=False)):
+        _, _, reference, reference_draws = fit("no-command-buffers")
+    np.testing.assert_array_equal(plain_draws, reference_draws)
+    assert plain["fits"] == reference["fits"] and plain["rounds"] == reference["rounds"]
+    print("on a card: the one-lane fit with command buffers gave the phases, outcomes and trace blocks "
+          "of the same round compiled without them")
+
+
 def main(bundle_dir, output):
     check_round_storage()
     bundle = WarmupHMCBundle(bundle_dir, chains=4, init="start")
@@ -202,6 +318,7 @@ def main(bundle_dir, output):
     jobs = [FitJob(fit_id=f"fit{i}", inputs=dict(scales=np.exp(rng.uniform(-2, 2, d))), seed=100 + i)
             for i in range(8)]
     check_starts(bundle_dir, jobs[0])
+    check_one_lane(bundle_dir, jobs[0], output)
     ledger = run_fits(bundle, jobs, output, batch_size=8, segment_draws=bundle.segment_length, lanes=12)
     attempts = ledger["attempts"]
     assert all(a["status"] == "complete" for a in attempts.values()), attempts
