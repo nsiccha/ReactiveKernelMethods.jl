@@ -2306,8 +2306,9 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     # named is marked (`_kr_mark_known`); `single` decides nothing by now.
     once = Set{Symbol}(n for (n,count) in _assignments!(Dict{Symbol,Int}(),body)
         if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
-    built = _kr_block(_kr_mark_known(body,once,added,env),env,line,caller,false)
-    # The text is read whole, and refused by whoever builds a method with it.
+    built = _kr_mark_known(body,once,added,env)
+    # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
+    built = _kr_block(built,env,line,caller,false)
     isnothing(unread) || (built = _kr_call(:_kernel_unread,QuoteNode(name),QuoteNode.(unread)...))
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
