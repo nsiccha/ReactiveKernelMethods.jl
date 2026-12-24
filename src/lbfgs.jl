@@ -272,9 +272,9 @@ The element type of `position` is `Float64` or `Float32`. A start that is drawn 
 """
 function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control=(), history_length::Integer=6,
         max_iterations::Integer=1000, first_inverse_hessian::Symbol=:diagonal, first_step=1,
-        sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)),
-        relative_tolerance=100eps(T), rng=nothing, init_radius=nothing,
-        max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+        sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
+        gradient_tolerance=sqrt(eps(eltype(position))), relative_tolerance=100eps(eltype(position)), rng=nothing,
+        init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)

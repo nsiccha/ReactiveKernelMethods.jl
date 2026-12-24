@@ -235,8 +235,9 @@ are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixe
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
         first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
-        curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)), relative_tolerance=100eps(T),
-        init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+        curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(eltype(position))),
+        relative_tolerance=100eps(eltype(position)), init_radius=nothing,
+        max_tries::Integer=100) where {T<:Union{Float32,Float64}}
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
