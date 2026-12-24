@@ -65,7 +65,7 @@ mclmc = ["splitting.jl", "mclmc.jl"]
 programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
 
 # 889 s with nuts_cpp.jl and without extensions.jl, which has no seconds yet.
-# extensions.jl skips three tests without RK_JAX_PYTHON and none with it.
+# extensions.jl skips its runs of emitted JAX modules without RK_JAX_PYTHON, and nothing with it.
 nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl", "extensions.jl"]
 
 # 735 s with diagnostics.jl and sampler_forms.jl

@@ -514,9 +514,6 @@ end
     # other. The standard module calls the host only to raise a failed runtime
     # check; the observers add no call.
     jax = jax_nuts_source(watched; outputs)
-    for name in WATCHED
-        @test occursin("\"$name\"", jax)
-    end
     standard = jax_nuts_source(reactive_nuts_method(; value_and_gradient=target, record_leaves=true))
     @test host_calls(jax) == host_calls(standard)
     python = get(ENV, "RK_JAX_PYTHON", "")
@@ -691,6 +688,9 @@ end
     endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
     @test read!(endless, :depth) == EXT_ARGS.max_depth
     @test read!(endless, :n_states) == 2^EXT_ARGS.max_depth - 1
+    # So it is `next` that ends the trajectory of `patient_turns`. The 16 states of the fifth doubling cover more
+    # than a quarter turn to either side of their middle, whatever the momentum, so the method's test turns there.
+    @test read!(a, :n_states) < read!(endless, :n_states)
     # A changed value goes to `next` as an expression in its call, and needs no field. The method's own test
     # sees no turn in a sum of zero, so the trajectory is the one that never turns.
     blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
@@ -714,7 +714,7 @@ end
     # The emitted Julia and JAX run the layer too.
     outputs = (nuts_outputs(seen)..., :visited)
     result, _ = emitted_julia(seen, outputs)
-    @test result.depth >= 4
+    @test 4 <= result.depth < EXT_ARGS.max_depth
     @test result.visited == result.n_states
     jax = jax_nuts_source(seen; outputs)
     @test host_calls(jax) == host_calls(jax_nuts_source(reactive_nuts_method(; value_and_gradient=target)))
@@ -739,7 +739,7 @@ end
     else
         values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total); inputs=(; limit=1e-3, counter=7))
         @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
-        @test values["depth"] >= 4
+        @test 4 <= values["depth"] < EXT_ARGS.max_depth
         @test values["visited"] == values["n_states"]
         @test values["total"] == values["visited"] + 7
         @test 0 < values["exceeded"] == values["tape_exceeded"]
@@ -1445,10 +1445,15 @@ end
         given = z.control
     end
 end
-# Reads all that the phase point holds at a point.
+# Keeps all that the phase point holds at a point.
 @kernel reads_six() = begin
     observe_leaf!(; z) = begin
-        six = sum(z.position) + sum(z.momentum) + z.logdensity + sum(z.gradient) + sum(z.velocity) + z.energy
+        at_position = z.position
+        at_momentum = z.momentum
+        at_logdensity = z.logdensity
+        at_gradient = z.gradient
+        at_velocity = z.velocity
+        at_energy = z.energy
     end
 end
 # A value that a state held by the warm-up keeps and that no text names: the
@@ -1718,10 +1723,18 @@ end
         "(:position, :momentum, :logdensity, :gradient, :velocity, :energy) and no `inverse_mass`", text)
     @test occursin("the observer `reads_control` reads `control` of a value it was passed",
         message(() -> build(observers=(reads_control,))))
-    six = build(observers=(reads_six,))
+    six = build(observers=(reads_six,), record_leaves=true)
     state = reactive_nuts_state(six; EXT_ARGS...)
     run!(state, six)
-    @test isfinite(read!(state, :six))
+    # They are those of the last leaf, for a standard Gaussian and a unit metric.
+    last_row = read!(state, :n_states) + 1
+    q, p = read!(state, :at_position), read!(state, :at_momentum)
+    @test q == read!(state, :leaf_positions)[last_row, :]
+    @test read!(state, :at_logdensity) ≈ -dot(q, q) / 2
+    @test read!(state, :at_gradient) == -q
+    @test read!(state, :at_velocity) == p
+    @test read!(state, :at_energy) ≈ dot(p, p) / 2 + dot(q, q) / 2
+    @test read!(state, :at_energy) ≈ read!(state, :energy0) - read!(state, :energy_errors)[last_row]
     # Nor does a state that an observer holds reach the metric: the value that the
     # state assigns would have the name of an input in the observer's own header.
     @test occursin("the observer `spoils` would hold a value of `inverse` as `inverse_mass`, which is an input of the " *
@@ -1746,7 +1759,8 @@ end
         apart = build(observers=(observer,))
         state = reactive_nuts_state(apart; EXT_ARGS...)
         run!(state, apart)
-        @test isfinite(read!(state, :total))
+        # The energy error is the energy at the start less the leaf's, so the two parts sum to the first.
+        @test read!(state, :total) ≈ read!(state, :energy0)
     end
 
     # The refusals that state a rule say what to write instead.
@@ -1755,9 +1769,6 @@ end
     @test occursin("Hand a changed value to `next` as an expression in its call, as in `next(u, v, 2 .* rho)`",
         message(() -> build(layers=(overwrites_argument,))))
 
-    # Under a layer the text is the method's again: the routine that `next`
-    # reaches reads the method's own names, here the constant of Stan's rule.
-    @test build(rule=:stan, layers=(zero_is_a_turn,)) isa MethodSpec
 end
 
 # ---- The texts of a method, chosen by dispatch -----------------------------
@@ -1836,7 +1847,10 @@ R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJ
     @test still(injected(rule=R.StanRule())) == stan
     # The same rule written with `next`: DynamicHMC's test, or an exact zero.
     @test still(injected(layers=(zero_is_a_turn,))) == stan
-    @test_throws ArgumentError build(rule=:walnuts)
+    # Under a layer the text is the method's again: the routine that `next` reaches reads the method's own
+    # names, here the constant of Stan's rule. The layer hands it a sum of zero, which is a turn for Stan.
+    @test still(injected(rule=:stan, layers=(turns_on_nothing,))) == stan
+    @test_throws "unknown stopping rule walnuts" build(rule=:walnuts)
 
     # The pieces say which rule they are of, and a method takes its test of a turn from them. So the pieces
     # of `:stan` are Stan's method where no `rule` is given, as the pieces of `StanRule()` are, and under a
@@ -2157,9 +2171,29 @@ end
     # An observer written for the single transition, where the step size and
     # the depth limit are inputs, runs on the two chains that run that
     # transition: they offer the two.
-    stepped = (reactive_nuts_method(; value_and_gradient=target, observers=(step_watch,)),
-        builders.warmup(observers=(step_watch,)).method, builders.fixed(observers=(step_watch,)).method)
-    @test all(method -> occursin("reach", method_text(method)), stepped)
+    stepped = reactive_nuts_method(; value_and_gradient=target, observers=(step_watch,))
+    single = reactive_nuts_state(stepped; EXT_ARGS...)
+    run!(single, stepped)
+    @test read!(single, :reach) == EXT_ARGS.step_size * EXT_ARGS.max_depth
+    # A chain of either builder, after the first of its rounds that ends inside a tree. Its step size changes
+    # only between two trees, so the last leaf was made with the step size that the state has then. `more` are
+    # values for the prototype.
+    function inside_a_tree(name, built; more...)
+        local position = [0.25, -0.5]
+        local state = name === :warmup ?
+            warmuphmc_state(built, merge(prototype, (; more...)); key=UInt64(5), position, inverse_mass=ones(2)) :
+            fixed_dense_state(built, merge(fixed_dense_prototype(Float64, 2), (; more...)); key=UInt64(5),
+                sampling_key=UInt64(6), position)
+        for _ in 1:60
+            R._run!(state, built.method.body)
+            read!(state, :in_transition) && return state
+        end
+        error("no round of the $name chain ended inside a tree")
+    end
+    for name in (:warmup, :fixed)
+        state = inside_a_tree(name, builders[name](observers=(step_watch,)))
+        @test read!(state, :reach) == read!(state, :step_size) * read!(state, :max_depth) > 0
+    end
     # The leaf step is told whether a transition is under way, and keeps that.
     @test occursin("the observer `reads_flag` takes `in_transition` in its header, which is state that this method keeps " *
         "between its calls", refused(() -> builders.leaf(observers=(reads_flag,))))
@@ -2173,8 +2207,10 @@ end
     # What the warm-up offers its step-size rule it offers an extension, and an
     # input of the extension's own is given by its example, as on every builder.
     paced = builders.warmup(observers=(paced_count,), inputs=(; limit=0.5))
-    @test occursin("large", method_text(paced.method)) && occursin("epoch_transitions", method_text(paced.method))
     @test paced.inputs === (; limit=0.5)
+    # Every leaf passes a limit of -1, and both counts that the warm-up offers are at least zero.
+    pacing = inside_a_tree(:warmup, paced; limit=-1.0)
+    @test read!(pacing, :large) == read!(pacing, :n_states) > 0
     # The tuple of names that the chains took is refused with the form to write.
     @test occursin("`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
         "it is a `Tuple{Symbol}`", refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
@@ -2271,8 +2307,8 @@ end
     # A setting that the caller gave the prototype is named in a header as it
     # is: the chain reads it and does not assign it. What the chain moves is
     # none, though the builder of the prototype takes a start for it.
-    for name in (:fixed, :warmup)
-        @test occursin("asked", method_text(builders[name](observers=(reads_setting,)).method))
+    for (name, n_draws) in ((:fixed, fixed_dense_prototype(Float64, 2).n_draws), (:warmup, prototype.n_draws))
+        @test read!(inside_a_tree(name, builders[name](observers=(reads_setting,))), :asked) == n_draws > 0
     end
     text = refused(() -> builders.warmup(observers=(reads_position,)))
     @test occursin("the observer `reads_position` takes `position` in its header, which is state that this method keeps " *
@@ -2362,12 +2398,14 @@ warm_bytes(workspace, destinations, arguments::A) where {A} =
      @allocated transition!(workspace, destinations, nothing; inputs=arguments))
 
 # The method and one transition of it: the arguments of its entry, the value
-# of the extension's input, and what the interpreter returns.
+# of the extension's input, and what the interpreter returns. The draws reach
+# the depth limit, 6, and the trajectory does not: its fifth doubling turns.
 function extended_transition()
     position, control = [0.3, -0.2, 0.5], [0.8, 1.1, 0.6]
     logdensity, gradient = gaussian(position, control)
-    depth = 4
-    key = ([0.4, -0.7, 0.2], Bool[1, 0, 1, 1], collect(range(0.05, 0.95; length=(1 << depth) - 1)), [0.3, 0.6, 0.2, 0.8])
+    depth = 6
+    key = ([0.4, -0.7, 0.2], Bool[1, 0, 1, 1, 0, 1], collect(range(0.05, 0.95; length=(1 << depth) - 1)),
+        [0.3, 0.6, 0.2, 0.8, 0.4, 0.5])
     args = (; key, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
         max_depth=depth, divergence_threshold=1000.0)
     own = (; limit=1e-3)
@@ -2391,12 +2429,14 @@ end
     (; position, control, logdensity, gradient) = args
     depth = args.max_depth
 
-    # The interpreter. The layer takes the tree to its depth limit.
+    # The interpreter. The layer lets no turn count before the fifth doubling, and there the turn that `next`
+    # finds ends the tree, below its depth limit. A `next` that always says `false` gives 63 states, and one that
+    # always says `true` ends the fifth doubling at its second state, the 17th.
     plain = reactive_nuts_state(standard; args...)
     run!(plain, standard)
     n = expected.n_states
-    @test expected.depth == depth > read!(plain, :depth)
-    @test expected.visited == n == (1 << depth) - 1
+    @test read!(plain, :depth) < 4 <= expected.depth < depth
+    @test 17 < expected.visited == n < (1 << depth) - 1
     errors = expected.energies[1] .- expected.energies[2:n + 1]
     @test expected.worst ≈ maximum(abs, errors)
     @test 0 < expected.exceeded == count(>(own.limit), abs.(errors))
@@ -2460,7 +2500,8 @@ end
     # The segment, whose prepared form allocates nothing in a warm call
     # (test/claims_samplers.jl), with a layer, two observers and the input.
     transitions = 3
-    variates = (reshape(collect(0.1:0.1:0.9), 3, transitions) .- 0.5, Bool[1 0 1; 0 1 1; 1 1 0; 0 0 1],
+    variates = (reshape(collect(0.1:0.1:0.9), 3, transitions) .- 0.5,
+        Bool[1 0 1; 0 1 1; 1 1 0; 0 0 1; 1 0 1; 0 1 0],
         fill(0.4, (1 << depth) - 1, transitions), fill(0.3, depth, transitions))
     a = (; variates, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
         max_depth=depth, divergence_threshold=1000.0, adaptation=(; dual_averaging_state(0.35)..., adapting=false),
@@ -2482,8 +2523,9 @@ end
         given=own, more=(:visited, :exceeded))
     @test all(name -> isequal(usual.got[name], usual.expected[name]), usual.outputs)
     @test all(name -> isequal(watched.got[name], watched.expected[name]), watched.outputs)
-    # The layer takes every tree to the depth limit; the observer holds the last one's leaves.
-    @test watched.expected.visited == watched.expected.gradient_counts[end] == (1 << depth) - 1
+    # `next` ends every tree here too, after its fifth doubling began; the observer holds the last one's leaves.
+    @test all(count -> 17 < count < (1 << depth) - 1, watched.expected.gradient_counts)
+    @test watched.expected.visited == watched.expected.gradient_counts[end]
     @test watched.bytes == usual.bytes == 0
     # Its entry takes the input behind its own arguments too.
     portable = nuts_segment_kernel(watched.method; outputs=watched.outputs, a..., inputs=own)
@@ -2956,15 +2998,12 @@ end
 
     # An observer leaves the warm-up as it is: the same step sizes round by
     # round, and the same point after them. It counts the leaves of the tree
-    # that is under way. Its field is among what a chain keeps between rounds,
-    # so the emitted JAX round takes and returns it.
+    # that is under way. Its field is among what a chain keeps between rounds.
     watched = rounds(standard, 60; observers=(leaf_count,))
     @test watched.steps == plain.steps
     @test read!(watched.state, :position) == read!(plain.state, :position)
     @test read!(watched.state, :visited) == read!(watched.state, :n_states) > 0
-    carried = warmuphmc_carried(watched.method)
-    @test :visited in carried && :visited ∉ warmuphmc_carried(plain.method)
-    @test occursin("visited", jax_source(watched.method, carried))
+    @test :visited in warmuphmc_carried(watched.method) && :visited ∉ warmuphmc_carried(plain.method)
 
     kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
         step_size_start=(; log_step=0.0, told=0))
@@ -3130,7 +3169,7 @@ end
     first_run = checked(0.5)
     @test first_run.n > 1
     @test first_run.size > 0
-    @test first_run.size in first_run.sizes
+    @test first_run.size == first_run.sizes[end]
     below, above = checked(first_run.size / 2), checked(2 * first_run.size)
     @test below.size == first_run.size == above.size
     # The state keeps its value under the name of its slot.
@@ -3826,18 +3865,28 @@ end
         segment_evaluations=8, segment_length=8, step_size_rule=kept_step, step_size_start=(; log_step=0.0, told=0))
     ruled = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
         observers=(leaf_averaging,), inputs=(; aim=0.8))
-    @test occursin("pace_hbar", method_text(ruled.method)) && occursin("da_told", method_text(ruled.method))
     @test :pace_hbar in warmuphmc_carried(ruled)
+    # The accumulator counts from one at the start of a tree and is told every leaf. A round that ends inside a
+    # tree shows it, which the first such round does.
+    function counted_inside(built, count)
+        local state = warmuphmc_state(built, kept; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+        for _ in 1:60
+            R._run!(state, built.method.body)
+            read!(state, :in_transition) && return read!(state, count), read!(state, :n_states)
+        end
+        error("no round ended inside a tree")
+    end
+    told, leaves = counted_inside(ruled, :pace_m)
+    @test told == leaves + 1 > 1
     # The same one level down. The state that the observer holds has `dual_averaging` in its own text, and
     # that is the package's too: `kept_step`, which the builder bound under the name, takes two values, and
     # the five that the state gives would not fit it.
     deep = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
         observers=(leaf_pacing,), inputs=(; aim=0.8))
-    @test occursin("deep_hbar", method_text(deep.method)) && occursin("da_told", method_text(deep.method))
     @test :deep_hbar in warmuphmc_carried(deep)
+    @test counted_inside(deep, :deep_m) == (told, leaves)
     # The emitted JAX rounds: the same promise, and the same comparison within JAX.
     source = jax_source(method, carried)
-    @test all(name -> occursin(String(name), source), fields)
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted rounds of a chain with an observer that holds `welford`"
