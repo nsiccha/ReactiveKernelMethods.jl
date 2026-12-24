@@ -1424,7 +1424,7 @@ density. Both go by the draws' ranks among the kept ones. Where these are normal
 a shift of 1 in location is one of their standard deviations. The entry's
 `result` is
 
-- `disagrees` if a shift is above 1 where the draws have an ESS of at least 25,
+- `disagrees` if a shift is above 1.5 where the draws have an ESS of at least 25,
   and the chain has settled as a whole: 80 % of the locations have that ESS, and
   the correlation of neighbouring draws puts none below 10;
 - `unchecked` if a shift is above 1 otherwise, or if fewer than half of the
@@ -1432,14 +1432,16 @@ a shift of 1 in location is one of their standard deviations. The entry's
 - `agrees` otherwise.
 
 `not_judged` counts the coordinates with a smaller ESS, for location and spread.
-`worst` names the largest shift. A chain with another status has no `result`.
+`worst` names the largest shift. Its ESS is the smaller one of ArviZ's and of the
+one that the correlation of neighbouring draws gives, and for a spread at most
+that of the log density. A chain with another status has no `result`.
 `diagnostics.status` is then
 
 | Status | What it rests on |
 |---|---|
 | `ok` | R-hat of the kept chains is at most the threshold, and every `unfinished` chain agrees with them. |
 | `disagree` | R-hat is above the threshold, or an `unfinished` chain disagrees with the kept ones. |
-| `unchecked` | R-hat is at most the threshold, and an `unfinished` chain could not be compared, mostly for want of draws. |
+| `unchecked` | R-hat is at most the threshold, and an `unfinished` chain neither clearly agrees nor clearly disagrees, mostly for want of draws. |
 | `unavailable` | R-hat could not be computed: too few chains, short or unequal lengths, or an undefined value. |
 | `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
 | `error` | The report itself failed. The entry has the exception. |
@@ -1453,14 +1455,15 @@ What the words do not say:
   one whose shift is less than 1.
 - **`disagree` can be wrong for a left-out chain.** One that has not arrived yet
   and lies far off looks like one in another mode. A few dozen draws can also
-  hide that the chain is slow. The worst case found: 20 effects around 2 slow
-  means that are no coordinates themselves, and 60 draws. There 12 of 1,024
-  simulated chains read `disagrees` although they sampled the kept chains'
-  distribution.
+  hide that the chain is slow. The worst case found: 1,000 coordinates, 150 of
+  them around 50 slow means that are no coordinates themselves, and 100 draws.
+  There 5 of 100 simulated chains read `disagrees` although they sampled the kept
+  chains' distribution.
 - **`unchecked` can hide another mode.** Of simulated chains with one of 20
-  coordinates in another mode, 219 of 220 read `disagrees` with 100 draws at an
-  autocorrelation of 0.3. At 0.9 it was 43 of 95 with 600 draws and 79 of 80 with
-  900. The others read `unchecked`.
+  coordinates in another mode, 275 of 276 read `disagrees` with 100 draws at an
+  autocorrelation of 0.3. At 0.9 it was 33 of 78 with 600 draws and 93 of 94 with
+  900. The others read `unchecked`, and so does a chain that is five times too
+  narrow in a coordinate.
 
 How often a healthy fit reads `unchecked` depends on the left-out chain's draws,
 on their autocorrelation and on the number of coordinates. In 1,000 simulated

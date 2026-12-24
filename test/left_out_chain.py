@@ -28,20 +28,28 @@ KEPT, DRAWS, WIDTH, CAPACITY = 3, 1000, 3, 100
 UNFINISHED = dict(status="unfinished", restarts=1)
 
 
-# Healthy chains that would read `disagrees` if one settled coordinate were enough.
-SLOW = (("alone", 100, 0.99, 200, 5), ("scale", 10, 0.9, 60, 2), ("mean", 10, 0.95, 60, 0))
+# Healthy chains that would read `disagrees` if one settled coordinate were
+# enough: kind, factors, effects that they reach, correlation, draws and seed.
+SLOW = (("alone", 100, 1000, 0.99, 200, 5), ("scale", 10, 1000, 0.9, 60, 2), ("mean", 10, 1000, 0.95, 60, 0),
+        ("mean", 50, 150, 0.97, 100, 7))
 
 
-def effects(kind, groups, rng, draws, correlation):
+def effects(kind, groups, reach, rng, draws, correlation):
     """Draws of 1,000 effects and of a factor for each group, which moves as an AR(1). An effect is fresh noise,
-    alone or with its group's factor as its log scale or as 30 % of its variance."""
+    alone or, among the first `reach`, with its group's factor as its log scale or as 30 % of its variance. The
+    factors are coordinates too if they reach every effect."""
     factors, noise = rng.standard_normal((draws, groups)), rng.standard_normal((draws, 1000))
     for t in range(1, draws):
         factors[t] = correlation * factors[t - 1] + np.sqrt(1 - correlation**2) * factors[t]
-    own = factors[:, np.arange(1000) % groups]
-    q = dict(alone=noise, scale=np.exp(own) * noise, mean=np.sqrt(0.3) * own + np.sqrt(0.7) * noise)[kind]
-    density = -(noise**2).sum(axis=1) / 2 - (factors**2).sum(axis=1) / 2 - (own.sum(axis=1) if kind == "scale" else 0)
-    return dict(draws=np.concatenate([q, factors], axis=1), log_density=density)
+    own = factors[:, np.arange(reach) % groups]
+    density = -(noise**2).sum(axis=1) / 2 - (factors**2).sum(axis=1) / 2
+    q = noise.copy()
+    if kind == "scale":
+        q[:, :reach] *= np.exp(own)
+        density -= own.sum(axis=1)
+    elif kind == "mean":
+        q[:, :reach] = np.sqrt(0.3) * own + np.sqrt(0.7) * q[:, :reach]
+    return dict(draws=np.concatenate([q, factors], axis=1) if reach == 1000 else q, log_density=density)
 
 
 class LeftOutChainTest(unittest.TestCase):
@@ -153,16 +161,16 @@ class LeftOutChainTest(unittest.TestCase):
         # Each chain samples the kept chains' distribution. Some of its
         # coordinates look settled and shifted, by chance or since the slow
         # scale or mean that they share is hidden under their fresh noise.
-        for kind, groups, correlation, draws, seed in SLOW:
-            with self.subTest(kind=kind):
-                kept = effects(kind, groups, np.random.default_rng(0), KEPT * DRAWS, 0)
-                slow = effects(kind, groups, np.random.default_rng(seed), draws, correlation)
-                result = compare(kept, slow, [f"x{i}" for i in range(1000 + groups)])
+        for kind, groups, reach, correlation, draws, seed in SLOW:
+            with self.subTest(kind=kind, reach=reach):
+                kept = effects(kind, groups, reach, np.random.default_rng(0), KEPT * DRAWS, 0)
+                slow = effects(kind, groups, reach, np.random.default_rng(seed), draws, correlation)
+                result = compare(kept, slow, [f"x{i}" for i in range(kept["draws"].shape[1])])
                 self.assertEqual(result["result"], "unchecked", result)
 
     def test_another_mode_in_a_large_model(self):
-        kept = effects("alone", 10, np.random.default_rng(0), KEPT * DRAWS, 0)
-        other = effects("alone", 10, np.random.default_rng(1), 200, 0)
+        kept = effects("alone", 10, 1000, np.random.default_rng(0), KEPT * DRAWS, 0)
+        other = effects("alone", 10, 1000, np.random.default_rng(1), 200, 0)
         other["draws"][:, 700] += 6
         result = compare(kept, other, [f"x{i}" for i in range(1010)])
         self.assertEqual((result["result"], result["worst"]["coordinate"]), ("disagrees", "x700"))

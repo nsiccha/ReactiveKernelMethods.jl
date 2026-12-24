@@ -67,7 +67,8 @@ def agreement(trace, names, threshold, *, on_block=None):
 # When an unfinished chain disagrees with the admitted ones (`compare`). A
 # coordinate is judged where the chain's scores have an ESS of at least 25: the
 # mean of 25 independent standard normal scores has a standard error of 0.2, so
-# a shift of more than 1 is more than five of them.
+# a shift of more than 1 is more than five of them, and the chain is not said to
+# agree.
 #
 # The ESS is an estimate. Of a slow chain some come out far too large, and
 # effects that share a slow scale or mean look settled when the scale and the
@@ -75,7 +76,11 @@ def agreement(trace, names, threshold, *, on_block=None):
 # chain has settled as a whole: 80 % of the locations are judged, and none has
 # an ESS below 10 by the correlation of neighbouring draws. That one is steady
 # enough to be asked of every coordinate, but blind to a slow part under noise.
+# A few effects with a slow part that is no coordinate itself pass both. It moves
+# them a little and another mode moves them far, so a chain disagrees only by a
+# shift of more than 1.5.
 _LARGEST_SHIFT = 1.0
+_PROVEN_SHIFT = 1.5
 _SMALLEST_ESS = 25.0
 _SETTLED_SHARE = 0.8
 _SLOWEST_ESS = 10.0
@@ -126,13 +131,13 @@ def compare(admitted, chain, names, *, on_block=None):
     """Compare one chain that was left out unfinished with the admitted chains' draws.
 
     ``admitted`` and ``chain`` hold ``draws`` (draws × coordinates) and
-    ``log_density``. A coordinate, or the log density, is off where its location
-    or spread is shifted by more than 1 (``_shifts``). The ``result`` is
+    ``log_density``. The location or the spread of a coordinate, or of the log
+    density, may be shifted (``_shifts``). The ``result`` is
 
-    - ``disagrees`` where one that is judged is off and the chain has settled as
-      a whole (``_SETTLED_SHARE`` and ``_SLOWEST_ESS``);
-    - ``unchecked`` where one is off otherwise, or where fewer than half of the
-      locations are judged;
+    - ``disagrees`` where one that is judged is shifted by more than 1.5 and the
+      chain has settled as a whole (``_SETTLED_SHARE`` and ``_SLOWEST_ESS``);
+    - ``unchecked`` where one is shifted by more than 1 otherwise, or where fewer
+      than half of the locations are judged;
     - ``agrees`` otherwise.
 
     ``not_judged`` counts the others, the log density among them.
@@ -161,11 +166,10 @@ def compare(admitted, chain, names, *, on_block=None):
     # noise that hides the scale. The log density moves with it.
     size[1] = np.minimum(size[1], size[0, -1])
     judged = size >= _SMALLEST_ESS
-    off = np.abs(shift) > _LARGEST_SHIFT
     location, spread = (int(n) for n in np.count_nonzero(~judged, axis=1))
     settled = judged[0].mean() >= _SETTLED_SHARE and neighbours[0].min() >= _SLOWEST_ESS
-    result = ("disagrees" if settled and (off & judged).any() else
-              "unchecked" if off.any() or 2 * location > total else "agrees")
+    result = ("disagrees" if settled and (judged & (np.abs(shift) > _PROVEN_SHIFT)).any() else
+              "unchecked" if (np.abs(shift) > _LARGEST_SHIFT).any() or 2 * location > total else "agrees")
     # The largest shift, of those that are judged where one of them decided.
     among = judged if result == "disagrees" else np.ones_like(judged)
     measure, index = np.unravel_index(np.argmax(np.where(among, np.abs(shift), -1)), shift.shape)
