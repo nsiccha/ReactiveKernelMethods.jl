@@ -1,15 +1,6 @@
 scheduled program: 106 instructions
   inputs: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
-      momentum, num_doublings, diverged, turning, momentum0, tree_key, energy0, left_position,
-      left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
-      right_logdensity, right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
-      proposal_gradient, proposal_energy, candidate_position, candidate_momentum,
-      candidate_logdensity, candidate_gradient, candidate_energy, total, half_sum, tree_first,
-      tree_sum, pending_first, pending_sum, weight, sum_log_accept, n_states, half_size, forward,
-      subtree_key, choice_key, signed_step, leaf, count, index, more, drift_velocity, energy_error,
-      log_accept, half_weight, half_accept, probability, take, height, waiting_first, waiting_sum,
-      rho, inner, v_a, #turns_70_result, log_switch, #turns_76_result, far_turn, #turns_78_result,
-      depth, acceptance_rate, logdensity, gradient
+      pending_first, pending_sum, half_weight, half_accept, logdensity, gradient
   outputs: position, logdensity, gradient, energy, momentum0, n_states, depth, num_doublings,
       diverged, turning, acceptance_rate, left_position, left_momentum, left_logdensity,
       left_gradient, right_position, right_momentum, right_logdensity, right_gradient
