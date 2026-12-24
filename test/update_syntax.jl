@@ -1378,19 +1378,62 @@ end
     routine!() = begin
         w = through()
     end
-    drawn() = begin
+    # A draw is allowed. Another write into the stream is not, also beside a draw.
+    restarted(stream) = begin
+        coin = rand(stream)
+        stream.counter = 0
+        return coin
+    end
+    restart!() = begin
+        w = restarted(rng) .* v
+    end
+end
+# A method without `!` may draw, as Julia's `rand(rng)` has no `!`: from the state's stream, from one that it
+# is given, in a default, through a routine that it calls, and from a stream that it made itself.
+@kernel own_draws(y, rng) = begin
+    noise(r) = rand(r)
+    given!() = begin
+        y += noise(rng)
+    end
+    named() = begin
         coin = rand(rng)
         return coin
     end
-    draw!() = begin
-        w = drawn() .* v
+    named!() = begin
+        y += named()
     end
-    drawn_from(stream) = begin
-        coin = rand(stream)
+    offered(r; coin = rand(r)) = begin
         return coin
     end
-    draw_from!() = begin
-        w = drawn_from(rng) .* v
+    default!() = begin
+        y += offered(rng)
+    end
+    pull!(r) = begin
+        coin = rand(r)
+        return coin
+    end
+    pulled(r) = begin
+        coin = pull!(r)
+        return coin
+    end
+    through!() = begin
+        y += pulled(rng)
+    end
+    apart() = begin
+        mine = (; rng.key, counter=rng.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    apart!() = begin
+        y += apart()
+    end
+    # The operand is read before the call that moves the stream on.
+    counted(r) = begin
+        coin = rand(r)
+        return r.counter
+    end
+    ahead!() = begin
+        y = 10.0 * rng.counter + counted(rng)
     end
 end
 
@@ -2317,6 +2360,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ([2.0, 3.0], [2.0 3.0; 4.0 5.0]), 0),
         "own_names_beside_the_state's" => (owned(S.own_names, :inside!, (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5), (:v,)),
             ([8.5, 12.5],), 0),
+        # A method without `!` may draw. The stream begins at draw 2.
+        (name => (owned(S.own_draws, update, (; y=1.0, rng=random_stream(3, 2)), (:y,)),
+                (1 + ReactiveKernels.random_uniform(Int64(3), Int64(at)),), 0)
+            for (name, update, at) in (("own_draws_given", :given!, 2), ("own_draws_named", :named!, 2),
+                ("own_draws_default", :default!, 2), ("own_draws_through", :through!, 2), ("own_draws_apart", :apart!, 7)))...,
+        "own_draws_operand_first" => (owned(S.own_draws, :ahead!, (; y=1.0, rng=random_stream(3, 2)), (:y,)), (23.0,), 0),
         # A transition that is a method without `!` gives what the method returns, under the name of its `return`.
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
@@ -2357,7 +2406,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # gives a program in which every value is there where it is read.
     @testset "$name is a sound program" for (name, (s, _, _)) in cases
         occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") ||
-            startswith(name, "own_names_") || continue
+            startswith(name, "own_names_") || startswith(name, "own_draws_") || continue
         @test check_program(s) === s
     end
     # A kernel given in `bindings` that takes a function of `bindings`. Its
@@ -2709,8 +2758,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     # A method without `!` changes nothing, which is asked where its call is built, of what the call can write.
     @testset "a method without `!` that would change something is refused where it is called" begin
-        nothing_changes = "A method without `!` changes nothing: it assigns names of its own, one set for each call, and returns " *
-            "values. It writes no field of the state, no part of one and no argument, also not through a routine that it calls."
+        nothing_changes = "A method without `!` assigns names of its own, one set for each call, may draw from a stream, and " *
+            "returns values. It changes nothing else: it writes no field of the state, no part of one and no argument, also " *
+            "not through a routine that it calls."
         refused(update) = owned(S.own_writes, update, (; v=[1.0, 2.0], w=[0.0, 0.0], rng=random_stream(3)), (:w,))
         @test_throws "the method `zeroed` writes `v`. $nothing_changes Name it `zeroed!` if it is to change `v`, or return the " *
             "new value and let its caller assign it" refused(:state!)
@@ -2719,10 +2769,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "and let its caller assign it; or name the method `cleared!`, hand it the state that holds the value, and write " *
             "through a dot, as in `s.u[i] = ...`" refused(:argument!)
         @test_throws "the method `through` writes `v`. $nothing_changes" refused(:routine!)
-        @test_throws "the method `drawn` writes `rng" refused(:draw!)
-        # A stream is a record, which an update is handed whole and changes, so there the `!` is enough.
-        @test_throws r"the method `drawn_from` writes `rng[^`]*`, which this call gives it as `stream`\. .* Name it `drawn_from!` if it is to change `rng" refused(
-            :draw_from!)
+        # A draw moves the stream on, and nothing else may write it. An update is handed a stream whole and
+        # changes it, so there the `!` is enough.
+        @test_throws r"the method `restarted` writes `rng[^`]*`, which this call gives it as `stream`\. .* Name it `restarted!` if it is to change `rng" refused(
+            :restart!)
         # A transition that is such a method gives what the method returns. A name that it assigns and does not
         # return is its own and no output.
         own = (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5, u=[1.0, 2.0])

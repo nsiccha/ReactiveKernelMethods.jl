@@ -256,15 +256,18 @@ this file. An entry that breaks something a dependant relies on says
     and wrote it up to 0.1.95.
   - **Refused where the call is built:** a method without `!` that writes a
     field of the state, an entry of a field or of an argument (`v[1] = x`),
-    or that draws, itself or through a routine that it calls. Up to 0.1.95
-    the write was made. Such a method may hand a record that it made to a
-    routine with `!`.
+    or a field of a stream (`rng.counter = 0`), itself or through a routine
+    that it calls. Up to 0.1.95 the write was made. Such a method may hand a
+    record that it made to a routine with `!`.
+  - **A draw is no such write.** A method without `!` may assign names of its
+    own, and it may draw: `noise(r) = randn(r)`, called as `x += noise(rng)`,
+    is built as before, since `randn(rng)` has no `!` either.
   - **What to change:** give the method a name with `!` if it is to change
     the state. That is not enough where it writes into an argument that is a
     plain value in the call: return the new value, or hand the method the
-    state and write through a dot, as in `s.v[1] = x`. Add a name to its `return` if a caller selects it. Give a name
-    of its own to a value that it computes from the state's value of the same
-    name (`b = a + 1`). Draw in a method with `!` and hand the numbers on.
+    state and write through a dot, as in `s.v[1] = x`. Add a name to its
+    `return` if a caller selects it. Give a name of its own to a value that it
+    computes from the state's value of the same name (`b = a + 1`).
   - A call of a name that the method assigns calls the function or the kernel
     of that name, as before: `energy = energy(q)` gives the method an `energy`
     of its own.

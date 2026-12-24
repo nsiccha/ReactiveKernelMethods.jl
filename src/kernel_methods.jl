@@ -16,8 +16,8 @@ struct _KernelRoutine{F,W}
     layered::Any
     # For a method of a state whose name has no `!` (`_kr_owns`), the names that its text assigns, and
     # `nothing` for every other routine. They are the method's own, one set for each call: `locals` holds
-    # them, as for a free routine, beside those that the lowering added. Its call changes nothing
-    # (`_check_changes_nothing`).
+    # them, as for a free routine, beside those that the lowering added. Its call changes nothing but
+    # the streams that it draws from (`_check_changes_nothing`).
     own::Union{Nothing,Tuple}
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
@@ -332,7 +332,13 @@ Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
         _kernel_write!(writes, getfield(record,i))
     end
 end
+# What a routine can write besides the streams that it draws from, which `_kernel_writes!` leaves out of it.
+struct _BesideDraws
+    slots::Set{Symbol}
+end
+Base.push!(writes::_BesideDraws, slot::Symbol) = (push!(writes.slots, slot); writes)
 Base.@nospecializeinfer function _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
+    writes isa _BesideDraws && _is_draw(f) && return
     formals, _ = _kernel_formals(f, args, kws)
     # These locals cannot designate any caller-visible field, even if the
     # caller owns a field with the same name.
@@ -411,7 +417,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     if owns || !isempty(byvalue)
         writes = Set{Symbol}()
         _kernel_writes!(writes,s,f,args,kws)
-        owns && _check_changes_nothing(s, f, writes, formals)
+        owns && _check_changes_nothing(s, f, writes, formals, args, kws)
         for name in byvalue
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
@@ -447,17 +453,22 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         facts.frame = outer
     end
 end
-# A method of a state without `!` changes nothing, as its name says, and that is checked by what its call
-# can write and not by the name. `writes` is what a routine can write, collected as before every call
+# A method of a state without `!` changes nothing but the streams that it draws from, and that is checked by
+# what its call can write and not by the name. A draw is no change that the name has to tell: `rand(rng)` of
+# Julia has no `!` either. `writes` is what a routine can write, collected as before every call
 # (`_kernel_writes!`). There a name that the routine assigns stands for nothing, so the method's own names
 # and the records it made are not among them, also where it hands one to a routine with `!`. What is left is
 # a value of the state, a part of one, or an argument. An extension writes fields of its own in a layer that
 # stands in place of a routine which the method calls, and in a listener at a point which it opens
 # (`_extensions_own`, kernel_extensions.jl). Those are no value of the state.
 Base.@nospecializeinfer function _check_changes_nothing(s, @nospecialize(f::_KernelRoutine), writes::Set{Symbol},
-        formals::Dict{Symbol,Any})
+        formals::Dict{Symbol,Any}, @nospecialize(args), @nospecialize(kws))
     isempty(writes) && return
-    foreign = setdiff(writes, _extensions_own(s))
+    extensions = _extensions_own(s)
+    issubset(writes, extensions) && return
+    others = _BesideDraws(Set{Symbol}())
+    _kernel_writes!(others, s, f, args, kws)
+    foreign = setdiff(others.slots, extensions)
     isempty(foreign) && return
     written = first(sort!(collect(foreign)))
     said = "`$written`"
@@ -465,16 +476,24 @@ Base.@nospecializeinfer function _check_changes_nothing(s, @nospecialize(f::_Ker
     for name in sort!(collect(keys(formals)))
         given = Set{Symbol}()
         formals[name] isa Union{Symbol,Tuple,NamedTuple} && _kernel_write!(given, formals[name])
-        written in given || continue
+        any(x -> _is_part_of(s.source, written, x), given) || continue
         said *= ", which this call gives it as `$name`"
         # An update holds a plain value that it is told in a copy, so a name with `!` alone would change the copy.
-        formals[name] isa Symbol && (change = "Return the new value and let its caller assign it; or name the method " *
+        formals[name] === written && (change = "Return the new value and let its caller assign it; or name the method " *
             "`$(f.name)!`, hand it the state that holds the value, and write through a dot, as in `s.$name[i] = ...`")
         break
     end
-    throw(ArgumentError("the method `$(f.name)` writes $said. A method without `!` changes nothing: it assigns names " *
-        "of its own, one set for each call, and returns values. It writes no field of the state, no part of one and " *
-        "no argument, also not through a routine that it calls. $change"))
+    throw(ArgumentError("the method `$(f.name)` writes $said. A method without `!` assigns names of its own, one set " *
+        "for each call, may draw from a stream, and returns values. It changes nothing else: it writes no field of the " *
+        "state, no part of one and no argument, also not through a routine that it calls. $change"))
+end
+# Whether the quantity `slot` is `x`, or a field at any depth of the named tuple that `x` holds as one value.
+function _is_part_of(ctx, slot::Symbol, x::Symbol)
+    slot === x && return true
+    for (field, name) in ctx.projections        # (whole => field) => its name
+        name === slot && return _is_part_of(ctx, first(field), x)
+    end
+    false
 end
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
@@ -2247,11 +2266,12 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
   `function method(args) ... end`, without a return type and without `where`.
   - A method named with a final `!` changes the state: a name that it assigns
     and that is none of its arguments is a field of the state.
-  - A method without `!` changes nothing and returns its value. The names it
-    assigns are its own for the whole body, one set for each call, also where
-    the state has a value of that name. It cannot read one before it assigns
-    it. One that writes a field of the state or an entry of an argument, or
-    that draws, is refused, also where a routine that it calls does it.
+  - A method without `!` returns its value and changes nothing but a stream
+    that it draws from, as `rand(rng)` does. The names it assigns are its own
+    for the whole body, one set for each call, also where the state has a
+    value of that name. It cannot read one before it assigns it. One that
+    writes a field of the state, an entry of an argument or a field of a
+    stream is refused, also where a routine that it calls does it.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
 - **Any other definition is a kernel of ReactiveKernels**, as under

@@ -1488,7 +1488,7 @@ end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))
 # What the extensions of the method that is being built write as their own: the fields of each state that
-# brings a layer or a listener. A method without `!` changes nothing of its state
+# brings a layer or a listener. A method without `!` writes no field of its state
 # (`_check_changes_nothing`, kernel_methods.jl). A layer in place of a routine that it calls, and a listener
 # at a point that it opens, write there what `_check_layer` and `_check_listener` let them write, and that
 # is no change of the method's state. A layer stands in the routine table, or among `bindings` where a

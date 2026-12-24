@@ -997,11 +997,12 @@ function _drop_unread(x, flags)
     _block(kept)
 end
 
-# The methods of a state, and those among them whose call writes nothing of the state.
+# The methods of a state, and those among them whose call writes nothing of the state, streams included.
 #
-# A method without `!` is one by its name. The names it assigns are its own, and the build checks at every
-# call that it writes nothing else (`_check_changes_nothing`, kernel_methods.jl). A method with `!` is none,
-# whatever its body.
+# A method without `!` is one unless it draws or calls something that may write, in its body or in a default.
+# The names it assigns are its own, and the build checks at every call that it writes nothing else but the
+# streams it draws from (`_check_changes_nothing`, kernel_methods.jl). A method with `!` is none, whatever
+# its body.
 #
 # `layered` names the methods that a layer puts in place of a routine, each written
 # `state.routine(...) = ...`. Such a method assigns the fields of the state it is written in, also where
@@ -1012,14 +1013,18 @@ function _pure_methods(defs, layered=())
     name(d) = first(first(d.args).args)
     names = Set{Symbol}(name(d) for d in defs)
     pure = Set{Symbol}(n for n in names if n in layered || !endswith(String(n), "!"))
+    assigns(x) = x.head in (:(=), :.=) || haskey(_kr_updates, x.head)
     # A draw advances its generator.
-    writes(x) = x isa Expr && x.head ∉ (:->, :generator) && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
-        (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
-            (first(x.args) in names || endswith(String(first(x.args)), "!") ||
-                (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
+    calls(x) = x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
+        (first(x.args) in names || endswith(String(first(x.args)), "!") ||
+            (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))
+    # `fields`: an assignment of a name is one of a field.
+    writes(x, fields) = x isa Expr && x.head ∉ (:->, :generator) &&
+        ((fields && assigns(x)) || calls(x) || any(a -> writes(a, fields), x.args))
     passes_on(d) = _kr_calls_next(last(d.args))
     while true
-        impure = [name(d) for d in defs if name(d) in layered && name(d) in pure && (writes(last(d.args)) || passes_on(d))]
+        impure = [name(d) for d in defs if name(d) in pure &&
+            (any(x -> writes(x, name(d) in layered), d.args) || (name(d) in layered && passes_on(d)))]
         isempty(impure) && return names, pure
         setdiff!(pure, impure)
     end

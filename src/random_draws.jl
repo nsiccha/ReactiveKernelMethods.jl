@@ -113,6 +113,14 @@ end
     return drawn
 end
 const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normals32!)
+# Whether the routine `f` is what a draw calls. All of its writes move a stream on.
+const _DRAW_ROUTINES = Any[_COUNTER_DRAWS..., _COUNTER_DRAWS32...]
+function _is_draw(@nospecialize(f))
+    for draw in _DRAW_ROUTINES      # a closure over `f` would be of a type of its own for each routine
+        draw === f && return true
+    end
+    false
+end
 
 # ---- The update a draw calls ---------------------------------------------
 
@@ -125,7 +133,8 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         T = get(s.source.types, generator, Any)
         T <: NamedTuple && isconcretetype(T) && (generator = _unpack!(s.source, generator))
     end
-    generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter) ||
+    # `()` is a name of the routine itself, while what a call can write is collected: a stream that it made.
+    generator === () || generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
