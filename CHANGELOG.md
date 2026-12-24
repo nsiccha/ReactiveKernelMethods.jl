@@ -21,9 +21,11 @@ this file. An entry that breaks something a dependant relies on says
   prototyped as `0.`, or a binding that returns an `Int`. Up to 0.1.95 the
   function was then called with the `Int`. It is now called with `2.0`, also
   for a scalar inside a tuple control, as the C and C++ entries hand a target
-  one. A value that `convert` refuses, 0.5 for a prototype of `Int`, is
-  refused before the target is called, with the quantity's name, the value
-  and both types. **What to change:** nothing where the target takes a number
+  one. The value is converted as `convert` converts it, so for a prototype of
+  a float it is rounded to that type: a `Float64` to the nearest `Float32`, a
+  large integer to the nearest float. A value that `convert` refuses, 0.5 for
+  a prototype of `Int`, is refused before the target is called, with the
+  quantity's name, the value and both types. **What to change:** nothing where the target takes a number
   of either type. Where it tells them apart, give the prototype the type the
   method makes, or write the constant in the prototype's type.
 - **Fixed: a bound target ran into a `TypeError` in such a method.** The
