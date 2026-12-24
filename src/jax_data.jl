@@ -58,8 +58,9 @@ end
 # kinds of numbers and the numbers of axes of these data, in the words of `_data_fault` in `src/quorum.jl`. The module
 # of a plain method knows the types that its kernels read and no more. It takes what the casts take, and refuses a value
 # that a cast would change or that is read under another name. ReactiveKernels casts every array. It casts an integer
-# scalar where it sets a size or a branch, and an entry of a row where a kernel collects the rows, which only it knows:
-# so every integer entry is asked.
+# scalar where that sets a size or a branch or is handed to the transition, and an entry of a row where a kernel
+# collects the rows. It reads one as it is given where `prepare_data` computes with it, and mostly in a record. Only
+# ReactiveKernels knows which of them holds, so every integer entry is asked.
 #
 # A module in single precision holds floating-point numbers in 32 bits, and JAX does so with every number unless its
 # 64-bit mode is on. The strict rule asks the data for that. A kernel of a plain method may read a large integer on the
@@ -148,9 +149,15 @@ def _check_numbers(name, array, dtype, axes, cast, strict):
         # The cast rounds a floating-point number, as Julia does, and drops an imaginary part.
         lost = (held.kind == "f") & (array.imag != 0)
     if lost.any():
-        because = (f". Without its 64-bit mode (`jax_enable_x64`) JAX holds {cast} values as {held}" if held != cast
-                   else f". This module holds {dtype} values as {held}" if held != dtype
-                   else ", the type in the data that the method was built with")
+        because = ""
+        if held != cast:
+            because = f". Without its 64-bit mode (`jax_enable_x64`) JAX holds {cast} values as {held}"
+        elif held != dtype:
+            because = f". This module holds {dtype} values as {held}"
+        elif strict:
+            because = ", the type in the data that the method was built with"
+        elif held.kind in "iu" and array.dtype.kind == "f":
+            because = ". Give integers there, or declare the entry with floating-point numbers"
         raise ValueError(f"`{name}` holds {array[lost].flat[0].item()}, which {held} does not hold{because}")
 
 def _check_handed(prepared):

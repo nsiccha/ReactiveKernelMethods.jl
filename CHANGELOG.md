@@ -213,8 +213,11 @@ this file. An entry that breaks something a dependant relies on says
   0.1.95 went on with other data than it was given:
   - 1.5 in an array of integers became 1, NaN became the lowest integer, and 2
     in an array of Booleans became `True`;
-  - 1.5 for an integer scalar that sets a size or a branch became 1. One that
-    does neither was read as 1.5, and is refused too, as compiled Julia does;
+  - 1.5 for an integer scalar became 1 where the scalar sets a size or a
+    branch, and where the transition is handed it. Where `prepare_data`
+    computes with it, and mostly in a record, it was read as 1.5. That is
+    refused too, as in compiled Julia, because this package cannot tell the
+    two apart;
   - an integer that the type does not hold, such as 2^63 for `Int64`, became
     another integer;
   - an integer of more than 32 bits that the transition is handed became
@@ -222,14 +225,19 @@ this file. An entry that breaks something a dependant relies on says
     `float_type=Float32` usually runs;
   - a Python named tuple with the method's fields in another order had its
     entries taken for one another.
-- What to change: give the data in the types of the method's prototypes, turn
-  JAX's 64-bit mode on for large integers, and give a record as a dictionary.
+- What to change: give an integer for an entry that is declared as one, or
+  declare the entry as a floating-point number, in the kernel or in the inputs
+  that the method is built with. Turn JAX's 64-bit mode on for large integers,
+  and give a record as a dictionary.
 - Every other call is taken as before: whole floating-point numbers for
   integers, integers for floating-point numbers, another width, a dictionary
   with further entries, a tuple in the order of the fields. A floating-point
   number is rounded to the method's type, as in Julia.
 - The text of every module with declared data has this check. A module without
   is unchanged.
+- The casts are those of ReactiveKernels (snag `prepare-data-cas-307a5ccb`),
+  whose other modules, such as that of a model, still make them. This check
+  covers the methods of this package only.
 
 ### A warm-up takes a target that is a kernel
 
