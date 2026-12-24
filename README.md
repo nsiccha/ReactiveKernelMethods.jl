@@ -1165,7 +1165,8 @@ round once, without a row for each fit: an index array that every fit shares
 then indexes as in a single fit. Data that differs is stacked over the fits. A
 batch of one fit shares everything. The two layouts are two programs, so the
 draws for the same seeds can differ between them. The batch manifest's
-`shared_inputs` names the inputs that were passed once.
+`shared_inputs` names the inputs that were passed once, as the prepared data
+names them: a ragged input has several names there.
 
 What is compared is each array that `prepare_data` returns, after the cast to
 the export's precision, by its type, shape and bytes. There is no tolerance,
