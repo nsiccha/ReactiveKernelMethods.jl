@@ -642,7 +642,8 @@ end
 # bindings made of it. Here they stand before a `;` and are taken as
 # `@nospecialize` (`_standard_transition`, `test/builder_new_target.jl`). Of the
 # code that builds a NUTS method, Julia compiles for a new target the two
-# methods of `reactive_nuts_method` above, which only hand the keywords on.
+# methods of `reactive_nuts_method` above, which hand the keywords on, the
+# `rule` as it was asked for (`_nuts_asked`, which takes nothing of a target).
 Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and_gradient), rule, metric,
         @nospecialize(randomness), record_leaves, @nospecialize(pieces), @nospecialize(layers),
         @nospecialize(observers), @nospecialize(inputs)) where {T<:AbstractFloat}
