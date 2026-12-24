@@ -243,6 +243,11 @@ end
         pending = Vector{typeof(path)}(undef, max_depth)    # the subtree that waits at each height
         weight = zero(step_size)
         sum_log_accept = oftype(step_size, -Inf)
+        # The two sums of a half. The first state of every half sets both (`extend!`), so nothing reads
+        # these two values. They are assigned here so that a transition does not take the two at entry:
+        # the schedule cannot show that the loop over a half's states writes them before they are read.
+        half_weight = zero(step_size)
+        half_accept = zero(step_size)
         if record
             zero_weight = zero(step_size)
             for old_row in 1:n_states
@@ -368,6 +373,11 @@ end
         pending = Vector{typeof(tree)}(undef, max_depth)
         weight = zero(step_size)
         sum_log_accept = oftype(step_size, -Inf)
+        # The two sums of a half. The first state of every half sets both (`extend!`), so nothing reads
+        # these two values. They are assigned here so that a transition does not take the two at entry:
+        # the schedule cannot show that the loop over a half's states writes them before they are read.
+        half_weight = zero(step_size)
+        half_accept = zero(step_size)
         if record
             zero_weight = zero(step_size)
             for old_row in 1:n_states

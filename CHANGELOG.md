@@ -273,6 +273,18 @@ this file. An entry that breaks something a dependant relies on says
     field named `rho` or `turned` in a method by DynamicHMC's or Stan's rule,
     and `inner` or `v_a` in one by BlackJAX's. Such a name was refused as
     one of the method's.
+- **A NUTS transition no longer takes `half_weight` and `half_accept` at
+  entry.** The text that seeds a tree assigns both now, under every rule.
+  `nuts_inputs` of a transition by DynamicHMC's rule with a diagonal metric
+  has 12 names where it had the 14 that the entry of 0.1.95 on NUTS names,
+  and every list of `nuts_inputs` and `nuts_segment_inputs` is two shorter.
+  - Nothing to change where the list is taken from `nuts_inputs` or
+    `nuts_segment_inputs`. A caller who writes the list by hand and still
+    names the two in `valid` has the method built: the two are sources of
+    the method, and the program does not read what the caller gives. Taking
+    them out of the list is right too.
+  - The one-step form and the warm-up carry both from one call to the next
+    as before, since a round can end inside a half.
 
 ## 0.1.95
 

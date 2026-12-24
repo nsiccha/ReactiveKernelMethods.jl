@@ -400,9 +400,8 @@ target's `logdensity` and `gradient` at the start when `cached`. These are
 the chain state and the controls (`key`, `position`, `inverse_mass`,
 `control`, `step_size`, `max_depth`, `divergence_threshold`) and what the
 schedule cannot show to be written first: the arrays of the runs that wait,
-which the method fills one height at a time (`pending_...`), and the two sums
-of a half (`half_weight`, `half_accept`), which it writes in a loop and reads
-after it. The other names follow the sampler's text and can change with it.
+which the method fills one height at a time (`pending_...`). The other names
+follow the sampler's text and can change with it.
 Take the names from this list and their values from
 [`reactive_nuts_prototypes`](@ref).
 
