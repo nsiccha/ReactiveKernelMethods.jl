@@ -783,12 +783,14 @@ end
 # their destination alone, for the Cholesky solve that the driver puts in the
 # place of a pure kernel (`_julia_binding`), and for the kernels and functions
 # on the package's list (`_reads_only`, bindings.jl). Arithmetic that the
-# driver writes out itself (`_julia_math`) calls a function on numbers alone
-# and needs no answer. For anything else the contract of a binding is asked
-# of its author and not checked: a `BlackBoxKernel` of the caller's, a
-# `MappedKernel`, a `PureKernel` of another text, which runs as ReactiveKernels'
-# kernel or as a call of the one function it names. A binding made by
-# `prepare_into` is among them: the list holds no such function.
+# driver writes out itself (`_julia_math`) needs no answer: it hands a
+# function of the kernel's text numbers alone, and of an array it reads the
+# `length` and an entry at a place written in integers. For anything else
+# the contract of a binding is asked of its author and not checked: a
+# `BlackBoxKernel` of the caller's, a `MappedKernel`, a `PureKernel` of
+# another text, which runs as ReactiveKernels' kernel or as a call of the one
+# function it names. A binding made by `prepare_into` is among them: the list
+# holds no such function.
 Base.@nospecializeinfer function _julia_vouched(@nospecialize(kernel), @nospecialize(binding))
     kernel isa _IndexedStorage && return true
     kernel isa PureKernel && return !isnothing(binding) || _reads_only(getfield(kernel, :spec))

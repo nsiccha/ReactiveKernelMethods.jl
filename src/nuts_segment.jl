@@ -45,6 +45,24 @@ end
 # no argument"): the test calls each entry on fresh arrays, as the interpreter
 # and as the driver call it, and compares every argument with its copy bit for
 # bit. It fails for an entry without a call.
+#
+# The draws of a stream (nuts_random.jl) are not here, and none of the four
+# is given a caller's variates: a stream's key is an `Int64`, where the key of
+# a segment or of a replayed transition holds the caller's arrays.
+#   * `_stream_doubling`, `_stream_leaf` and `_stream_choice` take a key, a
+#     count and a probability. No argument holds an array, so nothing is
+#     copied before their calls, on the list or off it. The test named above
+#     holds them to those types.
+#   * `_stream_momentum` takes the position, of which it reads the `length`,
+#     and a diagonal scale, which it reads entry by entry. It writes neither,
+#     so it would keep an entry's promise. It gains nothing by one: the copy
+#     before a call is made only of an array that a store kept, under a name
+#     that a write has reached (`_julia_own!`). The two methods that bind
+#     this draw, the warm-up and the fixed dense chain, hand it the position,
+#     an input that the transition writes and that is therefore not lent. The
+#     scale beside it is the warm-up's metric, which a refit writes, or the
+#     dense chain's `unit_mass`, which no write reaches and which is handed
+#     over as the caller gave it in every version.
 append!(_READS_ONLY, (_segment_key, _segment_momentum, _segment_lowrank_momentum, _segment_doubling,
     _segment_leaf, _nuts_graph_momentum, _nuts_graph_doubling, _nuts_graph_leaf,
     _nuts_injected_momentum, _nuts_injected_doubling, _nuts_injected_leaf))

@@ -789,6 +789,11 @@ end
     @test without_call == []
     @test all(c -> R._reads_only(first(c)), READS_ONLY_CALLS)
     @test !R._reads_only(sum) && !R._reads_only(R._nuts_momentum)
+    # Three of a stream's draws are left off the list because they are given no array: a key, a
+    # count and a probability. One that gains an array argument is to be read again for the list.
+    stream = R._NUTS_STREAM_DRAWS
+    @test all(draw -> all(isbitstype, values(draw.types(Float64))),
+        (stream.doubling, stream.choose_leaf, stream.choose_doubling))
     # The probe tells a written argument from one that was left alone.
     probe = ([1.0, NaN], (; n=2, flags=[true, false]))
     @test same_bits(probe, deepcopy(probe))
