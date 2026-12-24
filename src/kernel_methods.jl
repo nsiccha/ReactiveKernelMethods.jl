@@ -93,13 +93,14 @@ struct _MemberMethod{S,F}
     scope::S
     routine::F
 end
-# A state handed whole to an update of a state that it holds, as in `absorb!(inner, __self__)`. `:self`
-# stands for the state whose text is being built, and an update of a held state is built in the held
-# state's own scope, where `:self` is the held state. So the holder crosses that line as the scope in
-# which `__self__` was written (`_kernel_handed`). `whole.field` in the held state's text is then the
-# holder's value of the name, as it is in a free update that was given the state whole, and a write
-# through it is asked what the build knows in the holder's scope (`_kernel_field`, `_kernel_known_field`,
-# `_kernel_whole`). It has fields and is no value by itself (`_kernel_slots`).
+# A state handed whole to a state that it holds: to an update of it, as in `absorb!(inner, __self__)`, or as
+# an input where it is held, as in `inner = part(__self__)` (`_kernel_instance!`). `:self` stands for the
+# state whose text is being built, and the text of a held state is built in the held state's own scope,
+# where `:self` is the held state. So the holder crosses that line as the scope in which `__self__` was
+# written (`_kernel_handed`). `whole.field` in the held state's text is then the holder's value of the name,
+# as it is in a free update that was given the state whole, and a write through it is asked what the build
+# knows in the holder's scope (`_kernel_field`, `_kernel_known_field`, `_kernel_whole`). It has fields and is
+# no value by itself (`_kernel_slots`).
 struct _KernelWhole
     scope::Any
 end
@@ -270,7 +271,7 @@ Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
 end
 _kernel_slots(x::Symbol) = x
 _kernel_slots(::_KernelWhole) = throw(ArgumentError(
-    "a state that was handed whole to an update of a state it holds stands where one value is read or written; " *
+    "a state that was handed whole to a state it holds stands where one value is read or written; " *
     "it has fields, as in `whole.field`, and is no value by itself. Name the field, or hand the value over"))
 Base.@nospecializeinfer _kernel_slots(@nospecialize(x::Union{Tuple,NamedTuple})) =
     Tuple(Any[_kernel_slots(getfield(x,i)) for i in 1:nfields(x)])
@@ -293,6 +294,9 @@ Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecia
         length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
         for k in fields
+            # Each of the two was given its holder whole under this name (`_KernelWhole`). That is no value of
+            # the run, so a copy of the values leaves each with the holder it has.
+            getfield(dest,k) isa _KernelWhole && getfield(src,k) isa _KernelWhole && continue
             _kernel_copy_fields!(outputs,inputs,getfield(dest,k),getfield(src,k))
         end
     elseif dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} && nfields(dest) == nfields(src)
@@ -395,10 +399,11 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMetho
 end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws))
-# The arguments of a call of a held state's update, as that state's text takes them. `s` is the scope of
-# the text that makes the call. The state of that text, handed whole, is `:self` there, and in the held
-# state's scope `:self` would be the held state: up to 0.1.94 `whole.n` in the update was the quantity
-# spelt `n`, and in 0.1.95 it was the held state's own `n`. It is the caller's `n` (`_KernelWhole`).
+# The arguments of a call of a held state's update, as that state's text takes them, and the inputs that a
+# state is given where it is held. `s` is the scope of the text that makes the call or holds the state.
+# The state of that text, handed whole, is `:self` there, and in the held state's scope `:self` would be the
+# held state: up to 0.1.94 `whole.n` in the update was the quantity spelt `n`, and in 0.1.95 it was the held
+# state's own `n`. It is the caller's `n` (`_KernelWhole`).
 # The record is walked by its fields, as everywhere in this file.
 Base.@nospecializeinfer function _kernel_handed(s, @nospecialize(given::Union{Tuple,NamedTuple}))
     whole = false
@@ -598,19 +603,34 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
         isnothing(below) || return below
     end
     member = _kernel_member(s, receiver)
-    isnothing(member) && return _kernel_callee(s, name, outer)
+    isnothing(member) && return _callee_by_name(s, name, outer, _dotted_call(s, name, receiver))
     methods = getfield(member.state, :methods)
     isdefined(methods, name) && return _MemberMethod(member.scope, getfield(methods, name))
     # An update of the enclosing state, or a free one, takes the state as an argument.
     (isdefined(s.methods, name) || haskey(s.arguments, name) || outer isa _KernelRoutine) &&
-        return _kernel_callee(s, name, outer)
+        return _callee_by_name(s, name, outer, nothing)
     # A state named through its holder is said by the name under which that holder holds it.
     said = receiver isa Symbol ? receiver : first(_kernel_held(s, receiver))
     throw(ArgumentError("the state `$said` has no update `$name`; its updates are $(keys(methods))"))
 end
 
-"""The update that `name(...)` calls: a method of the state, one passed as an argument, or one in scope."""
-Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer))
+# What a refusal says of a call with a dot, `add!(m.inner, x)`, that finds no update: only the text of a plain
+# state looks for one of the state that is named so (`_kernel_member`). `nothing` for any other receiver.
+Base.@nospecializeinfer function _dotted_call(s, name::Symbol, @nospecialize(receiver))
+    held = receiver isa NamedTuple ? _kernel_held(s, receiver) : nothing
+    isnothing(held) && return nothing
+    state = first(held)
+    "no update `$name` is found here: the call names the state `$state` with a dot, and such a call is built in the text " *
+        "of a plain state only. This text is read as an extension's, and calls an update on a state by the name under " *
+        "which it holds that state. Where another state holds `$state`, give that one an update that makes the call, " *
+        "as in `step!(x) = $name($state, x)`, and call `step!` by that state's name"
+end
+
+"""
+The update that `name(...)` calls: a method of the state, one passed as an argument, or one in scope. Where
+there is none the refusal says how to define one, or `missed`.
+"""
+Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(outer), missed::Union{Nothing,String})
     isnothing(s.reader) || haskey(s.arguments, name) || _kernel_reads(s, name)
     isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
     actual = _kernel_ref(s, name)
@@ -620,9 +640,9 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     outer isa _KernelRoutine && return outer
     # A text written as the routine that a layer puts in place of another, built where it replaces none.
     name === :next && !haskey(s.arguments, name) && throw(ArgumentError(_no_next(s)))
-    isnothing(outer) && throw(ArgumentError(
+    isnothing(outer) && throw(ArgumentError(something(missed,
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
-        "as a method of the state, or pass it as an argument"))
+        "as a method of the state, or pass it as an argument")))
     throw(ArgumentError("`$name` is an ordinary Julia function, which cannot write a field; assign the value it returns"))
 end
 Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize(outer))

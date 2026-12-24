@@ -14,11 +14,12 @@ this file. An entry that breaks something a dependant relies on says
 ### A state that another state holds
 
 - **Fixed, and a result differs from 0.1.95: a state that hands itself whole
-  to an update of a state it holds.** `__self__` names the state in whose
-  text it is written. Where a state hands itself to an update of a state
-  that it holds, as in `absorb!(inner, __self__)`, the held state's text has
-  the holder under the name of its parameter, `whole` say, and `whole.n` is
-  the holder's value of `n`, by a read and by a write.
+  to a state it holds.** `__self__` names the state in whose text it is
+  written. A state hands itself to an update of a state that it holds, as in
+  `absorb!(inner, __self__)`, or gives itself as an input where it holds the
+  state, as in `inner = part(__self__)`. The held state's text has the
+  holder under the name of its parameter or input, `whole` say, and
+  `whole.n` is the holder's value of `n`, by a read and by a write.
   - **0.1.95 gave the held state's own field there, without a word.** With
     `absorb!(whole) = begin total += whole.n end` in the held state,
     `whole.n` was the held state's own `n`, the quantity `inner_n`, and
@@ -29,30 +30,36 @@ this file. An entry that breaks something a dependant relies on says
     version gives it again. Where the holder is itself held, as `outer` say,
     the quantity spelt `n` was not the holder's, and this version gives the
     holder's own, `outer_n`.
-  - **The texts that are hit:** an update of a held state that reads or
-    writes a field of one of its parameters, where the call gives
-    `__self__` for that parameter, by position or by keyword. A free update
-    that is given the state whole is not hit: it is built in the text of
-    the state that calls it, and `t.n` there was and is that state's `n`.
+  - **The texts that are hit:** a held state's text that reads or writes a
+    field of a parameter or of an input for which its holder gives
+    `__self__`, by position or by keyword. Two forms had the holder's value
+    in 0.1.95 too, and have it still: a name that the held state does not
+    have itself, where the holder is the state that the method is built
+    from, and a name for which the holder gave the held state its own value.
+    A free update that is given the state whole is not hit: it is built in
+    the text of the state that calls it, and `t.n` there was and is that
+    state's `n`.
+  - **A text can meet a refusal:** where the holder has no `n` and the held
+    state has one, `whole.n` was built in 0.1.95 and was the held state's
+    own. It names a value now that nothing has, and the build says so.
   - A write through such a parameter is asked what the build knows as the
     holder's own text is: a field that an equation of the holder fixed, or
     one that stands for a name of `constants`, takes no value of the run.
-  - Whole, such a parameter is no value. Read as one, as in
-    `total += whole`, it is refused where the method is built: "a state
-    that was handed whole to an update of a state it holds stands where one
-    value is read or written; it has fields, as in `whole.field`, and is no
-    value by itself. Name the field, or hand the value over". An
-    assignment to the name, `whole = ...`, is refused too.
-  - **A text can meet a refusal: the holder given whole where the state is
-    held,** as in `inner = part(__self__)`. A state keeps values under its
-    names, and no state. Such a text was built, and a field of that input in
-    the held state's own text was the held state's own value of the name
-    in 0.1.95, and the quantity of that spelling before. It is refused now
-    where the method is built: "inner is given `__self__` as its input
-    whole: a state does not keep the state that holds it. Hand the holder
-    to the update that reads it, as in `update!(inner, __self__)`, where a
-    field of that parameter is the holder's value, or give inner the values
-    that it reads, each by its name".
+  - Whole, the holder is no value. Read as one, as in `total += whole`, it
+    is refused where the method is built: "a state that was handed whole to
+    a state it holds stands where one value is read or written; it has
+    fields, as in `whole.field`, and is no value by itself. Name the field,
+    or hand the value over". An assignment to the name, `whole = ...`, is
+    refused too. A copy of one held state into another leaves each with the
+    holder it was given, and a function that takes the held state whole is
+    given its values without the holder.
+  - **In a text that is read as an extension's,** an update of a state that
+    the extension holds can write a field of the extension's own through
+    `whole.field`. An input of the extension's header is refused, and so is
+    a value that another state of the extension keeps, as they are by every
+    other way. A name that the extension does not take is refused in words
+    that name the extension. Up to 0.1.95 the name was asked of the held
+    state, and such a text was refused unless the held state had the name.
 
   No text of the package had the form, and none of its tests. Of the
   packages that use this one, BayesianRegressionModels and ReactiveKernelsPPL
@@ -77,6 +84,10 @@ this file. An entry that breaks something a dependant relies on says
     `gate`: assign the fields that the run gives one by one, as in
     `gate.field = value`". A field that an equation of the held state
     fixed is refused in the same way.
+  - **Breaking:** a copy between two held states that were given two
+    different names of `constants` with the same value for a field is
+    refused too. It was built, and right, since the field was left out: give
+    the two states the same name, or assign the other fields one by one.
   - **What is copied as before:** a field that is the same quantity in
     both, so two states that were given the same name of `constants`; a
     field that an equation of each of the two fixed to the same value; and
@@ -107,17 +118,36 @@ this file. An entry that breaks something a dependant relies on says
   - **A call, `add!(m.inner, x)`,** found no update. It calls the inner
     state's update now. A text that is read as an extension's calls an
     update on a state by the name under which that text holds it, as
-    before.
+    before. Where it finds no update for a call with a dot, the refusal says
+    this now, and what works: an update of the state that holds `inner`
+    which makes the call. It said how to define an update of that name.
+  - **A result can change without a word: a call with a dot, one dot deep,
+    where two updates have the name.** With `add!` an update of the state
+    held as `inner` and also a free update, or an update of the holder,
+
+    ```julia
+    @kernel add_inside!(t, x) = begin
+        add!(t.inner, x)
+    end
+    ```
+
+    called as `add_inside!(__self__, x)` called that other update in 0.1.95
+    and gave it the held state's record. It calls the held state's own `add!`
+    now, as `add!(inner, x)` in the holder's text always did. The same for
+    `add!(self.inner, x)`. Where the held state has no update of that name,
+    the other one is called as before.
   - **The result that changes: a copy of the whole of a state that holds a
     state.** `copy!(m, other)` and `m = other` paired the two bare names,
     which no quantity stands for, so the inner states' values were left out
     of the copy without a word. They are copied now with the rest, and
     asked as the copy in the point above is.
 
-  The package's texts hold no state inside a held state. Its tests had one,
-  `holder_of_holder`, which calls an update of the middle state and is
-  built as before. For the packages that use this one, the reading is the
-  one above.
+  The package has one state inside a held state: the chain of a warm-up
+  holds the recorder of its leaves, `halo`, which holds three states. Its
+  tests had two, `holder_of_holder` and `leaf_pacing`. By reading, no result
+  of these changes: each calls the updates of a state by its name, and none
+  reads two dots deep or copies such a state whole. For the packages that
+  use this one, the reading is the one above.
 - **Fixed, in the words of a refusal: `a += 1` among the equations of a
   state.** Among the equations nothing runs, and `a += 1` there is
   `a = a + 1`: an equation that gives the name its value from the name

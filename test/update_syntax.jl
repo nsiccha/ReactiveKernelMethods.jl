@@ -1627,6 +1627,16 @@ end
         add!(gate)
     end
 end
+# Two names of `constants`, whatever their values: refused as well. The build decides by the name that `gate`
+# was given, and the text gives it another.
+@kernel holds_two_names(a, b) = begin
+    gate = switched(; a, enabled=fast)
+    spare = switched(; a=b, enabled=quick)
+    go!() = begin
+        copy!(gate, spare)
+        add!(gate)
+    end
+end
 # A field through the receiver is what the name alone is in that text: `self.seen` in a method of a state,
 # and `t.seen` in a free update that was given the state whole. In a state that another state holds that
 # is the held state's own value, here `inner_seen`, and not the holder's `seen`.
@@ -1677,6 +1687,10 @@ end
     as_value!(whole) = begin
         seen += whole
     end
+    spread!(whole) = begin
+        r = (; whole..., k=1.0)
+        seen += r.k
+    end
 end
 @kernel hands_itself(seen) = begin
     inner = takes_holder()
@@ -1689,18 +1703,81 @@ end
     value!() = begin
         as_value!(inner, __self__)
     end
+    spreads!() = begin
+        spread!(inner, __self__)
+    end
 end
-# The holder given whole where the state is held, as one of its inputs: refused, since a state keeps values
-# and no state. In the held state's own text a field of that input was the held state's own.
+# The holder given whole where the state is held, as one of its inputs. A field of that input is the holder's
+# value of the name, by a read and by a write, whether the held state has a name of that spelling (`seen` of
+# `keeps_holder`) or not (`n` of `part`), and whether the holder is the state that the method is built from
+# or is held itself (`holds_holder`).
 @kernel keeps_holder(whole, seen) = begin
     absorb!() = begin
         seen += whole.seen
+    end
+    hand_over!() = begin
+        whole.seen = seen
     end
 end
 @kernel gives_itself(seen) = begin
     inner = keeps_holder(__self__)
     go!() = begin
         absorb!(inner)
+    end
+    back!() = begin
+        hand_over!(inner)
+    end
+end
+@kernel part(owner, total) = begin
+    take_n!() = begin
+        total += owner.n
+    end
+end
+# A function of the module that takes a held state whole gets the values it keeps, and not its holder.
+@traceable twice_total(x) = 2 * x.total
+@kernel holds_part(n, out) = begin
+    inner = part(__self__)
+    spare = part(__self__)
+    go!() = begin
+        take_n!(inner)
+    end
+    # Both were given the same holder, which is no value that a copy writes.
+    copied!() = begin
+        take_n!(spare)
+        copy!(inner, spare)
+    end
+    function_of!() = begin
+        take_n!(inner)
+        out = twice_total(inner)
+    end
+end
+# Two dots deep, `m.inner.owner` is `m`, for the text that holds `m`: its `n`, and not the outer `n`.
+@kernel holds_holder(n, seen) = begin
+    m = holds_part()
+    outer!() = begin
+        go!(m)
+    end
+    two_dots!() = begin
+        seen = m.inner.owner.n
+    end
+end
+# A call with a dot finds the update of the held state, one dot deep in a free update as well. `hoist!` is an
+# update of the held state and a free one: `hoist!(t.inner)` is the held state's, as `hoist!(inner)` is.
+@kernel hoist!(t) = begin
+    t.n += 10
+end
+@kernel hoisted(n) = begin
+    hoist!() = begin
+        n += 1
+    end
+end
+@kernel hoist_inner!(t) = begin
+    hoist!(t.inner)
+end
+@kernel holds_hoisted(x) = begin
+    inner = hoisted()
+    go!() = begin
+        hoist_inner!(__self__)
     end
 end
 # A field two dots deep. `m` holds `inner`, so `m.inner` is that state for the text that holds `m`: a read
@@ -2344,6 +2421,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     # A state that another state holds, in the texts of the repairs after 0.1.95. Each is built by itself, so
     # that a text which is refused costs its own test and not the list above.
+    kept = (; out=0.0, inner_total=0.0, spare_total=1.0)
+    held_kept = (; n=7.0, seen=0.0, m_n=5.0, m_out=0.0, m_inner_total=0.0, m_spare_total=1.0)
     reaches(update) = owned(S.reaches_in, update,
         (; x=3.0, out=0.0, m_inner_n=0.0, m_inner_total=1.0, other_inner_n=0.0, other_inner_total=10.0),
         (:out, :m_inner_n, :m_inner_total))
@@ -2355,6 +2434,24 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 (5.0, 6.0)),
             ("holder_handed_to_held_write", () -> owned(S.hands_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
                 (1.0, 1.0)),
+            # The holder given whole where the state is held is the holder too. In 0.1.95 the first gave
+            # (5.0, 2.0) and the second left `seen` at 5.0, since the held state has a `seen` of its own. The
+            # third gave 5.0 there as well: `part` has no `n`, and the name was the quantity of that spelling.
+            ("holder_kept_read", () -> owned(S.gives_itself, :go!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
+                (5.0, 6.0)),
+            ("holder_kept_write", () -> owned(S.gives_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
+                (1.0, 1.0)),
+            ("holder_kept_other_name", () -> owned(S.holds_part, :go!, (; kept..., n=5.0), (:n, :inner_total)), (5.0, 5.0)),
+            ("holder_kept_copied", () -> owned(S.holds_part, :copied!, (; kept..., n=5.0), (:inner_total, :spare_total)),
+                (6.0, 6.0)),
+            ("holder_kept_function", () -> owned(S.holds_part, :function_of!, (; kept..., n=5.0), (:inner_total, :out)),
+                (5.0, 10.0)),
+            # The holder is itself held: its `n` is `m_n`. In 0.1.95 the first took the outer `n`, and gave 7.0.
+            ("held_holder_kept", () -> owned(S.holds_holder, :outer!, held_kept, (:m_inner_total,)), (5.0,)),
+            ("held_holder_two_dots", () -> owned(S.holds_holder, :two_dots!, held_kept, (:seen,)), (5.0,)),
+            # One dot deep in a free update, where the held state and the module both have the update. In
+            # 0.1.95 the free one ran, and gave 12.0.
+            ("one_dot_call_own_update", () -> owned(S.holds_hoisted, :go!, (; x=0.0, inner_n=2.0), (:inner_n,)), (3.0,)),
             # A copy between two held states that were given the same name of `constants`: built, as before.
             ("held_copy_same_constant", () -> compile_state_transition(S.holds_twins, :go!, (; a=1.0, b=2.0); outputs=(:a,),
                 constants=(; fast=true)), (3.0,)),
@@ -2824,20 +2921,21 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         for update in (:go!, :named!, :handed!)
             @test_throws no_copy copies(update)
         end
+        # The same where the two were given two names of `constants` with one value, which 0.1.95 built.
+        @test_throws no_copy compile_state_transition(S.holds_two_names, :go!, (; a=1.0, b=2.0); outputs=(:a,),
+            constants=(; fast=true, quick=true))
         # A write two dots deep is asked as the write one dot deep is, and names the field as the state
         # that holds it does.
         @test_throws "`centre.centring` is nothing, fixed when the method is built, and takes a value of the run here; " *
             "give the value of the run another name" compile_state_transition(S.reaches_centre, :go!, (; a=1.0, prior=nothing);
             outputs=(:a,))
         # The holder handed whole to an update of the state it holds has fields and is no value by itself.
-        @test_throws "a state that was handed whole to an update of a state it holds stands where one value is read or " *
+        @test_throws "a state that was handed whole to a state it holds stands where one value is read or " *
             "written; it has fields, as in `whole.field`, and is no value by itself. Name the field, or hand the value over" compile_state_transition(
             S.hands_itself, :value!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
-        # Nor is the holder kept: given whole where the state is held, it is refused with what to write.
-        @test_throws "inner is given `__self__` as its input whole: a state does not keep the state that holds it. Hand the " *
-            "holder to the update that reads it, as in `update!(inner, __self__)`, where a field of that parameter " *
-            "is the holder's value, or give inner the values that it reads, each by its name" compile_state_transition(
-            S.gives_itself, :go!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
+        # Nor are its fields spread into a record: it has no list of them.
+        @test_throws "a state that was handed whole to a state it holds stands where one value is read or " *
+            "written" compile_state_transition(S.hands_itself, :spreads!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
         # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
         # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
         # field of the state handed whole, and a parameter of an update of the state that was handed the

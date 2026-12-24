@@ -23,9 +23,9 @@ end
 _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)
-    x isa _Built && return out
-    # A state that was handed whole is no value of a record, and its one field is a scope (`_KernelWhole`).
-    x isa _KernelWhole && _kernel_slots(x)
+    # What the build fixed is no quantity, and neither is a state that was handed whole: its one field is a
+    # scope (`_KernelWhole`).
+    x isa Union{_Built,_KernelWhole} && return out
     for i in 1:nfields(x)
         _record_slots!(out, getfield(x, i))
     end
@@ -33,8 +33,7 @@ function _record_slots!(out, @nospecialize(x))
 end
 Base.@nospecializeinfer function _map_record(@nospecialize(f), @nospecialize(x))
     x isa Symbol && return f(x)
-    x isa _Built && return x
-    x isa _KernelWhole && _kernel_slots(x)
+    x isa Union{_Built,_KernelWhole} && return x
     values = Tuple(Any[_map_record(f, getfield(x, i)) for i in 1:nfields(x)])
     x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
 end
@@ -77,7 +76,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
     copies, names = Dict{Symbol,Symbol}(), Dict{Symbol,Symbol}()
     function label!(x, path)
         x isa Symbol && return get!(names, x, path)
-        x isa _Built && return
+        x isa Union{_Built,_KernelWhole} && return
         for i in 1:nfields(x)
             label!(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
         end
@@ -113,7 +112,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
             _layout_rule!(only, ctx, (to,), (x,))
             return to
         end
-        x isa _Built && return x
+        x isa Union{_Built,_KernelWhole} && return x
         values = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
@@ -292,6 +291,8 @@ function _unpack!(ctx, x::Symbol)
     record
 end
 Base.@nospecializeinfer function _kernel_unpack(s, @nospecialize(x))
+    # `(; whole..., a=1)`: a state that was handed whole has no list of fields to copy.
+    x isa _KernelWhole && _kernel_slots(x)
     x isa Symbol || return x
     record = _unpack!(s.source, x)
     record isa Symbol && throw(ArgumentError("$x is not a named tuple whose fields are known here"))
@@ -301,6 +302,7 @@ end
 """One quantity with the value of a record, for an ordinary function that takes it whole."""
 Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
     record isa Symbol && return record
+    record isa _KernelWhole && _kernel_slots(record)
     get!(ctx.packs, record) do
         slots = filter(n -> _declared(ctx, n), _record_slots(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
@@ -310,7 +312,8 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
             # A field fixed at build has that value in the named tuple.
             x isa _Built && return isnothing(x.value) ? :nothing : x.value isa Symbol ? QuoteNode(x.value) : x.value
             fields = Any[(x isa NamedTuple ? fieldname(typeof(x), i) : i) => getfield(x, i) for i in 1:nfields(x)]
-            filter!(f -> !(last(f) isa Symbol) || haskey(port, last(f)), fields)
+            # The holder that a held state was given whole is no value that a function takes.
+            filter!(f -> !(last(f) isa _KernelWhole) && (!(last(f) isa Symbol) || haskey(port, last(f))), fields)
             x isa NamedTuple ? Expr(:tuple, Expr(:parameters, (Expr(:kw, k, build(v)) for (k, v) in fields)...)) :
                 Expr(:tuple, (build(v) for (_, v) in fields)...)
         end
@@ -404,6 +407,10 @@ that state through the instance: `name.inner.field` reads and writes its
 field, held as `name_inner_field`, and `fit!(name.inner, x)` calls its
 update. In a text that is read as an extension's, an update is called on a
 state by the name under which that text holds it.
+
+The enclosing state itself can be given whole, `inner = part(__self__)`: a
+field of that input, `owner.n` in the text of `part`, is the enclosing state's
+value of the name.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
@@ -420,17 +427,14 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
+    # The holder itself, given whole as an input, is the holder in the held state's text, as where it hands
+    # itself to an update (`_kernel_handed`). It stands in the state's record as the value that carries the
+    # holder's scope, and not as the marker `:self`. The record is read in other scopes too, by an update of
+    # another held state that is handed it and two dots deep (`m.inner.owner.n`), and `:self` is another
+    # state there. It is no quantity, so what walks the values of a record passes over it.
+    args, kws = _kernel_handed(s, args), _kernel_handed(s, kws)
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
-    # The holder itself, given whole as an input. In the held state's own text `:self` is the held state, so
-    # a field of that input would be the held state's own value of the name. A call of an update can hand
-    # the holder over (`_KernelWhole`); a record that holds a state's names holds no state.
-    for (n, value) in actual
-        value === :self && throw(ArgumentError(
-            "$name is given `__self__` as its input $n: a state does not keep the state that holds it. Hand the " *
-            "holder to the update that reads it, as in `update!($name, __self__)`, where a field of that parameter " *
-            "is the holder's value, or give $name the values that it reads, each by its name"))
-    end
     # A field that the holder offers to a state held in place of this one is given under its own name.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
