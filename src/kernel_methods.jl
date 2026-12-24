@@ -151,8 +151,9 @@ mutable struct _BuildFrame
     set::Set{Symbol}                 # the names that took a value of the run in this update
     homes::Dict{Symbol,Any}          # a name that holds a value of the build => what it stood for before
     floor::Int                       # the branches and loops of the run that were open where the update began
+    own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
 end
-_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor)
+_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -480,6 +481,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
                 frame.homes[name] = slot
             end
         end
+        name in f.positional || name in f.keywords || (frame.own[name] = slot)
     end
     drawn = length(prelude)
     facts = s.source.build
@@ -907,10 +909,26 @@ Base.@nospecializeinfer function _kernel_predicate(@nospecialize(build),s,tag::S
     name
 end
 
-function _kernel_has_binding(s,name::Symbol)
-    actual = _kernel_ref(s,name)
-    actual isa Symbol && isdefined(s.bindings,actual)
+# Whether `name` is a value that the update being built assigns and owns, and no argument of it. The scope
+# may be that of a kernel's equations, where the same name stands for what the kernel was given.
+function _kernel_owns(s,name::Symbol)
+    slot = get(s.source.build.frame.own,name,nothing)
+    isnothing(slot) && return false
+    held = _kernel_ref(s,name)
+    !(held isa Symbol) || held === slot
 end
+# The name in `bindings` of the function that a call of `name` calls, or nothing. An argument stands for what
+# the call of the update gave it. A name that the update owns holds its value, which no call can call, so the
+# call calls what the name is outside the update. The text of an extension names nothing of `bindings`.
+function _kernel_called(s,name::Symbol)
+    actual = if !_kernel_owns(s,name)
+        _kernel_ref(s,name)
+    elseif isnothing(s.reader)
+        _kernel_named(s,name)
+    end
+    actual isa Symbol && isdefined(s.bindings,actual) ? actual : nothing
+end
+_kernel_has_binding(s,name::Symbol) = !isnothing(_kernel_called(s,name))
 Base.@nospecializeinfer _kernel_uses_binding(s,@nospecialize(names::Tuple)) = any(n -> _kernel_has_binding(s,n),_julia_names(names))
 
 # Whether a plain name among the arguments of a call hands the call a function
@@ -1043,7 +1061,7 @@ end
 
 Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple),
         @nospecialize(target=nothing), home=s)
-    actual = _kernel_ref(s,name)::Symbol
+    actual = _kernel_called(s,name)::Symbol
     getfield(s.bindings,actual) isa Union{_KernelRoutine,_KernelLayer} && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
     _kernel_bound_kernel(s,home,derived,dest,name,actual,_sampler_binding(actual,getfield(s.bindings,actual)),args,target)
@@ -1087,7 +1105,7 @@ function _kr_map(lhs, rhs, env, caller)
 end
 Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbol, caller::Module,
         @nospecialize(args::Tuple), ranks::Tuple, results::Tuple, numbers::Tuple)
-    cell = _kernel_has_binding(s,name) ? getfield(s.bindings,_kernel_ref(s,name)) :
+    cell = _kernel_has_binding(s,name) ? getfield(s.bindings,_kernel_called(s,name)::Symbol) :
         isdefined(caller,name) ? getglobal(caller,name) : nothing
     # A kernel given where the method is built arrives with its inputs chosen.
     have = cell isa PureKernel ? getfield(cell,:have) : nothing
@@ -1139,7 +1157,7 @@ Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(
     if !isnothing(s.source.layouts)
         for (n,callee) in zip(slots,Any[callees...])
             callee isa Symbol && _kernel_has_binding(s,callee) || continue
-            actual = _kernel_ref(s,callee)
+            actual = _kernel_called(s,callee)::Symbol
             haskey(s.source.layouts.values,actual) && _record_layout!(s.source,n,s.source.layouts.values[actual])
         end
     end
@@ -1295,7 +1313,7 @@ end
 # The kernel of the module that `f` names in an update. A value of the method
 # with that name is no kernel.
 function _kernel_of_module(s, caller::Module, f::Symbol)
-    _kernel_ref(s,f) === f && isdefined(caller,f) || return nothing
+    (_kernel_owns(s,f) || _kernel_ref(s,f) === f) && isdefined(caller,f) || return nothing
     spec = getglobal(caller,f)
     spec isa ReactiveKernels.KernelSpec ? spec : nothing
 end
@@ -1330,7 +1348,7 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
     passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
     bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home)
-    actual = bound ? _kernel_ref(s,f)::Symbol : f
+    actual = bound ? _kernel_called(s,f)::Symbol : f
     given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,caller,f)
     # A kernel given in `bindings` arrives with its inputs and results chosen.
     # A kernel of the module has those of its definition, the results by name.
