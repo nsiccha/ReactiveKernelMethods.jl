@@ -916,6 +916,30 @@ end
     end
 end
 
+# The arguments of a call are computed in Julia's order: from left to right, and
+# those after a `;` last. What one of them has read stays as it was read when a
+# later one changes it.
+@kernel argument_order(n, x) = begin
+    tick!() = begin
+        n += 1
+        return 2n
+    end
+    weigh!(a; k, l=0.0) = begin
+        x = a + 10k + 100l
+    end
+    weigh_defaults!(a=tick!(); k=tick!()) = begin
+        x = a + 10k
+    end
+    update!() = weigh!(tick!(); k=tick!(), l=tick!())
+    defaults!() = weigh_defaults!()
+    read_first!() = begin
+        x = shifted(n; scale=tick!())
+    end
+    read_keyword!() = begin
+        x = shifted(1.0; by=n, scale=tick!())
+    end
+end
+
 # ---- what the build decides -----------------------------------------------
 # A branch whose condition is known when the method is built has only its
 # chosen arm built. `part` is `nothing` here and `fast` is given in `constants`,
@@ -2252,6 +2276,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "default_input" => (owned(S.average, :default!, (; m=1.0), (:m,)), (1.5,), 0),
         "given_default" => (owned(S.average, :default!, (; m=1.0, rate=2.0), (:m,)), (3.0,), 0),
         "expression_keyword" => (free(S.double_step!, (; phase..., stepsize=h), (:q, :p)), twice, 2),
+        # `tick!` adds one to n and returns 2n.
+        "order_of_an_update" => (owned(S.argument_order, :update!, (; n=0.0, x=0.0), (:x, :n)), (2.0 + 40.0 + 600.0, 3.0), 0),
+        "order_of_defaults" => (owned(S.argument_order, :defaults!, (; n=0.0, x=0.0), (:x, :n)), (2.0 + 40.0, 2.0), 0),
+        "order_read_first" => (owned(S.argument_order, :read_first!, (; n=3.0, x=0.0), (:x, :n)), (8.0 * 3.0, 4.0), 0),
+        "order_read_keyword" => (owned(S.argument_order, :read_keyword!, (; n=3.0, x=0.0), (:x, :n)), (8.0 + 3.0, 4.0), 0),
         "passed_update" => (free(S.passed_step!, (; phase..., stepsize=h), (:q, :p); more=(; step_f=S.leapfrog!)), fwd, 2),
         "value_method" => (owned(S.returned, :value!, (; a=1.0, b=0.25), (:a,)), (0.5,), 0),
         "update_condition" => (owned(S.returned, :condition!, (; a=1.0, b=0.25), (:a,)), (102.0,), 0),
