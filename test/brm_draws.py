@@ -61,7 +61,8 @@ attempt = ledger["attempts"][job.fit_id]
 REPORTED = ("chain", "status", "phase", "retained_draws", "step_size", "sampling_divergences", "control",
             "centering_updates")
 outcomes = []
-if (output / "fit" / attempt["group"] / "manifest.json").exists():
+# A job that is refused before its batch has no group; the assertion below then prints why.
+if "group" in attempt and (output / "fit" / attempt["group"] / "manifest.json").exists():
     outcomes = [{name: outcome[name] for name in REPORTED if name in outcome}
                 for outcome in Store(output / "fit" / attempt["group"]).manifest()["fits"][job.fit_id]["outcomes"]]
 for outcome in outcomes:
