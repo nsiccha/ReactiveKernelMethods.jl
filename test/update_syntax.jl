@@ -1350,9 +1350,8 @@ end
         y = both_results()
     end
 end
-# Each of the five methods without `!` would change the state: by an entry of a value of the state, by an
-# entry of its argument, through a routine that it calls, and by a draw, which advances the stream, from the
-# state's stream and from one that it is given.
+# Each of the four methods without `!` would change the state: by an entry of a value of the state, by an
+# entry of its argument, through a routine that it calls, and by a field of the stream that it is given.
 @kernel own_writes(v, w, rng) = begin
     zeroed() = begin
         v[1] = 0.0
@@ -1434,6 +1433,60 @@ end
     end
     ahead!() = begin
         y = 10.0 * rng.counter + counted(rng)
+    end
+    # A stream that starts from the caller's has a name of its own. The name of the caller's takes no other one.
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    onward!() = begin
+        y += onward(rng)
+    end
+    renamed(r) = begin
+        r = (; r..., counter=r.counter + 5)
+        coin = rand(r)
+        return coin
+    end
+    rename!() = begin
+        y += renamed(rng)
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
+    end
+end
+# The same three where an update of the state draws from the stream by its name. The build then holds it as a record,
+# and as one value above, and a text means the same in both.
+@kernel own_draws_record(y, rng) = begin
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
+    onward!() = begin
+        y += onward(rng)
+        y += rand(rng)
+    end
+    renamed(r) = begin
+        r = (; r..., counter=r.counter + 5)
+        coin = rand(r)
+        return coin
+    end
+    rename!() = begin
+        y += renamed(rng)
+    end
+    replaced(r, other) = begin
+        r = other
+        coin = rand(r)
+        return coin
+    end
+    replace!() = begin
+        y += replaced(rng, rng)
     end
 end
 
@@ -2364,7 +2417,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         (name => (owned(S.own_draws, update, (; y=1.0, rng=random_stream(3, 2)), (:y,)),
                 (1 + ReactiveKernels.random_uniform(Int64(3), Int64(at)),), 0)
             for (name, update, at) in (("own_draws_given", :given!, 2), ("own_draws_named", :named!, 2),
-                ("own_draws_default", :default!, 2), ("own_draws_through", :through!, 2), ("own_draws_apart", :apart!, 7)))...,
+                ("own_draws_default", :default!, 2), ("own_draws_through", :through!, 2), ("own_draws_apart", :apart!, 7),
+                ("own_draws_onward", :onward!, 7)))...,
+        # The caller's stream stays where it was: its next draw is the one at 2.
+        "own_draws_onward_record" => (owned(S.own_draws_record, :onward!, (; y=1.0, rng=random_stream(3, 2)), (:y,)),
+            (1 + ReactiveKernels.random_uniform(Int64(3), Int64(7)) + ReactiveKernels.random_uniform(Int64(3), Int64(2)),), 0),
         "own_draws_operand_first" => (owned(S.own_draws, :ahead!, (; y=1.0, rng=random_stream(3, 2)), (:y,)), (23.0,), 0),
         # A transition that is a method without `!` gives what the method returns, under the name of its `return`.
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
@@ -2773,6 +2830,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # changes it, so there the `!` is enough.
         @test_throws r"the method `restarted` writes `rng[^`]*`, which this call gives it as `stream`\. .* Name it `restarted!` if it is to change `rng" refused(
             :restart!)
+        # The name of an argument that holds a stream or a named tuple is not assigned: a draw before that would move
+        # the caller's stream and one after it the new one. The same words where the build holds it as one value
+        # (`own_draws`) and as a record.
+        @testset "$name, held as $held" for (held, state) in (("one value", S.own_draws), ("a record", S.own_draws_record)),
+                (name, update) in (("renamed", :rename!), ("replaced", :replace!))
+            @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a " *
+                "stream. Give the new value a name of its own" owned(state, update, (; y=1.0, rng=random_stream(3)), (:y,))
+        end
         # A transition that is such a method gives what the method returns. A name that it assigns and does not
         # return is its own and no output.
         own = (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5, u=[1.0, 2.0])

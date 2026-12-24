@@ -189,8 +189,10 @@ and a method's name says what the method does:
   where the state has a value of that name. A read of such a name before its
   first assignment is refused. So is a method that writes a field of the
   state, an entry of an argument (`v[1] = x`) or a field of a stream
-  (`rng.counter = 0`), also through a routine it calls. It may draw,
-  `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either.
+  (`rng.counter = 0`), also through a routine it calls, and one that assigns
+  the name of an argument that holds a stream or another named tuple: give
+  the new value a name of its own. It may draw, `noise(rng) = randn(rng)`:
+  `randn(rng)` has no `!` either.
 - A method without `!` can be the entry of `compile_state_transition`. Its
   outputs are what it returns and the values that the state has. A name that
   it assigns and does not return is no output.

@@ -495,6 +495,22 @@ function _is_part_of(ctx, slot::Symbol, x::Symbol)
     end
     false
 end
+# A method of a state without `!` assigns `name`, the name of an argument that is `told` in this call. For a number
+# or an array the name is the method's own for the whole body and starts with the caller's value (`_kr_owns`). For a
+# stream that would be wrong without a word: a draw before `r = ...` moves the caller's stream and one after it the
+# new one, and under a condition the run decides which of them it is. Such a name is refused for every named tuple,
+# whether the build holds it as a record or as one value: a text means the same in both.
+Base.@nospecializeinfer function _check_own_argument(s, f::_KernelRoutine, name::Symbol, @nospecialize(told))
+    if told isa Symbol
+        T = get(s.source.types, told, Any)
+        T <: NamedTuple && isconcretetype(T) || return
+    else
+        _holds_record(told) || return
+    end
+    throw(ArgumentError("`$name = ...` in `$(f.name)` gives another value to the name of an argument that holds a named " *
+        "tuple or a stream. Give the new value a name of its own, as in `own = (; $name..., field=value)`, and use that " *
+        "from there on"))
+end
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
 Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_BuildFrame, @nospecialize(x))
@@ -514,6 +530,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     # invocations must never let a saved local clobber an enclosing method.
     scope = _kernel_subscope(s, copy(formals))
     for name in _julia_names(f.locals)
+        isnothing(f.own) || !haskey(formals, name) || _check_own_argument(s, f, name, formals[name])
         haskey(formals, name) && _holds_record(formals[name]) && throw(ArgumentError(
             "`$name = ...` in $(f.name) would name another record and leave the caller's as it is; " *
             "write `copy!($name, ...)` to overwrite its fields"))
@@ -2271,7 +2288,9 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
     for the whole body, one set for each call, also where the state has a
     value of that name. It cannot read one before it assigns it. One that
     writes a field of the state, an entry of an argument or a field of a
-    stream is refused, also where a routine that it calls does it.
+    stream is refused, also where a routine that it calls does it, and so is
+    one that assigns the name of an argument that holds a stream or another
+    named tuple.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
 - **Any other definition is a kernel of ReactiveKernels**, as under
