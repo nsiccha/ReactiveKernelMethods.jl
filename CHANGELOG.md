@@ -235,6 +235,58 @@ this file. An entry that breaks something a dependant relies on says
   ends in the phase of the fit compiled with them; whether the bits of the
   two are equal is printed and not held.
 
+### Declared data in a JAX module
+
+- **Breaking: `jax_source(...; data)` refuses a method that assigns a
+  declared input.** Declared data stays the same for every call of a run,
+  and `prepare_julia(...; data)` has refused a method that assigns a
+  declared input since 0.1.55. `jax_source` took the declaration and wrote a
+  module. The module ran, and it gave wrong numbers where a kernel with a
+  specification read the input after the assignment: the kernel was given
+  the value that the run was prepared with. It refuses now, with
+  the words of `prepare_julia`, which for an input `x` are "data input x is
+  assigned by the method; data stays the same for every call of a run". The
+  two ask one check, which looks at every instruction of the method, in
+  whichever arm of a branch or pass of a loop it stands. What to change:
+  declare only inputs that the method does not assign.
+- **One form is built by `prepare_julia` and refused by `jax_source`:** a
+  method that assigns a declared input `d` only by copies that nothing
+  needs. `prepare_julia` drops such copies first and asks afterwards. It
+  drops a copy `d = o` where `d` is no output of the method and every later
+  read of `d` can read `o` in its place: `o` is not declared, its example
+  has the type and the axes of `d`'s, neither is assigned between the copy
+  and the read, and the copy has run on every way to the read. A copy in one
+  arm of a branch does not count after the branch, and a copy in the body of
+  a loop counts only later in the same pass: both routes refuse
+  `if c; d = o; end; y = f(d)`. Where a copy is dropped, the driver reads the
+  caller's `d` before it and `o` after it, which is what the method
+  computes. `jax_source` asks the method with its copies and refuses it.
+- **Fixed: a JAX module took an entry input for declared data that the
+  method sets it to, also where it was read before that.** Where a method
+  copies a declared input under another name (`kk = s.k`), a module takes
+  the name for the input: a kernel that reads it is given the prepared data,
+  and a size that it sets is known while JAX traces. Up to 0.1.95 a module
+  did the same where the name is itself an entry input, such as a field of a
+  state that the method sets to its start again (`y = f(s.x); s.x = start`,
+  with `start` declared). A kernel with a specification that read the field
+  was then given `start`, also before the assignment, and after
+  `if c; s.x = start; end` where `c` was false. So the module returned what
+  the method returns when it is entered with `start` in the field, where
+  `run!` and `prepare_julia` return what it returns for the field's value at
+  entry. A kernel without a specification read the field's own value.
+  An entry input is now read as the method reads it, whatever is copied into
+  it.
+- **Breaking: an entry input that the method sets to declared data is not
+  taken for the data, also where the method sets it before every read of
+  it.** Up to 0.1.95 a module of such a method was written and was right: a
+  kernel with a specification that read the entry input was given the
+  prepared data, in which a size is known while JAX traces. The entry input
+  is now traced as any other. A kernel that reads it takes it as an argument
+  of every call, and a module in which it sets the length of an array is
+  refused ("an array whose length depends on data"). What to change: copy
+  the declared input under a name that is no entry input, or read the
+  declared input itself.
+
 ### A build for a new target: Riemannian HMC, and a state with its own methods
 
 - **`riemannian_hmc` is built for a new target by the code Julia already

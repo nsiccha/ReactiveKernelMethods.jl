@@ -42,10 +42,11 @@ core = [
 # (80 to 95 s alone in a warm session with its JAX part, at 0.1.91).
 warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl"]
 
-# 586 s
+# 586 s without jax_declared_data.jl, which was added after the seconds were
+# taken: five small modules, and one Python process that runs them.
 authoring = [
     "sampler_authoring.jl", "update_syntax.jl", "states_together.jl", "bound_call_arguments.jl",
-    "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl",
+    "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
 # 831 s
