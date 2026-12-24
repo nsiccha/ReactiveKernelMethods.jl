@@ -1470,6 +1470,13 @@ this file. An entry that breaks something a dependant relies on says
 - A call of a Julia function with a draw or a step in a positional argument and
   anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
   Julia's "invalid syntax" where the text was defined.
+  - Not where a keyword also stands before the `;`, as in
+    `f(k=randn(rng), randn(rng); scale=2)`. That call still stops with Julia's
+    "invalid syntax" where the text is defined, with a draw or without one, in
+    an update and in an equation of a state: ReactiveKernels 0.2.267, which
+    this package pins, writes a call that has a keyword before the `;` and one
+    after it with two parts after a `;`. The call of an update with both
+    builds, because this package writes that call itself.
 - A value that `constants` fixes can stand before a step in one expression, as
   in `bucket.rounds * step!(a)`. The build refused it.
 
