@@ -11,10 +11,10 @@ include("program_form_fixture.jl")
         @test run_resolved(program, 1, 2, true) == (3, 8, 4)
         @test run_resolved(program, 1, 0, false) == (0, 1, 1)
         expected = """
-            scheduled program: 15 instructions
+            scheduled program: 14 instructions
               inputs: x, n, go
               outputs: total, x, spare
-              call sites: twice() 4, add() 2, below() 1
+              call sites: twice() 3, add() 2, below() 1
 
             quantities
               stored: x, n, i, go, total, spare
@@ -29,12 +29,10 @@ include("program_form_fixture.jl")
                 carried: i, total
                 body:
                   update total = add(total, i)
-              repeat n times, the first one apart
+              repeat n times
                 carried: x
                 merged: x, double
-                first:  # trip 1, when n > 0
-                  update x = twice(x)
-                body:  # trips 2 to n
+                body:
                   update x = twice(x)
                 finish:  # after the last trip, when n > 0
                   compute double = twice(x)
@@ -69,7 +67,31 @@ include("program_form_fixture.jl")
         visit(program.body)
         @test kinds == Set(R._STEP_KINDS)
         # The first line and `call sites` count what the text shows.
-        @test R._program_size(program) == (; instructions=15, sites=["twice()" => 4, "add()" => 2, "below()" => 1])
+        @test R._program_size(program) == (; instructions=14, sites=["twice()" => 3, "add()" => 2, "below()" => 1])
+        twice_at(program) = [site.regions for site in resolved_kernel_sites(program) if site.kernel === :twice]
+        @test twice_at(program) == [(), (:repeat => :n,), (:finish => :n,)]
+
+        # The second counted loop of the fixture runs the same code on every
+        # trip, and its two exits differ. Where the first trip runs other
+        # code, the loop is printed with that trip apart.
+        apart = program_form_fixture(first=R.ResolvedSequence(R.ResolvedPublish((:x,), (:double,))))
+        @test run_resolved(apart, 1, 2, true) == (3, 8, 4)
+        @test run_resolved(apart, 1, 0, false) == (0, 1, 1)
+        lines = split(program_text(apart), '\n')
+        start = findfirst(line -> occursin("the first one apart", line), lines)
+        @test lines[start:start+8] == [
+            "  repeat n times, the first one apart",
+            "    carried: x",
+            "    merged: x, double",
+            "    first:  # trip 1, when n > 0",
+            "      copy x = double",
+            "    body:  # trips 2 to n",
+            "      update x = twice(x)",
+            "    finish:  # after the last trip, when n > 0",
+            "      compute double = twice(x)"]
+        @test R._program_size(apart) == (; instructions=15, sites=["twice()" => 3, "add()" => 2, "below()" => 1])
+        @test twice_at(apart) == [(), (:body => :n,), (:finish => :n,)]
+        @test check_program(apart) === apart
     end
 
     @testset "a kernel without a name is counted under what its call computes" begin

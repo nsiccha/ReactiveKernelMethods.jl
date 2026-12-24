@@ -520,6 +520,8 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedIf) = push!(out,
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedRepeat) = push!(out,
     Procedures.Repeat(_procedure_name(b, node.count), _procedure_steps(b, node.body);
         index=_procedure_name(b, node.index), carried=_procedure_hint(b, node.carried)))
+# The form's `peeled_repeat` takes a first round, so a round that every trip
+# runs (`_rounds_alike`) is written twice here.
 function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPeelRepeat)
     count = _procedure_name(b, node.count)
     # The first pass gives the index the literal 1. The index of a loop has the

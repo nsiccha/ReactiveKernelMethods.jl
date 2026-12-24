@@ -376,6 +376,45 @@ end
     @test isempty(log)
 end
 
+@testset "a counted loop of which the two exits alone differ holds its round at one place" begin
+    # `a` is current on the way into the loop. Every round writes what `a` is
+    # computed from and none reads it, and `a` is read after the loop: a call
+    # without a round has it there and a call with rounds lacks it. So the
+    # exits differ, and every round is the same code. The program's text, its
+    # size and its places hold the round once. The count is read once, before
+    # a round writes it, and the index is 1 in the first round.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:i),
+        Quantity(:a, (:x,), traced(log, :a, x -> x + 1))])
+    round = Sequence(Transition(:x, traced(log, :step, (x, i) -> 10x + i), (:x, :i)), SetValue(:n, 0))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, round; index=:i),
+        Transition(:y, traced(log, :use, (y, a) -> y + a), (:y, :a))))
+    sites(program, kernel) = [s.regions for s in resolved_kernel_sites(program) if s.kernel === kernel]
+    for n in 0:3
+        program = differential(m, (x=1, y=0, n=n, i=-5), (:x, :y, :i, :n), log)
+        @test run_resolved(program, 1, 0, n, -5) == ((1, 11, 112, 1123)[n+1], (2, 12, 113, 1124)[n+1], n == 0 ? -5 : n, 0)
+        loop = only(i for i in program.body.instructions if i isa R.ResolvedPeelRepeat)
+        @test R._rounds_alike(loop)
+        @test sites(program, :step) == [(:repeat => :n,)]
+        @test sites(program, :a) == [(), (:finish => :n,)]
+        @test sites(program, :use) == [(:finish => :n,), (:empty => :n,)]
+        @test R._program_size(program).instructions == 7
+        @test !occursin("the first one apart", program_text(program))
+        @test_throws ArgumentError run_resolved(program, 1, 0, -1, -5)
+    end
+    # One instruction more in the first round, and the text has both again.
+    program = resolve_method(m; valid=(:x, :y, :n, :i), outputs=(:x, :y, :i, :n))
+    changed = R._rebuild(program.body) do i
+        i isa R.ResolvedPeelRepeat || return R.ResolvedInstruction[i]
+        first_round = R.ResolvedSequence(R.ResolvedInstruction[R.ResolvedConst(:n, 0); i.first.instructions])
+        R.ResolvedInstruction[R.ResolvedPeelRepeat(i.count, i.index, first_round, i.body, i.carried, i.empty, i.finish, i.merged)]
+    end
+    changed = R.ResolvedMethod(program.graph, program.inputs, program.outputs, changed)
+    @test occursin("the first one apart", program_text(changed))
+    @test sites(changed, :step) == [(:first => :n,), (:body => :n,)]
+    @test [run_resolved(changed, 1, 0, n, -5) for n in 0:3] == [run_resolved(program, 1, 0, n, -5) for n in 0:3]
+end
+
 @testset "a copy of fields sees which fields are current" begin
     # Every path reads `t` at the end, and computing `t` computes `a`. Ahead
     # of the copy, on the path that lacks them, `a` would be current there and

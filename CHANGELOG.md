@@ -46,6 +46,38 @@ this file. An entry that breaks something a dependant relies on says
 - `mclmc_tune!` no longer reads the log density and the gradient before its
   first stage in its own text: the scheduler computes both there.
 
+### A counted loop of which only the two exits differ holds its round once
+
+- Where what follows a counted loop reads something that a call without a
+  round has and a call with rounds lacks, `resolve_method` gives the loop two
+  exits. Up to 0.1.95 such a loop also had its first round apart, as a second
+  copy of the round, also where that copy was the same code. Now the printed
+  form, the counts of `program_text`, `resolved_kernel_sites` and compiled
+  Julia have the round once. `program_text` prints the loop as `repeat n times`
+  with `body`, `finish` and `empty`, and `resolved_kernel_sites` names the
+  round's region `:repeat`. A first round that is other code is printed as
+  before, under `the first one apart`.
+- The rounds that run are the same, so every value and every number of calls
+  is too. The compiled driver holds the round's code once, and names that only
+  a round uses can share an array.
+- Emitted JAX makes every round in one `fori_loop` if everything the loop
+  carries has a value before it. Where a round makes a value that the code
+  after the loop reads and that has none before, JAX has the first round
+  ahead of the loop as before. The documented HMC sampler is such a program:
+  a round makes the pair of log density and gradient, and the log density is
+  taken from it after the loop. Emitted C++, C and WebAssembly have both
+  copies as before: the loop that ReactiveKernels offers for two exits takes a
+  first round.
+- The documented HMC sampler has 19 instructions where it had 25 and calls the
+  target at one place where it had two
+  (`generated/samplers/programs/hmc.txt`, `generated/samplers/julia/hmc.jl`).
+  The tuning of MCLMC calls its target at four places, one before the first
+  stage and one in each stage. It had seven with the change of the entry
+  above, and 19 in 0.1.95.
+- The checker still follows the first round by itself, since a fault can be
+  one of that round alone. It names such a place under `first`, also where the
+  text has one `body`.
+
 ### Corrections to entries of 0.1.95
 
 - Two sentences of 0.1.95 are corrected in place, in "A copy of fields reads a

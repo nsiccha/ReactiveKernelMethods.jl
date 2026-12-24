@@ -120,6 +120,33 @@ end
     @test_throws ArgumentError transition!(ws, out, nothing, -1,-1,0)
 end
 
+@testset "a peeled repeat whose first round is the code of the later ones is one loop" begin
+    graph = sources(:n,:i,:x,:mark)
+    record = R.ResolvedCall((:x,), box(:visit, (x,i) -> 10x+i), (:x,:i))
+    # Two sequences of equal code, as the scheduler makes them. A round writes
+    # the count, which is read once.
+    round() = sequence(record,R.ResolvedConst(:n,0))
+    function prepared(opening)
+        loop = R.ResolvedPeelRepeat(:n, :i, opening, round(), (:x,:i),
+            sequence(R.ResolvedConst(:mark,-1)), sequence(R.ResolvedConst(:mark,1)), (:x,:i,:mark))
+        method = R.ResolvedMethod(graph, (:n,:i,:x), (:x,:i,:mark), sequence(loop))
+        method, prepare_julia(method, (n=0,i=0,x=0,mark=0))
+    end
+    places(ws) = count("ws.kernels.visit(", string(julia_expr(ws)))
+    out = (nothing,nothing,nothing)
+    # The second has one instruction more in its first round, which changes no value.
+    for (opening, expected) in ((round(),1), (sequence(R.ResolvedConst(:n,0),round().instructions...),2))
+        method, ws = prepared(opening)
+        @test places(ws) == expected
+        for (n,want) in ((0,(0,-1,-1)), (1,(1,1,1)), (4,(1234,4,1)))
+            args = (n,-1,0)
+            @test transition!(ws, out, nothing, args...) == run_resolved(method, args...) == want
+            @test warmbytes(ws, out, nothing, args) == 0
+        end
+        @test_throws ArgumentError transition!(ws, out, nothing, -1,-1,0)
+    end
+end
+
 @testset "parallel branch and loop carries" begin
     graph = sources(:p, :q, :flag, :n, :i)
     swap = R.ResolvedPublish((:p,:q), (:q,:p))
