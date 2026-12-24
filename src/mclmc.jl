@@ -78,6 +78,27 @@ end
     z.direction = turned ./ sqrt(dot(turned, turned))
 end
 
+# A chain starts where the target and its gradient are finite. From any other
+# start no step is ever taken, as the energy error of each is NaN or infinite,
+# and the chain stands still. So the text of each method begins with this
+# function, which returns the step size of a chain that can start and throws
+# for another. It hands a value on because a result that nothing reads would
+# leave the text, and the refusal with it.
+#
+# It stands in the text because a build never evaluates a target: only a run
+# finds the value. It is an `ArgumentError` on the interpreter and in compiled
+# Julia; the JAX module raises it as its runtime checks do, and the C++ source
+# throws `std::invalid_argument`. The words are the same in every form, so they
+# hold no number. Where the entry holds the target (`cached`), `_mclmc_entry`
+# refuses it before the text runs, and gives the number.
+@traceable function _from_finite_start(step_size, logdensity, finite_gradient)
+    isfinite(logdensity) || throw(ArgumentError(
+        "the log density at the start is not finite, and an MCLMC chain never leaves such a position; give another start"))
+    finite_gradient || throw(ArgumentError(
+        "the gradient at the start is not finite, and an MCLMC chain never leaves such a position; give another start"))
+    step_size
+end
+
 # One MCLMC step: half a refresh, a step of the splitting, half a refresh
 # (Robnik, Cohn-Gordon and Seljak, arXiv:2412.08876, eq. 5; arXiv:2212.08549
 # refreshes once, after the step: the direction then keeps the same share,
@@ -100,6 +121,17 @@ end
     return energy_error
 end
 
+# The step as a method: the start is looked at once, and then one step is run.
+# The tuning looks at its start itself and calls the step alone, whose starts
+# are then finite by themselves: a step that is taken ends at a finite value,
+# and one that is not goes back to where it began.
+@kernel mclmc_step!(z; rng, step_size, decoherence_length, kicks, drifts) = begin
+    finite_gradient = all(isfinite.(z.gradient))
+    step_size = _from_finite_start(step_size, z.logdensity, finite_gradient)
+    energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
+    return energy_error
+end
+
 # ---- The tuning ----------------------------------------------------------
 #
 # Three stages, each a counted number of steps (arXiv:2212.08549, section 2.6;
@@ -113,6 +145,10 @@ end
 #
 # The step size keeps adapting through all three ("continuously adapted
 # throughout the burn-in", appendix E).
+#
+# Each stage also counts its steps that were not taken. A stage in which many
+# failed has fewer positions than its number of steps says, and nothing else
+# that the tuning returns shows it.
 
 # The rule of the step size (arXiv:2412.08876, appendix E, eq. 21 to 23 and
 # algorithm 1). A splitting of order p has an energy error of the order
@@ -181,11 +217,13 @@ end
 
 # Stage 1: `n` steps, each followed by the rule of the step size.
 @kernel tune_step_size!(z, rule; rng, n, step_size, decoherence_length, kicks, drifts) = begin
+    failed = 0
     for _ in 1:n
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
+        failed += ifelse(isfinite(energy_error), 0, 1)
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
-    return step_size
+    return step_size, failed
 end
 
 # Stage 2: `n` more steps, whose positions give the scale: the standard
@@ -214,8 +252,10 @@ end
 @kernel tune_scale!(z, rule, moments; rng, n, step_size, decoherence_length, kicks, drifts) = begin
     moments.weight = zero(moments.weight)
     moments.spread = zero(moments.spread)
+    failed = 0
     for _ in 1:n
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
+        failed += ifelse(isfinite(energy_error), 0, 1)
         if isfinite(energy_error)
             fit_moments!(moments; x = z.position, weight = step_size)
         end
@@ -229,7 +269,7 @@ end
     restart_step_size!(rule)
     step_size = step_size / stretch
     decoherence_length = sqrt(oftype(step_size, length(z.position)))
-    return step_size, decoherence_length
+    return step_size, decoherence_length, failed
 end
 
 # The mean over the coordinates of 1 / n_eff, with n_eff the effective sample
@@ -303,8 +343,10 @@ end
     stored = min(n, size(trace, 2))
     positions = zero(trace)
     elapsed = zero(step_size)
+    failed = 0
     for t in 1:stored
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
+        failed += ifelse(isfinite(energy_error), 0, 1)
         elapsed += ifelse(isfinite(energy_error), step_size, zero(step_size))
         positions[:, t] = z.position
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
@@ -312,19 +354,20 @@ end
     inverse_ess = mean_inverse_effective_sample_size(positions, stored)
     measured = isfinite(inverse_ess) & (inverse_ess > 0)
     decoherence_length = ifelse(measured, oftype(step_size, 0.4) * elapsed * inverse_ess, decoherence_length)
-    return step_size, decoherence_length
+    return step_size, decoherence_length, failed
 end
 
 # The tuning: a direction drawn uniformly on the sphere, then the three
 # stages. Their lengths are values of the run. A chain does the same amount of
 # work whatever it finds, so chains tuned side by side end together.
 #
-# The target is read once before the first stage: its log density (`start`)
-# and its gradient (`start_gradient`). Every call evaluates it there in any
-# case: at the first kick, or for the outputs `logdensity` and `gradient`
-# where no stage has a step. So the two reads cost no call of the target.
+# The target is read once before the first stage, its log density and its
+# gradient: the tuning refuses a start where one of them is not finite
+# (`_from_finite_start`). Every call evaluates the target there in any case: at
+# the first kick, or for the outputs `logdensity` and `gradient` where no stage
+# has a step. So the two reads cost no call of the target.
 #
-# They are there for the schedule. A step reads the log density and the
+# The schedule needs both as well. A step reads the log density and the
 # gradient before it moves the position, and ends with both at hand. Read
 # here, both are at hand at the head of each stage's loop on every path, on
 # entry as after a round, so the scheduled program holds a step once for each
@@ -340,12 +383,15 @@ end
     z.direction = direction ./ sqrt(dot(direction, direction))
     rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, trust)
     moments = (; weight = zero(step_size), mean = zero(z.position), spread = zero(z.position))
-    start = z.logdensity
-    start_gradient = z.gradient
-    step_size = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length, kicks, drifts)
-    step_size, decoherence_length = tune_scale!(z, rule, moments; rng, n = n_scale, step_size, decoherence_length, kicks, drifts)
-    step_size, decoherence_length = tune_length!(z, rule; rng, n = n_length, trace, step_size, decoherence_length, kicks, drifts)
-    return step_size, decoherence_length
+    finite_gradient = all(isfinite.(z.gradient))
+    step_size = _from_finite_start(step_size, z.logdensity, finite_gradient)
+    step_size, n_step_size_failed = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length,
+        kicks, drifts)
+    step_size, decoherence_length, n_scale_failed = tune_scale!(z, rule, moments; rng, n = n_scale, step_size,
+        decoherence_length, kicks, drifts)
+    step_size, decoherence_length, n_length_failed = tune_length!(z, rule; rng, n = n_length, trace, step_size,
+        decoherence_length, kicks, drifts)
+    return step_size, decoherence_length, n_step_size_failed, n_scale_failed, n_length_failed
 end
 
 # ---- The methods ---------------------------------------------------------
@@ -365,7 +411,8 @@ end
 # Nothing here makes an array, so the check of a compiled call allocates nothing.
 #
 # The JAX module and the C++ function are not asked. Each takes the numbers it is given, and its caller holds
-# them to these conditions.
+# them to these conditions. One refusal stands in the text and so in every form: the target at the start is finite
+# (`_from_finite_start`).
 _is_step_count(n) = n isa Integer && n >= 0
 function _mclmc_entry(x::NamedTuple)
     position = x.position
@@ -373,6 +420,9 @@ function _mclmc_entry(x::NamedTuple)
         "MCLMC draws from a stream, which gives 64-bit numbers: the position is a vector of Float64, got $(typeof(position))"))
     d = length(position)
     d >= 2 || throw(ArgumentError("MCLMC needs a position of at least two coordinates: its direction lies on a sphere, got $d"))
+    at = findfirst(!isfinite, position)
+    isnothing(at) || throw(ArgumentError(
+        "position must be finite, as the chain starts there; position[$at] is $(position[at])"))
     if haskey(x, :rng)
         x.rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} || throw(ArgumentError("`rng` is a stream made with " *
             "`random_stream(key)`; a Julia generator goes to `transition!(prepared, rng)`"))
@@ -427,7 +477,19 @@ function _mclmc_entry(x::NamedTuple)
         _check_weights(Float64, kicks, drifts)
     end
     haskey(x, :order) && _check_order(x.order)
-    haskey(x, :gradient) && _sampler_vector(position, :gradient, x.gradient)
+    # The target at the start, where the entry holds it. The text refuses the same where it evaluates the target.
+    if haskey(x, :logdensity)
+        logdensity = x.logdensity
+        logdensity isa Real && isfinite(logdensity) || throw(ArgumentError("the log density at the start is not " *
+            "finite: it is $logdensity, and an MCLMC chain never leaves such a position; give another start"))
+    end
+    if haskey(x, :gradient)
+        gradient = x.gradient
+        _sampler_vector(position, :gradient, gradient)
+        at = findfirst(!isfinite, gradient)
+        isnothing(at) || throw(ArgumentError("the gradient at the start is not finite: gradient[$at] is " *
+            "$(gradient[at]), and an MCLMC chain never leaves such a position; give another start"))
+    end
     nothing
 end
 
@@ -492,6 +554,21 @@ change of the energy that the exact flow conserves, over the splitting's step.
 Where it is not finite, the step is not taken: the position stays, and the
 direction is still refreshed.
 
+**A start that is not finite is refused.** From a position where the log
+density or its gradient is not finite no step would ever be taken, and the
+chain would stand still without a word. So a `position` with a NaN or an
+infinity is refused where the method is built and at a call of `run!` or
+`transition!`, and so is a `cached` target that is not finite. A build never
+evaluates the target, so the target's value at a finite position is looked at
+where the step runs: before anything else, in every form, with the words "the
+log density at the start is not finite" or "the gradient at the start is not
+finite". It is an `ArgumentError` in Julia. The JAX module raises it as its
+runtime checks do (`runtime_checks`); with the default `:raise`, a raise in one
+lane of `jax.vmap` ends the call for every lane. The C++ source throws
+`std::invalid_argument`. A step whose outputs a chain hands to the next one
+never meets this refusal: a step that is not taken goes back to its start.
+[`finite_start_method`](@ref) draws a start at which both are finite.
+
 **A call is held to what this constructor asks.** `position`, `direction`,
 `scale`, `step_size`, `decoherence_length`, `control` and `rng` are inputs of
 the transition, and so are the weights of the splitting, `kicks` and `drifts`:
@@ -522,12 +599,15 @@ in the same words, and convert a number as it does (`step_size = 1` is taken):
 - A call takes its stream as `rng = random_stream(key)`, or one key from a
   Julia generator, `transition!(prepared, generator)`, and not both.
 
-A call that is refused runs no step and takes no key from a generator.
+A call that is refused for one of these runs no step and takes no key from a
+generator. The target at the start is found when the step runs, after the key
+is taken.
 
 The JAX module and the C++ function do not ask any of this. Each computes with
 the numbers it is given: a step size below zero runs the flow backwards there
 where the refresh is off. Hold the numbers of a call of theirs to the same
-conditions.
+conditions. A position with a NaN or an infinity they refuse where the target
+has no finite value there, in the words above.
 
 The position is `Float64`, as a stream draws 64-bit numbers, and has at least
 two coordinates.
@@ -549,10 +629,12 @@ function mclmc_method(; value_and_gradient, position, direction, rng, step_size,
     chain = _mclmc_chain(position, scale, rng, step_size, decoherence_length)
     q = chain.position
     row = _splitting_row(Float64, splitting)
+    start = _target_cache(q, cached)
+    _mclmc_entry((; position=q, start...))
     entry = (; position=q, direction=Vector{Float64}(direction), chain.scale, control, chain.rng,
-        chain.step_size, chain.decoherence_length, row.kicks, row.drifts, _target_cache(q, cached)...)
+        chain.step_size, chain.decoherence_length, row.kicks, row.drifts, start...)
     outputs = (:position, :direction, :logdensity, :gradient, :energy_error, :rng)
-    step = compile_state_transition(microcanonical_phasepoint, mclmc!, entry; outputs,
+    step = compile_state_transition(microcanonical_phasepoint, mclmc_step!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; logdensity=0.0, gradient=q))
     # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
@@ -655,13 +737,25 @@ is fixed where the method is built. The JAX module and the C++ function do not
 ask any of this, and compute with the numbers they are given.
 
 A step whose energy error is not finite is not taken, counts in the rule as a
-step size twice too large, and gives the scale no position.
+step size twice too large, and gives the scale no position. **The tuning
+counts these steps:** `n_step_size_failed`, `n_scale_failed` and
+`n_length_failed` are the numbers of steps of the three stages that were not
+taken. In the first stage some are no fault: they bring down a `step_size` that
+started too large. A second or third stage in which many failed has run into a
+region without a finite log density again and again, and its scale or its
+decoherence length comes from fewer positions than its number of steps says.
+
+**A start that is not finite is refused,** as [`mclmc_method`](@ref) refuses
+it: a `position` with a NaN or an infinity where the method is built and at a
+call, and a start at which the log density or its gradient is not finite where
+the tuning runs, before its first step and in every form.
 
 `value_and_gradient`, `rng`, `scale`, `splitting` and `control` are as for
 [`mclmc_method`](@ref), with `scale` and `decoherence_length` the ones the
 tuning starts from. The first direction is drawn from the stream, uniformly
 on the sphere. The outputs are `step_size`, `decoherence_length`, `scale`,
-`position`, `direction`, `logdensity`, `gradient` and `rng`. A call evaluates
+`position`, `direction`, `logdensity`, `gradient`, `rng` and the three counts
+`n_step_size_failed`, `n_scale_failed` and `n_length_failed`. A call evaluates
 the target once at its start and then once for each drift of the row in every
 step. Its work is fixed by the three numbers alone, so chains tuned side by
 side end together.
@@ -728,7 +822,8 @@ function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n
         row.kicks, row.drifts, row.order, energy_error_target=Float64(energy_error_target),
         n_averaged=Float64(n_averaged), trust=Float64(trust), n_step_size=Int(n_step_size), n_scale=Int(n_scale),
         n_length=Int(n_length), trace=zeros(length(q), Int(capacity)))
-    outputs = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng)
+    outputs = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng,
+        :n_step_size_failed, :n_scale_failed, :n_length_failed)
     tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; logdensity=0.0, gradient=q, inverse_ess=0.0))
