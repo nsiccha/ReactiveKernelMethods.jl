@@ -78,8 +78,8 @@ the number, and for a `Symbol` or `nothing` a name without one, until a text giv
 """
 Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record))
     ctx = s.source
-    # A call that is told a name of `constants` makes a quantity of that name (`_kernel_expand`). Where the name gives a
-    # `Symbol` or `nothing`, no copy takes it from there.
+    # A name of `constants` that a text reads as a value has a quantity (`_read_quantity`). Where the name gives a
+    # `Symbol` or `nothing`, nothing sets it, and no copy takes it from there.
     number(n) = (known = _known_name(ctx, n); isnothing(known) || _known_value(ctx, known) isa Union{Bool,Integer})
     fields = filter(n -> _declared(ctx, n) && number(n), _record_slots(record))
     within = Set{Symbol}(fields)

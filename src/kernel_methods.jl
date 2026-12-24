@@ -467,7 +467,13 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
             if isdefined(s.constants,slot)
-                push!(prelude,_source_literal(s.source,slot,getfield(s.constants,slot)))
+                value = getfield(s.constants,slot)
+                # A number of `constants` is not set here: the call can stand in a branch that the run does not take.
+                if value isa Union{Bool,Integer} && !isnothing(s.source.layouts)
+                    _read_quantity(s,slot)
+                else
+                    push!(prelude,_source_literal(s.source,slot,value))
+                end
                 continue
             end
             name in f.locals && continue # its private binding is initialized below

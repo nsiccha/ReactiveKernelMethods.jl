@@ -1669,18 +1669,14 @@ this file. An entry that breaks something a dependant relies on says
     `gate`: assign the fields that the run gives one by one, as in
     `gate.field = value`". A field that an equation of the held state
     fixed is refused in the same way.
-  - **Breaking:** a copy between two held states that were given two
-    different names of `constants` with the same value for a field is
-    refused too. It was built, and right, since the field was left out: give
-    the two states the same name, or assign the other fields one by one.
   - **Breaking:** the second form, `copy!!(gate, spare)`, is refused in the
     same words. 0.1.95 built it: it wrote the value of `spare.enabled` to a
     quantity of the name `fast`, and the updates of `gate` went on by what
     `constants` gives.
   - **What is copied as before:** a field that is the same quantity in
-    both, so two states that were given the same name of `constants`; a
-    field that an equation of each of the two fixed to the same value; and
-    every field that the build does not know.
+    both; a field that the build knows to have one value in both, by a name
+    of `constants`, by two names of it, or by an equation of either state;
+    and every field that the build does not know.
   - **A save and a restore are built as before:** `saved = gate`, and later
     `copy!(gate, saved)` or `gate = saved`, also from a copy of `saved`.
     What `saved` has for `enabled` is the value of `fast`, so the restore
@@ -1737,8 +1733,11 @@ this file. An entry that breaks something a dependant relies on says
     quantity of the name `fast` that nothing sets, and copied from it.
   - **A function that takes the state whole has the field.** In
     `y = f(spare)`, `x.enabled` in `f` was refused in 0.1.95 as a field that
-    is not there, unless an equation of the method read `fast` as a number.
-    The same for a number that an equation of the state fixed.
+    is not there, unless an equation of the method read `fast` as a number,
+    or a call of the method was told the name. The same for a number that an
+    equation of the state fixed. So the function gets one field more, and
+    one that goes over all of them, as `sum(values(x))` does, gives another
+    number than in 0.1.95.
   - **The texts that are hit:** a copy of a whole record whose source has a
     name of `constants` for a field, with a `Bool` or an integer for its
     value, where the target's field is a quantity of the run and no
@@ -1775,8 +1774,25 @@ this file. An entry that breaks something a dependant relies on says
     one of `constants` too. `gate = switched(; a)` with
     `constants=(; gate_enabled=true)` is on.
 
+  - **For the caller** the state's own value has a name of its own,
+    `warm_steps_`: in `outputs`, and among the inputs where the state carries
+    the value. Up to 0.1.95 the two shared the name `warm_steps`.
+
   No name that the package gives in `constants` is spelled like a value of a
   state it holds.
+- **Fixed, and a result can change: a number of `constants` that a call is
+  told by its name has its value everywhere in the method.** In
+  `if b > 100; lower_by!(gate, fast); end; a += fast`, the call alone set
+  the number, so in a run that did not make the call nothing had given it by
+  the read after it. The same for a function that takes a state whole which
+  was given `fast`, for the named tuple that the caller gets for such a
+  state, and for a copy of it under a new name. This is so in 0.1.95 and
+  before it. The number is set once now, before the first step.
+  - **The texts that are hit:** a method that tells an update a name of
+    `constants` with a `Bool` or an integer for its value, in a branch or a
+    loop that a run can leave out, and reads that name as a value in another
+    place. A method whose equations read the name in a place that the build
+    meets before the call had it right.
 - **Fixed, and one result changes: a field two dots deep is the inner
   state's.** Where a state that is held as `m` holds a state `inner` in
   turn, the text that holds `m` names that state as `m.inner`. The

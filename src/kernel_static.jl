@@ -713,11 +713,9 @@ end
 # The quantity from which a copy gives `d` the value of the field that its source has as `n`, or `nothing` where
 # `d` has that value already, or no quantity to take it.
 #
-# Where the build knows `d`, `n` has to be known as the same: any other value is one that the updates of the
-# state would not go by. Where it knows `n`, the number is written: from the quantity that holds it
-# (`_built_quantity`), which is set before the first step, and not from a quantity of the name itself. A call
-# that is told `fast` makes one of those where it stands (`_kernel_expand`), and in a branch that the run does not
-# take, nothing sets it. A `Symbol` or `nothing` is no value of the run, so no quantity can take it, and such a
+# Where the build knows `d`, `n` has to be known as the same value: any other is one that the updates of the
+# state would not go by. Where it knows `n`, the number is written, from the quantity that holds it
+# (`_built_quantity`). A `Symbol` or `nothing` is no value of the run, so no quantity can take it, and such a
 # copy is refused. A copy under a new name keeps it (`_clone_record!`), for a copy back.
 function _kernel_copied(s, d::Symbol, n::Symbol)
     ctx = s.source
@@ -749,12 +747,15 @@ function _kernel_copied(s, d::Symbol, n::Symbol)
         ". Copy the fields that the run gives one by one, as in `gate.field = spare.field`"))
 end
 
-# Whether the name `n` stands for what the build knows as `known`. A name that a copy made can be given another
-# value by any text of the method, also by one that is built later and runs earlier, in a loop. So it is noted here,
-# with `said` for the field that takes the value, the copy leaves a mark where it stands (`_kernel_returned`), and the
-# finished body is asked (`_check_returned`).
+# Whether the name `n` stands for the value that the build knows as `known`. The two can be known in two ways, as two
+# names of `constants` with one value, or one of them and what an equation of a held state fixed. The build decides by
+# the value, so the value is compared. A name that a copy made can be given another value by any text of the method,
+# also by one that is built later and runs earlier, in a loop. So it is noted here, with `said` for the field that
+# takes the value, the copy leaves a mark where it stands (`_kernel_returned`), and the finished body is asked
+# (`_check_returned`).
 function _known_again!(ctx, n::Symbol, @nospecialize(known), said::Symbol)
-    _known_origin(ctx, n) === known || return false
+    origin = _known_origin(ctx, n)
+    !isnothing(origin) && _known_value(ctx, origin) === _known_value(ctx, known) || return false
     isnothing(_known_name(ctx, n)) && push!(ctx.build.returned, (n, known, said))
     true
 end
@@ -806,11 +807,12 @@ _kernel_slots(::_Built) = throw(ArgumentError(
     "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
     "give the value of the run another name"))
 
-# A quantity where an equation reads it.
+# A quantity where an equation reads it, and one of `constants` where a call is told its name (`_kernel_expand`).
 function _read_quantity(s, x::Symbol)
     ctx = s.source
     if isdefined(s.constants, x)
-        # A number given by name in `constants` that nothing has set is set before the first step.
+        # A number given by name in `constants` is set before the first step, once. The place that reads it can stand in
+        # a branch or a loop that the run does not take, and any other place reads the same quantity.
         value = getfield(s.constants, x)
         value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x) &&
             push!(s.prologue, _source_literal(ctx, x, value))
