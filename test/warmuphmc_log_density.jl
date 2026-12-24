@@ -62,6 +62,13 @@ function after(state, method, rounds)
     foreach(_ -> run!(state, method.method), 1:rounds)
     values_of(state, method)
 end
+# One round of compiled Julia from what `state` carries. The target is inside, so the round calls no function.
+function compiled_round(method, state)
+    start = values_of(state, method)
+    prototypes = merge(method.prototypes, NamedTuple{warmuphmc_carried(method)}(start))
+    workspace = prepare_julia(round_program(method, method.data), prototypes; method.data)
+    Tuple(transition!(workspace, map(destination, start), nothing; inputs=(start..., read!(state, :data))))
+end
 
 @testset "a log density gives the chain of a black box of its function: $label" for (label, density, box, data) in (
         ("without data", unit_density, unit_box(), nothing),
@@ -132,6 +139,76 @@ end
     @test isempty(disagreeing(names, after(called.fresh(; data=second_data), called.method, 1), results[2]))
 end
 
+# Counts with a log-linear rate: the data hold integers beside floating-point numbers.
+@kernel count_density(parameters, observed) = begin
+    log_rate = observed.x * parameters
+    log_posterior = sum(observed.counts .* log_rate .- exp.(log_rate)) - sum(abs2, parameters) / 2
+    return log_posterior
+end
+counts(n) = (; observations(n).x, counts=[mod(i, 3) for i in 1:n])
+
+# A fraction where the model counts would be an integer after a cast, 1.5 the count 1. No form of the method casts it.
+@testset "data of another kind are refused by the name of their entry" begin
+    data = counts(6)
+    (; method, prototype, fresh) = diagonal(; data, logdensity=count_density, ad_backend=AD)
+    start = values_of(fresh(), method)
+    workspace = prepare_julia(round_program(method, method.data),
+        merge(method.prototypes, NamedTuple{warmuphmc_carried(method)}(start)); method.data)
+    compiled(other) = transition!(workspace, map(destination, start), nothing; inputs=(start..., other))
+    for (other, words) in (
+            ((; data.x, counts=[1.5; data.counts[2:end]]), "`data.counts` holds Float64 values, and Int64 values"),
+            ((; x=round.(Int, data.x), data.counts), "`data.x` holds Int64 values, and Float64 values"),
+            ((; x=Float32.(data.x), data.counts), "`data.x` holds Float32 values, and Float64 values"),
+            ((; x=data.x[:, 1], data.counts), "`data.x` has 1 axis, and 2 axes"),
+            ((; data.x, counts=1), "`data.counts` is of type Int64, and of type Vector{Int64}"),
+            ((; data.x, y=data.counts), "`data` has the fields (x, y), and (x, counts)"),
+            ((; data.x), "`data` has the fields (x), and (x, counts)"),
+            ((; data..., weights=ones(6)), "`data` has the fields (x, counts, weights), and (x, counts)"),
+            ((; data.counts, data.x), "`data` has the fields (counts, x), and (x, counts)"),
+            ((data.x, data.counts), "`data` is of type Tuple{Matrix{Float64}, Vector{Int64}}, and of type"))
+        @test occursin(words, refusal(() -> fresh(; data=other)))
+        @test occursin("in the data that the method was built with", refusal(() -> fresh(; data=other)))
+        @test refusal(() -> compiled(other)) != "no refusal"
+    end
+    @test occursin("expected a data array with element type Int64 and 1 dimensions", refusal(() ->
+        compiled((; data.x, counts=[1.5; data.counts[2:end]]))))
+    # Another length is another dataset of the same model.
+    longer = counts(9)
+    @test isempty(disagreeing(warmuphmc_carried(method), Tuple(compiled(longer)),
+        after(fresh(; data=longer), method, 1)))
+    # A batch asks every chain: data that are equal as numbers may be of another kind.
+    floating = fresh(; key=18)
+    assign!(floating, :data, (; data.x, counts=Float64.(data.counts)))
+    @test isequal(read!(floating, :data), data)
+    @test occursin("`data.counts` holds Float64 values", refusal(() -> quorum_state([fresh(), floating], method)))
+end
+
+# What the interpreter and an emitted module ask of the data, for examples of every form that a record of data has.
+@testset "what sets data apart from an example" begin
+    fault(example, value) = RKM._data_fault("d", example, value)
+    @test isnothing(fault(1.5, 2.5)) && isnothing(fault([1.5], Float64[])) && isnothing(fault("a", "b"))
+    @test isnothing(fault([1.5], view([1.5, 2.5], 1:1)))
+    @test fault(1.5, 2) == "`d` is of type Int64, and of type Float64"
+    @test isnothing(fault((1, [2.0]), (3, [4.0, 5.0])))
+    @test fault((1, [2.0]), (3,)) == "`d` has 1 entry, and 2 entries"
+    @test fault((1, [2.0]), (3, [4])) == "`d[2]` holds Int64 values, and Float64 values"
+    @test fault((; a=(; b=[true])), (; a=(; b=[1]))) == "`d.a.b` holds Int64 values, and Bool values"
+    # Rows of different lengths.
+    @test isnothing(fault([[1.0], [2.0, 3.0]], [[4.0]]))
+    @test fault([[1.0]], [[1]]) == "`d` holds Vector{Int64} values, and Vector{Float64} values"
+    # The same examples as an emitted module knows them.
+    kind(example) = RKM._data_kind(typeof(example))
+    @test kind(1.5) == "(\"numbers\", \"float64\", 0)"
+    @test kind(UInt8[1;;]) == "(\"numbers\", \"uint8\", 2)"
+    @test kind([true]) == "(\"numbers\", \"bool\", 1)"
+    @test kind([1.0im]) == "(\"numbers\", \"complex128\", 1)"
+    @test kind([[1.0]]) == "(\"rows\", (\"numbers\", \"float64\", 1))"
+    @test kind((; a=1)) == "(\"record\", ((\"a\", (\"numbers\", \"int64\", 0)),))"
+    @test kind(("c", 2.0f0)) == "(\"tuple\", ((\"any\",), (\"numbers\", \"float32\", 0),))"
+    @test kind((;)) == "(\"record\", ())"
+    @test kind(Real[1]) == kind(["a"]) == kind('a') == kind(big"1.0") == "(\"any\",)"
+end
+
 @testset "the chains of a quorum have one dataset" begin
     data = observations(6)
     (; method, fresh) = diagonal(; data, logdensity=regression, ad_backend=AD)
@@ -141,6 +218,30 @@ end
     @test occursin("the chains of a batch have the same data", refusal(() ->
         quorum_state([fresh(), fresh(; key=18, data=observations(9))], method)))
 end
+
+# What a chain carries, in the form of `warmuphmc_state_spec`: a module in JAX starts from one of these and ends at
+# another.
+snapshot(state, method) = (; position=copy(read!(state, :position)), inverse_mass=copy(read!(state, :inverse_mass)),
+    spec=[(; name=String(name), RKM._whmc_spec_value(value)...)
+        for (name, value) in zip(warmuphmc_carried(method), values_of(state, method))])
+function in_jax(write_files)
+    haskey(ENV, "RK_JAX_PYTHON") ||
+        return @test_skip "set RK_JAX_PYTHON to run rounds of a JAX module that is given its data"
+    mktempdir() do directory
+        write_files(directory)
+        script = joinpath(@__DIR__, "warmuphmc_log_density.py")
+        environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
+            "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
+        @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
+    end
+end
+# The emitted module goes from the interpreter's values `start` to its values `stop`, by a move into a new frame where
+# `move` says so, and by `rounds` rounds.
+rounds_in_jax(method, data, start, stop; rounds, move=false) = in_jax() do directory
+    write(joinpath(directory, "framed.py"), emitted(method))
+    write(joinpath(directory, "framed.json"), JSON.json((; data, start, stop, rounds, move)))
+end
+emitted(method) = jax_source(method, warmuphmc_carried(method))
 
 # The one-cell funnel in the model's coordinates, with its observation as the data. `_one_cell_sampler` is the same
 # density and its gradient in the sampler's frame.
@@ -159,25 +260,33 @@ one_cell_box() = BlackBoxKernel(:value_and_gradient;
         segment_evaluations=24, segment_length=8, key=0)
     to_model, randomness = one_cell_kernels().map, warmuphmc_randomness(:stream)
     chain(prototype; target...) = (method = warmuphmc_method(; prototype, to_model, randomness, target...);
-        (method, after(warmuphmc_state(method, prototype; key=17, position=[0.3, -0.4, 0.2],
-            inverse_mass=[0.5, 1.0, 1.5]), method, 3)))
-    plain, reference = chain(warmuphmc_prototype(Float64, 3; settings...); value_and_gradient=one_cell_target(m))
+        (method, warmuphmc_state(method, prototype; key=17, position=[0.3, -0.4, 0.2], inverse_mass=[0.5, 1.0, 1.5])))
+    plain, state = chain(warmuphmc_prototype(Float64, 3; settings...); value_and_gradient=one_cell_target(m))
+    names, reference = warmuphmc_carried(plain), after(state, plain, 3)
     data = warmuphmc_prototype(Float64, 3; settings..., data=one_cell_data(m))
     for target in ((; logdensity=one_cell_density, ad_backend=AD), (; value_and_gradient=one_cell_box()))
-        method, values = chain(data; target...)
-        @test warmuphmc_carried(method) == warmuphmc_carried(plain)
-        @test isempty(disagreeing(warmuphmc_carried(plain), values, reference))
+        method, state = chain(data; target...)
+        @test warmuphmc_carried(method) == names
+        @test isempty(disagreeing(names, after(state, method, 3), reference))
     end
+    # Compiled Julia maps the position, adds the log Jacobian and differentiates the whole as the interpreter does.
+    method, state = chain(data; logdensity=one_cell_density, ad_backend=AD)
+    compiled, first_state = compiled_round(method, state), snapshot(state, method)
+    @test isempty(disagreeing(names, compiled, after(state, method, 1)))
+    @test read!(state, :transitions) > 0 && read!(state, :control) == [0.4]
+    foreach(_ -> run!(state, method.method), 1:2)
+    rounds_in_jax(method, one_cell_data(m), first_state, snapshot(state, method); rounds=3)
 end
 
 # The chain evaluates its target at its current point when it moves into a new frame. Every chain here makes the same
 # move: from what one chain carried when it had chosen new controls.
 @testset "a density in the model's coordinates when a chain changes its centring" begin
     m = OneCellFunnel(1.5, 0.05)
-    settings = (; n_cells=1, control=[0.0], centering=:adapt, indices=[1], n_draws=300, segment_evaluations=1)
-    centering = one_cell_kernels()
-    chain(prototype; target...) = (method = warmuphmc_method(; prototype, centering, ad_backend=AD, target...);
-        (method, warmuphmc_state(method, prototype; key=UInt64(1), position=0.5 .* randn(Xoshiro(1), 3),
+    settings = (; n_cells=1, control=[0.0], centering=:adapt, indices=[1], n_draws=300, segment_evaluations=1, key=0)
+    centering, randomness = one_cell_kernels(), warmuphmc_randomness(:stream)
+    chain(prototype; target...) = (method = warmuphmc_method(; prototype, centering, randomness, ad_backend=AD,
+            target...);
+        (method, warmuphmc_state(method, prototype; key=1, position=0.5 .* randn(Xoshiro(1), 3),
             inverse_mass=ones(3))))
     plain, state = chain(warmuphmc_prototype(Float64, 3; settings...); value_and_gradient=one_cell_target(m))
     names = warmuphmc_carried(plain)
@@ -200,6 +309,17 @@ end
         source = jax_source(method, names)
         @test occursin("_between.prepare_data(data)", source)
     end
+    # The round after the move, in the new frame: as compiled Julia, and with the move in JAX.
+    method, moved = chain(data; logdensity=one_cell_density)
+    foreach((name, value) -> assign!(moved, name, deepcopy(value)), names, chosen)
+    assign!(moved, :segment_evaluations, 64)
+    before = snapshot(moved, method)
+    RKM._between!(moved, method)
+    @test !iszero(read!(moved, :control))
+    compiled, evaluations = compiled_round(method, moved), read!(moved, :evaluations)
+    @test isempty(disagreeing(names, compiled, after(moved, method, 1)))
+    @test read!(moved, :evaluations) > evaluations
+    rounds_in_jax(method, one_cell_data(m), before, snapshot(moved, method); rounds=1, move=true)
 end
 
 @testset "what a log density is refused for" begin
@@ -235,6 +355,14 @@ end
     end
     kernel(have) = PureKernel(own_gradient; have, want=(:logdensity, :gradient))
     @test diagonal(; data, value_and_gradient=kernel((:position, :control, :observed))).method isa QuorumMethod
+    # Its names are its own, as those of a log density are.
+    @kernel own_names(data, q, observed) = begin
+        residual = observed.y .- observed.x * data
+        logdensity = -sum(abs2, residual) / 2
+        gradient = transpose(observed.x) * residual
+        return logdensity, gradient
+    end
+    @test diagonal(; data, value_and_gradient=own_names).method isa QuorumMethod
     @kernel unit_gradient(position, control) = begin
         logdensity = -sum(abs2, position) / 2
         gradient = -position
@@ -269,6 +397,7 @@ end
         statuses=CENTERING_STATUSES, options...)
     @test isempty(build().data)
     @test build(; data=(:weights,)).data == [:weights]
+    @test build(; data=:weights).data == [:weights]
     @test occursin("must be a source quantity", refusal(() -> build(; data=(:summary,))))
     @test occursin("each chain's own", refusal(() -> build(; data=(:verdict,))))
     @test occursin("the method writes", refusal(() -> build(; data=(:clock,))))
@@ -284,8 +413,6 @@ end
     @test occursin("jax_source(method, carried)", refusal(() -> jax_source(build(; data=(:weights,)))))
 end
 
-emitted(method) = jax_source(method, warmuphmc_carried(method))
-
 @testset "a module with a log density inside takes the data" begin
     data = observations(6)
     own, called = diagonal(; data, logdensity=regression, ad_backend=AD), diagonal(; data, value_and_gradient=black_box())
@@ -294,6 +421,9 @@ emitted(method) = jax_source(method, warmuphmc_carried(method))
     @test occursin("jax.value_and_grad", inside)
     @test all(source -> occursin("DATA = (\"data\",)", source) && occursin("def prepare_data(data):", source),
         (inside, bound))
+    # The module knows the kind of its data: the entries, their types and their numbers of axes.
+    @test all(source -> occursin("_check_data(\"data\", data, (\"record\", ((\"x\", (\"numbers\", \"float64\", 2)), " *
+        "(\"y\", (\"numbers\", \"float64\", 1)),)))", source), (inside, bound))
     # `bind(data=…)` gives the module its data, so a black box has another name.
     @test occursin("`bind` takes the data as `data`", refusal(() ->
         emitted(diagonal(; data, value_and_gradient=black_box(:data)).method)))
@@ -302,22 +432,26 @@ emitted(method) = jax_source(method, warmuphmc_carried(method))
 end
 
 @testset "rounds in JAX with the data of two fits" begin
-    if haskey(ENV, "RK_JAX_PYTHON")
-        mktempdir() do directory
-            data = observations(6)
-            (; method, prototype) = diagonal(; data, logdensity=regression, ad_backend=AD)
-            write(joinpath(directory, "density.py"), emitted(method))
-            write(joinpath(directory, "black_box.py"), emitted(diagonal(; data, value_and_gradient=black_box()).method))
-            write(joinpath(directory, "spec.json"), JSON.json(warmuphmc_state_spec(method, prototype)))
-            rows(d) = (; x=[collect(row) for row in eachrow(d.x)], d.y)
-            write(joinpath(directory, "data.json"), JSON.json([rows(data), rows(observations(9))]))
-            script = joinpath(@__DIR__, "warmuphmc_log_density.py")
-            environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
-                "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
-            @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
-        end
-    else
-        @test_skip "set RK_JAX_PYTHON to run rounds of a JAX module that is given its data"
+    in_jax() do directory
+        data = observations(6)
+        (; method, prototype) = diagonal(; data, logdensity=regression, ad_backend=AD)
+        write(joinpath(directory, "density.py"), emitted(method))
+        write(joinpath(directory, "black_box.py"), emitted(diagonal(; data, value_and_gradient=black_box()).method))
+        write(joinpath(directory, "spec.json"), JSON.json(warmuphmc_state_spec(method, prototype)))
+        rows(d) = (; x=[collect(row) for row in eachrow(d.x)], d.y)
+        write(joinpath(directory, "data.json"), JSON.json([rows(data), rows(observations(9))]))
+    end
+end
+
+@testset "a JAX module refuses data of another kind" begin
+    in_jax() do directory
+        data = counts(6)
+        write(joinpath(directory, "counts.py"), emitted(diagonal(; data, logdensity=count_density, ad_backend=AD).method))
+        write(joinpath(directory, "counts.json"), JSON.json((; x=[collect(row) for row in eachrow(data.x)], data.counts)))
+        # The check alone, for the forms of data that no module here reads.
+        example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a")
+        write(joinpath(directory, "check.py"),
+            RKM._JAX_DATA_CHECK * "\nKIND = " * RKM._data_kind(typeof(example)) * "\n")
     end
 end
 

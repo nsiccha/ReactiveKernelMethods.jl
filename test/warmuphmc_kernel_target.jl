@@ -133,6 +133,28 @@ end
     @test occursin("takes the position and the centring controls", refusal(() -> build(returning_position_target)))
 end
 
+# The names of a kernel are its own, so one of the chain's may stand for another input: here the position is called
+# `control`, and there the controls are called `position`.
+@kernel position_as_control(control, q) = begin
+    logdensity = -dot(control, control) / 2
+    gradient = -control
+end
+@kernel controls_as_position(q, position) = begin
+    logdensity = -dot(q, q) / 2
+    gradient = -q
+end
+@testset "a kernel has names of its own: $label" for (label, build) in (("diagonal", diagonal), ("dense", dense))
+    plain = build(kernel_target())
+    names, a = warmuphmc_carried(plain.method), plain.fresh()
+    run!(a, plain.method.method)
+    for (kernel, have) in ((position_as_control, (:control, :q)), (controls_as_position, (:q, :position)))
+        own = build(PureKernel(kernel; have, want=WANT))
+        b = own.fresh()
+        run!(b, own.method.method)
+        @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, own.method)))
+    end
+end
+
 @testset "a kernel that names its results gives them in the order it names them: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
     plain = build(kernel_target())

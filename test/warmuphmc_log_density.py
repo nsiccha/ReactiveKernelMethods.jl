@@ -1,10 +1,15 @@
-"""A warm-up's module with a log density inside, given its data, against its twin with a bound target.
+"""Warm-up modules with a log density inside, given the data of a fit with ``bind(data=module.prepare_data(data))``.
 
 Usage: python test/warmuphmc_log_density.py <directory written by test/warmuphmc_log_density.jl>
 
-Both modules take the data of a fit with ``bind(data=module.prepare_data(data))``. For each of two datasets of
-different length both start from the state that ``rkm_warmuphmc.warmuphmc_state`` builds and run three rounds. Keys,
-counts and flags must be equal, and floating-point values agree to a scaled deviation of 1e-7.
+The files of the directory say what is checked:
+
+- ``density.py`` against ``black_box.py``, its twin with a bound target. For each of two datasets of different length
+  both start from the state that ``rkm_warmuphmc.warmuphmc_state`` builds and run three rounds.
+- ``framed.py``, whose density stands in a centring frame, against the values of Julia's interpreter.
+- ``counts.py``, which refuses data of another kind than its own.
+
+Keys, counts and flags must be equal, and floating-point values agree to a scaled deviation of 1e-7.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -13,6 +18,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import json
+from collections import namedtuple
 from pathlib import Path
 
 import jax
@@ -54,8 +60,103 @@ def compare(names, got, want):
                 np.testing.assert_array_equal(g, w, err_msg=name)
 
 
-def main(directory):
-    directory = Path(directory)
+def refused(words, function, *args, **kwargs):
+    try:
+        function(*args, **kwargs)
+    except ValueError as error:
+        assert words in str(error), error
+    else:
+        raise AssertionError(f"nothing was refused: {words}")
+
+
+def framed(directory):
+    """The interpreter's values before a move and some rounds become those after them."""
+    case = json.loads((directory / "framed.json").read_text())
+    module = load_module(directory / "framed.py")
+    assert module.TARGET_BINDING is None
+
+    def written(chain):
+        return warmuphmc_state(module, chain["spec"], key=None, position=chain["position"],
+                               inverse_mass=chain["inverse_mass"], dtype=jnp.float64)
+
+    fit = module.bind(data=module.prepare_data(case["data"]))
+    state = written(case["start"])
+    if case["move"]:
+        carried = module.QUANTITIES[:-1]
+        assert bool(state[0][module.BETWEEN_WHEN]), "the chain has chosen no new frame"
+        moved = jax.jit(fit.between)(state)
+        control = carried.index("control")
+        assert not np.array_equal(moved[0][control], state[0][control])
+        state = moved
+    run = jax.jit(fit.run)
+    for _ in range(case["rounds"]):
+        state = run(state)
+    compare(module.QUANTITIES[:-1], state[0], written(case["stop"])[0])
+    print(f"{len(state[0])} carried values are the interpreter's after {case['rounds']} rounds in a centring frame")
+
+
+def other_data(directory):
+    """NumPy would cast each of these without a word, or read another entry."""
+    module = load_module(directory / "counts.py")
+    data = json.loads((directory / "counts.json").read_text())
+    x, counts = np.asarray(data["x"]), np.asarray(data["counts"])
+    assert x.dtype == np.float64 and counts.dtype.kind == "i"
+    prepare = module.prepare_data
+    swapped, named = namedtuple("Swapped", "counts x"), namedtuple("Named", "x counts")
+    for given, words in (
+            ({"x": x, "counts": [1.5, *data["counts"][1:]]}, "`data.counts` holds float64 values, and int64 values"),
+            ({"x": x, "counts": counts.astype(float)}, "`data.counts` holds float64 values, and int64 values"),
+            ({"x": x, "counts": counts > 0}, "`data.counts` holds bool values, and int64 values"),
+            ({"x": np.ones_like(x, dtype=np.int64), "counts": counts}, "`data.x` holds int64 values, and float64 values"),
+            ({"x": x, "counts": np.full(6, 2**63, dtype=np.uint64)},
+             "`data.counts` holds integers that do not fit int64, its type"),
+            ({"x": x[:, 0], "counts": counts}, "`data.x` has 1 axis, and 2 axes"),
+            ({"x": x, "counts": 1}, "`data.counts` has 0 axes, and 1 axis"),
+            ({"x": x}, "`data` has the fields (x), and (x, counts)"),
+            ({"x": x, "y": counts}, "`data` has the fields (x, y), and (x, counts)"),
+            ({"x": x, "counts": counts, "weights": x}, "`data` has the fields (x, counts, weights), and (x, counts)"),
+            (swapped(counts, x), "`data` has the fields (counts, x), and (x, counts)"),
+            ((x,), "`data` is of type tuple with 1 entry, and a record of (x, counts)"),
+            (x, "`data` is of type ndarray with 6 entries, and a record of (x, counts)"),
+    ):
+        refused(words, prepare, given)
+        refused("in the data that the method was built with", prepare, given)
+    # The same kinds in another width, in lists, in another order and by position are the same data. A list without
+    # entries has no kind.
+    want = prepare({"x": x, "counts": counts})
+    for given in ({"counts": counts.astype(np.uint8), "x": x}, data, (x, counts), named(x, counts)):
+        got = prepare(given)
+        assert jax.tree.structure(got) == jax.tree.structure(want)
+        assert jax.tree.all(jax.tree.map(np.array_equal, got, want))
+    prepare({"x": np.zeros((0, 3)), "counts": []})
+    # What `prepare_data` did not return is no data for `bind`.
+    for raw in ({"x": x, "counts": counts}, (x, counts), want["round"]):
+        refused("`bind(data=prepare_data(data))`", module.bind, data=raw)
+    print("data of another kind are refused by the name of their entry")
+
+
+def check_alone(directory):
+    """The forms of data that no module here reads: rows of their own lengths, a tuple, records and text."""
+    scope = {}
+    exec((directory / "check.py").read_text(), scope)
+    good = {"rows": [[1.0], [2.0, 3.0]], "pair": (1, [True]), "records": [{"a": 1.0, "b": 2}], "label": "a"}
+
+    def check(**changed):
+        scope["_check_data"]("data", {**good, **changed}, scope["KIND"])
+
+    check()
+    check(rows=[], records=[], label=None)
+    for words, changed in (
+            ("`data.rows[1]` holds int64 values, and float64 values", {"rows": [[1.0], [2]]}),
+            ("`data.rows` is of type float, and a list of rows", {"rows": 1.0}),
+            ("`data.pair` is of type tuple with 1 entry, and a tuple of 2 entries", {"pair": (1,)}),
+            ("`data.pair[1]` holds int64 values, and bool values", {"pair": (1, [1])}),
+            ("`data.records[0].b` holds float64 values, and int64 values", {"records": [{"a": 1.0, "b": 2.5}]}),
+    ):
+        refused(words, check, **changed)
+
+
+def two_fits(directory):
     spec, datasets = (json.loads((directory / f"{name}.json").read_text()) for name in ("spec", "data"))
     datasets = [{name: np.asarray(value) for name, value in data.items()} for data in datasets]
     density, black_box = (load_module(directory / f"{name}.py") for name in ("density", "black_box"))
@@ -89,6 +190,15 @@ def main(directory):
         else:
             raise AssertionError("a round ran without its data")
     print(f"{len(carried)} carried values agree after three rounds for {len(datasets)} datasets")
+
+
+def main(directory):
+    directory = Path(directory)
+    checks = {"density.py": two_fits, "framed.py": framed, "counts.py": other_data, "check.py": check_alone}
+    present = [check for name, check in checks.items() if (directory / name).exists()]
+    assert present, f"{directory} holds no module"
+    for check in present:
+        check(directory)
 
 
 if __name__ == "__main__":
