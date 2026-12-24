@@ -194,12 +194,6 @@ end
     return proposed
 end
 
-# Forget every estimate: the rule begins again.
-@kernel restart_step_size!(rule) = begin
-    rule.total = zero(rule.total)
-    rule.weight = zero(rule.weight)
-end
-
 # The rule of the scale: the running mean and variance of positions that
 # count with a weight each (West's update of weighted moments, 1979).
 # `moments` is `(; weight, mean, spread)`, and `spread ./ weight` is the
@@ -227,20 +221,46 @@ end
     return step_size, failed
 end
 
-# Stage 2: `n` more steps, whose positions give the scale: the standard
-# deviation of each coordinate, where the steps found one. The flow's unit of
-# length changes with the scale, by the factor `stretch` (the root mean square
-# of new scale over old), so the step size is divided by it and the rule of
-# the step size begins again. The decoherence length becomes sqrt(d), which is
-# the size of a target of unit variances (arXiv:2212.08549, section 2.6).
-# A step that was not taken gives no position.
+# Stage 2: `n` more steps. The positions of its first part give the scale, the
+# standard deviation of each coordinate where the steps found one, and the last
+# fifth of its steps, at least five, runs at that scale. A step that was not
+# taken gives no position. The decoherence length becomes sqrt(d), which is the
+# size of a target of unit variances (arXiv:2212.08549, section 2.6).
 #
-# A stage of fewer than ten positions leaves the scale, as one position does.
-# Two positions give a coordinate half of its move from the one to the other,
-# which is near zero for a coordinate that the direction hardly points along,
-# and at that scale the coordinate hardly moves again. Ten is the count from
-# which the standard deviation of `n` independent normal draws is above half
-# of the true one 98 times in 100; for two draws it is 48 times, for five 87.
+# The flow's unit of length changes with the scale, and the step size with it.
+# Coordinate i, with the scale s_i and the standard deviation σ_i, adds to the
+# variance of the energy error in proportion to (step_size s_i / σ_i)^q, with q
+# the rule's exponent. If the new scale is the standard deviation, the step size
+# at the same target is the old one times
+#
+#     carry = mean((old scale / new scale)^q)^(1 / q),
+#
+# which the coordinate sets whose scale shrank most. The rule's estimates are
+# taken along: each stands for a size to the power -q, so their sum is divided
+# by carry^q. Written with logarithms and the largest term taken out, the sum
+# does not overflow, and with a scale that is left the carry is exactly 1.
+#
+# The scale is an estimate, and of positions that are not independent: after
+# 100 steps the scale of the one narrow coordinate of a Gaussian was 0.3 of its
+# standard deviation in one run of a hundred, and the size carried over was then
+# three times too large. That multiplies the variance of the energy error by
+# 3^6, and MCLMC has no accept step to remove the bias. So the rule goes on for
+# the last fifth of the stage, and the size that the stage returns was tried at
+# the new scale. An estimate that is too large counts with its q-th power, so a
+# few steps bring such a size down. The steps are the stage's own: no call of
+# the target is added. BlackJAX 1.7.1 does this with steps of its own, a third
+# of the stage's number, and leaves the step size as it was.
+#
+# The step that sets the scale is one of the loop's, and the loop is one. With a
+# loop for each part the program would hold the step twice.
+#
+# A first part with fewer than ten positions leaves the scale, as one position
+# does, so the stage needs fifteen steps to set one. Two positions give a
+# coordinate half of its move from the one to the other, which is near zero for
+# a coordinate that the direction hardly points along, and at that scale the
+# coordinate hardly moves again. Ten is the count from which the standard
+# deviation of `n` independent normal draws is above half of the true one 98
+# times in 100; for two draws it is 48 times, for five 87.
 # The positions of a chain are not independent, so ten is a lower bound for a
 # stage that estimates anything, and no length to choose.
 #
@@ -263,22 +283,29 @@ end
     moments.weight = zero(moments.weight)
     moments.spread = zero(moments.spread)
     failed = 0
-    for _ in 1:n
+    last_position = n - max(div(n, 5), 5)
+    for i in 1:n
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
         failed += ifelse(isfinite(energy_error), 0, 1)
         if isfinite(energy_error)
             fit_moments!(moments; x = z.position, weight = step_size)
         end
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
+        if i == last_position
+            variance = moments.spread ./ moments.weight
+            enough = i - failed >= 10
+            new_scale = ifelse.(enough .& (variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
+            power = 2 * (rule.order + 1)
+            narrowing = log.(z.scale ./ new_scale)
+            most = maximum(narrowing)
+            carry = exp(most + log(sum(exp.(power .* (narrowing .- most))) / length(z.position)) / power)
+            z.scale = new_scale
+            rule.total = rule.total / carry^power
+            step_size = step_size * carry
+            decoherence_length = sqrt(oftype(step_size, length(z.position)))
+        end
     end
-    variance = moments.spread ./ moments.weight
-    enough = n - failed >= 10
-    new_scale = ifelse.(enough .& (variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
-    ratio = new_scale ./ z.scale
-    stretch = sqrt(dot(ratio, ratio) / length(z.position))
-    z.scale = new_scale
-    restart_step_size!(rule)
-    step_size = step_size / stretch
+    # A stage of fewer than six steps has no step that sets the length.
     decoherence_length = sqrt(oftype(step_size, length(z.position)))
     return step_size, decoherence_length, failed
 end
@@ -716,19 +743,22 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    weight of the width `trust` in the ratio of the two step sizes. The step
    size keeps adapting through the other two stages.
 2. **Scale.** The standard deviation of each coordinate, from the positions of
-   this stage weighted by their step sizes, becomes the `scale` (standard
-   deviations, not variances); the step size is carried over into the scale's
-   unit, and the decoherence length becomes `sqrt(d)`. The stage should be
-   many times as long as the chain takes to forget its position in its slowest
-   coordinate: with the effective sample size `n_eff` a coordinate's standard
-   deviation is off by the fraction `1 / sqrt(2 n_eff)`, 7% at a hundred, and
-   a stage that sees a piece of the path alone gives a scale that is too
-   small. A stage with fewer than ten positions leaves the scale as it was,
-   as `n_scale=0` does; a step that was not taken gives none. Ten independent
-   draws are the fewest whose standard deviation is above half of the true one
-   98 times in 100, and two give one near zero for some coordinate, which then
-   hardly moves again. Ten is where the stage begins to estimate, and no
-   length to choose. Nothing bounds the new scale against the old one.
+   the stage's first part weighted by their step sizes, becomes the `scale`
+   (standard deviations, not variances), and the decoherence length becomes
+   `sqrt(d)`. The step size is carried over into the scale's unit, and the last
+   fifth of the stage's steps, at least five, runs at the new scale with the
+   rule going on. The stage should be many times as long as the chain takes to
+   forget its position in its slowest coordinate: with the effective sample
+   size `n_eff` a coordinate's standard deviation is off by the fraction
+   `1 / sqrt(2 n_eff)`, 7% at a hundred, and a stage that sees a piece of the
+   path alone gives a scale that is too small. A stage of fewer than fifteen
+   steps leaves the scale as it was, as `n_scale=0` does, and so does a longer
+   one whose first part has fewer than ten positions; a step that was not taken
+   gives none. Ten independent draws are the fewest whose standard deviation is
+   above half of the true one 98 times in 100, and two give one near zero for
+   some coordinate, which then hardly moves again. Fifteen is where the stage
+   begins to estimate, and no length to choose. Nothing bounds the new scale
+   against the old one.
 3. **Decoherence length.** The stage's `n` positions give each coordinate an
    effective sample size `n_eff` ([`effective_sample_size`](@ref), one chain,
    not split), and `n / n_eff` is the number of steps the chain takes for one
@@ -744,30 +774,27 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    gives `n` positions at most the size `n log10(n)`, which is below `n` for
    fewer than ten.
 
-**The step size is at its target after a third stage of many steps.** The
-second stage ends with the rule forgetting its estimates, as the unit of
-length changes there, and with the step size divided by the root mean square of
-new scale over old. That size is where the rule starts again, and not a tuned
-one. Where the scales of a few coordinates changed most it is far too small: on
-a Gaussian with the standard deviations 1, 1, 1, 1 and 100, tuned from a unit
-scale, by about 40 times.
+**The returned step size was tried at the returned scale, whatever the length
+of the third stage.** Where the second stage sets the scale, it converts the
+step size and the rule's estimates to it by the rule's own law: the size at the
+target goes as `mean((old scale / new scale)^q)^(1 / q)` with `q = 2 (order + 1)`,
+if the new scale is the standard deviation. A scale from few positions is not,
+so the stage's last fifth runs at the new scale, and the third stage goes on
+with the same estimates.
 
-- With `n_length=0` the size carried over is the one returned, and no step was
-  taken with it at the new scale. (With `n_scale=0` as well it is the first
-  stage's, whose scale has not changed.)
-- A third stage shorter than `n_averaged` returns the average over its own few
+- With `n_length=0` the returned size is the one that the second stage ends
+  with, and the returned length is `sqrt(d)`: a caller who samples with that
+  length needs no third stage. On four Gaussians of 5 and 50 coordinates the
+  size was between 0.55 and 1.4 times the one that the rule settles at with
+  that scale, in 98 of 100 runs with a second stage of 100 or 300 steps, and
+  up to 1.8 times it with one of 15 to 30 steps.
+- Once settled, the size varies from run to run by 5% to 11%, as one standard
+  deviation, on Gaussians of 5 to 300 coordinates. `n_averaged` sets that
+  spread, and longer stages do not lower it further.
+- A tuning of fewer than `n_averaged` steps in all has only its own few
   estimates. An energy error is a random number and its square one estimate,
-  so after a stage of one step the variance at the returned size can be many
-  times the target, or a small part of it.
-- After `n_averaged` steps of the third stage the size is nearly as close to
-  the one at the target as the rule brings it. On Gaussians of 5 to 300
-  coordinates it varied from run to run by 6% to 11% after 50 steps and by 5%
-  to 10% after 500, as one standard deviation: `n_averaged` sets that spread,
-  and a longer stage does not lower it further.
-
-To sample with the length `sqrt(d)`, give the third stage its steps all the
-same and pass `decoherence_length = sqrt(d)` to the step in place of the one
-that the tuning returns.
+  so after one step the variance at the returned size can be many times the
+  target, or a small part of it.
 
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
