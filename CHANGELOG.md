@@ -9,6 +9,66 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### The bulk and tail ESS follow MCMCDiagnosticTools
+
+- **Breaking: every bulk and tail ESS changes.** `coordinate_ess_rhat`,
+  `worst_ess_rhat`, the kernel `ess_rhat_point` and `ess_rhat_method` took
+  the ESS as numpyro 0.22 does, on the chains as they are. They now take it
+  by the rule of MCMCDiagnosticTools 0.3.20, written out in this package and
+  held to that library's recorded numbers: each chain is cut in two, a pair
+  of lags counts for no more than the pair before it, the autocorrelation at
+  the even lag after the last pair is added where it is above zero, and the
+  sum ends four lags below the length of a half at the latest. The R-hat is
+  as it was.
+  - What moves, on the nine cases recorded for both rules: by a few percent
+    for chains that agree (399 to 407 for four chains of 100 independent
+    draws); from 18 to 14 for four chains with long memory; from 5.6 to 14
+    for four chains of 60 draws that disagree; from 17 to 4.9 for one
+    drifting chain of 50 draws.
+  - A coordinate of fewer than ten draws a chain has no ESS, and the result
+    is NaN: a half needs more than four draws. Before, eight draws a chain
+    gave a number.
+  - The upper tail's indicator is of a draw at or below the 95% quantile,
+    where it was of a draw at or above it.
+  - A coordinate that never changes has no ESS and no R-hat (NaN), which is
+    asked of the values before any arithmetic. This is the one answer that
+    is not the library's: for four chains of sixty copies of 0.3 the
+    library's ESS of the values came out as 8.66 with each chain cut in two
+    and as 4.15 without, from the rounding of the mean, on the processor
+    that recorded them.
+  - What to change: a number that an ESS of this package is compared with,
+    if it was chosen for the earlier rule. Vehtari, Gelman, Simpson,
+    Carpenter and Bürkner (2021) recommend an ESS above 400 for four chains,
+    for the estimator of chains cut in two, which is the rule these
+    functions now follow. The paper states that number for the bulk ESS by
+    name, and uses it for the tail ESS in an example and a figure.
+- **Breaking: `effective_sample_size(Z, m, n)` is that library's sum** on the
+  chains as they are given (its `kind = :basic` without a cut). It gives NaN
+  for fewer than five draws a chain and for values that never change, and it
+  is no longer numpyro's estimator. MCLMC's tuning takes the decoherence
+  length from it, so a tuned length moves with it, and a third stage of
+  fewer than five steps leaves the length as it is.
+- **Breaking: the variance within one chain.** `chain_variances`, which is
+  documented and not exported, returns the corrected variance of a single
+  chain as the variance within, where it returned the estimator for both.
+- **New: `maxlag`.** `coordinate_ess_rhat`, `worst_ess_rhat` and
+  `effective_sample_size` take the last lag of the sum as a keyword. By
+  default every lag is summed. The library's own default is
+  `maxlag = 250`, which gives another number only for chains of more than
+  509 draws. The kernel and the method sum every lag.
+- **New, documented and not exported:** `chain_halves`, which cuts each chain
+  in two, and `values_change`.
+- **What the test holds.** `test/diagnostics_reference_values.jl` has the
+  library's numbers for seventeen cases of synthetic draws, and those of
+  arviz-stats 1.3.3 beside them. The two scripts that recorded them are in
+  `test/diagnostics_reference/`. The package is held to the library's within
+  1e-9 of the larger of the value and 1. Where ArviZ gives another number is
+  a table of six causes in `test/diagnostics.jl`. numpyro's recorded numbers
+  stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
+  to them on the nine cases they cover.
+
 ## 0.1.95
 
 ### What changes for a text that built before

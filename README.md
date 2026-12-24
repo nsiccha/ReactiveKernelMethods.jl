@@ -628,13 +628,14 @@ short-lived allocations.
 Bulk and tail effective sample size (ESS), rank-normalized split R-hat and
 Pareto-smoothed importance sampling (PSIS) are functions of the package: one
 source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
-and WebAssembly. ESS and R-hat follow numpyro 0.22's `effective_sample_size`
-and `split_gelman_rubin`; PSIS follows arviz-stats 1.3's `psislw`.
-`test/diagnostics.jl` holds them to those libraries' recorded outputs, ESS and
-R-hat within 1e-9 and PSIS within 1e-12, natively and on each target. The ESS
-has one bound that numpyro's has not, the one of Stan's estimator: it is never
-negative and at most `m n log10(m n)` for `m n` draws, and a recorded value of
-numpyro's above that is held at the bound.
+and WebAssembly. The ESS is the rule of MCMCDiagnosticTools 0.3.20, written
+out in this package, with every lag summed. The R-hat is that library's too,
+which is numpyro 0.22's `split_gelman_rubin` of the same scores. PSIS follows
+arviz-stats 1.3's `psislw`. `test/diagnostics.jl` holds them to those
+libraries' recorded outputs: ESS and R-hat within 1e-9 of the larger of the
+value and 1, PSIS within 1e-12. The ESS and R-hat are held natively on
+seventeen cases of synthetic draws, and on each target on the sixteen of them
+with at most 257 draws a chain.
 
 ```julia
 using ReactiveKernelMethods
@@ -672,16 +673,42 @@ effective = kish_effective_size(log_weights, n)
   ones. The method's module for `Float32` and the PSIS kernel's run without
   JAX's 64-bit mode. With that mode on the method's floats stay single
   precision, and `n` has to be a 64-bit integer.
-- The estimators are numpyro's, and other libraries' give other numbers for
-  the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
-  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first. It
-  shares their upper bound, `m n log10(m n)`, which draws that go back and
-  forth around their mean reach, and which is below `m n` for fewer than ten
-  draws. It does not add the term those three add for such draws before the
-  bound.
-  `split_rhat(Z, m, n)` leaves out the middle draw of an odd length. Both take
-  the values as they are given; `coordinate_ess_rhat` passes them the normal
-  scores of the ranks. A constant coordinate gives NaN.
+- The rule of the ESS, for one coordinate. The draws of all chains are ranked
+  together and the ranks made normal scores. Each chain is cut in two, and the
+  middle draw of an odd length is left out. The autocorrelations of the halves
+  are summed in pairs of lags: a pair counts for no more than the pair before
+  it, and the first pair that is not above zero ends the sum. The result is at
+  most `N log10(N)` for the `N` draws of the halves. The bulk ESS is that of
+  the scores. The tail ESS is the smaller of those of two indicators: a draw
+  at or below the 5% quantile, and a draw at or below the 95% quantile. A
+  coordinate of fewer than ten draws a chain has no ESS, and the result is
+  NaN.
+- The last lag of the sum is an argument, `maxlag`, and by default every lag
+  is summed, up to four below the length of a half. This default is not the
+  library's, which sums to lag 250 at most:
+  `coordinate_ess_rhat(v, m, n; maxlag = 250)` gives the library's default.
+  For chains of at most 509 draws the two are the same.
+- One answer is not the library's. A coordinate that never changes has no ESS
+  and no R-hat (NaN), which is asked of the values before any arithmetic. The
+  library gives NaN there too, unless rounding gives the copies a variance:
+  for four chains of sixty copies of 0.3 its ESS of the values
+  (`kind = :basic`) came out as 8.66 with each chain cut in two and as 4.15
+  without, on the processor that recorded them.
+- arviz-stats 1.3.3 gives the same numbers within the test's tolerance where
+  four things hold: ten draws or more a chain and an even number of them, a
+  sum that ends by itself before the last lag, a coordinate that changes, and
+  two chains or more for the R-hat. The test's table `ARVIZ_DIFFERS` names the
+  six causes of another number, each with the cases that show it.
+- Stan (as CmdStan 2.40 has it) and the paper of Vehtari, Gelman, Simpson,
+  Carpenter and Bürkner (2021) are the design and not the numbers. By Stan's
+  source, which was read and not run: it cuts each chain in two before it
+  ranks the draws, where the library ranks first; it takes the upper tail as
+  the draws at or above the 95% quantile, where the library takes those at or
+  below it; and its sum has its own last lag. Nothing here is held to it.
+- `effective_sample_size(Z, m, n)` is the sum alone, on the chains as they are
+  given: it does not rank and does not cut, and it needs five draws a chain.
+  `coordinate_ess_rhat` hands it the halves. `split_rhat(Z, m, n)` cuts the
+  chains itself. Both take the values as they are given.
 - Six names are exported: `coordinate_ess_rhat`, `worst_ess_rhat`,
   `effective_sample_size`, `split_rhat`, `psis_log_weights` and
   `kish_effective_size`. Each is a ReactiveKernels `@traceable` function, so a

@@ -1,8 +1,10 @@
 # Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
-# recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl, and psis_ties_reference.jl
-# for ratios with ties): natively, and as the JAX, portable C++ and wasm32 programs ReactiveKernels emits. numpyro's
-# ESS is held under the bound that this package's has and numpyro's has not (`DIAGNOSTICS_HELD`, below). The
-# method on the ESS and R-hat kernel
+# recorded values of MCMCDiagnosticTools (diagnostics_reference_values.jl, on the draws of diagnostics_reference.jl)
+# and arviz-stats (psis_reference.jl, and psis_ties_reference.jl for ratios with ties): natively, and as the JAX,
+# portable C++ and wasm32 programs ReactiveKernels emits. The ESS is the library's with every lag summed
+# (`DIAGNOSTICS_ALL`, below), and the emitted programs run the cases of at most 257 draws a chain
+# (`DIAGNOSTICS_HELD`). Where arviz-stats gives another number for the same draws is a table of six causes
+# (`ARVIZ_DIFFERS`). The method on the ESS and R-hat kernel
 # (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
 # own JAX, C++ and wasm32 programs. `Float32` values are held to this package's `Float64` result for the same
 # values: natively, as C++, and as JAX with 64-bit mode. A JAX module emitted for `Float32` is held at a
@@ -19,8 +21,8 @@ using Test
 using ReactiveKernelMethods
 # The parts and the kernel are not exported.
 using ReactiveKernelMethods: prefix_sortperm, average_ranks, rank_normal_scores, normal_quantile, linear_quantile,
-    chain_variances, chain_autocovariance, chain_autocovariances, psis_tail_length, generalized_pareto_fit,
-    normalized_log_weights, ess_rhat_point
+    values_change, chain_halves, chain_variances, chain_autocovariance, chain_autocovariances, psis_tail_length,
+    generalized_pareto_fit, normalized_log_weights, ess_rhat_point
 import ReactiveKernels
 using ReactiveKernels: @kernel, prepare
 using SpecialFunctions: erfcinv
@@ -29,6 +31,7 @@ include("portable_c_host.jl")
 # This module's own method of the host helper's function: a `Float32` array is C's `float`.
 ctype(::Type{Float32}) = "float"
 include("diagnostics_reference.jl")
+include("diagnostics_reference_values.jl")
 include("psis_reference.jl")
 include("psis_ties_reference.jl")
 
@@ -39,8 +42,8 @@ WASM_READY && include(joinpath(pkgdir(ReactiveKernelMethods), "benchmark", "c_em
 const EXPORTED = (:effective_sample_size, :split_rhat, :coordinate_ess_rhat, :worst_ess_rhat, :psis_log_weights,
     :kish_effective_size, :ess_rhat_method)
 const PARTS = (:prefix_sortperm, :average_ranks, :rank_normal_scores, :normal_quantile, :linear_quantile,
-    :chain_variances, :chain_autocovariance, :chain_autocovariances, :psis_tail_length, :generalized_pareto_fit,
-    :normalized_log_weights, :ess_rhat_point)
+    :values_change, :chain_halves, :chain_variances, :chain_autocovariance, :chain_autocovariances,
+    :psis_tail_length, :generalized_pareto_fit, :normalized_log_weights, :ess_rhat_point)
 documented(name) = haskey(Base.Docs.meta(ReactiveKernelMethods), Base.Docs.Binding(ReactiveKernelMethods, name))
 
 # Something a test makes that an error must not stop the file for: the error is logged, the result is `nothing`,
@@ -62,17 +65,59 @@ distance(got, want) = isequal(got, want) ? 0.0 :
 held(got, want) = distance(got, want) <= 1e-9
 # Two results, each a number, a tuple or an array, entry by entry within a tolerance.
 near(a, b; tolerance=1e-9) = length(a) == length(b) && all(distance(x, y) <= tolerance for (x, y) in zip(a, b))
-# numpyro's values as this package is held to them. `effective_sample_size` is never negative and at most
-# `N log10(N)` for `N` draws, and numpyro's has no bound, so a recorded ESS that is negative or above the bound is
-# expected at the bound. The reference file keeps numpyro's numbers as recorded; this is the one place where the
-# rule meets them. A recorded tail is the smaller of two ESS: where it is above the bound both are, and the bound
-# is the smaller of the two bounded ones too. A negative tail would not say what the other one was, and none is
-# recorded. A NaN stays a NaN.
-bounded(ess, N) = ess < 0 || ess > N * log10(N) ? N * log10(N) : ess
-const DIAGNOSTICS_HELD = map(DIAGNOSTICS_REFERENCE) do case
-    N = case.chains * case.draws
-    (; case..., coordinates=[(; c..., bulk=bounded(c.bulk, N), tail=bounded(c.tail, N)) for c in case.coordinates])
+# The library's values as this package is held to them: every case, with the draws that `reference_draws` makes.
+#   bulk, tail            both ESS with every lag summed, this package's default
+#   bulk_250, tail_250    the library's own default, lags to 250 at most
+#   basic                 the ESS of the values, each chain cut in two, lags to 250 at most
+#   basic_whole           the same on the chains as given, every lag summed
+# One answer is not the library's. `still` is four chains of sixty copies of 0.3, whose mean is not exact, and the
+# library's last two numbers for it come from that rounding (`STILL_IN_THE_LIBRARY`, 8.66 and 4.15 on the processor
+# that recorded them). The package asks whether the values change before any arithmetic and gives NaN.
+const DIAGNOSTICS_ALL = map(DIAGNOSTICS_LIBRARY) do case
+    coordinates = map(case.coordinates) do c
+        still = c.kind === :still
+        (; c.kind, c.seed, bulk=c.bulk_all, tail=c.tail_all, c.rhat, bulk_250=c.bulk, tail_250=c.tail,
+            basic=still ? NaN : c.basic, basic_whole=still ? NaN : c.basic_whole)
+    end
+    (; case.name, case.chains, case.draws, coordinates)
 end
+const STILL_IN_THE_LIBRARY =
+    let c = only(only(case for case in DIAGNOSTICS_LIBRARY if case.name == "still").coordinates)
+        (; c.basic, c.basic_whole)
+    end
+# The cases that the emitted programs and the method run: every one of at most 257 draws a chain. `slow`, four
+# chains of 2000 draws, is held natively. JAX compiles a program for one shape of its arguments, so every case would
+# run in the shape of that one, and its sums are the text that the other cases run.
+const DIAGNOSTICS_HELD = filter(case -> case.draws <= 257, DIAGNOSTICS_ALL)
+
+# Where arviz-stats 1.3.3 gives another number than the library for the same draws, by cause: the case, the
+# coordinate's seed and the pair of columns, the library's first. `basic` stands beside ArviZ's `mean` (its ESS of
+# the values with each chain cut in two) and `basic_whole` beside its `identity` (the same on the chains as given).
+# Every other pair of the two files agrees within the tolerance of `held`.
+const ARVIZ_PAIRS = (:bulk => :bulk, :tail => :tail, :rhat => :rhat, :basic => :mean, :basic_whole => :identity)
+const ARVIZ_DIFFERS = [
+    # The library gives no number, and for `still` a number from rounding; ArviZ gives the number of draws.
+    (cause="a coordinate that never changes", pairs=[(name, seed, column)
+        for (name, seed) in (("constant", 801), ("still", 1701)) for column in (:bulk, :tail, :basic, :basic_whole)]),
+    # The library wants more than 4 draws in a half; ArviZ wants 4 draws a chain and gives its largest result.
+    (cause="fewer than ten draws a chain", pairs=[(name, seed, column)
+        for (name, seed) in (("shortest", 601), ("shortest", 602), ("odd", 701)) for column in (:bulk, :tail, :basic)]),
+    # ArviZ gives no R-hat for fewer than two chains; the library cuts the one chain in two.
+    (cause="one chain", pairs=[("one chain", 501, :rhat), ("one chain", 502, :rhat)]),
+    # The library's last lag is the length of a half less 4; ArviZ sums two lags further, one with halves of 5.
+    (cause="the sum's last lag", pairs=[("one chain", 501, :bulk), ("one chain", 501, :basic),
+        ("ten", 1401, :bulk), ("ten", 1401, :tail), ("ten", 1401, :basic),
+        ("eleven", 1501, :basic), ("eleven", 1502, :basic), ("eleven", 1502, :basic_whole),
+        ("eleven", 1501, :bulk), ("eleven", 1502, :bulk)]),          # the last two also by the odd number of draws
+    # The library's default sums lags to 250 at most; ArviZ has no such number.
+    (cause="the library's 250 lags", pairs=[("slow", 1201, :bulk), ("slow", 1202, :bulk), ("slow", 1202, :tail),
+        ("slow", 1201, :basic), ("slow", 1202, :basic)]),
+    # The library ranks all draws and then leaves the middle draw of a chain out; ArviZ leaves it out first.
+    (cause="an odd number of draws a chain", pairs=[("autocorrelated", 201, :bulk), ("autocorrelated", 202, :bulk),
+        ("autocorrelated", 201, :rhat), ("autocorrelated", 202, :rhat), ("tail at a draw", 1302, :bulk),
+        ("tail at a draw", 1301, :rhat), ("tail at a draw", 1302, :rhat), ("odd", 701, :rhat),
+        ("eleven", 1501, :rhat), ("eleven", 1502, :rhat)]),
+]
 psis_held(lw, k, ref; tolerance=1e-12) =
     abs(k - ref.k) <= tolerance && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= tolerance
 # A JAX module emitted for `Float32` computes in single precision. Its ESS, R-hat, log weights and Pareto shape are
@@ -174,22 +219,50 @@ const PSIS_NATIVE = prepare(psis_point; want=PSIS_WANT)
     end
 end
 
-@testset "ESS and R-hat, native: $(case.name)" for case in DIAGNOSTICS_HELD
+@testset "ESS and R-hat: the library's R-hat is numpyro's on the nine cases recorded for both" begin
+    for (recorded, case) in zip(DIAGNOSTICS_REFERENCE, DIAGNOSTICS_LIBRARY)
+        @test recorded.name == case.name
+        @test all(held(c.rhat, r.rhat) for (r, c) in zip(recorded.coordinates, case.coordinates))
+    end
+end
+
+@testset "ESS and R-hat: where arviz-stats gives another number than the library, by cause" begin
+    arviz = Dict((case.name, c.seed) => c for case in DIAGNOSTICS_ARVIZ for c in case.coordinates)
+    differing = [(case.name, c.seed, ours) for case in DIAGNOSTICS_LIBRARY for c in case.coordinates
+                 for (ours, theirs) in ARVIZ_PAIRS
+                 if !held(getfield(arviz[(case.name, c.seed)], theirs), getfield(c, ours))]
+    listed = reduce(vcat, [cause.pairs for cause in ARVIZ_DIFFERS])
+    @test length(ARVIZ_DIFFERS) == 6 && allunique(listed)
+    @test sort(differing) == sort(listed)
+    # With every lag summed, as this package sums them, the two agree on the slow chains.
+    for c in only(case for case in DIAGNOSTICS_LIBRARY if case.name == "slow").coordinates
+        @test held(arviz[("slow", c.seed)].bulk, c.bulk_all) && held(arviz[("slow", c.seed)].tail, c.tail_all)
+    end
+end
+
+@testset "ESS and R-hat, native: $(case.name)" for case in DIAGNOSTICS_ALL
     m, n, coordinates = case.chains, case.draws, case.coordinates
     N = m * n
+    h = n ÷ 2
     V = [reference_draws(c.kind, m, n, c.seed) for c in coordinates]
     for (v, c) in zip(V, coordinates)
         @test all(held.(coordinate_ess_rhat(v, m, n), (c.bulk, c.tail, c.rhat)))
-        # Each part, put together as the fixture's header defines the three numbers.
+        # The library's own default, and a last lag beyond the library's own bound, which changes nothing.
+        @test all(held.(coordinate_ess_rhat(v, m, n; maxlag=250), (c.bulk_250, c.tail_250, c.rhat)))
+        @test isequal(coordinate_ess_rhat(v, m, n; maxlag=10 * n), coordinate_ess_rhat(v, m, n))
+        # The sum by itself, of the values: with each chain cut in two, and on the chains as given.
+        @test held(effective_sample_size(chain_halves(v, m, n), 2 * m, h; maxlag=250), c.basic)
+        @test held(effective_sample_size(v, m, n), c.basic_whole)
+        # Each part, put together as the library puts the three numbers together.
         o = prefix_sortperm(v, N)
         @test isperm(o) && issorted(v[o])
         @test o == sortperm(v .+ 0.0)                       # equal values in the order of the draws
         @test average_ranks(v, o, N) == tied_ranks(v)
         z = rank_normal_scores(v, o, N)
-        @test held(effective_sample_size(z, m, n), c.bulk)
+        @test held(effective_sample_size(chain_halves(z, m, n), 2 * m, h), c.bulk)
         lo, hi = linear_quantile(v, o, 0.05, N), linear_quantile(v, o, 0.95, N)
-        @test held(lowest([effective_sample_size(Float64.(v .<= lo), m, n),
-                           effective_sample_size(Float64.(v .>= hi), m, n)]), c.tail)
+        @test held(lowest([effective_sample_size(chain_halves(Float64.(v .<= lo), m, n), 2 * m, h),
+                effective_sample_size(chain_halves(Float64.(v .<= hi), m, n), 2 * m, h)]), c.tail)
         sorted = v[o]
         middle = iseven(N) ? (sorted[N÷2] + sorted[N÷2+1]) / 2 : sorted[N÷2+1]
         folded = abs.(v .- middle)
@@ -233,37 +306,91 @@ end
     end
 end
 
-@testset "ESS, native: the bound, on three series worked by hand and on the recorded values" begin
+@testset "ESS, native: the bound, on three series worked by hand" begin
     most(N) = N * log10(N)
-    # One chain of six draws with mean 0. The sums of products at lags 0 to 3 are 12, -9, 6 and -6, each divided by
-    # the six draws, so the autocorrelations at lags 1 to 3 are -3/4, 1/2 and -1/2. The pair at lags 2 and 3 is 0
-    # and ends the sum at 1 - 3/4, and tau = -1 + 2 / 4 = -1/2: without the bound the result is 6 / (-1/2) = -12.
+    # One chain of six draws with mean 0. The sums of products at lags 0 to 2 are 12, -9 and 6, each divided by the
+    # six draws for the autocovariance. The variance within the chain is 12 / 5 and the variance estimator 5/6 of
+    # it, 2, so the autocorrelations at lags 1 and 2 are 1 - (2.4 + 1.5) / 2 = -0.95 and 1 - (2.4 - 1) / 2 = 0.3.
+    # The last lag is 6 - 4 = 2: the first pair, 0.05, is the only one, and the autocorrelation at lag 2 is added.
+    # tau = 2 * 0.05 + 0.3 - 1 = -0.6, and without the bound the result would be 6 / (-0.6) = -10.
     @test effective_sample_size([1.0, -2.0, 1.0, -1.0, 2.0, -1.0], 1, 6) ≈ most(6) rtol = 1e-12
-    # One chain of eight draws that alternate. The autocorrelation at lag t is (-1)^t (8 - t) / 8, so each of the
-    # four pairs is 1/8 and they sum to 1/2: tau = 0 up to its rounding, and without the bound the result is an
-    # infinity or a very large number of either sign. The autocorrelations of one chain sum to -1/2 over all its
-    # lags, so for one chain of an even number of draws tau is 0 when no pair ends the sum and none is lowered to
-    # an earlier one. An odd number of draws leaves the last lag in no pair, and with several chains the variance
-    # estimator is not a chain's own, as the next series shows.
+    # One chain of eight draws that alternate. The autocovariance at lag t is (-1)^t (8 - t) / 8, the variance
+    # within is 8/7 and the estimator 1, so the autocorrelation at lag t is (-1)^t (8 - t) / 8 - 1/7: the first
+    # pair is -1/56. The last lag is 4, so the pair at lags 2 and 3 is looked at: 34/56 - 43/56 is below 0 and ends
+    # the sum. The autocorrelation at lag 2 is added, and tau = -2/56 + 34/56 - 1 = -3/7.
     alternating = [isodd(i) ? 1.0 : -1.0 for i in 1:8]
     @test effective_sample_size(alternating, 1, 8) ≈ most(8) rtol = 1e-12
-    # Two such chains. The variance within a chain is 8/7 and the variance estimator is 1, so every
-    # autocorrelation is 1/7 lower: -57/56 at lag 1, and 34/56 and -43/56 at lags 2 and 3. The first pair is
-    # -1/56, the second is below 0 and ends the sum, and tau = -1 - 2/56 = -29/28: without the bound the result
-    # is -16 * 28 / 29, about -15.4.
+    # Two such chains have the same variance within, and their means are equal, so the estimator and tau are the
+    # same.
     @test effective_sample_size([alternating; alternating], 2, 8) ≈ most(16) rtol = 1e-12
     # The bound is the largest result, and it is below the number of draws for fewer than ten.
     @test most(6) < 6 && most(8) < 8 && most(16) > 16
-    # A NaN is not below the bound: a constant series keeps its NaN.
+    # The library's own largest results are at the bound too: the three cases of draws that go back and forth.
+    back = only(case for case in DIAGNOSTICS_ALL if case.name == "back and forth")
+    @test all(c.bulk == c.basic == c.basic_whole && held(c.bulk, most(80)) for c in back.coordinates)
+end
+
+@testset "ESS, native: the sum's parts, from the autocorrelations" begin
+    # The autocorrelations of the halves of a coordinate's scores, as the sum takes them.
+    function halves_of_scores(name, seed)
+        case = only(case for case in DIAGNOSTICS_ALL if case.name == name)
+        m, n = case.chains, case.draws
+        v = reference_draws(only(c for c in case.coordinates if c.seed == seed).kind, m, n, seed)
+        S = chain_halves(rank_normal_scores(v, prefix_sortperm(v, m * n), m * n), m, n)
+        within, estimator, means = chain_variances(S, 2 * m, n ÷ 2)
+        rho(t) = 1 - (within - chain_autocovariance(S, 2 * m, n ÷ 2, means, t)) / estimator
+        (; S, chains=2 * m, draws=n ÷ 2, rho, bound=1 / log10(m * (n - isodd(n))))
+    end
+    size_for(x, tau) = x.chains * x.draws / max(tau, x.bound)
+    # A chain with long memory: every pair is above 0 and below the one before it, and no result is at the bound.
+    long = halves_of_scores("autocorrelated", 202)
+    first_pair, second_pair = 1 + long.rho(1), long.rho(2) + long.rho(3)
+    @test 0 < second_pair < first_pair && long.rho(4) > 0 && 2 * first_pair - 1 > long.bound
+    sized(x, maxlag) = effective_sample_size(x.S, x.chains, x.draws; maxlag)
+    # A last lag of 1: the first pair alone, and nothing after it.
+    @test sized(long, 1) ≈ size_for(long, 2 * first_pair - 1) rtol = 1e-12
+    # A last lag of 2 or 3: no second pair, and the autocorrelation at lag 2 once.
+    @test sized(long, 2) ≈ size_for(long, 2 * first_pair + long.rho(2) - 1) rtol = 1e-12
+    @test sized(long, 3) == sized(long, 2)
+    # A last lag of 4: the second pair, and the autocorrelation at lag 4 once.
+    @test sized(long, 4) ≈ size_for(long, 2 * (first_pair + second_pair) + long.rho(4) - 1) rtol = 1e-12
+    # A pattern of period five: the second pair is above the first, and counts for no more than the first. The
+    # autocorrelation at lag 4 is below 0 and is not added.
+    five = halves_of_scores("period five", 1601)
+    first_pair, second_pair = 1 + five.rho(1), five.rho(2) + five.rho(3)
+    @test second_pair > first_pair > 0 && five.rho(4) < 0 && 4 * first_pair - 1 > five.bound
+    @test sized(five, 4) ≈ size_for(five, 4 * first_pair - 1) rtol = 1e-12
+    # A last lag at or beyond the library's own, the draws of a chain less 4, is that one; below 1 there is none.
+    every = effective_sample_size(long.S, long.chains, long.draws)
+    @test sized(long, long.draws - 4) == sized(long, long.draws) == every
+    @test isnan(sized(long, 0)) && isnan(sized(long, -3))
+end
+
+@testset "ESS and R-hat, native: no number" begin
+    # Fewer than five draws a chain, as the library gives none; five give one.
+    @test isnan(effective_sample_size([1.0, 3.0, 2.0, 5.0], 1, 4))
+    @test effective_sample_size([1.0, 3.0, 2.0, 5.0, 4.0], 1, 5) ≈ 5 * log10(5) rtol = 1e-12
+    # Values that never change, asked of the values: also where their mean is not exact. The library's arithmetic
+    # gave these two numbers for sixty copies of 0.3 in each of four chains, cut in two and as given.
+    @test !values_change(fill(1.5, 8), 8) && !values_change(fill(0.3, 240), 240) && !values_change(Float64[], 0)
+    @test values_change([0.3, 0.3, 0.30000000000000004], 3) && !values_change([0.3, 0.3, 0.30000000000000004], 2)
     @test isnan(effective_sample_size(fill(1.5, 8), 1, 8))
-    # Of numpyro's recorded values two lie above the bound, the tails of three chains of eight draws. Every other
-    # one is held as it is recorded.
-    moved = [(case.name, c.seed, part) for (case, kept) in zip(DIAGNOSTICS_REFERENCE, DIAGNOSTICS_HELD)
-             for (c, k) in zip(case.coordinates, kept.coordinates) for part in (:bulk, :tail)
-             if !isequal(getfield(c, part), getfield(k, part))]
-    @test moved == [("shortest", 601, :tail), ("shortest", 602, :tail)]
-    shortest = only(case for case in DIAGNOSTICS_HELD if case.name == "shortest")
-    @test all(c.tail == most(24) for c in shortest.coordinates)
+    @test isfinite(STILL_IN_THE_LIBRARY.basic) && isfinite(STILL_IN_THE_LIBRARY.basic_whole)
+    still = fill(0.3, 240)
+    @test foldl(+, still) / 240 != 0.3                  # added in order, as the estimators add
+    @test isnan(effective_sample_size(chain_halves(still, 4, 60), 8, 30; maxlag=250))
+    @test isnan(effective_sample_size(still, 4, 60))
+    @test isnan(split_rhat(still, 4, 60))
+    @test all(isnan, coordinate_ess_rhat(still, 4, 60))
+    # Chains that are each constant and differ from one another are not such values. Every autocorrelation is 1,
+    # the sum runs to the last lag, 25 - 4 = 21, with ten pairs of 2 and the autocorrelation at lag 20: tau is 40,
+    # and 200 draws give 5. The upper tail's indicator is 1 for every draw, so there is no tail ESS. The variance
+    # within a chain is 0 or rounding, so the R-hat is an infinity or very large.
+    stuck = repeat([0.3, 0.5, 0.7, 0.9]; inner=50)
+    @test effective_sample_size(chain_halves(stuck, 4, 50), 8, 25) ≈ 5 rtol = 1e-9
+    bulk, tail, rhat = coordinate_ess_rhat(stuck, 4, 50)
+    @test bulk ≈ 5 rtol = 1e-9
+    @test isnan(tail) && rhat > 1e6
 end
 
 @testset "ESS and R-hat, native: the normal quantile and the autocovariances" begin

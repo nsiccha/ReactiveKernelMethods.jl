@@ -1,8 +1,10 @@
-# Convergence diagnostics of saved draws: bulk and tail effective sample size (ESS) and rank-normalized split R-hat,
-# on the definitions of numpyro 0.22's `effective_sample_size` and `split_gelman_rubin`. Moved from PreWarmupHMC
-# (`ext/online_ess.jl` and `online_normal_quantile`) with their numbers unchanged; test/diagnostics.jl holds them to
-# numpyro's recorded values. The ESS has one bound that numpyro's has not, since 0.1.95: it is never negative and
-# at most `m n log10(m n)`, as Stan's estimator is.
+# Convergence diagnostics of saved draws: bulk and tail effective sample size (ESS) and rank-normalized split R-hat.
+# The ESS is the rule of MCMCDiagnosticTools 0.3.20 (`ess`), with every lag summed, written out here on single
+# elements; test/diagnostics.jl holds it to the library's recorded values. One answer is not the library's: a
+# series that never changes has no ESS here, asked of its values before any arithmetic, where the library's
+# arithmetic gives a number if the mean of the values is not exact. The R-hat is on the definition of numpyro
+# 0.22's `split_gelman_rubin`, and the library's values for it are the same. The parts came from PreWarmupHMC
+# (`ext/online_ess.jl` and `online_normal_quantile`).
 #
 # Written on single elements, so that one source runs natively and emits to JAX and to portable C++: a heap sort of
 # indices and Wichura's AS 241 are written out, and every array has a size fixed by its argument's (JAX has no array
@@ -127,9 +129,13 @@ end
 """
     chain_variances(Z, m, n)
 
-For `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`: the mean within-chain variance, the
-variance estimator and the chains' means (in the first `m` entries of a vector of `length(Z)`). As numpyro's
-`_compute_chain_variance_stats`; with one chain the first two are equal.
+For `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`: the mean within-chain variance (divisor
+`n - 1`), the variance estimator and the chains' means (in the first `m` entries of a vector of `length(Z)`).
+
+The estimator is the within-chain variance times `(n - 1) / n`, plus the variance of the chains' means where there
+are two chains or more: `W` and `var₊` of MCMCDiagnosticTools, and for two chains or more the results of numpyro's
+`_compute_chain_variance_stats`. For one chain numpyro returns the estimator for both, and so did this function
+through 0.1.95.
 """
 @traceable function chain_variances(Z, m, n)
     means = zeros(length(Z))
@@ -163,8 +169,6 @@ variance estimator and the chains' means (in the first `m` entries of a vector o
             between = between + dev * dev
         end
         estimator = estimator + between / (m - 1)
-    else
-        within = estimator
     end
     (within, estimator, means)
 end
@@ -173,7 +177,8 @@ end
     chain_autocovariance(Z, m, n, means, t)
 
 The chains' mean autocovariance at lag `t`, by direct products: each chain's sum over its `n - t` products, divided
-by `n` (numpyro's `autocovariance` with `bias = True`). `means` are [`chain_variances`](@ref)' third result.
+by `n` (MCMCDiagnosticTools' `mean_autocov`, and numpyro's `autocovariance` with `bias = True`). `means` are
+[`chain_variances`](@ref)' third result.
 """
 @traceable function chain_autocovariance(Z, m, n, means, t)
     total = 0.0
@@ -261,84 +266,35 @@ products of `n` lags take `O(m n^2)`.
 end
 
 """
-    effective_sample_size(Z, m, n)
+    values_change(Z, N)
 
-The effective sample size of `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`, by the estimator
-of numpyro 0.22's `effective_sample_size`, with the lower bound that Stan's estimator sets on the sum of the
-autocorrelations.
+Whether `Z[1:N]` holds two different values: its largest is above its smallest. It is asked of the values
+themselves, by comparisons alone and before any mean, so the answer is the same on every host and every target.
+`false` for no values.
 
-Which estimator this is:
-
-- It is taken of the values in `Z` as they are given. Nothing is rank-normalized here:
-  [`coordinate_ess_rhat`](@ref) passes the normal scores of the draws for the bulk, and indicators for the tail.
-- The chains are not split. Estimators that split each chain in two first (Stan's, ArviZ's, MCMCDiagnosticTools'
-  by default) give other numbers for the same draws.
-- The autocorrelations come from the variance estimator of all chains, and they are summed in pairs, the first
-  pair as it is and the later ones clipped at 0 and made non-increasing (Geyer's initial monotone sequence).
-- The result is `m n / tau`, with `tau` twice that sum less 1, and `tau` is at least `1 / log10(m n)`, as in Stan's
-  estimator. So the result is never negative and at most `m n log10(m n)`, which is below `m n` for fewer than
-  ten draws. numpyro has no such bound and returns `m n / tau` for any `tau`. Its `tau` is 0 or below 0 for draws
-  that go back and forth around their mean, as a chain of NUTS can: for `(1, -2, 1, -1, 2, -1)` it is `-1/2`, and
-  `m n / tau` is `-12`, where this function gives `6 log10(6)`, about `4.67`. Inside the bound the result is
-  numpyro's.
-
-A pair at 0 ends the sum, as every later one is 0 too; a NaN does not, and makes the result NaN, as in numpyro and
-as for a constant `Z`. The bound leaves a NaN as it is.
+[`effective_sample_size`](@ref) and [`split_rhat`](@ref) give NaN where it is `false`. A sum of copies of one
+number is not always exact, so their mean can differ from them in the last place, and arithmetic on that mean
+finds a variance where there is none: sixty copies of `0.3`, added in order, have the mean `0.3000000000000004`.
 """
-@traceable function effective_sample_size(Z, m, n)
-    stats = chain_variances(Z, m, n)
-    within = stats[1]
-    estimator = stats[2]
-    means = stats[3]
-    rho1 = 1.0 - (within - chain_autocovariance(Z, m, n, means, 1)) / estimator
-    total = 1.0 + rho1
-    pairs = div(n, 2)
-    running = 0.0
-    going = true
-    # Short sequences end cheaply with direct products. Bound their number independently of the prefix length.
-    ac = zeros(length(Z))
-    for i in 1:pairs-1
-        if going
-            if i < 32
-                cov_even = chain_autocovariance(Z, m, n, means, 2 * i)
-                cov_odd = chain_autocovariance(Z, m, n, means, 2 * i + 1)
-            else
-                if i == 32
-                    ac = chain_autocovariances(Z, m, n, means)
-                end
-                cov_even = ac[2 * i + 1]
-                cov_odd = ac[2 * i + 2]
-            end
-            even = 1.0 - (within - cov_even) / estimator
-            odd = 1.0 - (within - cov_odd) / estimator
-            pair = max(even + odd, 0.0)
-            running = ifelse(i == 1, pair, min(running, pair))
-            total = total + running
-            going = !(running <= 0.0)
-        end
+@traceable function values_change(Z, N)
+    lowest = Inf
+    highest = -Inf
+    for i in 1:N
+        x = 1.0 * Z[i]
+        lowest = ifelse(x < lowest, x, lowest)
+        highest = ifelse(x > highest, x, highest)
     end
-    tau = -1.0 + 2.0 * total
-    # The lower bound of Stan's estimator, `1 / log10(m n)`, with `log(10)` as a literal so that every target needs
-    # `log` alone. A comparison and not a `max`: a NaN fails it on every target and stays a NaN, where a `max` that
-    # is emitted as C's `fmax` returns the bound for a NaN, and a constant `Z` would get the largest result.
-    bound = 2.302585092994046 / log(1.0 * m * n)
-    tau = ifelse(tau < bound, bound, tau)
-    m * n / tau
+    highest > lowest
 end
 
 """
-    split_rhat(Z, m, n)
+    chain_halves(Z, m, n)
 
-The split R-hat of `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`, by the estimator of numpyro
-0.22's `split_gelman_rubin`: each chain's first and last `n ÷ 2` draws count as two chains, so the middle draw of
-an odd `n` is left out, and the result is the square root of the variance estimator over the mean within-chain
-variance of those `2 m` chains.
-
-It is taken of the values in `Z` as they are given. Nothing is rank-normalized or folded here:
-[`coordinate_ess_rhat`](@ref) passes the normal scores of the draws and of their distance from the median, and
-takes the larger of the two. NaN for a constant `Z`.
+Each of `m` chains of `n` draws cut in two, chain `k`'s draw `i` at `Z[(k - 1) n + i]`: `2 m` chains of `n ÷ 2`
+draws in the first `2 m (n ÷ 2)` entries of a vector of `length(Z)`, the chains' first halves and then their
+second halves. The middle draw of an odd `n` is left out.
 """
-@traceable function split_rhat(Z, m, n)
+@traceable function chain_halves(Z, m, n)
     h = div(n, 2)
     S = zeros(length(Z))
     for k in 1:m
@@ -347,8 +303,128 @@ takes the larger of the two. NaN for a constant `Z`.
             S[(m + k - 1) * h + i] = Z[(k - 1) * n + n - h + i]
         end
     end
+    S
+end
+
+"""
+    effective_sample_size(Z, m, n; maxlag = n)
+
+The effective sample size of `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`, by the rule of
+MCMCDiagnosticTools 0.3.20: its `ess` with `kind = :basic` and `split_chains = 1`.
+
+Which estimator this is:
+
+- It is taken of the values in `Z` as they are given. Nothing is rank-normalized here and no chain is cut in two:
+  [`coordinate_ess_rhat`](@ref) passes the halves ([`chain_halves`](@ref)) of the normal scores of the draws for
+  the bulk, and of indicators for the tail.
+- The autocorrelation at lag `t` is `1 - (W - c(t)) / V`, with `W` the mean variance within a chain, `V` the
+  variance estimator of all chains ([`chain_variances`](@ref)) and `c(t)` the chains' mean autocovariance
+  ([`chain_autocovariance`](@ref)).
+- The autocorrelations are summed in pairs of lags: 0 and 1, 2 and 3, and so on. A pair at or below 0 ends the
+  sum, and no pair counts for more than the pair before it, the first one included (Geyer's initial monotone
+  sequence).
+- The last lag is `min(maxlag, n - 4)`: a pair is summed if its first lag is at least 2 below it. The `n - 4` is
+  the library's own bound, whatever `maxlag` is. By default every lag up to it is summed. The library's default
+  is `maxlag = 250`, which gives a larger result for chains whose autocorrelation reaches further.
+- After the last pair summed, the autocorrelation at the next even lag is added once if it is above 0. With a last
+  lag of 1 nothing is added.
+- The result is `m n / tau`, with `tau` twice the sum of the pairs, plus that one autocorrelation, less 1. `tau`
+  is at least `1 / log10(m n)`, as in Stan's estimator, so the result is never negative and at most
+  `m n log10(m n)`.
+
+The result is NaN, for no number:
+
+- for `n` below 5, where the library gives none, and for `maxlag` below 1, which the library refuses;
+- for values that never change ([`values_change`](@ref)). This is the one answer that is not the library's. The
+  library asks nothing and leaves it to its arithmetic, which gives NaN where the mean of the values is exact and
+  a number where it is not: 4.15 for 4 chains of 60 copies of `0.3`, on the processor that recorded
+  test/diagnostics_reference_values.jl;
+- where a value is NaN.
+
+Chains that are each constant and differ from one another are not such a case. Every autocorrelation is 1 there,
+the sum runs to the last lag, and the result is a small number, as the library's is.
+"""
+@traceable function effective_sample_size(Z, m, n; maxlag = n)
+    varies = values_change(Z, m * n)
+    stats = chain_variances(Z, m, n)
+    within = stats[1]
+    estimator = stats[2]
+    means = stats[3]
+    last_lag = min(maxlag, n - 4)
+    # The first pair, lags 0 and 1. `running` is the last pair counted: the next one counts for no more.
+    rho1 = 1.0 - (within - chain_autocovariance(Z, m, n, means, 1)) / estimator
+    running = 1.0 + rho1
+    total = running
+    # The even lag after the last pair counted.
+    at = 2
+    going = true
+    # Short sequences end cheaply with direct products. Bound their number independently of the prefix length.
+    transformed = false
+    ac = zeros(length(Z))
+    for i in 1:div(n, 2)
+        going = going & (2 * i < last_lag - 1)
+        if going
+            if i < 32
+                cov_even = chain_autocovariance(Z, m, n, means, 2 * i)
+                cov_odd = chain_autocovariance(Z, m, n, means, 2 * i + 1)
+            else
+                if i == 32
+                    ac = chain_autocovariances(Z, m, n, means)
+                    transformed = true
+                end
+                cov_even = ac[2 * i + 1]
+                cov_odd = ac[2 * i + 2]
+            end
+            even = 1.0 - (within - cov_even) / estimator
+            odd = 1.0 - (within - cov_odd) / estimator
+            pair = even + odd
+            going = pair > 0.0
+            running = ifelse(going & (pair < running), pair, running)
+            total = ifelse(going, total + running, total)
+            at = ifelse(going, 2 * i + 2, at)
+        end
+    end
+    # The autocorrelation at that even lag, once, and only if it is above 0. A NaN is not at or below 0 and stays.
+    single = 0.0
+    if last_lag > 1
+        if transformed
+            cov_at = ac[at + 1]
+        else
+            cov_at = chain_autocovariance(Z, m, n, means, at)
+        end
+        rho_at = 1.0 - (within - cov_at) / estimator
+        single = ifelse(rho_at <= 0.0, 0.0, rho_at)
+    end
+    tau = 2.0 * total + single - 1.0
+    # The lower bound of Stan's estimator, `1 / log10(m n)`, with `log(10)` as a literal so that every target needs
+    # `log` alone. A comparison and not a `max`: a NaN fails it on every target and stays a NaN, where a `max` that
+    # is emitted as C's `fmax` returns the bound for a NaN, and values with a NaN would get the largest result.
+    bound = 2.302585092994046 / log(1.0 * m * n)
+    tau = ifelse(tau < bound, bound, tau)
+    ifelse(varies & (n > 4) & (maxlag >= 1), m * n / tau, NaN)
+end
+
+"""
+    split_rhat(Z, m, n)
+
+The split R-hat of `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`, by the estimator of numpyro
+0.22's `split_gelman_rubin`: each chain's first and last `n ÷ 2` draws count as two chains
+([`chain_halves`](@ref)), so the middle draw of an odd `n` is left out, and the result is the square root of the
+variance estimator over the mean within-chain variance of those `2 m` chains.
+
+It is taken of the values in `Z` as they are given. Nothing is rank-normalized or folded here:
+[`coordinate_ess_rhat`](@ref) passes the normal scores of the draws and of their distance from the median, and
+takes the larger of the two.
+
+NaN if the values in those halves never change ([`values_change`](@ref)). Chains that are each constant and
+differ from one another have a variance within of 0, or of rounding where a mean is not exact: the result is then
+an infinity or a very large number.
+"""
+@traceable function split_rhat(Z, m, n)
+    h = div(n, 2)
+    S = chain_halves(Z, m, n)
     stats = chain_variances(S, 2 * m, h)
-    sqrt(stats[2] / stats[1])
+    ifelse(values_change(S, 2 * m * h), sqrt(stats[2] / stats[1]), NaN)
 end
 
 """
@@ -376,38 +452,51 @@ a `Float64` before the two are mixed.
 end
 
 """
-    coordinate_ess_rhat(V, m, n)
+    coordinate_ess_rhat(V, m, n; maxlag = n)
 
 `(bulk, tail, rhat)` of one coordinate of `m` chains of `n` draws, `V[1:m n]` chain by chain; entries of `V` after
-those are not read, and one chain alone (`m = 1`) is allowed.
+those are not read, and one chain alone (`m = 1`) is allowed. The two ESS are those of MCMCDiagnosticTools 0.3.20
+(`ess` with `kind = :bulk` and `kind = :tail`) with every lag summed, and the R-hat is its `rhat` with
+`kind = :rank`.
 
-- `bulk`: the [`effective_sample_size`](@ref) of the normal scores of the draws ([`rank_normal_scores`](@ref)).
-- `tail`: the smaller effective sample size of the two indicators of a draw at or below the 5% quantile and at or
-  above the 95% quantile ([`linear_quantile`](@ref)).
+- `bulk`: the [`effective_sample_size`](@ref) of the normal scores of the draws ([`rank_normal_scores`](@ref)),
+  each chain cut in two ([`chain_halves`](@ref)). The ranks are of all draws and the cut comes after them, so the
+  middle draw of an odd `n` has a rank and is then left out.
+- `tail`: the smaller effective sample size of two indicators, each chain cut in two: of a draw at or below the 5%
+  quantile, and of a draw at or below the 95% quantile ([`linear_quantile`](@ref), of all draws).
 - `rhat`: the larger [`split_rhat`](@ref) of the normal scores of the draws and of the normal scores of their
   distance from the median.
 
-Each is NaN where its parts are, as for a constant coordinate. The values of `V[1:m n]` must be finite; see
-[`worst_ess_rhat`](@ref) for input that may not be.
+`maxlag` is the last lag of the three sums, as [`effective_sample_size`](@ref) takes it. By default every lag is
+summed. The library's default is 250.
+
+The two ESS are NaN for fewer than ten draws a chain: a half must have five. Each of the three is NaN where its
+parts are, as for a coordinate that never changes, which is asked of its values ([`values_change`](@ref)). The
+values of `V[1:m n]` must be finite; see [`worst_ess_rhat`](@ref) for input that may not be.
 
 `V` holds `Float64` or `Float32` values. The arithmetic is `Float64` for both, so `Float32` values give the result
 of the same values as `Float64`.
 """
-@traceable function coordinate_ess_rhat(V, m, n)
+@traceable function coordinate_ess_rhat(V, m, n; maxlag = n)
     N = m * n
+    h = div(n, 2)
     o = prefix_sortperm(V, N)
     z = rank_normal_scores(V, o, N)
-    bulk = effective_sample_size(z, m, n)
+    z_halves = chain_halves(z, m, n)
+    bulk = effective_sample_size(z_halves, 2 * m, h; maxlag)
     lo = linear_quantile(V, o, 0.05, N)
     hi = linear_quantile(V, o, 0.95, N)
-    below = zeros(length(V))
-    above = zeros(length(V))
+    # Both indicators are of a draw at or below its quantile, the library's `x .≤ quantile(x, p)` for either tail.
+    lower = zeros(length(V))
+    upper = zeros(length(V))
     for i in 1:N
-        below[i] = ifelse(V[i] <= lo, 1.0, 0.0)
-        above[i] = ifelse(V[i] >= hi, 1.0, 0.0)
+        lower[i] = ifelse(V[i] <= lo, 1.0, 0.0)
+        upper[i] = ifelse(V[i] <= hi, 1.0, 0.0)
     end
-    tail_lo = effective_sample_size(below, m, n)
-    tail_hi = effective_sample_size(above, m, n)
+    lower_halves = chain_halves(lower, m, n)
+    upper_halves = chain_halves(upper, m, n)
+    tail_lo = effective_sample_size(lower_halves, 2 * m, h; maxlag)
+    tail_hi = effective_sample_size(upper_halves, 2 * m, h; maxlag)
     tail = ifelse(isnan(tail_lo) | isnan(tail_hi), NaN, min(tail_lo, tail_hi))
     h = div(N, 2)
     a = 1.0 * V[o[max(h, 1)]]
@@ -426,11 +515,11 @@ of the same values as `Float64`.
 end
 
 """
-    worst_ess_rhat(draws, counted, n)
+    worst_ess_rhat(draws, counted, n; maxlag = n)
 
 `(bulk, tail, rhat, finite)` over every coordinate of the saved `draws`: the smallest bulk ESS, the smallest
-tail ESS and the largest rank-normalized R-hat ([`coordinate_ess_rhat`](@ref)), and whether every value read is
-finite.
+tail ESS and the largest rank-normalized R-hat ([`coordinate_ess_rhat`](@ref), which takes `maxlag`), and whether
+every value read is finite.
 
 `draws` is an `AbstractMatrix` with a coordinate a row and the chains side by side: with `C = length(counted)`
 chains and `capacity = size(draws, 2) ÷ C` columns a chain, chain `c`'s draws are columns
@@ -440,11 +529,13 @@ a run-time number. The entries are `Float64` or `Float32`; each is made a `Float
 draws give the result of the same values as `Float64`.
 
 `bulk` and `tail` are NaN if any coordinate's is (numpy's `min`); `rhat` is the largest over the coordinates where
-it is a number (numpy's `nanmax`) and NaN if none is. A value that is not finite is reported, not judged: `finite`
+it is a number (numpy's `nanmax`) and NaN if none is. So one coordinate that never changes makes `bulk` and `tail`
+NaN, and a rule that waits for them to reach a number does not end. A caller that knows why a coordinate of its
+model is constant leaves it out of `draws`. A value that is not finite is reported, not judged: `finite`
 is `false`, and the other three then cover only the coordinates before the first one with such a value. Which
 chains count, how short a chain may be and what a non-finite value means are the caller's rules.
 """
-@traceable function worst_ess_rhat(draws, counted, n)
+@traceable function worst_ess_rhat(draws, counted, n; maxlag = n)
     d = size(draws, 1)
     C = length(counted)
     capacity = div(size(draws, 2), C)
@@ -474,7 +565,7 @@ chains count, how short a chain may be and what a non-finite value means are the
             end
         end
         if finite
-            got = coordinate_ess_rhat(V, m, n)
+            got = coordinate_ess_rhat(V, m, n; maxlag)
             bulk_nan = bulk_nan | isnan(got[1])
             tail_nan = tail_nan | isnan(got[2])
             bulk = ifelse(isnan(got[1]), bulk, min(bulk, got[1]))
@@ -500,7 +591,8 @@ end
     ess_rhat_point
 
 [`worst_ess_rhat`](@ref) as a kernel: saved draws as a state, with the inputs `draws`, `counted` and `n` as that
-function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` that it gives for them.
+function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` that it gives for them. Every
+lag is summed; a state that wants another last lag calls the function with `maxlag` in an equation of its own.
 
 - [`ess_rhat_method`](@ref) is the method on it.
 - ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of

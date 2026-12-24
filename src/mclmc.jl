@@ -225,19 +225,15 @@ end
 # is one without a finite size; with none left the mean is NaN.
 #
 # Whether a coordinate moved is read from its positions, the largest above
-# the smallest, and not from the estimator. That gives NaN for positions
-# without variance, but copies of one number can have a variance by rounding:
-# the mean of sixty copies of 0.3 comes out 4e-16 above 0.3, the variance is
-# 1.5e-31 where it should be 0, the autocorrelation at the lag t is 1 - t / 60,
-# and the size comes out as 1. That is the smallest a chain of three or more
-# positions can get: the autocorrelations that the estimator sums are at most
-# (n + 1) / 2 together, and only equal deviations reach it. Counted, such a
-# coordinate would be the slowest of all, with every step of the stage for
-# one effective draw, and would lengthen the result.
+# the smallest. The estimator asks the same of the values it is given and has
+# no size for values that never change, so the two agree. Neither goes by the
+# variance: copies of one number can have one by rounding. The mean of sixty
+# copies of 0.3 comes out 4e-16 above 0.3, and the variance is 1.5e-31 where
+# it should be 0.
 #
 # Positions that differ in their last places only are counted, and rounding
-# sets their size as well: of sixty copies of 0.3 with one a last place up it
-# is 1.0003. It takes steps at the sixteenth digit of a position to get there.
+# sets their size: of sixty copies of 0.3 with one a last place up it is
+# 1.04. It takes steps at the sixteenth digit of a position to get there.
 @traceable function mean_inverse_effective_sample_size(draws, n)
     V = zeros(size(draws, 2))
     total = 0.0
@@ -486,14 +482,11 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    size, and a step that was not taken has none. A coordinate that did not
    move in the stage is left out, and where none moved the length stays as it
    is. The stage should be several times as long as the chain takes to forget
-   its position. A stage of fewer than two steps has no estimate and leaves
-   the length at `sqrt(d)`. A stage of two, three or four steps has one that
-   its positions do not set: the estimator gives `n` positions at most the
-   size `n log10(n)`, which is below `n` for fewer than ten, and two, three
-   or four positions of a coordinate that moved get that bound whatever they
-   are, unless they differ in their last places only. The length is then
-   0.66, 0.28 or 0.17 of the distance of the stage's steps, whatever the
-   target. From five steps on the positions can set it.
+   its position. A stage of fewer than five steps has no estimate and leaves
+   the length at `sqrt(d)`: the estimator has no size for fewer than five
+   positions. From five steps on the positions can set it. The estimator
+   gives `n` positions at most the size `n log10(n)`, which is below `n` for
+   fewer than ten.
 
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
