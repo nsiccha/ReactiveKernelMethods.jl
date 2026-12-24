@@ -759,10 +759,12 @@ this file. An entry that breaks something a dependant relies on says
     position is refused where the method runs, before its first step: "the log
     density at the start is not finite, ..." or "the gradient at the start is
     not finite, ...". This holds in every form. It is an `ArgumentError` in
-    Julia; the JAX module raises it as its runtime checks do, and with the
-    default `runtime_checks = :raise` a raise in one lane of `jax.vmap` ends
-    the call for every lane; the C++ function returns the status 1 and no
-    message.
+    Julia; the JAX module raises it as its runtime checks do; the C++ function
+    returns the status 1 and no message.
+  - In a batch of chains in JAX one such start ends the call for every chain,
+    with `runtime_checks = :raise` and with `:checkify`, and the words do not
+    say which chain it was. Evaluate the target at every start before the
+    call, or draw the starts with `finite_start_method`.
 - **The tuning returns three more outputs,** `n_step_size_failed`,
   `n_scale_failed` and `n_length_failed`: the numbers of steps of its three
   stages that were not taken, because their energy error was not finite.

@@ -579,11 +579,12 @@ evaluates the target, so the target's value at a finite position is looked at
 where the step runs: before anything else, in every form, with the words "the
 log density at the start is not finite" or "the gradient at the start is not
 finite". It is an `ArgumentError` in Julia. The JAX module raises it as its
-runtime checks do (`runtime_checks`); with the default `:raise`, a raise in one
-lane of `jax.vmap` ends the call for every lane. The C++ function returns the
-status 1 and no message ([`cpp_source`](@ref)). A step whose outputs a chain
-hands to the next one never meets this refusal: a step that is not taken goes
-back to its start.
+runtime checks do (`runtime_checks`). In a batch of chains one such start ends
+the call for every chain, with `:raise` and with `:checkify`, and the words do
+not say which chain it was: evaluate the target at every start before the
+call. The C++ function returns the status 1 and no message
+([`cpp_source`](@ref)). A step whose outputs a chain hands to the next one
+never meets this refusal: a step that is not taken goes back to its start.
 [`finite_start_method`](@ref) draws a start at which both are finite.
 
 **A call is held to what this constructor asks.** `position`, `direction`,
