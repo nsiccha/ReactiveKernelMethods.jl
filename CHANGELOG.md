@@ -9,6 +9,69 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### The scale of an HSGP cell is BayesianRegressionModels' function
+
+- **Fixed: `brm_centering_kernels` centred two kinds of HSGP term on a scale
+  that was not the model's, without a message.** The draws were of the right
+  posterior, because the map and its Jacobian used the same scale; the
+  warm-up adapted the centring of these cells on a wrong one.
+  - A term over space and a period,
+    `hsgp(east, north, month; periodic=:month)`: the frame read the spatial
+    length scale as the period's and left out the spatial spectrum.
+  - A grouped term whose level predictor has a covariate,
+    `log(sd(hsgp(x))) ~ 1 + z + (1 | g)` with `hsgp_levels=true`: the frame
+    left out the covariate's slope.
+
+  The rows of BayesianRegressionModels up to 0.3.157 did not say either, and
+  this package had formulas of its own for the squared-exponential and the
+  periodic spectrum only. From BayesianRegressionModels 0.3.160 the rows name
+  both (`spectrum = :space_periodic`, `kind = :log_linear_predictor`), and the
+  scale of every HSGP cell is that package's function of the cell's scale
+  record, `adaptive_centering_log_scale`, which a frame calls. This package
+  has no formulas for the spectra any more.
+- **New: a Matérn HSGP term is centred** (`cov=:matern32` and the other
+  orders). Up to 0.1.95 `brm_centering_kernels` refused such a model with
+  `unsupported HSGP spectrum matern`. A spectrum or a hyperparameter kind that
+  BayesianRegressionModels adds later is covered once its function has it; a
+  record the function has no formula for is refused there, with an
+  `ArgumentError` that names it.
+- **Breaking: the optional integration requires BayesianRegressionModels
+  0.3.160 or later.** Versions 0.3.151 to 0.3.159 are no longer accepted:
+  0.3.160 is the first with `adaptive_centering_scale_table` and
+  `adaptive_centering_log_scale`. The test and held-out panel projects pin it.
+- **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
+  BayesianRegressionModels loaded.** Up to 0.1.95 rows written by hand built a
+  frame with the package alone. Without BayesianRegressionModels the call now
+  raises an `ArgumentError`: "an HSGP centering cell takes its scale from
+  BayesianRegressionModels' `adaptive_centering_log_scale`: load that package
+  (`using BayesianRegressionModels`)". `brm_centering_kernels` is a method of
+  the extension and has the package loaded. Rows without an HSGP cell build as
+  before.
+- To emit a frame with HSGP cells (`jax_kernels`, `cpp_source`),
+  ReactiveKernels reads the source of that function from
+  BayesianRegressionModels' ReactiveKernels extension, which loads once
+  ReactiveKernelsPPL is loaded too. A session that built an `RKBRMI` model
+  has both.
+- The numbers of a frame that built before can differ in their last bits:
+  the scale is summed in BayesianRegressionModels' order. That package
+  computes it with double-precision constants, and a frame with
+  `float_type=Float32` converts the result, so a single-precision frame
+  decides whether a cell is on its floor (a spectral log scale at or below
+  -110) on the single-precision number, natively as in an emitted program.
+- The package calls no function of SpecialFunctions any more (it called
+  `besselix` for the periodic spectrum). The entries in `[deps]`, `[sources]`
+  and `[compat]` stay: ReactiveKernels needs the same fork, and the projects
+  of this repository name it through them.
+- Tests: `test/brm_centering.jl` holds the map, its inverse, the Jacobian and
+  the geometry of a Matérn term, of a term over space and a period and of a
+  grouped term with a covariate slope to BayesianRegressionModels' own map,
+  in double precision to 1e-12 and in single precision to 1e-4.
+  `test/centering_floor.jl` loads BayesianRegressionModels for its frames and
+  runs in the group `brm`; `test/centering.jl` holds the refusal without the
+  package; `test/logexp/runtests.jl` has no HSGP cell any more.
+
 ## 0.1.95
 
 ### What changes for a text that built before

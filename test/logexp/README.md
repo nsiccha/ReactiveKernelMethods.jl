@@ -18,7 +18,8 @@ requires JAX with x64 available and runs on CPU. The output directory contains
 the actual emitted modules and native reference values, not committed fixtures.
 
 Coverage includes Float32/Float64 scalar values, types, finite-tie and tail
-gradients; synthetic unit, stick-breaking, CAR-complement and HSGP-floor scales;
+gradients; synthetic unit, stick-breaking and CAR-complement scales (an HSGP
+cell's scale and floor are BayesianRegressionModels' function and are not here);
 centering map/inverse/Jacobian/geometry; and Gaussian, equal-weight and
 zero-density injected NUTS transitions under both rules. Every reported NUTS
 output is compared between the interpreter, native emitter and emitted JAX.

@@ -902,7 +902,8 @@ one without `score` is refused. A prototype with fixed centring takes the
 frame's map only, `to_model=k.map`.
 
 An HSGP cell reads its spectral log scale as it is above -110 and floored
-smoothly at -150 below. A cell on that floor (spectral log scale at or below
+smoothly at -150 below; the scale and its floor are BRM's function
+`adaptive_centering_log_scale`. A cell on that floor (spectral log scale at or below
 -110) is scored with scale 1 and location 0 for every candidate: each
 candidate sees the cell's innovation, the gradient with respect to it and no
 change in log-Jacobian. This is BRM's rule for such a cell. Near -150 the
@@ -955,12 +956,21 @@ the simplex transform each R2D2 row names. From 0.1.4 (BRM 0.2.332 or newer)
 they also include every other cell family an RKBRMI's rows describe:
 
 - HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
-  its squared-exponential or periodic spectral scale, with sampled, known or
-  bounded hyperparameters. BRM adapts these by default, so
-  `brm_centering_kernels(rk)` covers them without a switch.
+  its spectral scale, with sampled, known or bounded hyperparameters. BRM
+  adapts these by default, so `brm_centering_kernels(rk)` covers them without
+  a switch.
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
+- From 0.1.96 (BRM 0.3.160 or newer) the scale of an HSGP cell is BRM's own
+  function of the cell's scale record, `adaptive_centering_log_scale`, and
+  this package has no formulas for the spectra. A frame therefore covers every
+  spectrum and hyperparameter kind that function has. In BRM 0.3.160 these
+  are the squared-exponential, Matérn and periodic spectra and space by
+  period (`hsgp(east, north, month; periodic=:month)`), and a level's
+  predicted SD or length scale with covariates
+  (`log(sd(hsgp(x))) ~ 1 + z + (1 | g)`). BRM refuses a record it has no
+  formula for with an `ArgumentError` that names it.
 - Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
   `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
   The level frame also covers population cells with a sampled prior scale.
@@ -974,8 +984,17 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.151 or later in the 0.3 series.
-BRM 0.3.151 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.160 or later in the 0.3 series,
+the first version with `adaptive_centering_log_scale`.
+BRM 0.3.160 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+
+Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
+takes rows written by hand: without it the call raises an `ArgumentError` that
+names the package. To emit such a frame, ReactiveKernels reads the source of
+BRM's function from BRM's ReactiveKernels extension, which loads once
+ReactiveKernelsPPL is loaded too. A session that built an `RKBRMI` model has
+both. BRM computes the scale with double-precision constants; a frame with
+`float_type=Float32` converts it to single precision.
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 

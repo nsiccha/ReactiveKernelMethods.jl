@@ -10,7 +10,6 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source, cpp_source, cpp_header
 using ReactiveKernels: @traceable, prepare, random_fold, random_normal, random_uniform, random_bool
-using SpecialFunctions: besselix
 
 export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        PureKernel, BlackBoxKernel, MappedKernel, NativeBinding, JAXBinding,

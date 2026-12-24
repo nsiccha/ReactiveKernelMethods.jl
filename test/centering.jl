@@ -394,3 +394,20 @@ end
     @test got_g == u0[:, idx]
     @test got_u[:, 2] == v2[:, 1] && got_u[:, 4] == v2[:, 2] && got_u[:, [1, 3, 5]] == u0[:, [1, 3, 5]]
 end
+
+# The scale of an HSGP cell is BayesianRegressionModels' function of the cell's
+# scale record. Without that package the frame is refused and the error names
+# it. In a session that loaded it (a file of the BRM tests ran first) the same
+# rows build a frame.
+@testset "an HSGP cell takes its scale from BayesianRegressionModels" begin
+    known(v) = (; coordinate=0, lower=v, upper=v)
+    plan = (; blocks=[(; target=0.0, kind=:basis)],
+        cells=[(; cell=1, block=1, effect=1, family=:hsgp,
+            scale=(; spectrum=:exp_quad, sigma=(; coordinate=2, lower=0.0, upper=Inf),
+                     length_scales=[known(1.0)], omega2=[1.0]))])
+    if isnothing(Base.get_extension(ReactiveKernelMethods, :ReactiveKernelMethodsBRMExt))
+        @test_throws "load that package (`using BayesianRegressionModels`)" centering_kernels(plan)
+    else
+        @test centering_kernels(plan).score isa PureKernel
+    end
+end

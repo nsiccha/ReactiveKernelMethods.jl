@@ -70,8 +70,11 @@ nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl", "extensions.
 # 735 s with diagnostics.jl and sampler_forms.jl
 claims = ["wasm_sources.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
 
-# 978 s, in a process of its own. Outside test/runtests.jl.
-brm = ["brm_centering.jl"]
+# 978 s for brm_centering.jl, in a process of its own; that file stands
+# outside test/runtests.jl. centering_floor.jl has no seconds here yet: it
+# loads BayesianRegressionModels for the scale of its HSGP cells, so it runs in
+# the process that loads that package anyway.
+brm = ["centering_floor.jl", "brm_centering.jl"]
 
 # python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
 # other two stand outside it.
