@@ -1053,10 +1053,12 @@ end
 # the method, so it is checked here: its inputs take a chain's position, its centring controls and the data, and it
 # has two results. The chain's own names in another order are refused, because position and controls are both vectors
 # and nothing later would tell.
+# A kernel without a `PureKernel` around it has the inputs and the results of its text, as in every method.
 # A kernel that names its results gives them in the order it names them, as every method takes them.
 # A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
 # slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
 Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}, @nospecialize(D=nothing)) where {T}
+    target isa ReactiveKernels.KernelSpec && (target = _sampler_binding(:value_and_gradient, target))
     target isa PureKernel || return target
     given = getfield(target, :want)
     results = given isa NamedTuple ? keys(given) : given
