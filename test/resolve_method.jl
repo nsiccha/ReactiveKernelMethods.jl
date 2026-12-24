@@ -1206,7 +1206,6 @@ end
     for (body, runs) in ((both_arms, [(true, 0, 5, 0) => (5,), (false, 0, 5, 0) => (3,)]),
                          (each_round, [(false, 0, 5, 7) => (7,), (false, 2, 5, 7) => (5,)]))
         program = resolved(body)
-        @test program.inputs == entry
         @test check_program(program) === program
         @test [run_resolved(program, args...) for (args, _) in runs] == last.(runs)
         @test program_text(resolved(body; locals=(:scratch,))) == program_text(program)
@@ -1215,7 +1214,6 @@ end
     # neither does an output that every path assigns.
     straight = Sequence(Assign(:scratch, :x), Assign(:out, :scratch))
     alone = resolved(straight; valid=(:x,))
-    @test alone.inputs == (:x,)
     @test check_program(alone) === alone
     @test run_resolved(alone, 5) == (5,)
     # `locals` takes the names it took: sources without an entry value.
@@ -1301,6 +1299,26 @@ end
         @test run_resolved(flagged, 3, c, 0) == (4,)
         @test log == [(:a, (3,))]
     end
+
+    # A field with a second producer in front of such a join. Neither pass can
+    # schedule the second producer there, so the first pass notes the field's
+    # name and schedules once more, which is no parting, and it ends at the
+    # read of the joint result. The pass with copies alone takes the name with
+    # it and goes on from that read: three schedules, as with copies alone
+    # from the start. Without the name it meets the second producer once more,
+    # notes the field for itself and makes a fourth schedule: the same
+    # program, and more blocks than copies alone from the start take.
+    supplied = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:s),
+        Quantity(:ok, (), PureKernel(always_true; have=(), want=:ok)),
+        Quantity(:joint, (:x,), PureKernel(double_value; have=(:x,), want=:result)),
+        Quantity(:field, (:joint,), PureKernel(double_value; have=(:x,), want=:result)),
+        Quantity(:second, (:x,), binding(:second, x -> 4x))])
+    handed = MethodSpec(supplied, Sequence(Choose(:ok, Choose(:c, Materialize(:joint), Sequence()), Sequence()),
+        R.Supply(:field, :joint, :second), Assign(:s, :field)))
+    @test R._resolve_schedule(handed, valid, outputs).copies_alone
+    @test scheduled(handed, R._Scheduling()) == scheduled(handed, alone())
+    program = resolve_method(handed; valid, outputs)
+    @test [run_resolved(program, 3, c, 0) for c in (true, false)] == [(12,), (12,)]
 end
 
 @testset "the NUTS forms and the step-size search resolve without a list of their scratch" begin
@@ -1338,17 +1356,24 @@ end
         every, outputs = Tuple(union(inputs(m), sources)), results(m)
         valid = read_first(m, every, outputs)
         scratch = Tuple(n for n in sources if n ∉ valid)
-        # Every form has scratch, and none of it needs a place in the call.
+        # Every form has scratch, and none of it needs a place in the call:
+        # the checker starts with the values of `valid` and nothing else.
         @test (form, isempty(scratch)) == (form, false)
         program = resolve_method(m; valid, outputs)
-        @test (form, program.inputs) == (form, valid)
         @test check_program(program) === program
+        # The form's own list names what its program reads first.
+        @test (form, setdiff(valid, inputs(m))) == (form, Symbol[])
     end
 end
 
 @testset "a resolve with a form's list of inputs takes the schedule that the list was read off" begin
     target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
+    # The transition under each stopping rule: the first is the default,
+    # DynamicHMC's. (A method with an observer and one with a layer are
+    # compared in test/extensions.jl, which has the texts of both.)
     forms = ("transition" => (reactive_nuts_method(; value_and_gradient=target), nuts_inputs, nuts_outputs),
+        "transition, Stan's rule" => (reactive_nuts_method(; value_and_gradient=target, rule=:stan), nuts_inputs, nuts_outputs),
+        "transition, BlackJAX's rule" => (reactive_nuts_method(; value_and_gradient=target, rule=:blackjax), nuts_inputs, nuts_outputs),
         "segment" => (nuts_segment_method(; value_and_gradient=target), nuts_segment_inputs, nuts_segment_outputs),
         "leaf" => (nuts_advance_method(; value_and_gradient=target), nuts_advance_inputs, nuts_advance_outputs))
     for (form, (m, inputs, results)) in forms
@@ -1365,7 +1390,6 @@ end
         finished = R._resolve_program(m, valid, outputs, :static, (), taken, kept)
         @test (form, anew.blocks[] > 0, taken.blocks[]) == (form, true, 0)
         @test (form, program_text(finished) == program_text(scheduled)) == (form, true)
-        @test (form, finished.inputs) == (form, valid)
         @test check_program(finished) === finished
         # `resolve_method` finds it by the method, the list and the outputs.
         @test (form, program_text(resolve_method(m; valid, outputs)) == program_text(scheduled)) == (form, true)

@@ -462,7 +462,12 @@ resolve. So the 32 lists asked last are kept, of this function,
 [`nuts_segment_inputs`](@ref) and [`nuts_advance_inputs`](@ref) together, each
 with its schedule. A second call for the same method returns the kept list,
 and `resolve_method` with that list and the outputs it was read for takes the
-kept schedule and does not schedule the method again.
+kept schedule and does not schedule the method again. The builders of a text
+fill the same 32 places, each with the list for the outputs it is asked:
+[`jax_nuts_source`](@ref), and the C++ sources, headers and kernels of a
+transition and of a segment ([`nuts_cpp_source`](@ref),
+[`nuts_segment_cpp_source`](@ref), [`nuts_transition_kernel`](@ref),
+[`nuts_segment_kernel`](@ref)).
 - **What a kept list keeps alive:** the kernels of the method's statements,
   each with what it captured. It keeps neither the method nor its graph, and
   so not the target, which is the kernel of an equation. It goes at the next

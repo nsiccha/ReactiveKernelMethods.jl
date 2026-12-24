@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### Corrections to entries of 0.1.95
+
+- Two sentences of 0.1.95 are corrected in place, in "A copy of fields reads a
+  field that has no equation" and in "`resolve_method` does not make the same
+  schedule twice": which copy of a source is refused (one on a path that has
+  not assigned the source and has no entry value for it, not every copy of a
+  source left out of `valid`), and on which commits the counts of blocks were
+  taken.
+
 ## 0.1.95
 
 ### What changes for a text that built before
@@ -191,8 +202,10 @@ this file. An entry that breaks something a dependant relies on says
   where the field's equation is not its destination's, a field without an
   equation among them, so such a copy was refused already. A `CopyFields`
   built by hand, which is not exported, was not. A method that copies a source
-  left out of `valid` into a field with an equation resolved before and is
-  refused now; with a value for the source it copies as before.
+  into a field with an equation, on a path where the source has neither an
+  entry value in `valid` nor an assignment before the copy, resolved before
+  and is refused now. With an entry value for the source, or where every path
+  to the copy assigns it, the method copies as before.
 
 ### `resolve_method` does not make the same schedule twice
 
@@ -206,10 +219,15 @@ this file. An entry that breaks something a dependant relies on says
   changes is the time `resolve_method` takes.
 - A first pass that had avoided a copy before it was refused is followed by a
   second pass from the start, as before.
-- Counted in the blocks that one resolve schedules: the Riemannian sampler of
-  `examples/samplers/riemannian.jl` takes 6394 where it took 6604. NUTS takes
-  what it took, 52 under BlackJAX's rule and 778 under DynamicHMC's: under
-  DynamicHMC's rule its first pass has avoided a copy when it is refused.
+- Counted in the blocks that one resolve schedules, on `0ff361e`, the stack of
+  0.1.94, and on `73be690`, which adds this change and the one of the entry
+  above: the Riemannian sampler of `examples/samplers/riemannian.jl` takes
+  6394 where it took 6604. NUTS takes what it took, 52 under BlackJAX's rule
+  and 778 under DynamicHMC's: under DynamicHMC's rule its first pass has
+  avoided a copy when it is refused. These are not the counts of 0.1.95: the
+  texts of NUTS changed after `73be690`. On the commit of 0.1.95 the timing
+  job of the version counted 6394 for the Riemannian sampler, and 55 and 1145
+  for NUTS; on 0.1.94 it counted 6604, 52 and 778.
 
 ### A build for a new target
 

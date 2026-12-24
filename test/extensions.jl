@@ -42,6 +42,18 @@ standard_constants(rule; record) = R._nuts_constants(rule, :diagonal; record, ob
 # alone is read at entry where it is returned, and stands in this list only.
 entry_for(method, outputs) = R._nuts_entry(method, outputs, true)
 
+# A resolve with the list of `entry_for` takes the schedule that the list was
+# read off (`_KeptSchedule`, src/resolve_method.jl), as every resolve of this
+# file with such a list does. Whether the list is kept with a schedule, and
+# whether the program of that resolve is, as text, the program of a schedule
+# made for the list.
+function kept_and_anew(method, outputs)
+    valid = entry_for(method, outputs)
+    kept = R._kept_schedule(method, valid, outputs) isa R._KeptSchedule
+    anew = R._resolve_program(method, valid, outputs, :static, (), R._Scheduling())
+    (; kept, same=program_text(resolve_method(method; valid, outputs)) == program_text(anew))
+end
+
 # One transition of the emitted Julia program from `EXT_ARGS`, and its text.
 function emitted_julia(method, outputs)
     inputs, q = entry_for(method, outputs), EXT_ARGS.position
@@ -341,6 +353,8 @@ end
         observers=(energy_watch, leaf_count))
     outputs = (nuts_outputs(watched)..., WATCHED...)
     result, text = emitted_julia(watched, outputs)
+    # The program that ran is of the schedule kept with the list of inputs.
+    @test kept_and_anew(watched, outputs) == (; kept=true, same=true)
     n = result.n_states
     @test n > 1
     @test result.visited == n
@@ -507,6 +521,9 @@ end
 
     patient = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns,))
     a = run_once(patient)
+    # With a layer too, the schedule kept with the list of inputs gives the
+    # program of a schedule made for the list.
+    @test kept_and_anew(patient, nuts_outputs(patient)) == (; kept=true, same=true)
     @test read!(a, :depth) >= 4
     @test read!(a, :n_states) >= 16
     # Written from the leaves that a point passes, the rule gives the same transition.

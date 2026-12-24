@@ -20,7 +20,11 @@ using Preferences: @load_preference
 # rules, the JAX text with a diagonal and a dense metric, an adapting segment
 # as a prepared method and the warm-up method with its JAX text. It needs no
 # Python and writes no file. It comes before the workload below, and it
-# empties the one table it fills.
+# empties the two tables it fills: the prepared kernel of `nuts_variates`, and
+# the lists of inputs that `nuts_inputs` and its like keep, each with a
+# schedule (`_NUTS_ENTRIES`, nuts_state.jl). A list is found again by the
+# vectors of its method, which are of the process that built the image, so in
+# an image no method could ever take one of them.
 #
 # Where it runs. The block makes the build of the image several times as long
 # and the image several times as large, so a build runs it only where a user
@@ -128,6 +132,10 @@ _precompile_destination(x) = nothing
         # `nuts_variates` keeps its prepared kernel: a session makes it again at
         # its first call.
         _NUTS_VARIATES[] = nothing
+        # The lists of inputs asked above are kept with their schedules: those of
+        # the two transitions, of the two JAX texts and of the segment. No method
+        # of a session is one of theirs.
+        lock(() -> empty!(_NUTS_ENTRIES), _NUTS_ENTRIES_LOCK)
         _NUTS_WORKLOAD[] = true
     end
 end

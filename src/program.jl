@@ -51,7 +51,10 @@ end
 """
 Copy the fields of a record. A derived field that is current is copied; one
 that is not is left to be computed from the copied sources when it is read.
-A destination without an equation always takes a value.
+A destination without an equation always takes a value. In a scheduled
+program a field without an equation is read whatever its destination is:
+`resolve_method` refuses a copy of one that a path to the copy has not
+assigned and that has no entry value.
 """
 struct CopyFields <: MethodInstruction
     destinations::Tuple{Vararg{Symbol}}
