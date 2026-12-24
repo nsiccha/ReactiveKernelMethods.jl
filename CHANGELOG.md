@@ -257,8 +257,8 @@ this file. An entry that breaks something a dependant relies on says
   - **Refused where the call is built:** a method without `!` that writes a
     field of the state, an entry of a field or of an argument (`v[1] = x`),
     or that draws, itself or through a routine that it calls. Up to 0.1.95
-    the write was made. Such a method may hand a record or an array that it
-    made to a routine with `!`.
+    the write was made. Such a method may hand a record that it made to a
+    routine with `!`.
   - **What to change:** give the method a name with `!` if it is to change
     the state. That is not enough where it writes into an argument that is a
     plain value in the call: return the new value, or hand the method the

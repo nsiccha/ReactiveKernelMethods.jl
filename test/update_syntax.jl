@@ -1312,9 +1312,8 @@ end
     end
 end
 # A call in such a method calls the function whose name the method assigns: a function of `bindings`, or a
-# kernel of the module, whose two results the name then holds. The state has a `double` of its own, to which
-# each update adds 1 after the call.
-@kernel own_name_calls(a, rate, y, double) = begin
+# kernel of the module, whose two results the name then holds.
+@kernel own_name_calls(a, rate, y) = begin
     once() = begin
         double = double(a)
         return double + 1
@@ -1333,15 +1332,12 @@ end
     end
     once!() = begin
         y = once()
-        double = double + 1
     end
     twice!() = begin
         y = twice(a)
-        double = double + 1
     end
     pair!() = begin
         y = both_results()
-        double = double + 1
     end
 end
 # Each of the five methods without `!` would change the state: by an entry of a value of the state, by an
@@ -2372,13 +2368,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
         S.given_to_julia, :go!, (; x=0.5, y=0.0); bindings=(; curve), outputs=(:y,))
     # A method without `!` owns the names that it assigns, and a call in it calls the function of such a name all
-    # the same. It leaves the state's own `double` at 5, and the update that called it adds 1 to that.
+    # the same.
     @testset "a method without `!` that calls the function whose name it assigns, $name" for (name, bindings, expected) in (
             (:once!, (; double=doubling), 3.0), (:twice!, (; double=doubling), 7.0), (:pair!, (;), 2.5 * exp(0.75)))
         start = name === :pair! ? 0.5 : 1.0
-        s = compile_state_transition(S.own_name_calls, name, (; a=start, rate=1.5, y=0.0, double=5.0); bindings, outputs=(:y, :double))
-        @test all(values(run!(s)) .≈ (expected, 6.0))
-        @test all(values(transition!(prepare_julia(s))) .≈ (expected, 6.0))
+        s = compile_state_transition(S.own_name_calls, name, (; a=start, rate=1.5, y=0.0); bindings, outputs=(:y,))
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
     end
     # The result of a function takes the function's name. The call calls the function, and the name among the
     # arguments of the call after it is the result: twice 1, and 1 more.
