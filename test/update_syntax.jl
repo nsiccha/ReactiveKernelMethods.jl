@@ -1524,6 +1524,24 @@ end
         y += rand(rng)
     end
 end
+# A stream inside a named tuple. `given_inside` hands `p` to a method, so the build holds it as one value and nothing
+# has read `p.rng` when the call of `pulled` is built. `drawn_inside` draws by the name, and `p` is a record there.
+@kernel given_inside(y, p) = begin
+    pulled(z) = begin
+        coin = rand(z.rng)
+        return coin
+    end
+    pull!() = begin
+        y += pulled(p)
+        y += pulled(p)
+    end
+end
+@kernel drawn_inside(y, p) = begin
+    pull!() = begin
+        y += rand(p.rng)
+        y += rand(p.rng)
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -3170,6 +3188,29 @@ end
         @test first(values(transition!(prepare_julia(s)))) == expected
     end
     @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
+end
+
+@testset "a draw in a method from a stream inside a named tuple moves the caller's stream, or is refused" begin
+    drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
+    build(state) = compile_state_transition(state, :pull!, (; y=4.0, p=(; rng=random_stream(3, 2), scale=1.5)); outputs=(:y, :p))
+    moved = (4 + drawn(2) + drawn(3), (; rng=random_stream(3, 4), scale=1.5))
+    # Built, the second draw is the one after the first, and `p` comes back with its stream at 4. It must not be built
+    # and come back with the stream at 2: the next transition would draw the same numbers again.
+    @testset "$name" for (name, state, refusable) in (("by its name", UpdateSyntax.drawn_inside, false),
+            ("through an argument", UpdateSyntax.given_inside, true))
+        s = try
+            build(state)
+        catch err
+            refusable && err isa ArgumentError || rethrow()
+            err
+        end
+        if s isa ArgumentError
+            @test occursin("draws from a stream", s.msg)
+        else
+            @test Tuple(values(run!(s))) == moved
+            @test Tuple(values(transition!(prepare_julia(s)))) == moved
+        end
+    end
 end
 
 @testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin
