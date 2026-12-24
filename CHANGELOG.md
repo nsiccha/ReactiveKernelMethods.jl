@@ -146,6 +146,31 @@ this file. An entry that breaks something a dependant relies on says
   the first restart. `test/fixed_dense.jl` holds the state and the function,
   on the interpreter and as compiled Julia.
 
+### A warm-up takes a target that is a kernel
+
+- **`warmuphmc_method` takes a `PureKernel` as `value_and_gradient`,** beside
+  the `BlackBoxKernel` that was all it took. The kernel has the inputs
+  `(position, control)` and the results `(logdensity, gradient)`, as for the
+  NUTS methods, and every form of the method has it inside: compiled Julia
+  needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
+  JAX module leaves nothing to bind. `control` holds the chain's centring
+  controls, so a kernel has no input for a model's data. The manual says what
+  follows from that ("Warm-up schedules").
+- **Breaking for `fixed_dense_method`: both warm-ups check such a kernel when
+  they are built.** The builder declares the kernel's inputs as vectors of the
+  prototype's element type, which `jax_source` needs. It refuses a kernel with
+  another number of inputs or results, one that names them in the other order,
+  and one whose declared types do not hold a chain's vectors.
+  `fixed_dense_method` took a kernel before and checked none of this, and Julia
+  does not read the declared types when it runs a round. What to change: give
+  the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
+  and leave `types` out.
+- **A quorum module whose target is a kernel says `TARGET_BINDING = None`,**
+  the name that a NUTS module has. Its `bind` ignores a name that the module
+  does not ask for, so a model bound to it would be left out in silence.
+  `rkm_bundle` refuses such a module when it loads an export. The text of
+  every other module is unchanged.
+
 ### Fits from Python: where an export with centring cells starts, a batch that stops before its first commit, and one lane on a GPU
 
 - **Breaking: a fit that an earlier version began is not resumed.**
