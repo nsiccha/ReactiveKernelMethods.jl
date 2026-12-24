@@ -1372,9 +1372,11 @@ this file. An entry that breaks something a dependant relies on says
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
     step's row of kicks and drifts. In 0.1.95 it was computed at the start of
-    each round after the first, and before the last kick. The target still
-    stands at two places: the first round is set apart as before, for the log
-    density, which is read after the row and in no round.
+    each round after the first, and before the last kick. The target stands
+    at two places where the value at the start is given (`cached`): after the
+    drift of the first round, which is set apart for the log density, read
+    after the row and in no round, and after the drift of the later rounds.
+    Where it is not given there is a third place, at the start.
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
     hold such a step. The target stands at seven places as before, one of
     them before the first stage.
