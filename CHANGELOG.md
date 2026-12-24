@@ -866,13 +866,15 @@ this file. An entry that breaks something a dependant relies on says
   module with that name, and `double` is the result after the call, as in an
   update of a state. Up to 0.1.95 the call in a free update was looked up
   under the update's own name for its result, and the function was not found.
-- **Breaking in one case: a free update that assigns a name which both its
-  module and `bindings` define.** Its call of that name calls the function of
-  `bindings` now, which is asked first, as in every other call. Up to 0.1.95
-  it called the module's. Where such a call stands in a dotted call, or under
-  `if`, `&&` or `->` inside an expression, the build refuses it, as it does
-  any call of a function of `bindings` there. Give the function in
-  `bindings` another name if the module's is meant.
+- **Breaking: a free update that assigns a name which both its module and
+  `bindings` define can give another number, without an error.** Up to
+  0.1.95 its call of that name called the module's function. It calls the one
+  of `bindings` now, which is asked first, as in an update of a state.
+- **Breaking: such a call is refused in a dotted call, and under `if`, `&&` or
+  `->` inside an expression,** as any call of a function of `bindings` is
+  there. Up to 0.1.95 the module's function was called.
+- What to change: give the function in `bindings` another name if the module's
+  is meant. No text of the package or of PreWarmupHMC has this form.
 - An argument of the update is no such name. A call of it calls what the
   update was given.
 - Tested in `test/update_syntax.jl`.
