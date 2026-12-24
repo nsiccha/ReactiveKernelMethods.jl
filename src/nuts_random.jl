@@ -136,10 +136,13 @@ end
 @kernel _nuts_double_key(chain_key, transition) = begin
     key = random_fold(_key_of_double(chain_key), transition)
 end
-# ReactiveKernels' rule for the call of a package's own function in a module
-# (its page "JAX translations"). An `ArgumentError` reaches the caller in these
-# words alone. The emitter adds advice on data to an error of its own type,
-# which would mislead here.
+# ReactiveKernels' rule for the call of a package's own function in a module.
+# Its page "JAX translations" documents this form, and with it the private names
+# `_jax_function_call`, `_JaxContext` and `_PyVal`. It does not document
+# `_jax_float_type`, the float type of the module that is being emitted, so a
+# newer ReactiveKernels may have it under another name. An `ArgumentError`
+# reaches the caller in these words alone. The emitter adds advice on data to an
+# error of its own type, which would mislead here.
 function ReactiveKernels._jax_function_call(::ReactiveKernels._JaxContext,
         f::Union{typeof(_key_of_single),typeof(_key_of_double)}, args::Vector{ReactiveKernels._PyVal})
     f === _key_of_single || ReactiveKernels._jax_float_type() === Float32 || return only(args)
