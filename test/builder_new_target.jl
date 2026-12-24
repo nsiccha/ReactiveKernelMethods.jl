@@ -127,6 +127,12 @@ if VERSION < v"1.11-"
     report("metropolis_hastings", typeof(density))
     report("metropolis_hastings with a proposal", typeof(shifted))
 end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "a build for a new target compiles no builder again" begin
+    @test_skip VERSION < v"1.11-"
+end
 end
 
 # --- One compiled copy for every kernel of a method -------------------------------
@@ -226,6 +232,12 @@ if VERSION < v"1.11-"
     report_each("a_routine's_type", ROUTINE)
     report_each("a_pure_kernel's_type", PURE)
 end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "a build compiles no builder again for each kernel" begin
+    @test_skip VERSION < v"1.11-"
+end
 end
 
 # --- A NUTS method for a new target -------------------------------------------------
@@ -260,6 +272,12 @@ if VERSION < v"1.11-"
         end
     end
     report("reactive_nuts_method", typeof(other_nuts_joint))
+end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "a NUTS method for a new target compiles no builder again" begin
+    @test_skip VERSION < v"1.11-"
 end
 end
 
@@ -349,6 +367,12 @@ if VERSION < v"1.11-"
     report("riemannian_hmc", typeof(rm_joint))
     report("riemannian_hmc with the metric alone", typeof(rm_metric))
     report("a state's method", typeof(ninety_one))
+end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "Riemannian HMC and a state's method for a new target compile no builder again" begin
+    @test_skip VERSION < v"1.11-"
 end
 end
 
