@@ -1552,6 +1552,22 @@ end
         draws_below!(__self__, y)
     end
 end
+# The same stream below a point that the state holds and that the text assigns anew after the draw.
+@kernel scaled_point(p, x) = begin
+    level = p.scale * x
+end
+@kernel given_in_point(y, p, x) = begin
+    noise = scaled_point(p, x)
+    spare = scaled_point(p, x)
+    jump!(by) = begin
+        y += by * rand(noise.p.rng)
+        noise = spare
+    end
+    pull!() = begin
+        jump!(y)
+        jump!(y)
+    end
+end
 # An argument that the call leaves out, whose default is the state's stream.
 @kernel given_default(y, rng) = begin
     noisy(x; r=rng) = x + rand(r)
@@ -3218,6 +3234,8 @@ end
             ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), false),
             ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), true),
             ("below the whole state", UpdateSyntax.given_below, (; y=4.0, p), (once + once * drawn(3), moved), true),
+            ("below a point of the state", UpdateSyntax.given_in_point, (; y=4.0, p, x=2.0),
+                (once + once * drawn(3), moved, 2.0), true),
             ("as a default", UpdateSyntax.given_default, (; y=4.0, rng=random_stream(3, 2)),
                 (4 + drawn(2) + drawn(3), random_stream(3, 4)), true))
         s = try
