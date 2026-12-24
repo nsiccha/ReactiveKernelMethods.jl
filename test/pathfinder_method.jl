@@ -309,6 +309,13 @@ end
         @test out.mean ≈ MODE rtol = 1e-10
         # N uniform numbers for the start come before the draws.
         @test out.rng.counter == N + (out.iterations * ELBO_DRAWS + 200) * N + 1
+        # The path begins at the draw and not at the position of the build: without an iteration it ends there, and
+        # its Gaussian is N(θ + g, I) at the draw θ.
+        drawn = uniform_start(20 + way, 0)
+        still = run((; rng=random_stream(20 + way), max_iterations=0))
+        @test still.best_iteration == 0 && still.position == drawn
+        @test still.mean ≈ drawn .+ last(gaussian(drawn, control)) rtol = 1e-14
+        @test still.rng.counter == N + 200 * N + 1
     end
     # A Julia generator at the call gives the path one key for its start and its draws.
     generator, reference = Xoshiro(14), Xoshiro(14)
@@ -342,18 +349,37 @@ python_number(x::AbstractFloat) =
     isfinite(x) ? repr(Float64(x)) : "float('$(isnan(x) ? "nan" : x > 0 ? "inf" : "-inf")')"
 python_type(::Type{Bool}) = "np.bool_"
 python_type(::Type{<:Integer}) = "np.int64"
-python_type(::Type{<:AbstractFloat}) = "np.float64"
+python_type(::Type{Float32}) = "np.float32"
+python_type(::Type{Float64}) = "np.float64"
 python(x::Number) = python_type(typeof(x)) * "(" * python_number(x) * ")"
 python(x::AbstractArray{T}) where {T} = "np.array([" *
     join(python_number.(vec(permutedims(x, ndims(x):-1:1))), ", ") * "], dtype=$(python_type(T))).reshape($(size(x)))"
 python(x::Tuple) = "(" * join((python(v) * "," for v in x), " ") * ")"
 python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x)), ", ") * "}"
 
-# A text that is a `String` says nothing of its values. Each JAX module runs one call in a Python process and is
-# held to what Julia returns for the same inputs, floats within the tolerance of `test/optimization_jax.py` and
-# everything else exactly. `cases()` gives for each module its name, its method, the inputs of the call and what
-# Julia returned, and is called only where `RK_JAX_PYTHON` names a Python.
-function holds_jax_values(cases)
+# A case of a JAX module: the method, the inputs of one call and what Julia returned for them. A tuple of calls with
+# the tuple of their results is one call of `jax.vmap` with a lane for each.
+jax_case(method, inputs, result=run!(method; inputs...)) = (method, inputs, kept(result))
+# Writes the module and the line of a case, and says whether both could be made. A module that cannot be emitted is
+# logged and fails by itself, so the cases beside it run.
+function wrote_jax_case(io, dir, name, make)
+    line = try
+        method, inputs, expected = make()
+        write(joinpath(dir, name * ".py"), jax_source(method))
+        entry(call) = merge(method.inputs, call)
+        python(inputs isa Tuple ? map(entry, inputs) : entry(inputs)) * ", " * python(expected)
+    catch err
+        @error "the JAX case $name was not made" exception = (err, catch_backtrace())
+        return false
+    end
+    println(io, "    (", repr(name), ", ", line, "),")
+    true
+end
+# A text that is a `String` says nothing of its values. Each JAX module runs in one Python process and is held to
+# what Julia returns for the same inputs, floats within the tolerance of `test/optimization_jax.py` and everything
+# else exactly. `cases` are pairs of a module's name and a function that makes its case (`jax_case`), which is
+# called only where `RK_JAX_PYTHON` names a Python.
+function holds_jax_values(cases...)
     python_command = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python_command)
         @test_skip "set RK_JAX_PYTHON to run the emitted modules"
@@ -361,10 +387,8 @@ function holds_jax_values(cases)
         mktempdir() do dir
             open(joinpath(dir, "optimization_cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = [")
-                for (name, method, inputs, expected) in cases()
-                    write(joinpath(dir, name * ".py"), jax_source(method))
-                    entry = merge(method.inputs, inputs)
-                    println(io, "    (", repr(name), ", ", python(entry), ", ", python(expected), "),")
+                for (name, make) in cases
+                    @test wrote_jax_case(io, dir, name, make)
                 end
                 println(io, "]")
             end
@@ -376,16 +400,26 @@ end
 
 # Before the set of Pathfinder, and with a Python process of its own: what these checks say of the resampling and
 # of `lbfgs_method` then does not hang on Pathfinder.
-@testset "the forms of importance resampling, and the values of the JAX module of `lbfgs_method`" begin
+@testset "the forms of importance resampling, and the values of the JAX modules beside Pathfinder's" begin
     again = importance_resampling_method(; log_ratios=zeros(50), rng=random_stream(0))
     holds_forms(:importance_resampling, again)
-    # The path of `lbfgs_method`, which no draw moves, against the interpreter. The target is a kernel, so the
-    # module holds it with the method. Three iterations: no end of a path then hangs on a last digit.
-    holds_jax_values() do
-        ascent = lbfgs(quadratic; position=ones(3), control=Matrix(correlated(3)))
-        climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
-        (("lbfgs", ascent, climb, kept(run!(ascent; climb...))),)
-    end
+    # Each module against the interpreter. The target is a kernel, so a module holds it with the method. Three
+    # iterations: no end of a path then hangs on a last digit.
+    P = Matrix(correlated(3))
+    climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
+    single = (; climb..., position=Float32.(climb.position))
+    # A stream whose first try is outside the target's support, so the loop of a start that is drawn runs.
+    again_drawn = random_stream(findfirst(key -> uniform_start(key, 0; n=3)[1] < -1, 1:100))
+    # Up to a constant, the ratios of draws from N(0, 4) for the target N(0, 1). The ten largest are smoothed.
+    log_ratios = -3 .* randn(Xoshiro(20261224), 50) .^ 2 ./ 2
+    holds_jax_values(
+        "lbfgs" => () -> jax_case(lbfgs(quadratic; position=ones(3), control=P), climb),
+        "lbfgs_single" => () -> jax_case(lbfgs(quadratic; position=ones(Float32, 3), control=Float32.(P)), single),
+        "finite_start" => () -> jax_case(finite_start(cut_quadratic; position=ones(3), control=P,
+            rng=random_stream(0)), (; rng=again_drawn)),
+        "lbfgs_drawn" => () -> jax_case(lbfgs(cut_quadratic; position=ones(3), control=P, rng=random_stream(0),
+            init_radius=2), (; rng=again_drawn, max_iterations=3)),
+        "resampling" => () -> jax_case(again, (; log_ratios, rng=random_stream(3))))
 end
 
 @testset "the forms of Pathfinder, a compiled call that allocates nothing, and the values of its JAX module" begin
@@ -407,10 +441,14 @@ end
     @test allocated(prepared, random_stream(3)) == 0
     # Pathfinder with its mean, its draws from the stream and their resampling, against compiled Julia. Three
     # iterations: no end of a path then hangs on a last digit.
-    holds_jax_values() do
-        approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
-        (("pathfinder", path, approximate, kept(transition!(prepared; approximate...))),)
-    end
+    approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
+    # Two paths as the lanes of one `jax.vmap`. The second starts at the maximum and ends before its first iteration.
+    # JAX goes on computing for it while the first runs, with a direction of zero, and nothing of that may raise or
+    # reach a result.
+    lanes = (approximate, (; approximate..., position=zeros(3), rng=random_stream(6)))
+    holds_jax_values(
+        "pathfinder" => () -> jax_case(path, approximate, transition!(prepared; approximate...)),
+        "pathfinder_lanes" => () -> (path, lanes, map(lane -> kept(transition!(prepared; lane...)), lanes)))
 end
 
 end
