@@ -64,7 +64,10 @@ this file. An entry that breaks something a dependant relies on says
   it. An array that the function was given and hands back is one the state
   holds already, and is kept without a copy: the refresh of a dense
   warm-up's factor, which hands the factor back while the metric has not
-  changed, copies nothing. That a bound function may reuse its result
+  changed, copies nothing. `run_resolved`, the interpreter of a scheduled
+  program, kept the function's array as `run!` did, returned the same
+  wrong gradient after a rejected step, and keeps its own copy now as
+  well. That a bound function may reuse its result
   arrays, and that it writes none of its arguments, stood nowhere a user of
   `hamiltonian_monte_carlo` reads; its docstring and the one of
   `BlackBoxKernel` say it now.

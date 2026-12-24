@@ -138,6 +138,11 @@ end
     # A later step at another position leaves the first result as it was.
     run!(rejected; position=[2.0, 2.0])
     @test interpreted.gradient == -start
+    # The interpreter of the scheduled program gives the same step: the start, with the gradient at the start.
+    scheduled = NamedTuple{Tuple(rejected.program.outputs)}(
+        run_resolved(rejected.program, (deepcopy(rejected.inputs[n]) for n in rejected.program.inputs)...))
+    @test scheduled.position == start
+    @test scheduled.gradient == -start && scheduled.logdensity == -dot(start,start)/2
 end
 
 @testset "seeded draws replay through the public sampler inputs" begin

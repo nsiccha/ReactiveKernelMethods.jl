@@ -351,7 +351,9 @@ order. Return the requested values in `program.outputs` order. All recipe
 calls are explicit in the instruction stream. This reference interpreter
 keeps the ordinary kernel and publication semantics of [`run!`](@ref), and
 like it refuses entries for which a branch that the build decided would go
-the other way.
+the other way. Like `run!` it keeps its own copy of each array that a black
+box returns, so a bound function may fill and return the same array at
+every call.
 """
 function run_resolved(program::ResolvedMethod, args...)
     conditions = program.graph.conditions
@@ -386,7 +388,9 @@ end
 
 function _execute_resolved!(values, graph, node::_ResolvedCalling)
     call = _resolved_call(graph, node)
-    result = invoke_kernel(call.kernel, _resolved_values(values, graph, call.inputs)...)
+    args = _resolved_values(values, graph, call.inputs)
+    # The table's own copy of what a black box returns, as a state keeps it (`_kept`, state.jl).
+    result = _kept(call.kernel, invoke_kernel(call.kernel, args...), args)
     _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
 end
 
