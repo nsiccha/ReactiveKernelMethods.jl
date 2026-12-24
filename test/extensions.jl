@@ -996,7 +996,7 @@ end
 end
 # Each names in its header a name of the method, which the builder's caller
 # cannot hand it as an input of the extension's own.
-for name in (:rho, :energy_error, :leaf, :index, :n_states, :depth)
+for name in (:rho, :weight, :energy_error, :leaf, :index, :n_states, :depth)
     @eval @kernel $(Symbol(:handed_, name))($name) = begin
         observe_leaf!() = begin
             seen = $name
@@ -1362,7 +1362,7 @@ end
     # in `inputs` is of an input that the extension adds, under a name that the
     # method does not have: with one, each of these six built, and read the
     # caller's example where the name said a value of the method.
-    examples = (; rho=zeros(R._NUTS_EXAMPLE.dimension), energy_error=0.5, leaf=1, index=1, n_states=0, depth=0)
+    examples = (; weight=0.5, energy_error=0.5, leaf=1, index=1, n_states=0, depth=0)
     for (name, example) in pairs(examples)
         handed = getfield(@__MODULE__, Symbol(:handed_, name))
         text = message(() -> build(observers=(handed,), inputs=NamedTuple{(name,)}((example,))))
@@ -1371,6 +1371,10 @@ end
     end
     @test occursin("`n_states`, which belongs to `nuts` of this method",
         message(() -> build(observers=(handed_n_states,), inputs=(; n_states=0))))
+    # A name that only a method without `!` assigns, as `join` of `nuts` assigns `rho`, is that method's own
+    # and no value of the method that is built. So an extension may have an input of that name. This one is a
+    # number, where `join`'s `rho` is a vector: neither takes the shape of the other.
+    @test any(q -> q.name === :rho, build(observers=(handed_rho,), inputs=(; rho=0.5)).graph.quantities)
     @test occursin("`index`, which is a keyword under which the point `observe_leaf!` passes a value of the method",
         message(() -> build(observers=(handed_index,), inputs=(; index=1))))
     # Nor an input that the method has already, or a result that it computes.

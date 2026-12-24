@@ -1289,6 +1289,64 @@ end
     end
 end
 
+# ---- a method without `!` owns the names that it assigns -------------------
+# `shifted` is called with a vector and with a matrix, so its `moved` has a shape for each call. `doubled` has
+# a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number.
+@kernel own_names(v, w, total) = begin
+    shifted(u) = begin
+        moved = u .+ 1
+        return moved
+    end
+    doubled(u) = begin
+        moved = 2 .* u
+        total = moved .+ moved
+        return total
+    end
+    two_shapes!() = begin
+        v = shifted(v)
+        w = shifted(w)
+    end
+    # A call of such a method stands inside an expression, and as the argument of another.
+    inside!() = begin
+        v = doubled(shifted(v)) .+ total
+    end
+end
+# Each of the four methods without `!` would change the state: by an entry of a value of the state, by an
+# entry of its argument, through a routine that it calls, and by a draw, which advances the stream.
+@kernel own_writes(v, w, rng) = begin
+    zeroed() = begin
+        v[1] = 0.0
+        return v
+    end
+    cleared(u) = begin
+        u[1] = 0.0
+        return u
+    end
+    bump!() = begin
+        v = v .+ 1
+    end
+    through() = begin
+        bump!()
+        return v
+    end
+    state!() = begin
+        w = zeroed()
+    end
+    argument!() = begin
+        w = cleared(v)
+    end
+    routine!() = begin
+        w = through()
+    end
+    drawn() = begin
+        coin = rand(rng)
+        return coin
+    end
+    draw!() = begin
+        w = drawn() .* v
+    end
+end
+
 # ---- a kernel at every slice of an axis ----------------------------------
 @kernel projection(x, w) = begin
     reach = dot(w, x)
@@ -2205,6 +2263,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # the write to `level` was refused up to 0.1.94.
         "held_given_a_quantity_spelt_as_its_fixed_name" => (owned(S.holds_levelled, :go!, (; mode=1.0, prior=nothing), (:mode,)),
             (2.0,), 0),
+        # A method without `!` owns the names it assigns, one set for each call: one method with a vector and
+        # with a matrix, and a method's `total` beside the state's, which stays 0.5 and is read after the call.
+        "own_names_two_shapes" => (owned(S.own_names, :two_shapes!, (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5), (:v, :w)),
+            ([2.0, 3.0], [2.0 3.0; 4.0 5.0]), 0),
+        "own_names_beside_the_state's" => (owned(S.own_names, :inside!, (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5), (:v,)),
+            ([8.5, 12.5],), 0),
+        # A transition that is a method without `!` gives what the method returns, under the name of its `return`.
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
         "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
@@ -2243,7 +2308,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # kernel of the module, with and without a function among its arguments,
     # gives a program in which every value is there where it is read.
     @testset "$name is a sound program" for (name, (s, _, _)) in cases
-        occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") || continue
+        occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") ||
+            startswith(name, "own_names_") || continue
         @test check_program(s) === s
     end
     # A kernel given in `bindings` that takes a function of `bindings`. Its
@@ -2560,8 +2626,46 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     _, _ = curve(x, rate)
                 end
             end)),
+        # A method without `!` owns the names that it assigns, for its whole body. So where its own `a` has no
+        # value yet there is nothing to read, also though the state has an `a`.
+        "a method's own name read before it is assigned" => ("the method `raised` reads `a` before it assigns it. A method without `!` " *
+            "owns every name that it assigns, for its whole body and one set for each call, also where the state has a value of " *
+            "that name. Give what it assigns another name, or name the method `raised!` if it is to change the state's `a`",
+            :(@kernel raises(a) = begin
+                raised() = begin
+                    a = a + 1
+                    return a
+                end
+                raise!() = begin
+                    a = raised()
+                end
+            end)),
+        "a count kept by a method without `!`" => ("the method `counted` reads `n` before it assigns it. A method without `!` owns every name",
+            :(@kernel counts(n) = begin
+                counted() = begin
+                    n += 1
+                    return n
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
+    end
+    # A method without `!` changes nothing, which is asked where its call is built, of what the call can write.
+    @testset "a method without `!` that would change something is refused where it is called" begin
+        nothing_changes = "A method without `!` changes nothing: it assigns names of its own, one set for each call, and returns " *
+            "values. It writes no field of the state, no part of one and no argument, also not through a routine that it calls."
+        refused(update) = owned(S.own_writes, update, (; v=[1.0, 2.0], w=[0.0, 0.0], rng=random_stream(3)), (:w,))
+        @test_throws "the method `zeroed` writes `v`. $nothing_changes Name it `zeroed!` if it is to change `v`, or return the " *
+            "new value and let its caller assign it" refused(:state!)
+        @test_throws "the method `cleared` writes `v`, which this call gives it as `u`. $nothing_changes" refused(:argument!)
+        @test_throws "the method `through` writes `v`. $nothing_changes" refused(:routine!)
+        @test_throws "the method `drawn` writes `rng" refused(:draw!)
+        # A transition that is such a method gives what the method returns. A name that it assigns and does not
+        # return is its own and no output.
+        own = (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5, u=[1.0, 2.0])
+        @test_throws "output `moved` is a name that the method `doubled` assigns and does not return. A method without `!` owns " *
+            "the names that it assigns, and a transition that is such a method gives what it returns: add `moved` to its " *
+            "`return`, or name the method `doubled!` if it is to change the state's `moved`" owned(S.own_names, :doubled, own, (:moved,))
     end
     @testset "refused where the method is built" begin
         # The cell of a comprehension.

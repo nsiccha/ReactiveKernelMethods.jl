@@ -181,9 +181,18 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
-- **A method named with a final `!` changes the state.** A method without
-  changes nothing and returns its value; it can hold a loop and can be the
-  entry of `compile_state_transition`.
+- **A method named with a final `!` changes the state.** A name that it
+  assigns and that is none of its arguments is a field of the state.
+- **A method without `!` changes nothing and returns its value.** It can hold
+  a loop. The names it assigns are its own, as in a function of Julia: one
+  set for each call, for the whole body, also where the state has a value of
+  that name. A read of such a name before its first assignment is refused.
+  So is a method that writes a field of the state or an entry of an argument
+  (`v[1] = x`), or that draws, also through a routine it calls. Draw in a
+  method with `!` and hand the numbers on.
+- A method without `!` can be the entry of `compile_state_transition`. Its
+  outputs are what it returns and the values that the state has. A name that
+  it assigns and does not return is no output.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is

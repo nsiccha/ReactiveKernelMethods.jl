@@ -234,6 +234,46 @@ this file. An entry that breaks something a dependant relies on says
   the declared input under a name that is no entry input, or read the
   declared input itself.
 
+### A method without `!` owns the names that it assigns
+
+- **Breaking: a name that a method of a state without `!` assigns is the
+  method's own, and no field of the state.** Each call has a set of its own,
+  for the whole body, also where the state has a value of that name, as in a
+  function of Julia. Up to 0.1.95 such a name was a field of the state: a
+  call left its value there, two methods that assigned one name shared it,
+  and one method called with a vector and with a matrix was refused
+  ("inconsistent sampler layout"). Such a method is built now.
+  - **Such names are no longer outputs or inputs of a transition.** A
+    transition that is a method without `!`
+    (`compile_state_transition(state, :method, inputs; outputs)`) gives what
+    the method returns and what the state has. A name that the method assigns
+    and does not return is refused as an output, in words that name both ways
+    out. Among the sources of a method such a name has the form
+    `#method_<number>_name` and is scratch. An input of the state with that
+    name is another value.
+  - **Refused where the definition is read:** a method without `!` that reads
+    such a name before it assigns it. `a = a + 1` there read the state's `a`
+    and wrote it up to 0.1.95.
+  - **Refused where the call is built:** a method without `!` that writes a
+    field of the state, an entry of a field or of an argument (`v[1] = x`),
+    or that draws, itself or through a routine that it calls. Up to 0.1.95
+    the write was made. Such a method may hand a record or an array that it
+    made to a routine with `!`.
+  - **What to change:** give the method a name with `!` if it is to change
+    the state. Add a name to its `return` if a caller selects it. Give a name
+    of its own to a value that it computes from the state's value of the same
+    name (`b = a + 1`). Draw in a method with `!` and hand the numbers on.
+  - A routine that a layer puts in place of another, `state.routine(...) =
+    ...`, assigns fields of the layer's own state as before, whatever the
+    name of the routine.
+  - In this package `join` of `nuts` (`rho`, `turned`, `joined`) and `turns`
+    of `blackjax_nuts` (`inner`, `v_a`) are the texts with such names. The
+    names of these values change in every printed and emitted NUTS program,
+    and what is computed does not. An extension may now have an input or a
+    field named `rho` or `turned` in a method by DynamicHMC's or Stan's rule,
+    and `inner` or `v_a` in one by BlackJAX's. Such a name was refused as
+    one of the method's.
+
 ## 0.1.95
 
 ### What changes for a text that built before

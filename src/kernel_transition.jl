@@ -516,11 +516,12 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
+    selected = _name_tuple(outputs)
+    _check_own_outputs(states, update, selected)
     ctx = MethodSource(; inputs, hints)
     kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx, body), body)
-    selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)

@@ -14,11 +14,18 @@ struct _KernelRoutine{F,W}
     # For a free routine whose text calls `next`, the other reading of that text (`_kernel_readings`):
     # a `_KernelRoutine`, or the `_NoReading` with which the macro refused it. Otherwise `nothing`.
     layered::Any
+    # For a method of a state whose name has no `!` (`_kr_owns`), the names that its text assigns, and
+    # `nothing` for every other routine. They are the method's own, one set for each call: `locals` holds
+    # them, as for a free routine, beside those that the lowering added. Its call changes nothing
+    # (`_check_changes_nothing`).
+    own::Union{Nothing,Tuple}
 end
+_KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
+    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing)
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -399,9 +406,11 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # has the name of one is held like any other (`_kernel_is_function`).
     byvalue = [n for n in order if formals[n] isa Symbol && formals[n] !== :self]
     read_first = Tuple{Symbol,Symbol,Int}[]
-    if !isempty(byvalue)
+    owns = !isnothing(f.own)
+    if owns || !isempty(byvalue)
         writes = Set{Symbol}()
         _kernel_writes!(writes,s,f,args,kws)
+        owns && _check_changes_nothing(s, f, writes, formals)
         for name in byvalue
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
@@ -437,6 +446,32 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         facts.frame = outer
     end
 end
+# A method of a state without `!` changes nothing, as its name says, and that is checked by what its call
+# can write and not by the name. `writes` is what a routine can write, collected as before every call
+# (`_kernel_writes!`). There a name that the routine assigns stands for nothing, so the method's own names
+# and the records it made are not among them, also where it hands one to a routine with `!`. What is left is
+# a value of the state, a part of one, or an argument. An extension writes fields of its own in a layer that
+# stands in place of a routine which the method calls, and in a listener at a point which it opens
+# (`_extensions_own`, kernel_extensions.jl). Those are no value of the state.
+Base.@nospecializeinfer function _check_changes_nothing(s, @nospecialize(f::_KernelRoutine), writes::Set{Symbol},
+        formals::Dict{Symbol,Any})
+    isempty(writes) && return
+    foreign = setdiff(writes, _extensions_own(s))
+    isempty(foreign) && return
+    written = first(sort!(collect(foreign)))
+    said = "`$written`"
+    for name in sort!(collect(keys(formals)))
+        given = Set{Symbol}()
+        formals[name] isa Union{Symbol,Tuple,NamedTuple} && _kernel_write!(given, formals[name])
+        written in given || continue
+        said *= ", which this call gives it as `$name`"
+        break
+    end
+    throw(ArgumentError("the method `$(f.name)` writes $said. A method without `!` changes nothing: it assigns names " *
+        "of its own, one set for each call, and returns values. It writes no field of the state, no part of one and " *
+        "no argument, also not through a routine that it calls. Name it `$(f.name)!` if it is to change `$written`, " *
+        "or return the new value and let its caller assign it"))
+end
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
 Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_BuildFrame, @nospecialize(x))
@@ -460,7 +495,11 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             "`$name = ...` in $(f.name) would name another record and leave the caller's as it is; " *
             "write `copy!($name, ...)` to overwrite its fields"))
         slot = scope.arguments[name] = Symbol(prefix, name)
-        if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
+        # An example that the caller gave under the name is the example of the routine's name too
+        # (`hints`). An input of that name is not, for a method of a state without `!`: the name is the
+        # method's own, also where the state has a value of it, and has a shape of its own (`_kr_owns`).
+        if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name) &&
+                (isnothing(f.own) || name ∉ s.source.entries)
             _record_layout!(s.source,slot,s.source.layouts.values[name])
         end
         if haskey(formals,name)
@@ -652,12 +691,24 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         end
     end
     bodies = Any[]
+    # What an entry without `!` returns of the names that its text assigns. They are the method's own
+    # (`_kr_owns`), so none of them is a quantity of the state that a caller could select.
+    returned = Dict{Symbol,Any}()
     for name in _julia_names(entries)
         isdefined(members,name) || throw(ArgumentError("unknown reactive method $name"))
         method = getfield(members,name)
         positional = Any[_kernel_ref(env,n) for n in _julia_names(method.positional)]
         keywords = Any[_kernel_ref(env,n) for n in _julia_names(method.keywords)]
-        push!(bodies, _kernel_invoke(env, method, Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords))))
+        actuals = (Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords)))
+        if method isa _KernelRoutine && !isnothing(method.own)
+            body, results = _kernel_expand(env, method, actuals...)
+            for n in _julia_names(method.own)
+                haskey(results, n) && (returned[n] = results[n])
+            end
+            push!(bodies, body)
+        else
+            push!(bodies, _kernel_invoke(env, method, actuals...))
+        end
     end
     # No text that was read as an extension's named a value that the method came to have (kernel_extensions.jl).
     _check_named(env, readers)
@@ -670,9 +721,37 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # `nothing`, and a table of `constants` alone, is no value of the run.
     outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
         for (n, record) in env.records if !(record isa _KernelBank))
+    # A name that an entry returns is the entry's, also where a record of the state has that name.
+    for (n, value) in returned
+        outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+    end
     bodies, rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename
     bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
+end
+# The method `name` of `states` where its name has no `!`, and `nothing` otherwise.
+function _own_entry(@nospecialize(states::Tuple), name::Symbol)
+    for i in 1:nfields(states)
+        spec = getfield(states, i)
+        spec isa _KernelState || continue
+        table = getfield(spec, :methods)
+        isdefined(table, name) || continue
+        f = getfield(table, name)
+        return f isa _KernelRoutine && !isnothing(f.own) ? f : nothing
+    end
+    nothing
+end
+# A transition that is a method without `!` gives what that method returns. A name that its text assigns and
+# does not return is the method's own and no output, also where the state has a value of that name.
+function _check_own_outputs(@nospecialize(states::Tuple), update::Symbol, selected)
+    f = _own_entry(states, update)
+    isnothing(f) && return
+    for name in selected
+        name in f.own && name ∉ f.returns || continue
+        throw(ArgumentError("output `$name` is a name that the method `$(f.name)` assigns and does not return. A method " *
+            "without `!` owns the names that it assigns, and a transition that is such a method gives what it returns: " *
+            "add `$name` to its `return`, or name the method `$(f.name)!` if it is to change the state's `$name`"))
+    end
 end
 # A named tuple whose fields an update can write is held as a record.
 function _unpack_arguments!(s, @nospecialize(names::Tuple))
@@ -1874,7 +1953,10 @@ end
 
 # The names a state's equations and methods assign, besides its inputs. An
 # instance of the state inside another one holds them under its own name.
-function _state_fields(equations, defs, inputs)
+# What a method without `!` assigns is that method's own and no field of the
+# state (`_kr_owns`); `layered` names the routines that the text puts in place
+# of another state's.
+function _state_fields(equations, defs, inputs, layered=())
     function assigned!(names, x)
         x isa Expr && x.head ∉ (:->,:generator) || return names
         if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
@@ -1889,6 +1971,7 @@ function _state_fields(equations, defs, inputs)
     end
     names = assigned!(Symbol[],equations)
     for d in defs
+        _kr_owns(d, layered) && continue
         sig, body = d.args
         pos, kw, _ = _kr_signature(sig.args[2:end],"kernel argument")
         append!(names,setdiff(assigned!(Symbol[],body),pos,kw))
@@ -1957,7 +2040,105 @@ function _kr_mark_known(x, names, added, env)
     Expr(x.head,(_kr_mark_known(a,names,added,env) for a in x.args)...)
 end
 
-function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
+# Whether the method `def` of a state owns the names it assigns: its name has no `!`, and it is no routine
+# that the state's text puts in place of another state's (`state.routine(...) = ...`, kernel_extensions.jl).
+# Such a routine stands in a method that is not its own and assigns the fields of the state it is written in,
+# whatever the name of the routine it replaces.
+_kr_owns(def, layered) = (name = first(first(def.args).args); !endswith(String(name),"!") && name ∉ layered)
+
+# A method without `!` owns each name it assigns for its whole body, as a function of Julia does. So a read
+# of such a name where no assignment of it can have run has nothing to read, also where the state has a value
+# of that name, and the definition is refused. `body` is the lowered text, whose statements stand in the
+# order in which they run. `arguments` have a value from the call. A name that the lowering added is none of
+# the author's.
+function _kr_check_own(name, body, arguments, added)
+    assigned, early = Set{Symbol}(arguments), Symbol[]
+    _kr_early_reads!(early, assigned, body)
+    for n in early
+        n in assigned && n ∉ added || continue
+        throw(ArgumentError("the method `$name` reads `$n` before it assigns it. A method without `!` owns every name " *
+            "that it assigns, for its whole body and one set for each call, also where the state has a value of that " *
+            "name. Give what it assigns another name, or name the method `$name!` if it is to change the state's `$n`"))
+    end
+    nothing
+end
+# The names that `x` reads where no assignment has reached them, in the order of the text, into `early`.
+# `assigned` holds the names that an assignment may have reached where `x` stands, and takes those that `x`
+# assigns: after a branch the names of either arm, after a loop those of its body. Each arm starts from what
+# stood before the branch, and a loop's body is read as its first pass. A closure and a generator are not
+# read. A form that this does not know is read as a sequence of its parts, so it can add no name to
+# `assigned` but by an assignment inside it.
+function _kr_early_reads!(early::Vector{Symbol}, assigned::Set{Symbol}, x)
+    if x isa Symbol
+        x in assigned || push!(early, x)
+    elseif x isa Pair                           # a field of `kr_record`: its name => its value
+        _kr_early_reads!(early, assigned, last(x))
+    elseif x isa Union{Tuple,AbstractVector}    # the targets of `kr_call` are not read here (see there)
+        foreach(a -> _kr_early_reads!(early, assigned, a), x)
+    elseif x isa Expr
+        _kr_early_expr!(early, assigned, x)
+    end
+    nothing
+end
+function _kr_early_expr!(early::Vector{Symbol}, assigned::Set{Symbol}, x::Expr)
+    reads(a) = _kr_early_reads!(early, assigned, a)
+    # A target: a name is assigned. Of a field or an entry the name that holds it is read.
+    assigns(t) = t isa Symbol ? push!(assigned, t) : Meta.isexpr(t, (:tuple, :parameters)) ? foreach(assigns, t.args) : reads(t)
+    # An arm or a body, on its own copy of what was assigned before it.
+    function apart(part)
+        inner = copy(assigned)
+        _kr_early_reads!(early, inner, part)
+        inner
+    end
+    head, args = x.head, x.args
+    if head in (:->, :generator, :comprehension, :typed_comprehension, :quote)
+    elseif head === :kr_map                     # its arguments are names; the cell and its results are none
+        reads(args[2])
+    elseif head === :(=)
+        reads(args[2])
+        assigns(args[1])
+    elseif haskey(_kr_updates, head)            # `a += b` reads `a`
+        reads(args[1])
+        reads(args[2])
+        assigns(args[1])
+    elseif head === :kr_call
+        reads(args[2])
+        foreach(assigns, args[1])
+    elseif head in (:if, :elseif)
+        reads(args[1])
+        arms = [apart(arm) for arm in args[2:end]]
+        foreach(arm -> union!(assigned, arm), arms)
+    elseif head === :while
+        reads(args[1])
+        union!(assigned, apart(args[2]))
+    elseif head === :kr_while                   # the test runs before each check of the flag
+        reads(args[1])
+        reads(args[2])
+        union!(assigned, apart(args[3]))
+    elseif head === :for
+        inner = copy(assigned)
+        for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
+            Meta.isexpr(h, :(=), 2) || continue
+            _kr_early_reads!(early, inner, h.args[2])
+            h.args[1] isa Symbol ? push!(inner, h.args[1]) : _kr_early_reads!(early, inner, h.args[1])
+        end
+        _kr_early_reads!(early, inner, args[2])
+        union!(assigned, inner)
+    elseif head === :call || (head === :. && length(args) == 2 && !(args[2] isa QuoteNode))
+        # The function's name is no value that the method reads; `r.f(x)` reads `r`.
+        args[1] isa Symbol || reads(args[1])
+        foreach(reads, args[2:end])
+    elseif head === :.                          # `a.b` reads `a`
+        reads(args[1])
+    elseif head === :kw                         # `f(; a=b)` reads `b`
+        reads(args[2])
+    else
+        foreach(reads, args)
+    end
+    nothing
+end
+
+function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -1970,8 +2151,11 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
-    # A state's method assigns the state's fields; only its own temporaries are private.
-    free || filter!(in(added),locals)
+    # A method of a state with `!` assigns the state's fields; only its own temporaries are private. One
+    # without `!` owns every name it assigns, as a free routine does (`_kr_owns`).
+    own && _kr_check_own(name, body, [pos;kw], added)
+    owned = own ? Tuple(setdiff(locals, added)) : nothing
+    free || own || filter!(in(added),locals)
     # A default is an assignment the update makes when its caller omits the
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
@@ -2004,7 +2188,7 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     # The names with one assignment. Of these a literal that the syntax pass
     # named is marked (`_kr_mark_known`); `single` decides nothing by now.
     once = Set{Symbol}(n for (n,count) in _assignments!(Dict{Symbol,Int}(),body)
-        if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
+        if count == 1 && n ∉ pos && n ∉ kw && (free || own || n in added || n in single))
     built = _kr_mark_known(body,once,added,env)
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
@@ -2013,7 +2197,7 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false)))
-            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first))
+            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(owned))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,
@@ -2038,10 +2222,15 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
 
 - **A definition with methods is a state of this package**, also when none of
   its methods changes it. `compile_state_transition(name, :method, inputs)`
-  builds one of its methods. A method named with a final `!` changes the
-  state. One without changes nothing and returns its value. A method is
-  written `method(args) = ...` or `function method(args) ... end`, without a
-  return type and without `where`.
+  builds one of its methods. A method is written `method(args) = ...` or
+  `function method(args) ... end`, without a return type and without `where`.
+  - A method named with a final `!` changes the state: a name that it assigns
+    and that is none of its arguments is a field of the state.
+  - A method without `!` changes nothing and returns its value. The names it
+    assigns are its own for the whole body, one set for each call, also where
+    the state has a value of that name. It cannot read one before it assigns
+    it. One that writes a field of the state or an entry of an argument, or
+    that draws, is refused, also where a routine that it calls does it.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
 - **Any other definition is a kernel of ReactiveKernels**, as under
@@ -2107,11 +2296,13 @@ macro kernel(def)
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?
         (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,))) : (; methods, pure=pure_methods)
+    layered = first.(replaces)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; named(x)...,single)) for x in defs)...))
+        _kr_routine(x,__source__,__module__; named(x)...,single,own=_kr_owns(x,layered))) for x in defs)...))
     inputs = (pos...,keywords...)
-    unpacked = _state_records([last(d.args) for d in defs],inputs)
-    fields = _state_fields(equations,defs,inputs)
+    # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
+    unpacked = _state_records([last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
+    fields = _state_fields(equations,defs,inputs,layered)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
         _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
         QuoteNode(Tuple(replaces)),QuoteNode(nexts))))

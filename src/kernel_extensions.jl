@@ -1487,6 +1487,25 @@ Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecial
 end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))
+# What the extensions of the method that is being built write as their own: the fields of each state that
+# brings a layer or a listener. A method without `!` changes nothing of its state
+# (`_check_changes_nothing`, kernel_methods.jl). A layer in place of a routine that it calls, and a listener
+# at a point that it opens, write there what `_check_layer` and `_check_listener` let them write, and that
+# is no change of the method's state. A layer stands in the routine table, or among `bindings` where a
+# builder bound a free routine in place of one; a free routine has no fields.
+function _extensions_own(s)
+    own = Set{Symbol}()
+    theirs(reader) = !isnothing(reader) && reader.owner isa _KernelState && union!(own, _extension_own(s, reader.owner))
+    for table in (s.methods, s.bindings), i in 1:nfields(table)
+        entry = getfield(table, i)
+        entry isa _KernelPoint && foreach(listener -> theirs(listener.reader), entry.listeners)
+        while entry isa _KernelLayer
+            theirs(entry.reader)
+            entry = entry.next
+        end
+    end
+    own
+end
 Base.@nospecializeinfer _kernel_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     _layer_active(() -> _kernel_writes!(writes, _kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
 _kernel_routine(layer::_KernelLayer) = layer.routine
