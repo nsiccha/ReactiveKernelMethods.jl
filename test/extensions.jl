@@ -107,10 +107,12 @@ function emitted_jax(python, source, names; inputs=(;))
 end
 
 # What `pack_inputs` of an emitted module of single precision makes of the
-# inputs `limit` and `counter` that an extension added: their types in its
-# result, at the places `at`, and for each of `others` (the two inputs as Python
-# writes them) whether it takes them or what it says.
-function packed_jax(python, source, at, others)
+# inputs that an extension added, `limit` and `counter` unless `given` names
+# others: their types in its result, at the places `at`, and for each of
+# `others` (the inputs as Python writes them) whether it takes them or what it
+# says.
+function packed_jax(python, source, at, others; given="limit=0.5, counter=7")
+    dtypes = join(("print($(repr(String(name))), args[$place].dtype)" for (name, place) in pairs(at)), "\n")
     mktempdir() do directory
         write(joinpath(directory, "extended.py"), source)
         write(joinpath(directory, "pack.py"), """
@@ -128,9 +130,8 @@ function packed_jax(python, source, at, others)
             def pack(**added):
                 return extended.pack_inputs(jax.random.key(731), q, 0.0, -q, 0.25, jnp.ones_like(q), (), 6, 1000.0, **added)
 
-            args = pack(limit=0.5, counter=7)
-            print("limit", args[$(at.limit)].dtype)
-            print("counter", args[$(at.counter)].dtype)
+            args = pack($given)
+            $dtypes
             for added in ($(join(others, ", ")),):
                 try:
                     pack(**added)
@@ -263,6 +264,19 @@ end
     end
     observe_leaf!() = begin
         total += 1
+    end
+end
+
+# An observer whose input is a flag that its text reads as a bare condition:
+# no kernel takes the flag.
+@kernel gated_count(enabled) = begin
+    observe_initial!() = begin
+        gated = 0
+    end
+    observe_leaf!() = begin
+        if enabled
+            gated += 1
+        end
     end
 end
 
@@ -2355,6 +2369,45 @@ end
         integer = "refused: counter must be an integer, as the example given to the method's builder was"
         @test lines[3:end] == [integer, integer,
             "refused: limit must be a real number, as the example given to the method's builder was", "taken"]
+    end
+
+    # A flag, which the observer reads as a bare condition, so that no kernel takes it. Its type is that of
+    # the example all the same: the Julia entries and the emitted JAX entry take a flag and refuse a number.
+    gated = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32, observers=(gated_count,),
+        inputs=(; enabled=true))
+    @test R._input_type(gated.graph, :enabled) === Bool
+    flagged(enabled) = reactive_nuts_prototypes(gated; args..., inputs=(; enabled))
+    @test flagged(false).enabled === false
+    for value in (1.5, 1)
+        @test occursin("the input `enabled` of this method is a `Bool`, as the example given to its builder was, and the " *
+            "value given here is a `$(typeof(value))`. An input whose example is a floating-point number takes a real " *
+            "number, one whose example is an integer takes an integer, and one whose example is a flag takes `true` or " *
+            "`false`", refused(() -> flagged(value)))
+        @test occursin("the input `enabled` of this method is a `Bool`",
+            refused(() -> reactive_nuts_state(gated; args..., inputs=(; enabled=value))))
+    end
+    # The flag decides what the observer counts.
+    leaves(enabled) = begin
+        local state
+        state = reactive_nuts_state(gated; args..., inputs=(; enabled))
+        run!(state, gated)
+        read!(state, :gated), read!(state, :n_states)
+    end
+    counted, n_states = leaves(true)
+    @test 0 < counted == n_states
+    @test first(leaves(false)) == 0
+    @test R._jax_taken(:enabled, R._input_type(gated.graph, :enabled)) == "_rk_added(\"enabled\", enabled, \"b\", 0, position)"
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to read what the emitted entry makes of a flag that an extension added"
+    else
+        emitted = jax_nuts_source(gated)
+        @test occursin("_rk_added(\"enabled\", enabled, \"b\", 0, position)", emitted)
+        at = (; enabled=findfirst(==(:enabled), nuts_inputs(gated)) - 1)
+        lines = packed_jax(python, emitted, at, ["dict(enabled=1.5)", "dict(enabled=1)", "dict(enabled=False)"];
+            given="enabled=True")
+        @info "the emitted JAX entry of single precision took and refused a flag of an extension" lines
+        flag = "refused: enabled must be a flag, as the example given to the method's builder was"
+        @test lines == ["enabled bool", flag, flag, "taken"]
     end
 
     # C++, for which a method is closed: the record of inputs has the input at

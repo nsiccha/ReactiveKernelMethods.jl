@@ -164,18 +164,14 @@ function _added_inputs(graph::MethodGraph, inputs, known)
     isnothing(graph.layouts) && throw(ArgumentError("this method was not built by a NUTS constructor"))
     Tuple(name for name in inputs if name ∉ known && !haskey(graph.layouts, name))
 end
-# The type that an input had at the builder's example, read off a kernel of the
-# method that takes it. `nothing` where no kernel takes it with a type.
+# The type that an input had at the example which the method's builder was given. The graph keeps it for
+# every entry (`MethodGraph.entry_types`), so it is there whether or not a kernel takes the input: a flag
+# that a text reads as a bare condition has its type as an input that a kernel takes has. `nothing` for a
+# method that was built without examples.
 function _input_type(graph::MethodGraph, name::Symbol)
-    for q in graph.quantities
-        kernel = q.kernel
-        kernel isa PureKernel || continue
-        types = kernel.types
-        # A kernel that a method's text made holds the types of the source's quantities, by their names.
-        T = types isa _SourcePorts ? get(types.types, name, nothing) : nothing
-        T isa Type && T !== Any && return T
-    end
-    nothing
+    types = graph.entry_types
+    T = isnothing(types) ? nothing : get(types, name, nothing)
+    T isa Type && T !== Any ? T : nothing
 end
 # The examples that a builder's caller gives for the inputs of an extension's
 # own, as in `inputs=(; limit=0.5)`. A floating-point number, and an array of

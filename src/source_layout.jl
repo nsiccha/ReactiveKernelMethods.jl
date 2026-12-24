@@ -187,6 +187,15 @@ function method_layouts(s)
         for q in s.quantities if q.name ∉ s.entries)
 end
 
+# The type of every entry input of an input-based source at its example. The
+# source has it from the example itself (`_record_layout!`), for the inputs
+# that the builder's caller added too (`_add_inputs!`), so it is there for an
+# entry that no kernel takes, as a flag that a text reads as a bare condition.
+function method_entry_types(s)
+    isnothing(s.layouts) && return nothing
+    Dict{Symbol,Any}(n => s.types[n] for n in s.entries if haskey(s.types, n))
+end
+
 function _array_example(T, ax, args)
     for a in args
         a isa AbstractArray && eltype(typeof(a)) === T && axes(a) == ax && return a

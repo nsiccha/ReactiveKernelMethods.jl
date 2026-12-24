@@ -356,6 +356,16 @@ this file. An entry that breaks something a dependant relies on says
   another package is refused there in words that name the form for every
   method, `nuts_advance_state(method, position, max_depth)`, with the method
   that `nuts_advance_method` builds for the rule.
+- **The type of an input that an extension adds is that of its example,
+  whatever reads it.** A value given later for such an input is taken at the
+  type of the example that the builder was given, and refused if it is of
+  another kind. The type was looked up through the kernels of the method. A
+  method now keeps the type of every entry's example itself, so an input
+  that no kernel takes, as a flag that an observer reads as `if enabled`, is
+  checked as every other: `true` or `false` is taken and a number is
+  refused, by the Julia entries and by the emitted JAX entry. `MethodGraph`
+  has a field for it, `entry_types`, and `MethodGraph(quantities; ...)` a
+  keyword of that name; a call without the keyword is as it was.
 - **A rule type without its parentheses gets a word about them.**
   `rule=StanRule` is refused as before, by every builder with a `rule`, and
   the refusal now ends "a rule type is given as a value of it,

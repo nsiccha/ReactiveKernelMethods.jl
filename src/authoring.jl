@@ -54,7 +54,7 @@ end
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
-        conditions=_entry_conditions(s, bodies))
+        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
 end
 
 function _source_slot(s, n::Symbol)
