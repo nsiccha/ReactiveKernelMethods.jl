@@ -2115,7 +2115,7 @@ function _kr_check_own(name, body, arguments, added)
         n in assigned && n ∉ added || continue
         throw(ArgumentError("the method `$name` reads `$n` before it assigns it. A method without `!` owns every name " *
             "that it assigns, for its whole body and one set for each call, also where the state has a value of that " *
-            "name. Give what it assigns another name, or name the method `$name!` if it is to change the state's `$n`"))
+            "name. Give what it assigns another name, or name the method `$(name)!` if it is to change the state's `$n`"))
     end
     nothing
 end
