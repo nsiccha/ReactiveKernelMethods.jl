@@ -31,8 +31,9 @@ this file. An entry that breaks something a dependant relies on says
     `ReactiveKernels.ProceduresDevice.keep!` and `kept`, which set and read
     them, and exports neither. A kept input that the program does not return is
     refused, because every call would start from the same value.
-  - A chain draws from its own stream inside the kernel. A stream in `shared` is
-    refused, because all chains would draw the same numbers.
+  - A chain draws from its own stream inside the kernel. One stream for all
+    chains is refused, in `shared`, inside a shared record and in `keep!`,
+    because they would draw the same numbers.
   - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
     inside the kernel, by a `PureKernel` that is inlined or by a function. A
     black box without an answer is refused where the method is prepared.

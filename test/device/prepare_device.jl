@@ -125,12 +125,15 @@ end
 @kernel jittered(position, rng) = begin
     moved = position .+ ReactiveKernels.random_normals(rng.key, rng.counter, length(position))
 end
+@kernel scaled(position, settings) = begin
+    moved = position .+ settings.scale .* ReactiveKernels.random_normals(settings.rng.key, settings.rng.counter, length(position))
+end
 
 @testset "a chain draws from its stream what the interpreter draws, on $launch" for (launch, backend) in LAUNCHES
     names = (:position, :rng)
     move = PureKernel(jittered; have=names, want=:moved)
-    method = MethodSpec(MethodGraph(Quantity[Quantity(n) for n in names]), Transition(:position, move, names))
-    program = resolve_method(method; valid=names, outputs=(:position,))
+    drawn = MethodSpec(MethodGraph(Quantity[Quantity(n) for n in names]), Transition(:position, move, names))
+    program = resolve_method(drawn; valid=names, outputs=(:position,))
     drawing = [(; position=[0.2, -0.5, 0.7], rng=random_stream(key, 4)) for key in (7, -8, 2^40 + 9)]
     expected = [interpreted(program, c) for c in drawing]
     @test !same(expected[1].position, expected[2].position)
@@ -140,8 +143,21 @@ end
     @test all(iszero, transition!(device, results, stacked(drawing)))
     @test [s for s in 1:3 if !isempty(differing(part(results, s), expected[s]))] == []
 
-    # With one stream for all, every chain would draw the same numbers.
+    # With one stream for all, every chain would draw the same numbers: by itself, in a record, and kept.
     @test_throws "the stream `rng`" prepare_device(program, first(drawing); chains=3, shared=:rng, backend)
+    names = (:position, :settings)
+    move = PureKernel(scaled; have=names, want=:moved)
+    method = MethodSpec(MethodGraph(Quantity[Quantity(n) for n in names]), Transition(:position, move, names))
+    example = (; position=[0.2, -0.5, 0.7], settings=(; scale=0.5, rng=random_stream(7, 4)))
+    @test_throws "the stream `settings.rng`" prepare_device(
+        resolve_method(method; valid=names, outputs=(:position,)), example; chains=3, shared=:settings, backend)
+    keeping = prepare_device(resolve_method(drawn; valid=keys(first(drawing)), outputs=(:position, :rng)),
+        first(drawing); chains=3, keep=:rng, backend)
+    @test_throws "the stream `rng`" keep!(keeping, :rng, random_stream(7, 4))
+    # One counter for all is no such stream: the keys differ.
+    keep!(keeping, :rng, (; key=[c.rng.key for c in drawing], counter=4))
+    @test all(iszero, transition!(keeping, results, (; position=stacked(drawing).position)))
+    @test [s for s in 1:3 if !isempty(differing(part(results, s), expected[s]))] == []
 end
 
 @testset "a chain that fails says where, and leaves the others alone" begin

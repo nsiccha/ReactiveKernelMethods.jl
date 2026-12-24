@@ -61,14 +61,14 @@ host waits for the device at every step.
 
 - `shared` names the inputs that are the same for all chains, such as a model's
   data. They are passed as one chain has them, and an array among them is read
-  where it is. A key for random numbers does not belong here, by itself or in a
-  record: all chains would draw the same numbers.
+  where it is. A key for random numbers does not belong here: all chains would
+  draw the same numbers. A stream is refused, also inside a record.
 - `keep` names values that stay on the device from one call to the next. They are
   neither passed to `transition!` nor returned. Set each once with
   `ReactiveKernels.ProceduresDevice.keep!(device, name, value)`, with the chains
   on the last axis, and read it with `ReactiveKernels.ProceduresDevice.kept(device, name)`.
-  A number alone is set for every chain, so `random_stream(7)` for a kept stream
-  is the same stream for all.
+  A number alone is set for every chain. One stream for all, `random_stream(7)`,
+  is refused.
   A kept input has to be among the program's outputs as well, so that a call
   starts where the last one ended. One that the method leaves alone costs nothing
   there.
@@ -100,10 +100,12 @@ host waits for the device at every step.
 kernels: a method that takes a stream ([`random_stream`](@ref)), or a warm-up with
 [`warmuphmc_randomness`](@ref)`(:stream)`. Give every chain a stream or a key of
 its own, `rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one
-at the next call. A stream in `shared` is refused, because all chains would draw
-the same numbers. A bare key there cannot be told from other integers, and is
-not refused. A method that draws from a Julia generator has a black box for its
-draws: build it with a stream, or so that it takes its numbers as inputs.
+at the next call. One stream for all chains is refused, in `shared` and in
+`keep!`, because they would draw the same numbers. A bare key cannot be told from
+other integers and is not refused. With one key the chains' counters have to lie
+further apart than a chain draws: a vector of `n` draws takes `n` counters. A
+method that draws from a Julia generator has a black box for its draws: build it
+with a stream, or so that it takes its numbers as inputs.
 
 ```julia
 using ReactiveKernelMethods
@@ -147,9 +149,7 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
         throw(ArgumentError("`$name` is in `shared` and in `keep`: every chain keeps a value of its own"))
     end
     for name in shared
-        examples[name] isa typeof(random_stream(0)) && throw(ArgumentError(
-            "`shared` names the stream `$name`, and every chain would draw the same numbers: " *
-            "give each chain a stream of its own, `$name = (; key = keys, counter = zeros(Int64, $chains))`"))
+        _refuse_one_stream("`shared` gives", examples[name], name)
     end
     # Its place on the device is written for a result alone. Whether the method
     # assigns the input cannot be asked here: resolving it drops an assignment
@@ -182,6 +182,15 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
         NamedTuple{program.outputs}(map(n -> port(n, ()), program.outputs)),
         to(zeros(Int, chains)), Dict{Symbol,Symbol}(n => names[n] for n in keep),
         Set{Symbol}(n for n in keep if n in program.inputs), Procedures.error_sites(procedure), storage)
+end
+
+# One stream for all chains, also inside a record: `said` who gives it, in the value `x` of `name`.
+function _refuse_one_stream(said, @nospecialize(x), name)
+    x isa typeof(random_stream(0)) && throw(ArgumentError(
+        "$said all chains the stream `$name`, and every chain would draw the same numbers: give each chain a stream " *
+        "of its own, `(; key = keys, counter = counters)` with an entry of each vector for every chain"))
+    x isa _JuliaProduct && foreach((n, y) -> _refuse_one_stream(said, y, "$name.$n"), keys(x), Tuple(x))
+    nothing
 end
 
 _on_device(@nospecialize(x)) = x isa Union{Number,AbstractArray{<:Number}} || x isa _JuliaProduct && all(_on_device, Tuple(x))
@@ -332,7 +341,9 @@ _kept_name(device::DeviceWorkspace, name::Symbol) = get(device.kept, name) do
     throw(ArgumentError("the chains do not keep `$name`; `keep` of `prepare_device` names what they keep"))
 end
 function ProceduresDevice.keep!(device::DeviceWorkspace, name::Symbol, value)
-    ProceduresDevice.keep!(device.method, _kept_name(device, name), value)
+    kept = _kept_name(device, name)
+    _refuse_one_stream("`keep!` gives", value, name)
+    ProceduresDevice.keep!(device.method, kept, value)
     delete!(device.unset, name)
     nothing
 end
