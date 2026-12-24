@@ -280,9 +280,10 @@ at a call by name, nor of the JAX module and the C++ entry, whose texts hold the
 pairs are stored in arrays that have the rows of the build. `run!` and `transition!` hold a setting of a call to
 what this constructor asks of it, and refuse it in the same words. The JAX module and the C++ source take the
 numbers they are given.
-The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`,
-or any other array of a call, whose axes are not those of the build, with a `DimensionMismatch` that names the
-input.
+The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`
+of another length with a `DimensionMismatch` that names it. `control` is not held to the build: the method only
+hands it to `value_and_gradient`, the interpreter takes one of any size, and
+`prepare_julia(method; data = (:control,))` lets each compiled call give a control of another length.
 
 The results are `position`, `logdensity` and `gradient` at the end of the path, `direction`, `converged`,
 `iterations` and `evaluations`, the number of calls of `value_and_gradient`. `direction` is the inverse Hessian
@@ -339,7 +340,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
     # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's
     # key from a Julia generator at the call.
-    ascent = _checks_entry(ascent, _check_settings)
+    ascent = _checks_entry(ascent, _check_settings; sized=(:position,))
     drawn.random_start ? draws_from(ascent, :rng) : _refuses_generator(ascent, "this `lbfgs_method` was built " *
         "without `init_radius`, so it draws no start and takes no Julia generator; call it without one, or build " *
         "it with `init_radius` and `rng = random_stream(key)` for a start that is drawn")
@@ -358,7 +359,7 @@ takes its stream as `rng = random_stream(key)` or one key from a Julia generator
 The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws.
 `finite` is false when no try gave finite values; `position` is then the last try. `init_radius` and `max_tries`
 are inputs of the transition, and `run!` and `transition!` refuse at a call the values that this constructor
-refuses, and an array whose axes are not those of the build.
+refuses, and a `position` of another length than the build's.
 """
 function finite_start_method(; value_and_gradient, position::AbstractVector{Float64}, rng, control=(),
         init_radius=2, max_tries::Integer=100)
@@ -369,5 +370,5 @@ function finite_start_method(; value_and_gradient, position::AbstractVector{Floa
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
-    draws_from(_checks_entry(drawn, _check_settings), :rng)
+    draws_from(_checks_entry(drawn, _check_settings; sized=(:position,)), :rng)
 end

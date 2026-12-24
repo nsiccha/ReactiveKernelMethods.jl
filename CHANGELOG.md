@@ -148,7 +148,8 @@ this file. An entry that breaks something a dependant relies on says
   ratios with 5 finite, one draw with `-Inf` got a weight; of 100 with 16
   finite, four did. `importance_resampling_method` and `pathfinder_method`
   could so resample a draw outside the support of the target, which
-  Pathfinder meets where its Gaussian covers fewer than a fifth of its draws.
+  Pathfinder meets where fewer of its draws fall in the support than the tail
+  is long.
 - **Now a tail that holds a ratio of `-Inf` is not smoothed.** The weights are
   the finite ratios normalized, and the Pareto shape is `Inf`, as where the
   tail has fewer than 5 draws. A tail of finite ratios is smoothed as before,
@@ -196,11 +197,18 @@ this file. An entry that breaks something a dependant relies on says
   stored its first pair, or returned where the path ended before one. This is
   by reading the source of 0.1.95; no run of 0.1.95 confirmed it.
 - **Now** `run!` and `transition!` of the four methods refuse, at the entry of
-  the call, every array whose axes are not those of the build, with a
-  `DimensionMismatch` that names the input and both axes:
+  the call, an array that the method sizes its results by and whose axes are
+  not those of the build: `position`, for `pathfinder_method` also `draws`,
+  `log_ratios` and `resampled`, and for `importance_resampling_method`
+  `log_ratios` and `resampled`. The refusal is a `DimensionMismatch` that
+  names the input and both axes:
   "`log_ratios` has the axes (Base.OneTo(2),), and the method is built for the
   axes (Base.OneTo(4),); build a method for each size". Build one method for
   each number of draws and each number of coordinates.
+- **`control` is not held to the build.** The method only hands it to
+  `value_and_gradient`: the interpreter takes a control of any size, and
+  `prepare_julia(method; data = (:control,))` lets each compiled call give one
+  of another length, as before.
 - **Compiled Julia refused such a call before,** with
   `DimensionMismatch("Julia transition array axes")`. For these four methods
   the words are now the ones above; the type of the error is the same.
@@ -211,7 +219,8 @@ this file. An entry that breaks something a dependant relies on says
 - Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
   all -Inf, have no weights" and "a start that is drawn, and what the
   constructor refuses"; `test/lbfgs_method.jl`, "the search doubles and bisects
-  to a step that meets both conditions".
+  to a step that meets both conditions" and "a control declared as data runs
+  at another length".
 
 ### `history_length` is fixed where `lbfgs_method` and `pathfinder_method` are built, and is no input of a call
 

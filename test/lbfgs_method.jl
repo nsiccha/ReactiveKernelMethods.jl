@@ -179,6 +179,30 @@ end
     end
 end
 
+@testset "a control declared as data runs at another length" begin
+    # ℓ(θ) = -Σᵢ |θ - yᵢ|² / 2 over the rows yᵢ of the control, whose maximum is the mean of the rows. The method
+    # only hands its control to the target, so a call is not held to the rows of the build: the interpreter takes
+    # any, and compiled Julia takes any where the control is declared as data.
+    function around_rows(x, control)
+        gradient = zero(x)
+        value = zero(eltype(x))
+        for i in axes(control, 1)
+            residual = x .- view(control, i, :)
+            gradient .-= residual
+            value -= dot(residual, residual) / 2
+        end
+        value, gradient
+    end
+    three = [1.0 2.0; 3.0 4.0; 5.0 9.0]
+    five = [three; 0.0 1.0; 1.0 -6.0]
+    ascent = lbfgs(around_rows; position=zeros(2), control=three)
+    for run in ways(ascent, prepare_julia(ascent; data=(:control,))), rows in (three, five, three)
+        out = run((; control=rows))
+        @test out.converged
+        @test out.position ≈ vec(sum(rows; dims=1)) ./ size(rows, 1) rtol = 1e-7
+    end
+end
+
 @testset "what the constructors refuse" begin
     @test_throws "history_length must be at least one pair" lbfgs(gaussian; position=zeros(N), history_length=0)
     @test_throws "0 < sufficient_increase < curvature < 1" lbfgs(gaussian; position=zeros(N), curvature=1e-5)

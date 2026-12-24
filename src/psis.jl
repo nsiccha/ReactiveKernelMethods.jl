@@ -127,6 +127,9 @@ generalized Pareto distribution fitted to their excess over the largest ratio be
 The weights are only normalized, not smoothed, when the tail has fewer than 5 draws or its values are all equal
 (`k = Inf`; arviz-stats refuses such a sample), or when the fit gives no finite shape (`k` as the fit gives it).
 
+`k = Inf` says that no shape was estimated, and nothing of how good the sample is; a caller who holds the shape to
+a threshold reads it as above the threshold.
+
 A ratio of `-Inf` is a weight of zero, always. A tail that holds one is therefore not smoothed either (`k = Inf`):
 that is the case where fewer ratios are finite than the tail is long. arviz-stats 1.3.3 smooths such a tail and
 gives each of its `-Inf` draws the fitted quantile as a weight; this is the one place where the weights are not
