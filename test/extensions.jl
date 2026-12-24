@@ -228,6 +228,19 @@ end
     end
 end
 
+# The same observer with one entry for each depth from 0, which is one more than the depth has. Its
+# method is built; no state of a NUTS method has a size for that axis to follow.
+@kernel depth_watch(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_seen = zero(z.energy)
+        by_depth = Vector{typeof(worst_seen)}(undef, max_depth + 1)
+        by_depth[1] = z.energy
+    end
+    observe_leaf!(; z, energy_error) = begin
+        worst_seen = max(worst_seen, abs(energy_error))
+    end
+end
+
 # A second observer, which takes none of the values the points pass.
 @kernel leaf_count() = begin
     observe_initial!() = begin
@@ -3440,8 +3453,25 @@ end
     # piece for a later version. `welford` needs `eye` in the shape of its matrix, so the tests hold it
     # on a chain, which is built at its prototype (`run_moments`, in the test set of the chains below).
     refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
-    @test occursin("a NUTS workspace array has an axis of 2 entries at the example, which is neither its " *
-        "dimension nor its depth", refusal)
+    # The refusal says the number of entries it met and the three that a state follows.
+    follows = "A NUTS state reads an axis by its number of entries at that example and follows three sizes: 5 " *
+        "entries are the dimension, 7 the depth and 128 the `2^depth` states of the longest trajectory. An axis of " *
+        "1 stays 1."
+    @test occursin("a value that this NUTS method keeps has an axis of 2 entries at the example the method was " *
+        "built at. " * follows * " 2 is none of these", refusal)
+    @test occursin("whether its text takes the size from the depth, as `max_depth + 1` or `2^max_depth - 1`, from " *
+        "a fixed number or from an array given in `inputs`", refusal)
+
+    # The same without an added array: a field with one entry more than the depth has. No run has shown
+    # what the build makes of `max_depth + 1`; by reading, the method is built as it is for `2^max_depth`,
+    # the axis has 8 entries at the example, and the state is refused with that number.
+    deep = message(() -> begin
+        watched = reactive_nuts_method(; value_and_gradient=target, observers=(depth_watch,))
+        reactive_nuts_state(watched; EXT_ARGS...)
+        "a state was made"
+    end)
+    @test occursin("has an axis of 8 entries at the example the method was built at. " * follows *
+        " 8 is none of these", deep)
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin

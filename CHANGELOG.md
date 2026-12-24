@@ -380,6 +380,18 @@ this file. An entry that breaks something a dependant relies on says
   Julia's error and the type of the state in it. The segment now refuses it
   in words that name `dual_averaging_rule` and say where a rule state is
   taken, and the manual says which builders take one.
+- **The refusal of an observer's field by its size says the size it met and
+  the sizes that a state follows.** A NUTS state reads an axis of a kept
+  value by its number of entries at the example the method was built at: 5
+  as the dimension, 7 as the depth, 128 as `2^depth`. A field with another
+  number of entries on an axis was refused in words about "an array given
+  in `inputs`", also where no array was given and the size came from the
+  depth, as `max_depth + 1` or `2^max_depth - 1`, or was a fixed number. The
+  refusal now names the number of entries and the three sizes, and the
+  manual says exactly that in place of "by the position or the depth". The
+  manual also names as a limit of this version what is taken without a
+  word: a size that happens to be 5, 7 or 128 is taken for the dimension,
+  the depth or `2^depth`.
 - **A rule type without its parentheses gets a word about them.**
   `rule=StanRule` is refused as before, by every builder with a `rule`, and
   the refusal now ends "a rule type is given as a value of it,

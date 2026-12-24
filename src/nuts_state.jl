@@ -87,12 +87,21 @@ function _nuts_sized(@nospecialize(x), sizes, made)
     T, dims = first(typeof(x).parameters), map(n -> _nuts_size(sizes, n), x.dims)
     get!(() -> zeros(T, dims), made, (T, dims))
 end
+# The size here of an axis that has `n` entries at the example. An axis is read by that number alone, so
+# the refusal says the number it met and the numbers that are read: whatever the text of an observer
+# computed the size from, a number that is none of them has no size of the state to follow.
 _nuts_size(sizes, n) = get(sizes, n) do
-    throw(ArgumentError("a NUTS workspace array has an axis of $n entries at the example, " *
-        "which is neither its dimension nor its depth. A NUTS state sizes a value by those two alone, so a " *
-        "field of an observer that takes its shape from an array given in `inputs` is refused here: give " *
-        "the field its shape from the position or the depth, or hold it in a chain (`warmuphmc_method`, " *
-        "`fixed_dense_method`), which is built at its prototype"))
+    d, depth = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.max_depth
+    further = sort!(Int[k for k in keys(sizes) if k ∉ (1, d, depth, 1 << depth)])
+    throw(ArgumentError("a value that this NUTS method keeps has an axis of $n entries at the example the method " *
+        "was built at. A NUTS state reads an axis by its number of entries at that example and follows three " *
+        "sizes: $d entries are the dimension, $depth the depth and $(1 << depth) the `2^depth` states of the " *
+        "longest trajectory" * (isempty(further) ? "" :
+            " (this method's state follows $(join(further, " and ")) entries too, for sizes of its own)") *
+        ". An axis of 1 stays 1. $n is none of these, so a field of an observer with such an axis is refused here, " *
+        "whether its text takes the size from the depth, as `max_depth + 1` or `2^max_depth - 1`, from a fixed " *
+        "number or from an array given in `inputs`. Give the field one of the three sizes, or hold it in a chain " *
+        "(`warmuphmc_method`, `fixed_dense_method`), which is built at its prototype"))
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all
