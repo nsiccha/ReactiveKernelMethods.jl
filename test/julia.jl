@@ -18,6 +18,18 @@ end
 function ordered_bytes(ws, out, oracle::F, args::T) where {F,T}
     @allocated transition!(ws, out, oracle; inputs=args)
 end
+# The bytes of a transition with `next` after one with `last`, both warm.
+function change_bytes(ws, out, last::A, next::B, args::T) where {A,B,T}
+    transition!(ws, out, next; inputs=args)
+    transition!(ws, out, last; inputs=args)
+    @allocated transition!(ws, out, next; inputs=args)
+end
+# An immutable callable of two numbers, which Julia holds without a box.
+struct ScaledTarget
+    scale::Float64
+    shift::Float64
+end
+(t::ScaledTarget)(g, q, c) = (g .= t.scale .* c .* q; t.shift + sum(g))
 
 @kernel momentum_step(p, dt, g) = begin
     updated = p .+ dt .* g
@@ -337,6 +349,66 @@ end
     @test calls[] == 0 && out[2] == [-1., -1.]
     # With the name, the same function is called.
     @test transition!(with, out, target!, q, 3.) == (7., q) && calls[] == 1
+end
+
+@testset "a function handed over as itself is bound by the workspace, and a warm call allocates nothing" begin
+    method = R.ResolvedMethod(sources(:q,:c,:v,:g), (:q,:c), (:v,:g),
+        sequence(R.ResolvedCall((:v,:g), box(:value_gradient, (q, c) -> error("the kernel's own binding")), (:q,:c))))
+    ws = prepare_julia(method, (q=zeros(2), c=1., v=0., g=zeros(2)); gradient=:value_gradient)
+    q = [1., 2.]
+    args = (q, 3.)
+    out = (nothing, zeros(2))
+    offsets = [10.]
+    closure = let offsets = offsets
+        (g, q, c) -> (g .= c .* q; offsets[1] + sum(g))         # a closure that captures an array
+    end
+    callable = ScaledTarget(2., 1.)
+    # Each is called, in both forms of the call.
+    @test transition!(ws, out, closure, args...) == (19., [3., 6.])
+    @test transition!(ws, out, closure; inputs=args) == (19., [3., 6.])
+    @test transition!(ws, out, callable, args...) == (19., [6., 12.])
+    @test transition!(ws, out, callable; inputs=args) == (19., [6., 12.])
+    # A warm call allocates nothing, in a caller compiled for the callable's type: inputs as arguments,
+    # and the keyword. The package's other tests on bytes hand over top-level functions and mutable
+    # structs, which Julia holds in a box anyway; these two it does not.
+    @test warmbytes(ws, out, closure, args) == 0
+    @test (ordered_bytes(ws, out, closure, args); ordered_bytes(ws, out, closure, args)) == 0
+    @test warmbytes(ws, out, callable, args) == 0
+    @test (ordered_bytes(ws, out, callable, args); ordered_bytes(ws, out, callable, args)) == 0
+    # A call with another function than the last binds it, and that allocates once where Julia holds the
+    # callable without a box: 16 bytes for this closure, 32 for the struct. An upper bound, so that a
+    # change which boxes more, or at every call, is seen.
+    @test change_bytes(ws, out, callable, closure, args) <= 16
+    @test change_bytes(ws, out, closure, callable, args) <= 32
+    # The workspace keeps the function it was last handed as itself. A handle that the caller keeps is
+    # taken as it is, and a change of target through handles allocates nothing.
+    transition!(ws, out, closure, args...)
+    @test ws.bound.model === closure
+    kept = (bind_julia_oracle(ws, closure), bind_julia_oracle(ws, callable))
+    @test change_bytes(ws, out, kept[1], kept[2], args) == 0
+    @test ws.bound.model === closure
+    # The three forms run the same function: itself, behind the handle of the bind, and specialized.
+    calls = Ref(0)
+    counted!(g, q, c) = (calls[] += 1; g .= c .* q; sum(g))
+    @test typeof(bind_julia_oracle(ws, counted!)) === typeof(bind_julia_oracle(ws, closure))
+    @test specialize_julia_oracle(counted!) isa R._OwnJuliaOracle{typeof(counted!)}
+    for target in (counted!, bind_julia_oracle(ws, counted!), specialize_julia_oracle(counted!))
+        @test transition!(ws, out, target, args...) == (9., [3., 6.])
+        @test transition!(ws, out, target; inputs=args) == (9., [3., 6.])
+    end
+    @test calls[] == 6
+    # Either handle of the other kind is made from a handle, by the function behind it.
+    @test specialize_julia_oracle(bind_julia_oracle(ws, counted!)) === specialize_julia_oracle(counted!)
+    @test bind_julia_oracle(ws, specialize_julia_oracle(counted!)) === bind_julia_oracle(ws, counted!)
+    # An array of another type than the prepared one reaches a function as a dense copy, and the
+    # specialized form hands on the caller's array.
+    seen = Any[]
+    spy!(g, q, c) = (push!(seen, q); g .= c .* q; sum(g))
+    reversed = view(q, 2:-1:1)
+    @test transition!(ws, out, spy!, reversed, 3.) == (9., [6., 3.])
+    @test only(seen) isa Vector{Float64} && only(seen) == [2., 1.]
+    @test transition!(ws, out, specialize_julia_oracle(spy!), reversed, 3.) == (9., [6., 3.])
+    @test seen[2] isa SubArray && seen[2] == [2., 1.]
 end
 
 @testset "a handle bound again is the handle" begin

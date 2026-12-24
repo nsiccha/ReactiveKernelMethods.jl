@@ -1,5 +1,13 @@
+# A target behind one type, whichever function it is (`bind_julia_oracle`, and
+# the calls of a target below). It stands before the workspace, which keeps one.
+struct _BoundJuliaOracle
+    model::Any
+end
+
 # The planner and its dictionaries exist only during preparation. The generated
 # driver has ordinary Julia locals, control flow and statically indexed fields.
+# `bound` is the one field that changes: the handle of the function that the
+# workspace was last handed as itself (`_julia_handle!`).
 mutable struct JuliaWorkspace{F,B,K,I,O,A,V}
     const driver::F
     const banks::B
@@ -8,6 +16,7 @@ mutable struct JuliaWorkspace{F,B,K,I,O,A,V}
     const outputs::O
     const oracle_frames::A
     const validate::V
+    bound::_BoundJuliaOracle
 end
 
 # `map(f, x, ys...)` for an `f` that maps itself over records, as the stores and
@@ -40,9 +49,13 @@ end
 
 # The sampler and frame type depend on the numerical ABI. Only the dispatched
 # leaf specializes on the user's callable. Returning nothing through that call
-# avoids boxing a scalar result on Julia 1.10.
-struct _BoundJuliaOracle
-    model::Any
+# avoids boxing a scalar result on Julia 1.10. `_BoundJuliaOracle`, the handle
+# of that call, is defined at the head of the file.
+#
+# The other handle carries the function's type: Julia compiles the transition
+# for it, and the function is called as it is (`specialize_julia_oracle`).
+struct _OwnJuliaOracle{F}
+    model::F
 end
 mutable struct _OracleFrame{R,A}
     scratch::A
@@ -131,6 +144,7 @@ _oracle_scalars(x::AbstractArray) = false
 _oracle_scalars(x::Union{NamedTuple,Tuple}) = any(_oracle_scalars, values(x))
 _oracle_scalars(x) = isbitstype(typeof(x))
 @inline _oracle_value!(oracle::F, frame, args...) where F = oracle(args...)
+@inline _oracle_value!(oracle::_OwnJuliaOracle, frame, args...) = oracle.model(args...)
 @inline function _oracle_value!(oracle::_BoundJuliaOracle, frame, args...)
     try
         frame.args = _oracle_args!(frame, args)
@@ -144,13 +158,15 @@ end
 """
     bind_julia_oracle(workspace, oracle!)
 
-Use a model-independent Julia call signature for a prepared gradient site.
-Pass the returned handle to `transition!`. The callable still fills the
-gradient destination and must return a scalar of the prepared type. An input
-view may be copied into the workspace's dense scratch. A failed model call
-propagates to the caller. Supply a fresh or recomputed cache on model changes.
-Concurrent transitions require separate workspaces. A handle bound again is
-returned as it is.
+A handle of one type for every function, for a prepared gradient site.
+`transition!` makes one by itself for a function that it is handed, and the
+workspace keeps the last. Ask for a handle where several targets are held at
+once and handed over in turn: a handle that the caller keeps is taken as it
+is, and a change of target then allocates nothing. What `transition!` says of
+a function that it is handed holds for the function behind a handle. A
+workspace without a gradient call has no use for one and refuses. A handle
+bound again is returned as it is. Supply a fresh or recomputed cache on model
+changes.
 """
 function bind_julia_oracle(ws::JuliaWorkspace, oracle!)
     isempty(ws.oracle_frames) && _refuse_julia_target()
@@ -163,6 +179,40 @@ function bind_julia_oracle(ws::JuliaWorkspace, bound::_BoundJuliaOracle)
     isempty(ws.oracle_frames) && _refuse_julia_target()
     bound
 end
+bind_julia_oracle(ws::JuliaWorkspace, own::_OwnJuliaOracle) = bind_julia_oracle(ws, own.model)
+
+"""
+    specialize_julia_oracle(oracle!)
+
+A handle that carries the type of `oracle!`. Handed to `transition!`, or to
+`prepare_julia(sampler; oracle!)`, in the function's place, it has Julia
+compile the transition for that function, as Julia did for every function up
+to 0.1.95. Julia can then inline the target into the transition, which saves
+the one call that is dispatched at run time for each gradient, and it compiles
+the transition again for each new function. The function is called with the
+arrays the method has: an array of another type than the prepared one is not
+copied.
+"""
+specialize_julia_oracle(oracle!) = _OwnJuliaOracle(oracle!)
+specialize_julia_oracle(own::_OwnJuliaOracle) = own
+specialize_julia_oracle(bound::_BoundJuliaOracle) = _OwnJuliaOracle(bound.model)
+
+# The handle a transition runs with, for a function that it is handed as
+# itself: the handle of the last call where that call had the same function,
+# and otherwise a new one, which the workspace keeps. The store is the only
+# place that can allocate, and it does where Julia holds the callable without a
+# box (16 bytes for a closure over one value).
+@inline function _julia_handle!(ws::JuliaWorkspace, oracle)
+    handle = ws.bound
+    handle.model === oracle && return handle
+    ws.bound = _BoundJuliaOracle(oracle)
+end
+# A workspace without a gradient call keeps no function. This handle stands for
+# the one it was handed until the entry check is through; then `_julia_target`
+# refuses it, as it refuses every handle there.
+const _NO_JULIA_TARGET = _BoundJuliaOracle(nothing)
+@inline _julia_handle!(ws::JuliaWorkspace{F,B,K,I,O,Tuple{}}, oracle) where {F,B,K,I,O} = _NO_JULIA_TARGET
+
 # The refusal of a target by a workspace that calls none, in one place for the
 # handle and for `transition!`.
 @noinline _refuse_julia_target() = throw(ArgumentError("no reachable gradient call in this workspace"))
@@ -1202,7 +1252,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     inputs = Any[n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
     outputs = Any[_julia_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
-        Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate)
+        Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate,_BoundJuliaOracle(nothing))
 end
 
 """
@@ -1220,17 +1270,62 @@ density. Otherwise pass `nothing`: a workspace prepared without `gradient`
 calls no target, and refuses anything else in its place. The caller owns the
 validity of any cached value/gradient supplied as an entry input.
 
-Julia compiles the transition for the type of what it is handed as `oracle!`,
-and every function is a type of its own. `bind_julia_oracle(workspace, oracle!)`
-gives a handle of one type for every function: pass it in the function's place,
-and the transition is compiled once for a workspace's types.
+Hand `oracle!` over as it is. Julia compiles the transition once for a
+workspace's types, and for a new function only the call of that function: the
+workspace calls every function through one signature. For the function this
+means:
+
+- It gets each array argument in the array type the workspace was prepared
+  for. An array of another type with the same elements, a view for one,
+  reaches it as a dense copy in storage that the workspace allocates at the
+  first such call, and every such call copies. A function that keeps its
+  argument, or compares it by identity, sees the copy.
+- Julia does not inline it into the transition: one call for each gradient is
+  dispatched at run time.
+- An error that it throws reaches the caller.
+
+`specialize_julia_oracle(oracle!)` in the function's place gives the other
+form: Julia compiles the transition for that function and calls it with the
+arrays the method has. In both forms the function gets each scalar argument in
+the type of its prototype, also inside a tuple control, and returns a scalar of
+the prepared type.
+
+A warm transition allocates nothing, whichever callable it is handed, where
+the arrays it is called with are of the prepared types. The workspace keeps
+the function that it was last handed alive, with what that function captures,
+until it is handed another. A call with another function than the last
+allocates once where Julia holds the callable without a box: 16 bytes for a
+closure over one value, 32 for an immutable struct of two numbers, nothing for
+a top-level function or a mutable struct. A caller who alternates between
+targets keeps a handle of `bind_julia_oracle` for each. Two tasks never share
+a workspace.
 """
-@inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F, inputs::Vararg{Any,N}) where {F,N}
+@inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::Union{Nothing,_BoundJuliaOracle,_OwnJuliaOracle},
+        inputs::Vararg{Any,N}) where N
     transition!(ws, out, oracle; inputs)
 end
-@inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F; inputs::Tuple=()) where F
+# What has a type to compile the transition for: `nothing`, and a handle of either kind.
+@inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::Union{Nothing,_BoundJuliaOracle,_OwnJuliaOracle};
+        inputs::Tuple=())
     ws.validate(ws, out, inputs)
     ws.driver(ws, out, _julia_target(ws, oracle), inputs)
+end
+# A function handed over as itself: one compiled transition for all of them.
+# Each of these two methods takes the workspace's handle first and calls the
+# method for a handle with it, so that the function is used for nothing but the
+# comparison and the store of `_julia_handle!`. Any further call on the function
+# here would be chosen at run time wherever Julia holds it as `Any`, and would
+# box it and the result at every transition. For the same reason the two carry
+# no `Base.@nospecializeinfer`: it makes the function `Any` also in a caller
+# that is compiled for it, and all it saves is the inference of one line for a
+# new function. A stand-in of 24 December 2026 measured 80 to 112 bytes at
+# every call for a method that carried it and handed the function on, and 0
+# for this text. `test/julia.jl` holds the 0.
+@inline function transition!(ws::JuliaWorkspace, out::Tuple, @nospecialize(oracle), inputs::Vararg{Any,N}) where N
+    transition!(ws, out, _julia_handle!(ws, oracle); inputs)
+end
+@inline function transition!(ws::JuliaWorkspace, out::Tuple, @nospecialize(oracle); inputs::Tuple=())
+    transition!(ws, out, _julia_handle!(ws, oracle); inputs)
 end
 
 """The executable Julia expression for inspecting a prepared resolved method."""
