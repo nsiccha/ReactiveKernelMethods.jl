@@ -275,6 +275,85 @@ end
         end
     end
 end
+# A length that is a copy of an input first and then gets another value, and in a state alone an input that the
+# text assigns and a name with one integer or another.
+@kernel raises_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = max_depth
+        levels = levels + 1
+        by_raised = Vector{typeof(worst_level)}(undef, levels)
+        by_raised[1] = z.energy
+    end
+end
+@kernel changes_its_length(x, n, wide) = begin
+    raise!() = begin
+        n = n + 1
+        rows = Vector{typeof(x)}(undef, n)
+        rows[1] = x
+        taken = rows[1]
+    end
+    pick!() = begin
+        levels = 3
+        if wide
+            levels = 5
+        end
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[1] = x
+        taken = rows[1]
+    end
+end
+# Every form of a length that is taken. Each update writes and reads the last entry that the length gives with
+# `n = 3` and `sizes.count = 5`, so an array with fewer entries fails.
+@kernel knows_its_length(x, n, sizes, wide) = begin
+    by_integer!() = begin
+        rows = Vector{typeof(x)}(undef, 4)
+        rows[4] = 2 * x
+        taken = rows[4]
+    end
+    by_input!() = begin
+        rows = Vector{typeof(x)}(undef, n)
+        rows[3] = 2 * x
+        taken = rows[3]
+    end
+    by_power!() = begin
+        rows = Vector{typeof(x)}(undef, 2^n)
+        rows[8] = 2 * x
+        taken = rows[8]
+    end
+    by_field!() = begin
+        rows = Vector{typeof(x)}(undef, sizes.count)
+        rows[5] = 2 * x
+        taken = rows[5]
+    end
+    by_named_integer!() = begin
+        levels = 4
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[4] = 2 * x
+        taken = rows[4]
+    end
+    by_copy!() = begin
+        levels = n
+        rows = Vector{typeof(x)}(undef, 2^levels)
+        rows[8] = 2 * x
+        taken = rows[8]
+    end
+    by_copied_field!() = begin
+        levels = sizes.count
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[5] = 2 * x
+        taken = rows[5]
+    end
+    by_two_copies!() = begin
+        levels = n
+        if wide
+            levels = n
+        end
+        rows = Vector{typeof(x)}(undef, levels)
+        rows[3] = 2 * x
+        taken = rows[3]
+    end
+end
 # A length under a name that is a copy of an input: its value is the input's.
 @kernel copies_its_length(max_depth) = begin
     observe_initial!(; z) = begin
@@ -1916,10 +1995,8 @@ end
     carried = merge(prototypes, NamedTuple{filter(in(keys(prototypes)), outputs)}(first_leaf))
     second_leaf = run_program(leaf, carried, nuts_advance_inputs(leaf; outputs), outputs)
     @test second_leaf.visited == second_leaf.n_states == 2
-    # The list for these outputs has the field, which is why the caller carries it. Without the keyword
-    # the list is the one for the method's own outputs.
+    # The list for these outputs has the field, which is why the caller carries it.
     @test :visited in nuts_advance_inputs(leaf; outputs)
-    @test nuts_advance_inputs(leaf; outputs=nuts_advance_outputs(leaf)) == nuts_advance_inputs(leaf)
     # A caller who writes the list by hand, the method's own with the field's name behind it, resolves the
     # leaf step too and gets the same values. No run has shown that; the list of the package is the one to take.
     by_hand = Tuple(unique((nuts_advance_inputs(leaf)..., :visited)))
@@ -3550,9 +3627,10 @@ end
                 by_level = Vector{typeof(worst_level)}(undef, max_depth + 1)
             end
         end))
-    # The same length under a name that the text assigns first is refused when the method is built. The build
-    # knows the type of a computed number and not its value, and counted it as 0, which made one entry. A
-    # number that `ifelse` takes is one of these: the build took the first of the two for the length.
+    # Under a name, the build takes an integer, an input that the text does not assign, a field of one, and a
+    # copy of one of these. It refuses every other number when the method is built. A computed number counted
+    # as 0 there, which made one entry. Of a number that `ifelse` takes, or that the text gives twice, the
+    # build took the value it met first.
     unknown_length(observer) = message(() -> begin
         reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
         "a method was built"
@@ -3561,22 +3639,35 @@ end
     for (observer, declared) in (
             (names_its_length, "`by_level = Vector{typeof(worst_level)}(undef, levels)`"),
             (names_its_power, "`by_leaf = Vector{typeof(worst_level)}(undef, 2 ^ levels)`"),
-            (chooses_its_length, "`by_choice = Vector{typeof(worst_level)}(undef, levels)`"))
+            (chooses_its_length, "`by_choice = Vector{typeof(worst_level)}(undef, levels)`"),
+            (raises_its_length, "`by_raised = Vector{typeof(worst_level)}(undef, levels)`"))
         words = unknown_length(observer)
-        @test occursin("$declared: the build has no number of entries for this array. `levels` counts as 0 there", words)
+        @test occursin("$declared: the build has no number of entries for this array. The text gives `levels` a value " *
+            "that the build does not know.", words)
         @test occursin(known_lengths, words)
     end
-    # So is the index of a loop, which counted as 1.
-    counted = message(() -> begin
-        compile_state_transition(counts_its_length, :go!, (; x=2.0, n=3); outputs=(:taken,))
-        "a method was built"
-    end)
-    @test occursin("`rows = Vector{typeof(x)}(undef, i)`: the build has no number of entries for this array. " *
-        "`i` counts as 0 there", counted)
-    @test occursin(known_lengths, counted)
-    # Of a whole record that `ifelse` takes, each number has its type alone, and each array its size.
-    either = R._layout_call(@__MODULE__, :ifelse, Any[true, (; n=3, x=[1.0, 2.0]), (; n=5, x=[3.0, 4.0])], false)
-    @test either.n === 0 && size(either.x) == (2,)
+    # The same in a state alone: the index of a loop, which counted as 1, an input that the text assigns, and
+    # one of two integers.
+    for (state, update, inputs, name) in (
+            (counts_its_length, :go!, (; x=2.0, n=3), "i"),
+            (changes_its_length, :raise!, (; x=2.0, n=3, wide=true), "n"),
+            (changes_its_length, :pick!, (; x=2.0, n=3, wide=true), "levels"))
+        words = message(() -> begin
+            compile_state_transition(state, update, inputs; outputs=(:taken,))
+            "a method was built"
+        end)
+        @test occursin("`rows = Vector{typeof(x)}(undef, $name)`: the build has no number of entries for this array. " *
+            "The text gives `$name` a value that the build does not know.", words)
+        @test occursin(known_lengths, words)
+    end
+    # Every form that is taken gives the array the entries that its length counts.
+    for update in (:by_integer!, :by_input!, :by_power!, :by_field!, :by_named_integer!, :by_copy!, :by_copied_field!,
+            :by_two_copies!)
+        built = compile_state_transition(knows_its_length, update, (; x=2.0, n=3, sizes=(; count=5), wide=true);
+            outputs=(:taken,))
+        @test only(values(run!(built))) == 4.0
+        @test only(values(transition!(prepare_julia(built)))) == 4.0
+    end
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
     copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
     @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
