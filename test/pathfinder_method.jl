@@ -257,7 +257,46 @@ python(x::AbstractArray{T}) where {T} = "np.array([" *
 python(x::Tuple) = "(" * join((python(v) * "," for v in x), " ") * ")"
 python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x)), ", ") * "}"
 
-@testset "the forms of the methods, a compiled call that allocates nothing, and the values of the JAX modules" begin
+# A text that is a `String` says nothing of its values. Each JAX module runs one call in a Python process and is
+# held to what Julia returns for the same inputs, floats within the tolerance of `test/optimization_jax.py` and
+# everything else exactly. `cases()` gives for each module its name, its method, the inputs of the call and what
+# Julia returned, and is called only where `RK_JAX_PYTHON` names a Python.
+function holds_jax_values(cases)
+    python_command = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python_command)
+        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+    else
+        mktempdir() do dir
+            open(joinpath(dir, "optimization_cases.py"), "w") do io
+                println(io, "import numpy as np\nCASES = [")
+                for (name, method, inputs, expected) in cases()
+                    write(joinpath(dir, name * ".py"), jax_source(method))
+                    entry = merge(method.inputs, inputs)
+                    println(io, "    (", repr(name), ", ", python(entry), ", ", python(expected), "),")
+                end
+                println(io, "]")
+            end
+            script = joinpath(@__DIR__, "optimization_jax.py")
+            @test success(pipeline(`$python_command $script $dir`; stdout, stderr))
+        end
+    end
+end
+
+# Before the set of Pathfinder, and with a Python process of its own: what these checks say of the resampling and
+# of `lbfgs_method` then does not hang on Pathfinder.
+@testset "the forms of importance resampling, and the values of the JAX module of `lbfgs_method`" begin
+    again = importance_resampling_method(; log_ratios=zeros(50), rng=random_stream(0))
+    holds_forms(:importance_resampling, again)
+    # The path of `lbfgs_method`, which no draw moves, against the interpreter. The target is a kernel, so the
+    # module holds it with the method. Three iterations: no end of a path then hangs on a last digit.
+    holds_jax_values() do
+        ascent = lbfgs(quadratic; position=ones(3), control=Matrix(correlated(3)))
+        climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
+        (("lbfgs", ascent, climb, kept(run!(ascent; climb...))),)
+    end
+end
+
+@testset "the forms of Pathfinder, a compiled call that allocates nothing, and the values of its JAX module" begin
     # The target is a kernel here, so each form holds it with the method.
     P = Matrix(correlated(3))
     path = pathfinder(quadratic; position=ones(3), control=P, rng=random_stream(0), n_draws=50)
@@ -268,42 +307,17 @@ python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x
         @test all(isfinite, out.draws) && all(isfinite, out.log_ratios)
         @test average(out.log_ratios) <= (3 * log(2π) - logdet(P)) / 2 + 5 * deviation(out.log_ratios) / sqrt(50) + 1e-12
     end
-    again = importance_resampling_method(; log_ratios=zeros(50), rng=random_stream(0))
     holds_forms(:pathfinder, path)
-    holds_forms(:importance_resampling, again)
     # One compiled call: the path, a Gaussian and its ELBO at every iterate, 50 draws, their smoothed weights and
     # the resampling. A target that is a Julia function allocates what that function allocates.
     allocated(prepared, rng) = @allocated transition!(prepared; rng)
     allocated(prepared, random_stream(3))
     @test allocated(prepared, random_stream(3)) == 0
-
-    # A text that is a `String` says nothing of its values. Each JAX module runs one call in one Python process
-    # and is held to what Julia returns for the same inputs, floats within the tolerance of
-    # `test/optimization_jax.py` and everything else exactly: the path of `lbfgs_method`, which no draw moves,
-    # against the interpreter, and Pathfinder with its mean, its draws from the stream and their resampling
-    # against compiled Julia. Three iterations each: no end of a path then hangs on a last digit.
-    python_command = get(ENV, "RK_JAX_PYTHON", "")
-    if isempty(python_command)
-        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
-    else
-        ascent = lbfgs(quadratic; position=ones(3), control=P)
-        climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
+    # Pathfinder with its mean, its draws from the stream and their resampling, against compiled Julia. Three
+    # iterations: no end of a path then hangs on a last digit.
+    holds_jax_values() do
         approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
-        cases = (("lbfgs", ascent, climb, kept(run!(ascent; climb...))),
-            ("pathfinder", path, approximate, kept(transition!(prepared; approximate...))))
-        mktempdir() do dir
-            open(joinpath(dir, "optimization_cases.py"), "w") do io
-                println(io, "import numpy as np\nCASES = [")
-                for (name, method, inputs, expected) in cases
-                    write(joinpath(dir, name * ".py"), jax_source(method))
-                    entry = merge(method.inputs, inputs)
-                    println(io, "    (", repr(name), ", ", python(entry), ", ", python(expected), "),")
-                end
-                println(io, "]")
-            end
-            script = joinpath(@__DIR__, "optimization_jax.py")
-            @test success(pipeline(`$python_command $script $dir`; stdout, stderr))
-        end
+        (("pathfinder", path, approximate, kept(transition!(prepared; approximate...))),)
     end
 end
 
