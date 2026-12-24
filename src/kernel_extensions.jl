@@ -762,15 +762,16 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     kept = isnothing(reader.holder) ? nothing : _kept_by_another(s, reader.holder, mine, name)
     whose = isnothing(kept) ? "" :
         ": `$(first(kept))`, another state that the same text holds, keeps it as its own, as `$(last(kept))`"
-    # The words name the one way by which a write of the holder's arrives: the state was given the value
-    # where it is held. They say once what an assignment to the name of an argument does, and promise no
-    # write by it. A field of the holder's own that an update is told and assigns is not met here. The
-    # update is refused where its body is built, unless it reads or returns the name afterwards
-    # (`_kernel_unread`; `tells_two`, test/extensions.jl).
+    # The words name the two ways by which a write of the holder's arrives: the state was given the value
+    # where it is held, or it has the holder whole and assigns a field of it. They say once what an
+    # assignment to the name of an argument does, and promise no write by it. A field of the holder's own
+    # that an update is told and assigns is not met here. The update is refused where its body is built,
+    # unless it reads or returns the name afterwards (`_kernel_unread`; `tells_two`, test/extensions.jl).
     rule = extends ?
         "An update of a state that an extension holds writes the state's own values, and a field of the " *
         "extension's own that the state was given where it is held: one of those which the text of " *
-        "`$(holder.owner.name)` assigns, $(holder.owner.fields). `$name` is neither$whose" :
+        "`$(holder.owner.name)` assigns, $(holder.owner.fields), which an update also writes through the extension " *
+        "handed whole, as in `whole.field = value`. `$name` is neither$whose" :
         inner ?
         "An update of a state that `$(holder.owner.name)` holds writes the state's own values, and what the " *
         "state was given where it is held of that which `$(holder.owner.name)` keeps values in: the own values " *
@@ -779,8 +780,9 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
         "An update of a held state writes that state's own values; it does not write what it is told"
     throw(ArgumentError(
         "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
-        rule * ". An assignment to the name of an argument changes the update's copy of what it was told, and " *
-        "not the caller's value. Keep the value in a field of the state's own, under another name: " *
+        rule * ". An assignment to the name of an argument changes the caller's value where that is a named tuple " *
+        "or a random stream, and the update's copy of any other value. Keep the value in a field of the state's own, " *
+        "under another name: " *
         "`mine = $name`, and assign `mine`"))
 end
 

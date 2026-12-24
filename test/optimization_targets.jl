@@ -79,14 +79,17 @@ python(x::Tuple) = "(" * join((python(v) * "," for v in x), " ") * ")"
 python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x)), ", ") * "}"
 
 # A case of a JAX module: the method, the inputs of one call and what Julia returned for them. A tuple of calls with
-# the tuple of their results is one call of `jax.vmap` with a lane for each.
+# the tuple of their results is one map with a lane for each.
 jax_case(method, inputs, result=run!(method; inputs...)) = (method, inputs, kept(result))
 # Writes the module and the line of a case, and says whether both could be made. A module that cannot be emitted is
-# logged and fails by itself, so the cases beside it run.
+# logged and fails by itself, so the cases beside it run. The module of several lanes is written with
+# `runtime_checks = :checkify`, as the README says of a module that is mapped over chains: a failed check is then
+# a value of the lane that ran it. With the default, a check calls the host for every lane that JAX computes.
 function wrote_jax_case(io, dir, name, make)
     line = try
         method, inputs, expected = make()
-        write(joinpath(dir, name * ".py"), jax_source(method))
+        runtime_checks = inputs isa Tuple ? :checkify : :raise
+        write(joinpath(dir, name * ".py"), jax_source(method; runtime_checks))
         entry(call) = merge(method.inputs, call)
         python(inputs isa Tuple ? map(entry, inputs) : entry(inputs)) * ", " * python(expected)
     catch err

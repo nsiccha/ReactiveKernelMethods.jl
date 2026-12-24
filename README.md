@@ -184,8 +184,8 @@ and a method's name says what the method does:
 - **A method named with a final `!` changes the state.** A method without
   changes nothing and returns its value; it can hold a loop and can be the
   entry of `compile_state_transition`. Where an argument of it holds a stream
-  or another named tuple, it does not assign that name: a new value takes a
-  name of its own, as in `mine = (; r..., counter=0)`.
+  or another named tuple, it does not assign that name and writes no field of
+  it: a new value takes a name of its own, as in `mine = (; r..., counter=0)`.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is

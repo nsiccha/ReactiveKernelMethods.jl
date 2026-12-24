@@ -196,16 +196,29 @@ end
 function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
+    by_name = nothing
     while true
         k = findfirst(eachindex(rules)) do i
             !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
                 any(n -> !haskey(values, n), rules[i].outputs)
         end
-        isnothing(k) && return
+        isnothing(k) && break
         asked[k] = true
-        _take_layouts!(s, rules[k], _ask_again(rules[k], values), waiting, missing, ready)
+        result = _ask_again(rules[k], values)
+        if result isa NamedTuple && length(rules[k].outputs) > 1
+            by_name = (rules[k], fieldnames(typeof(result)))
+            continue
+        end
+        _take_layouts!(s, rules[k], result, waiting, missing, ready)
         _follow_layouts!(s, waiting, missing, ready)
     end
+    isnothing(by_name) && return
+    # `a, b = f(x)` takes a plain tuple apart, and numbers under names have no shape there.
+    rule, names = by_name
+    all(n -> haskey(values, n), rule.outputs) && return
+    text = something(_equation_text(rule.infer, rule.inputs, rule.outputs), "($(join(rule.outputs, ", "))) = ...")
+    throw(ArgumentError("cannot infer sampler layout for $(join(rule.outputs, ", ")): the function in `$text` returns its " *
+        "numbers under the names $(join(names, ", ")); take them by name, as in `(; $(join(names, ", "))) = f(x)`"))
 end
 
 # The layout of `name` as far as the equations written so far give it, or
@@ -454,17 +467,21 @@ function _outer_example(@nospecialize(a), @nospecialize(b))
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
 
-# Several numbers that a function of Julia returns together, as `divrem(k, 2)`.
-# As for one number, inference reads the function's code and never runs it, and
-# only a pure function has a layout.
+# Several numbers that a function of Julia returns together, as `divrem(k, 2)`,
+# or under names, as `(; mu, m) = restart(step_size)`. It may take numbers
+# together too, as `update((; mu, m), rate)`. As for one number, inference
+# reads the function's code and never runs it, and only a pure function has a
+# layout.
 function _joint_example(@nospecialize(fn), args::Vector{Any})
-    all(a -> a isa Number, args) || return _unknown_layout
+    all(a -> a isa Number || _is_numbers(a), args) || return _unknown_layout
     T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
-    !isnothing(T) && T <: Tuple && isbitstype(T) || return _unknown_layout
+    !isnothing(T) && T <: Union{Tuple,NamedTuple} && isbitstype(T) || return _unknown_layout
     parts = Any[fieldtypes(T)...]
     !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
-    Tuple(Any[zero(t) for t in parts])
+    zeros = Tuple(Any[zero(t) for t in parts])
+    T <: NamedTuple ? NamedTuple{fieldnames(T)}(zeros) : zeros
 end
+_is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && all(i -> getfield(x, i) isa Number, 1:nfields(x))
 
 # A call with keywords on numbers, or entry by entry over arrays when dotted.
 # As for `_layout_call`, inference reads the function's code and never runs it.

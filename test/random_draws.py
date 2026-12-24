@@ -158,14 +158,13 @@ def check_kept(rows, d):
 
 
 def check_calls(rows):
-    """The draws of one call come in Julia's order, in a call of an update and of a function."""
-    for name in ("by_update", "by_function"):
+    """The draws of one call come in Julia's order: of an update, of a function, and of the defaults left out."""
+    assert {name for name, *_ in rows} == {"by_update", "by_function", "by_default"}
+    for name, key, start, end, *numbers in rows:
         module = importlib.import_module(name)
-        step = jax.jit(module.transition)
-        for key, start, end, *numbers in rows:
-            out = run(module, step, dict(x=0., rng=stream(key, start)))
-            close([out[n] for n in module.OUTPUTS if n != "rng"], numbers, name)
-            assert counter_of(out["rng"]) == end
+        out = run(module, jax.jit(module.transition), dict(x=0., rng=stream(key, start)))
+        close([out[n] for n in module.OUTPUTS if n != "rng"], numbers, name)
+        assert counter_of(out["rng"]) == end
 
 
 def check_draws(d, n_keys, n_items):
@@ -210,7 +209,7 @@ if __name__ == "__main__":
             elif kind == "kept":
                 kept.append((int(fields[0]), np.array(fields[1:1 + D], float), [int(f) for f in fields[1 + D:]]))
             elif kind == "calls":
-                calls.append((*map(int, fields[:3]), *map(float, fields[3:])))
+                calls.append((fields[0], *map(int, fields[1:4]), *map(float, fields[4:])))
             else:
                 key, x, tries, counter, walked, scale, walk_counter = fields
                 loops.append((int(key), float(x), int(tries), int(counter), float(walked), float(scale),

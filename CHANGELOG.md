@@ -161,8 +161,9 @@ this file. An entry that breaks something a dependant relies on says
 ### Fits from Python: where an export with centring cells starts, a batch that stops before its first commit, and one lane on a GPU
 
 - **Breaking: a fit that an earlier version began is not resumed.**
-  `python/rkm_bundle.py`, `python/rkm_fits.py` and `python/rkm_lanes.py`
-  change, and a fit's restart identity holds a digest of each of them:
+  `python/rkm_bundle.py`, `python/rkm_fits.py`, `python/rkm_lanes.py` and
+  `python/rkm_warmuphmc.py` change, and a fit's restart identity holds a
+  digest of each of them:
   `run_fits(..., resume=True)` on an output that an earlier version began is
   refused with "restart identity mismatch (sources, data, starts, settings,
   environment or batching)". Finish a running fit before the pin moves, or
@@ -760,9 +761,9 @@ this file. An entry that breaks something a dependant relies on says
   the step size at the scale it sets", "a second stage of fewer than fifteen
   steps leaves the scale", "a step of the third stage that is not taken adds no
   distance" and the sets of the JAX modules and of the compiled C++. "a step
-  evaluates the target once for each drift" now holds the number of places at
-  which a step's program calls the target: two, and a third where the start is
-  not given.
+  evaluates the target once for each drift" now holds the places at which a
+  step's program calls the target, by the regions around them: two, with
+  `cached` and without.
 - **Tests alone: steps that are not taken, in every form.** Until now only the
   interpreter ran one. Compiled Julia is held to the interpreter on a target
   with a wall, for the step and for a tuning whose later stages have steps of
@@ -899,8 +900,9 @@ this file. An entry that breaks something a dependant relies on says
   The same for `r = other` and `r = f(r)`. A draw before such a line would
   move the caller's stream, and one after it the new one.
 - **Up to 0.1.95 the line did one of two things, and nothing said which.**
-  - Where an update of the state draws from the stream by its name, or
-    writes a field of it, the line overwrote the caller's stream. After
+  - Where an update of the state draws from the stream by its name, writes
+    a field of it, or hands it to an update with `!`, as in `f!(rng)`, the
+    line overwrote the caller's stream. After
     `restarted(rng)` the caller's `rand(rng)` was the second draw of the
     stream, wherever the stream stood, so the caller drew numbers again
     that it had drawn before.
@@ -908,13 +910,555 @@ this file. An entry that breaks something a dependant relies on says
     stayed, and a draw before the line did not move it either.
 - **What to change:** give the new value a name of its own,
   `mine = (; r..., counter=0)`. `rand(mine)` leaves the caller's stream as
-  it is. It is built where the build holds the caller's stream as a record,
-  the first of the two cases. In the other one it is refused, as before, in
-  the words that "this step was given none".
+  it is.
 - An argument that holds a number or an array is handed over in a copy, and
   a method without `!` may assign its name, as before. So may a routine that
   a layer puts in place of another.
+- **Fixed: a draw from a stream that the update makes itself.** With `mine`
+  as above, a method that was given a stream which the build holds as one
+  value was refused, in the words that "this step was given none", and so
+  was a free update that is given a number or an array beside the stream.
+  Both are built.
 - Tested in `test/update_syntax.jl`.
+
+### A method without `!` does not write into a stream that it was given
+
+- **Breaking: such a method of a state is no longer built.** A method
+  without `!` that writes a field of an argument which holds a stream or
+  another named tuple, as in `r.counter = 0` and `r.counter += 1`, or copies
+  into it with `copy!(r, q)` or `r .= q`, is refused where its call is
+  built, whether the build holds the argument as a record or as one value. A
+  phase point and a state that the caller holds count as named tuples, here
+  and in the section above.
+- **Up to 0.1.95 what such a line did depended on how the build held the
+  stream.**
+  - Held as a record (see the section above for when), it overwrote the
+    caller's stream.
+  - Held as one value, `r.counter = 0` moved the stream for the draws that
+    followed in the same transition, and the transition gave the stream back
+    as it was. `copy!(r, q)` and `r .= q` changed a copy that the call held.
+- **What to change:** give the new value a name of its own,
+  `mine = (; r..., counter=0)`, and draw from that. Or name the method with
+  `!` if it is to change what it is given: an update that hands a stream to
+  such a method has it changed.
+- Not asked: what a method without `!` writes through an update that it
+  calls, as in `f!(r)`; a write into an array that it is given, which
+  changes the call's copy as before; and a routine that a layer puts in
+  place of another.
+- Tested in `test/update_syntax.jl`.
+
+### A named tuple or a random stream that a method writes comes back as written
+
+- **Fixed: the caller got a stream back that had not moved.** A method can
+  hold a named tuple of the caller, as a stream is one, as one value. A draw
+  from it, or a write into a field of it, then moved the field alone. The
+  method returned the named tuple as it had come in, and a function that read
+  it whole after the write got the values of before. A caller that carries
+  the stream from step to step had the same numbers in every step, and
+  nothing said so. Within one step the draws were different ones.
+- **Look at a method that draws and whose state names the stream in no draw
+  of its own.** It is one of these:
+  - a method without `!` draws from what it is told: `noise(r) = randn(r)`,
+    called as `x += noise(rng)`. No held state is needed for it;
+  - a state that another state holds draws from the stream that it was
+    given, from a part of it as `pack.rng`, or from that of a holder which it
+    was given whole;
+  - the draw is from the field of a held state, `randn(inner.rng)`, or in a
+    free update that is told the held state;
+  - the caller has the stream under the name that the held state gives it,
+    as `inner_rng`;
+  - the draw is the default of an argument, as in `kick!(; u=randn(rng))`;
+  - a free update that is the method itself draws from a field of its phase
+    point.
+
+  The same holds for a named tuple that only a held state writes, by a field
+  or by an entry of an array in it. **What to make again:** results of
+  several steps of such a method, where the stream or the named tuple was
+  carried from one step to the next. A caller who made a stream for each step
+  has the right numbers.
+- **Built now, and refused up to 0.1.95:**
+  - a draw below what is handed whole, `rand(state.pack.rng)`, and one from
+    an argument that the call leaves out and whose default is the stream, as
+    in `noisy(; r=rng) = randn(r)`. Both move the caller's stream. The words
+    were that "this step was given none";
+  - in a held state, a whole value for a named tuple that it was given, as in
+    `a = (; mu=0.0, n=a.n)`, and `copy!(a, b)` between two named tuples of
+    which the method holds one as a record.
+- **Breaking: an update of a state, with `!`, that assigns the name of its
+  argument changes the named tuple that it was told.** In
+
+  ```julia
+  settle!(p) = begin
+      p = (; p..., mu=p.mu + 1.0)
+      out = mean_of(p)
+  end
+  ```
+
+  `settle!(stats)` gives `stats` the new `mu`. The same for `p = q`, for
+  `copy!(p, q)` and for a stream.
+  - **Up to 0.1.95** it did so where the build held `stats` as a record.
+    Where it held `stats` as one value, the update changed a copy: `out` was
+    the same, and `stats` came back as it was. Nothing said which.
+  - An update that a method without `!` calls does the same: `restart!(r)`
+    there changes the caller's stream.
+  - A free update is not hit. A name that it assigns is its own, and the
+    caller's named tuple stays as it was; told a record in the call, it is
+    refused, as before, in the words that it "would name another record".
+  - **What to change:** where the caller's value is to stay, give the new one
+    a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number or
+    an array is handed over in a copy, as before.
+- **Breaking: such an assignment has to have the fields of the named tuple
+  that was told.** `r = (; mu=0.0)` in an update that was told one with `mu`
+  and `n` is refused where the build holds the caller's as one value. Up to
+  0.1.95 it changed a copy, and the caller's `mu` stayed as it was. Assign
+  the field, `r.mu = 0.0`, or give the new value a name of its own. The same
+  for a named tuple with a field that a table of `constants` fixes. An
+  argument that the call leaves out is the update's own, and takes any
+  fields, unless its default names a named tuple (see the next entry).
+  - A named tuple that a function returned in the call itself, as in
+    `clear!(moments(x))`, is refused too. Nobody else holds it, and 0.1.95
+    was right there. Give the new value a name of its own.
+  - **Three such texts are still built in 0.1.96, as in 0.1.95, and nothing
+    says that the caller's value, or a part of it, stays as it was.** A later
+    version will refuse them. Give both named tuples the same fields.
+    - Where the build holds the caller's as a record, `r = (; mu=0.0)`
+      writes `mu` and leaves `n`, and `r = (; r..., extra=1.0)` leaves out
+      `extra`.
+    - Where the caller's is a record with a field that `constants` fixes, and
+      the new one has another fixed value there or a value of the run, `r`
+      is a record of the update's own from there on. The caller's stays as
+      it was.
+    - Where a state that another state holds assigns the name of an input,
+      and was given a named tuple there that the build holds as one value
+      and that is no input of the method, a named tuple with other fields is
+      the state's own from there on. The holder's stays as it was.
+- **Breaking: a default that names a named tuple is that named tuple** where
+  the update writes it, as if the call had been told it. A stream and a phase
+  point count as named tuples. The argument had a copy up to 0.1.95.
+  - With `restart!(; r=rng)`, a write to `r` is one to `rng`. With
+    `probe!(; z=point)`, a write to `z.position` moves `point`. A free
+    update that assigns the name `r` itself has it to itself, as before.
+  - A method without `!` that assigns such an argument or writes into it is
+    refused, as it is where the call gives the argument (see the two sections
+    above): `restarted(; r=rng)` with `r = (; r..., counter=0)`. Give the new
+    value a name of its own.
+  - An update that only reads the argument has the value of the call, as
+    before.
+- **Breaking: a method that writes a field of another value, and reads that
+  value whole after it or returns it, is refused.** A Cholesky factor is such
+  a value. Only a named tuple is made of its fields again. The method took
+  the value of before the write. The same for a property that is no field:
+  `F.L` of a Cholesky factor is computed from `F.factors`. Built as before: a
+  method that reads the whole only before the write, and one that reads the
+  fields alone.
+  - A copy of a whole state after such a write counts as a read of the whole,
+    also where nothing reads the value from the copy. Up to 0.1.95 that was
+    built, and was right there. The copy would hold the value of before the
+    write, and the build cannot tell a later read of one of its fields. Copy
+    what is needed by its name, as in `x = m.x`, or give the new value a name
+    of its own. No `@kernel` text of this repository has such a copy.
+- **Breaking: a result of a kernel is not read after its named tuple took a
+  whole value.** With `r = f(x)` in the state's equations, for a function `f`
+  of `bindings` that names its results, `r = spare` in an update and a read
+  of `r.value` after it is refused. Up to 0.1.95 `r.value` was still the one
+  of `f(x)`. Give the whole value a name of its own. An update that reads
+  only the whole after that is built, as before, also from a copy of the
+  state.
+  - **One such text is still built in 0.1.96, as in 0.1.95, and nothing says
+    that the result is the old one:** `r` gets the whole value by a copy that
+    does not give the arguments of `f`, as in `t = (; t..., r=spare)` for a
+    state `t`, and `t.r.value` is read after it. A later version will refuse
+    it.
+- `mine = rng` is a stream of its own, and `rand(mine)` leaves `rng` where it
+  is. Where the build held `rng` as one value, the draw was refused, and so
+  was `(; mine..., counter=0)`. In a free update that is the method itself,
+  this is for a stream among the inputs.
+- A part of an input can be asked for as an output by the build's name for
+  it, as `pack_rng` for `pack.rng`. It came back as it had come in.
+- What stays as it was: an update that is told a named tuple and changes it
+  only by another name keeps what it was told, as the value of the call. This
+  is for a named tuple that the method holds as one value; a record shows
+  the change under both names.
+- This needs the type of the named tuple. A method that is built from example
+  inputs has it. A builder that gives types alone has it for its inputs and
+  for a copy of one, and not for a named tuple that the method computes.
+- Tested in `test/random_draws.jl` and `test/update_syntax.jl`.
+
+### A copy that leaves out a field which has a value by then is refused
+
+- **Breaking: such a method is no longer built.** A state that another state
+  holds can have a field which only its updates give a value, as `seen` of
+
+  ```julia
+  @kernel noted(total) = begin
+      note!(x) = begin
+          total += x
+          seen = x
+      end
+  end
+  ```
+
+  A copy between two such states, `copy!(b, a)` or `b = a`, takes the fields
+  that have a value where it stands in the text. In
+
+  ```julia
+  note!(b, x)
+  for i in 1:n
+      if i > 1
+          copy!(b, a)
+      end
+      note!(a, x + i)
+  end
+  out = b.seen
+  ```
+
+  the first value of `a.seen` stands below the copy, so the copy left `seen`
+  out in every round. The build now refuses the method where `b.seen` is read
+  after such a copy, or asked for as an output, before it takes another
+  value.
+- **What 0.1.95 returned:** `out` was the value that `b.seen` had before the
+  loop, and not the one of the last copy. Nothing said so.
+- The same without a loop: `snap = a` above the first `note!(a, x)`, then
+  `copy!(snap, a)` below it, and a read of `snap.seen`. From example inputs
+  such a method was refused up to 0.1.95 too, in words about the layout of
+  `snap_seen`, which did not name the copy.
+- **What to change:** give the field of both states a value above the first
+  copy, here with `note!(a, x)` or an update that sets it. The copy then
+  takes it in every round.
+- The build asks which statements can run before the copy, and not whether
+  they do. Where a condition of the run keeps the copy from every round in
+  which the field has a value, 0.1.95 was right, and the text is refused too.
+- What is built as before: a method that does not read the field after the
+  copy, or gives it another value first. No method of the package has such a
+  copy.
+- Tested in `test/update_syntax.jl`.
+
+### A state that another state holds
+
+- **Fixed, and a result differs from 0.1.95: a state that hands itself whole
+  to a state it holds.** `__self__` names the state in whose text it is
+  written. A state hands itself to an update of a state that it holds, as in
+  `absorb!(inner, __self__)`, or gives itself as an input where it holds the
+  state, as in `inner = part(__self__)`. The held state's text has the
+  holder under the name of its parameter or input, `whole` say, and
+  `whole.n` is the holder's value of `n`, by a read and by a write.
+  - **0.1.95 gave the held state's own field there, without a word.** With
+    `absorb!(whole) = begin total += whole.n end` in the held state,
+    `whole.n` was the held state's own `n`, the quantity `inner_n`, and
+    `whole.n = v` wrote that quantity. The method was built, and its result
+    was another than under 0.1.94.
+  - **Up to 0.1.94 it was the quantity spelt `n`.** That is the holder's `n`
+    where the holder is the state that the method is built from, and this
+    version gives it again. Where the holder is itself held, as `outer` say,
+    the quantity spelt `n` was not the holder's, and this version gives the
+    holder's own, `outer_n`.
+  - **The texts that are hit:** a held state's text that reads or writes a
+    field of a parameter or of an input for which its holder gives
+    `__self__`, by position or by keyword. Two forms had the holder's value
+    in 0.1.95 too, and have it still: a name that the held state does not
+    have itself, where the holder is the state that the method is built
+    from, and a name for which the holder gave the held state its own value.
+    A free update that is given the state whole is not hit: it is built in
+    the text of the state that calls it, and `t.n` there was and is that
+    state's `n`.
+  - **A text can meet a refusal:** where the holder has no `n` and the held
+    state has one, `whole.n` was built in 0.1.95 and was the held state's
+    own. It names a value now that nothing has, and the build says so.
+  - A write through such a parameter is asked what the build knows as the
+    holder's own text is: a field that an equation of the holder fixed, or
+    one that stands for a name of `constants`, takes no value of the run.
+  - Whole, the holder is no value. Read as one, as in `total += whole`, it
+    is refused where the method is built: "a state that was handed whole to
+    a state it holds stands where one value is read or written; it has
+    fields, as in `whole.field`, and is no value by itself. Name the field,
+    or hand the value over". An assignment to the name, `whole = ...`, is
+    refused too. A copy of one held state into another leaves each with the
+    holder it was given, and a function that takes the held state whole is
+    given its values without the holder.
+  - **In a text that is read as an extension's,** an update of a state that
+    the extension holds can write a field of the extension's own through
+    `whole.field`. An input of the extension's header is refused, and so is
+    a value that another state of the extension keeps, as they are by every
+    other way. A name that the extension does not take is refused in words
+    that name the extension. Up to 0.1.95 the name was asked of the held
+    state, and such a text was refused unless the held state had the name.
+
+  No text of the package had the form, and none of its tests. Of the
+  packages that use this one, BayesianRegressionModels and ReactiveKernelsPPL
+  have no update of a state, and WarmupHMC and NUTS.jl have no text of a
+  kernel. Others have not been read for it.
+- **Fixed, and a text can meet the refusal: a copy of a whole state into a
+  state that another state holds.** `copy!(gate, spare)`, `gate = spare` in
+  an update, and `copy!(t, other)` in a free update that is given the two,
+  write each field of `gate` that `spare` has too. The copy was not asked
+  what the build knows of those fields. Where `gate` was given a name of
+  `constants` for a field, as in `gate = switched(; a, enabled=fast)`, and
+  `spare` a value of the run for it, the field was left out of the copy
+  without a word: no quantity of the run stands for it. The updates of
+  `gate` kept the arm that `constants` chooses, whatever `spare` held. This
+  is so in 0.1.95 and before it.
+  - **It is refused now where the method is built,** in the words of the
+    write of that one field, `gate.enabled = v`, and with what to write:
+    "`gate.enabled` takes a value of the run here, and `constants` gives
+    `fast`, which it stands for here, as true, fixed when the method is
+    built: the build decides by that value, so no update assigns the name.
+    Give the value of the run another name. The copy writes every field of
+    `gate`: assign the fields that the run gives one by one, as in
+    `gate.field = value`". A field that an equation of the held state
+    fixed is refused in the same way.
+  - **Breaking:** the second form, `copy!!(gate, spare)`, is refused in the
+    same words. 0.1.95 built it: it wrote the value of `spare.enabled` to a
+    quantity of the name `fast`, and the updates of `gate` went on by what
+    `constants` gives.
+  - **What is copied as before:** a field that is the same quantity in
+    both; a field that the build knows to have one value in both, by a name
+    of `constants`, by two names of it, or by an equation of either state;
+    and every field that the build does not know.
+  - **A save and a restore are built as before:** `saved = gate`, and later
+    `copy!(gate, saved)` or `gate = saved`, also from a copy of `saved`.
+    What `saved` has for `enabled` is the value of `fast`, so the restore
+    leaves the field alone.
+    - **Breaking:** where a statement that can run before the restore gives
+      `saved.enabled` another value, as `saved.enabled = v` or `saved =
+      spare` do, the restore is refused: "a copy gives `gate.enabled` the
+      value of `saved_enabled`, and the build decides by `gate.enabled`,
+      which is true, fixed when the method is built. `saved_enabled` was
+      made as a copy of that value, and a statement that can run before this
+      copy gives it another one". In a loop that is also a statement further
+      down. 0.1.95 built such a text and left the field out, so `gate` went
+      on by `fast`. A value that is given after the restore is built as
+      before.
+  - **The same for an entry of a bank,** `rows = Vector{typeof(gate)}(undef,
+    n)`, `rows[1] = gate` and `gate = rows[1]`. Up to 0.1.95 such a bank was
+    refused unless an equation of the method read `fast` as a number. Where
+    one did, `gate = rows[1]` wrote the entry to `fast` itself, also the
+    entry of another state.
+    - **Breaking:** an entry with another value of a field that is fixed when
+      the method is built, as from another table of `constants`, is refused
+      by a bank that was declared with the first: "every entry of the bank
+      rows must have the fields it was declared with". 0.1.95 stored it, and
+      a read of the entry gave the value of the declaration.
+  - The advice of the refusal of `t = other` in a free update, "write
+    `copy!(t, ...)` to overwrite its fields", holds: the copy is built
+    unless it meets a field that the build knows, and then it says which.
+
+  No text of the package had the form, and none of its tests. For the
+  packages that use this one, the reading is the one above.
+- **Fixed, and a result changes: a copy from a state that was given a name
+  of `constants` sets that value.** A copy gives the target the value of
+  every field. Where `spare` was given a name of `constants` for a field,
+  as in `spare = switched(; a=b, enabled=fast)`, and `gate` a value of the
+  run for it, `copy!(gate, spare)` left that field out without a word: a
+  copy takes a quantity from a quantity, and no quantity of the run stands
+  for `fast` where the build alone reads it. `gate.enabled` kept the value
+  it had, and the updates of `gate` went by that value. This is so in
+  0.1.95 and before it.
+  - **The copy sets the value now.** With `constants=(; fast=true)`,
+    `gate.enabled` is `true` after the copy, whatever it was. The same for
+    `gate = spare` in an update, for `copy!(t, other)` in a free update
+    that is given the two, and for a copy into any other record whose
+    field is a quantity of the run.
+  - **The same through a copy under a new name:** `snap = spare` and then
+    `copy!(gate, snap)`, also through `(; spare..., a=b)`, through a copy of
+    `snap`, and through an entry of a bank. In 0.1.95 `snap.enabled` was a
+    name without a value, and the copy into `gate` left the field out.
+    `snap.enabled` is a value of the run now, so a text can read it, and can
+    assign it before the copy: `gate` then takes the assigned value.
+  - **The same for a field that an equation of `spare` fixed,** such as
+    `enabled = cfg.on` with a table `cfg` of `constants`.
+  - **The second form, `copy!!(gate, spare)`,** sets the value too. It made a
+    quantity of the name `fast` that nothing sets, and copied from it.
+  - **A function that takes the state whole has the field.** In
+    `y = f(spare)`, `x.enabled` in `f` was refused in 0.1.95 as a field that
+    is not there, unless an equation of the method read `fast` as a number,
+    or a call of the method was told the name. The same for a number that an
+    equation of the state fixed. So the function gets one field more, and
+    one that goes over all of them, as `sum(values(x))` does, gives another
+    number than in 0.1.95.
+  - **The texts that are hit:** a copy of a whole record whose source has a
+    name of `constants` for a field, with a `Bool` or an integer for its
+    value, where the target's field is a quantity of the run and no
+    equation of the method reads that name as a value. Such a method was
+    built, and the target's field was not written. Where an update is told
+    the name in a call, `lower_by!(gate, fast)`, the field took the value
+    only if the run had made that call.
+  - **Breaking:** where `constants` gives the name a `Symbol`, or
+    `nothing`, the copy is refused where the method is built. No quantity of
+    the run can hold that value: "a copy gives `level` the value of
+    `family`, and `constants` gives `family` as :normal, fixed when the
+    method is built, which is no value of the run. Copy the fields that the
+    run gives one by one, as in `gate.field = spare.field`". Up to 0.1.95
+    the field was left out of the copy without a word. A text that read the
+    field afterwards went on with the value from before the copy, and a text
+    that did not need the field was built and right. The same for a field
+    that an equation of `spare` fixed as `nothing`, and for a copy that was
+    made of `spare`. `snap = spare` itself is built, and so is
+    `copy!(spare, snap)`.
+
+  No text of the package had the form, and none of its tests. For the
+  packages that use this one, the reading is the one above.
+- **Fixed, and a result changes: what a held state computes is its own,
+  whatever name `constants` has.** A state holds the field `steps` of a state
+  held as `warm` as `warm_steps`. With `constants=(; warm_steps=100)`, every
+  equation that read `steps` in the text of that state, and every read of
+  `warm.steps` in the holder's, got 100 in 0.1.95, whatever the held state had
+  computed. An update of the held state that assigned the field was refused.
+  Now `warm.steps` is the state's own value, and `warm_steps` in the holder's
+  text is the 100. The same for the fields of a phase point, of a named tuple
+  and of a copy.
+  - **As before, and as the docstring says:** an *input* of the held state
+    that the holder does not pass takes the holder's value of that name, and
+    one of `constants` too. `gate = switched(; a)` with
+    `constants=(; gate_enabled=true)` is on.
+
+  - **For the caller** the state's own value has a name of its own among the
+    `outputs`, `warm_steps_`. Up to 0.1.95 the two shared the name
+    `warm_steps`. An input that is called `warm_steps_` is not the state's
+    value, which then has another name.
+
+  No name that the package gives in `constants` is spelled like a value of a
+  state it holds.
+- **Fixed: a method was refused that tells a call a number of `constants` by
+  its name and reads that name elsewhere.** In
+  `if b > 100; lower_by!(gate, fast); end; a += fast`, the call alone set
+  the number, so in a run that does not make the call nothing had given it by
+  the read after it. Up to 0.1.95 the build refused such a method, in words
+  about `valid`, which `compile_state_transition` does not take. The same for
+  a function that takes a state whole which was given `fast`. The number is
+  set once now, before the first step, and the method is built.
+  - **The texts that are hit:** a method that tells an update a name of
+    `constants` with a `Bool` or an integer for its value, in a branch or a
+    loop that a run can leave out, and reads that name as a value in another
+    place. A method whose equations read the name in a place that the build
+    meets before the call had it right.
+- **Fixed, and one result changes: a field two dots deep is the inner
+  state's.** Where a state that is held as `m` holds a state `inner` in
+  turn, the text that holds `m` names that state as `m.inner`. The
+  docstring of a state inside a state says so of `name.field`, and it held
+  one dot deep only. In every version up to 0.1.95, `m.inner` was the bare
+  name `m_inner`: the stem of the inner state's quantities, such as
+  `m_inner_total`, and no quantity itself.
+  - **A read, `m.inner.total`,** was a field of a quantity `m_inner` that
+    the method does not have. The build asked for an example of
+    `m_inner`, and with one given it built a method that read the given
+    value and not the inner state's. It reads `m_inner_total` now.
+  - **A write, `m.inner.field = v`,** went the same way and was not asked
+    what the build knows. It writes the inner state's field now, and is
+    asked as the write one dot deep is, in the same words, with the field
+    named as the state that holds it does: "`centre.centring` is nothing,
+    fixed when the method is built, and takes a value of the run here;
+    give the value of the run another name".
+  - **A call, `add!(m.inner, x)`,** found no update. It calls the inner
+    state's update now. A text that is read as an extension's calls an
+    update on a state by the name under which that text holds it, as
+    before. Where it finds no update for a call with a dot, the refusal says
+    this now, and what works: an update of the state that holds `inner`
+    which makes the call. It said how to define an update of that name.
+  - **A result can change without a word: a call with a dot, one dot deep,
+    where two updates have the name.** With `add!` an update of the state
+    held as `inner` and also a free update, or an update of the holder,
+
+    ```julia
+    @kernel add_inside!(t, x) = begin
+        add!(t.inner, x)
+    end
+    ```
+
+    called as `add_inside!(__self__, x)` called that other update in 0.1.95
+    and gave it the held state's record. It calls the held state's own `add!`
+    now, as `add!(inner, x)` in the holder's text always did. The same for
+    `add!(self.inner, x)`. Where the held state has no update of that name,
+    the other one is called as before.
+  - **The result that changes: a copy of the whole of a state that holds a
+    state.** `copy!(m, other)` and `m = other` paired the two bare names,
+    which no quantity stands for, so the inner states' values were left out
+    of the copy without a word. They are copied now with the rest, and
+    asked as the copy in the point above is.
+  - **The same for a record that the equations of a held state make,** such
+    as a phase point `init = point(q)` in the text of the state held as `m`.
+    `m.init.q` was a field of a quantity `m_init` that the method does not
+    have, and it is the record's `q` now, by a read and by a write. The
+    result that changes is again the copy of the whole state, `copy!(m,
+    other)` or `m = other`: the values of the record were left out without a
+    word, and `m` went on from its own. They are copied now.
+    - A function that takes the held state whole has the record as a field
+      now. Every value of the record is computed for such a call, also a
+      gradient.
+    - **Breaking:** a copy between two states that hold records of different
+      fields under one name is refused now: "incompatible reactive fields".
+      0.1.95 built it and left the records out, which was right for a text
+      that did not need them. Copy the other fields one by one.
+    - A record that only an update of the held state makes, as in
+      `run = (; first, last)`, is not reached so: a copy still leaves it out.
+
+  The package has one state inside a held state: the chain of a warm-up
+  holds the recorder of its leaves, `halo`, which holds three states. Its
+  tests had two, `holder_of_holder` and `leaf_pacing`. By reading, no result
+  of these changes: each calls the updates of a state by its name, and none
+  reads two dots deep or copies such a state whole. No state that the package
+  holds makes a record by an equation. For the packages that use this one,
+  the reading is the one above.
+- **Breaking: the call of an update on a held state that was handed on is
+  refused where two states answer to it.** A state that is handed to an
+  update, as `twice` in `run_it!(twice)`, is known there by what its names
+  stand for. Two held states that were given the same values under the same
+  input names, and that keep nothing of their own, are the same by that.
+
+  ```julia
+  @kernel adds(t) = begin
+      step!() = begin
+          t += 1
+      end
+  end
+  @kernel doubles(t) = begin
+      step!() = begin
+          t *= 2
+      end
+  end
+  @kernel two_rules(t) = begin
+      up = adds(t)
+      twice = doubles(t)
+      run_it!(p) = begin
+          step!(p)
+      end
+      go!() = begin
+          run_it!(twice)
+      end
+  end
+  ```
+
+  - **What such a text ran up to 0.1.95:** `step!(p)` ran the update of one
+    of the two states, whichever was handed on, without a word. In this
+    text it was that of `up`: `go!` gave 4.0 from `t = 3.0`, where 6.0 is
+    right.
+  - **The build refuses the call now,** and names both states in the order
+    in which they are held. The same for a state that is handed to the
+    update of another held state, and for one named with a dot,
+    `step!(runner.mine)`.
+  - **Refused too where only one of the two states has the update.** Up to
+    0.1.95 such a text was built, and ran rightly, where that state was the
+    one that was found. The text could as well have handed on the other.
+  - **What to change:** call the update in the text that holds the state, by
+    its name there, as in `step!(twice)`; or give one of the two definitions
+    another input name or a field of its own.
+  - **What is built as before:** a text that only reads, writes or copies
+    the fields of the state that it is handed, two held states of one
+    definition, and two states of which one has a field of its own.
+- **Fixed, in the words of a refusal: `a += 1` among the equations of a
+  state.** Among the equations nothing runs, and `a += 1` there is
+  `a = a + 1`: an equation that gives the name its value from the name
+  itself. The text was read without a word, and no method of the state was
+  built. What the build said named neither the name nor the statement:
+  "method dependencies contain a cycle" for an `a` that the method is
+  given, and "cannot infer sampler layout for a" for one that it is not.
+  The statement is refused now where the text is read, also inside a
+  branch, beside the call and the loop that 0.1.95 refuses there, and with
+  the same form to write: "`a += 1` stands among the equations of a state,
+  where nothing runs: an equation gives a name its value, and this would
+  give `a` its value from `a` itself. Write the statement inside an update
+  of the state". The same for `-=`, `*=`, `/=`, `&=`, `|=` and their
+  dotted forms. No state of the package or of its tests has the form among
+  its equations.
 
 ### An update can call the function whose name it assigns
 
@@ -946,26 +1490,54 @@ this file. An entry that breaks something a dependant relies on says
 
 ### The arguments of a call are computed in Julia's order
 
-- **Breaking, and a wrong result in 0.1.95: a text with a draw in a positional
-  argument and one after the `;` of the same call gives other numbers for the
-  same key.** In `update!(z, randn(rng); scale=randn(rng))` the first draw went
-  to `scale`, and nothing said so. Julia computes the arguments from left to
-  right and those after a `;` last, so the first draw is the positional
-  argument's now. None of the 914 `@kernel` texts of this repository has the
-  form, by a count with Julia's parser, so no sampler of the package draws
-  other numbers.
-  - The same holds for every argument that is a step, as in
-    `update!(z, step!(a); scale=step!(a))`, and for the defaults of arguments
-    that a call leaves out: of `f!(z, u=randn(rng); v=randn(rng))` the default
-    of `u` draws first.
-  - An argument keeps the value that it read when an argument after the `;`
-    changes it. A call of a Julia function, `f(rng.counter; noise=randn(rng))`
-    or `f(n; k=step!(z))`, took the value from after the draw or the step.
-  - To keep the old numbers, take the draws in the old order first:
+- **Breaking, and a wrong result in 0.1.95: a call with a draw or a step in one
+  argument could compute the others in the wrong order.** The build computed
+  what stands after the `;` before the positional arguments, and nothing said
+  so. Julia computes the arguments from left to right and those after a `;`
+  last, and so does the build now. No sampler of the package draws other
+  numbers: Julia's parser finds these forms in the repository only in the tests
+  of this change. With `step!`, an update that writes `n`:
+  - `update!(z, randn(rng); scale=randn(rng))`: the first draw went to `scale`,
+    and is the positional argument's now.
+  - `update!(z, step!(a); scale=2n)` computed `2n` before the step, and does so
+    after it now. `update!(z, 2n; scale=step!(a))` is the other way round.
+  - In a call of a Julia function, `f(2n; k=step!(a))`,
+    `f(m.inner.n; k=step!(a))`, `f.(z.n; k=step!(a))` and
+    `f(x; by=n, k=step!(a))` read `n` after the step, and do so before it now.
+  - `f(n, k=step!(a))`, `f(n, step!(a), k=1)` and
+    `f(rng.counter, noise=randn(rng))`, with the keyword after a comma, gave `f`
+    the value from before the step, and give it the one from after it now. In a
+    call with a keyword, Julia (1.10 to 1.13) reads a name that stands alone, or
+    a field one dot deep, when it makes the call. With a `;`, as in
+    `f(n; k=step!(a))`, 0.1.95 did so already.
+  - `f!(z, u=randn(rng); v=randn(rng))`, called without both: the default of
+    `v` drew first, and that of `u` does now.
+  - To keep the old numbers, write the old order out:
     `scale = randn(rng); update!(z, randn(rng); scale)`.
+- **Breaking: the default of an argument before the `;` does not read the
+  default of one after it.** In `f!(z, n=2k; k=3)`, called without both, the
+  default of `n` took the 3. As in Julia, `k` is there what the name means
+  outside the call. The other way round is repaired: in `f!(z, n=2; k=2n)` the
+  default of `k` took `n` from outside.
+  - Not repaired: where the call gives `k` and leaves `n` out, the default of
+    `n` reads the `k` that was given. Julia reads the one from outside there
+    too.
+  - The defaults in the header of a state are declared in this order too. They
+    are equations and draw nothing, so a number or an array is what it was. A
+    default that names another one which is a named tuple or `nothing` has to
+    come after it.
+- **Not repaired: a name that stands alone is read after a step beside it, where
+  Julia reads it before.** This holds in `update!(z, rng.counter, randn(rng))`,
+  in `update!(z; before=rng.counter, noise=randn(rng))`, in a named tuple and in
+  a `return` of several values. The draws are right.
+- **Not repaired: a keyword before the `;` is read before a step that also
+  stands before the `;`, where Julia reads it after.** In
+  `f(a=n, step!(z); k=1)` the build gives `a` the `n` from before the step.
 - A call of a Julia function with a draw or a step in a positional argument and
   anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
   Julia's "invalid syntax" where the text was defined.
+- A value that `constants` fixes can stand before a step in one expression, as
+  in `bucket.rounds * step!(a)`. The build refused it.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
@@ -1459,6 +2031,43 @@ this file. An entry that breaks something a dependant relies on says
   updates keep.
   `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
 
+### An update can write a named tuple in the argument of a call
+
+- `scale = gap_of((; low=low, high=high), scale)` in an update builds, for a
+  function of the module and for one given in `bindings`. Up to 0.1.95 the
+  definition of the kernel stopped with `syntax: invalid syntax ; low = low,
+  high = high`, whatever the function was. The way around it was a line of
+  its own, `ends = (; low, high)`, and `ends` in the call.
+- `(; low, high) = widened(ends, by)` builds too where `widened` is a
+  function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
+  build knew the shape of one number and of a plain tuple of numbers, and
+  only of numbers. Several numbers that a function returns together, plain or
+  under names, now have a shape also where it takes a named tuple of numbers.
+  As before, the function is not run for it and has to be pure.
+- One number that a function makes of a named tuple still has no shape of its
+  own. The build says so where the name is new, as in
+  `gap = gap_of((; low, high), scale)`: an earlier line starts the name,
+  `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
+- `a, b = widened(ends, by)`, which takes such a result by position, is not
+  built where `a` or `b` is a new name, as before. The build now says to take
+  the numbers by name. Where both names have a shape already, the text is
+  built as in 0.1.95.
+- An equation of a state can have such an argument too,
+  `width = gap_of((; low, high), scale)`. It needs such an example,
+  `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
+  gives it the shape of `scale`.
+- **Refused in words,** where the kernel's definition is read:
+  `ends = (; low, high)` as an equation of a state, which was the same syntax
+  error up to 0.1.95. Declare the fields, and write the named tuple where it
+  is used.
+- **Fixed: a named tuple without a `;` assigns nothing.**
+  `gap_of((low=low, high=high), scale)` is read as
+  `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
+  wherever it stands in a definition. Up to 0.1.95 the front end took `low`
+  and `high` for names that the text assigns. A state counted them among its
+  fields, and a free update that is given a record named `low` was refused in
+  words about `low = ...`.
+
 ### More than eight results of a kernel under one name
 
 - **Fixed: a method that keeps more than eight results of a kernel under one
@@ -1502,6 +2111,25 @@ this file. An entry that breaks something a dependant relies on says
   stood apart from the later ones as a second copy of the round, and with
   `cache_mode=:auto` a method that no copy could schedule kept a run-time
   flag for the quantity.
+- **Breaking: `resolved_kernel_sites` gives another list for such a method.**
+  In 0.1.95 it named each black box of the round at two places, under
+  `:first` and under `:body` of the loop's count. Where the loop is one loop
+  now, it names one place, under `:repeat`. The quantity that moved is listed
+  where it is computed now. A caller that finds a loop's rounds by the names
+  of their regions looks for `:repeat` too, and one that compares a number of
+  places takes the new number. `program_text` shows the same change. The
+  package's own programs, with a target that is a Julia function:
+  - The NUTS segment without cached values had four places of the target: two
+    under `:first`, one under `:body` and one under `:empty`. It has two: one
+    outside every loop and one under `:repeat`.
+  - A step of MCLMC built with `cached` had two, under `:body` and `:finish`
+    of its row. It has two, under `:first` and `:body`.
+  - A step of MCLMC built without `cached` had three: one outside every loop
+    and the same two. It has two: one outside every loop and one under
+    `:repeat`.
+  - The tuning of MCLMC had seven: one outside every loop, and in each stage
+    one under `:body` and one under `:finish` of the row. It has seven, those
+    of the row under `:first` and `:body`.
 - On every path that returns, each kernel is called with the same arguments
   and as often as `run!` calls it: the computation at the end of a round is
   the one the method makes at the next read, which every path has. The
@@ -1533,14 +2161,14 @@ this file. An entry that breaks something a dependant relies on says
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
     step's row of kicks and drifts. In 0.1.95 it was computed at the start of
-    each round after the first, and before the last kick. The target stands
-    at two places where the value at the start is given (`cached`): after the
-    drift of the first round, which is set apart for the log density, read
-    after the row and in no round, and after the drift of the later rounds.
-    Where it is not given there is a third place, at the start.
+    each round after the first, and before the last kick. Built with
+    `cached`, the step still has the first round of its row set apart, for
+    the log density, which is read after the row and in no round. Built
+    without it, the row is one loop: the log density is read off the target's
+    last result after the row.
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
-    hold such a step. The target stands at seven places as before, one of
-    them before the first stage.
+    hold a step with the first round of its row set apart. The target stands
+    at seven places as before, one of them before the first stage.
 - Unchanged are the NUTS segment with cached values, which is the default,
   every stored program of `generated/samplers/programs`, and the rounds of the
   two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a
@@ -1657,6 +2285,13 @@ this file. An entry that breaks something a dependant relies on says
   not assigned the source and has no entry value for it, not every copy of a
   source left out of `valid`), and on which commits the counts of blocks were
   taken.
+- The two stored bundles of the dense fixed-metric method under
+  `test/generated/orchestration` were not written again for 0.1.95. They still
+  made two halved products with the dense metric for the drift of a leapfrog
+  step, where 0.1.95 makes one, so the Python fit checks of 0.1.95 ran on that
+  method as it was written before the change. They are written again, and
+  `test/orchestration_stored.jl` now compares them with what the package
+  writes.
 
 ## 0.1.95
 

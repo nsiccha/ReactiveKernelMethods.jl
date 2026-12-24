@@ -23,7 +23,9 @@ end
 _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)
-    x isa _Built && return out
+    # What the build fixed is no quantity, and neither is a state that was handed whole: its one field is a
+    # scope (`_KernelWhole`).
+    x isa Union{_Built,_KernelWhole} && return out
     for i in 1:nfields(x)
         _record_slots!(out, getfield(x, i))
     end
@@ -31,7 +33,7 @@ function _record_slots!(out, @nospecialize(x))
 end
 Base.@nospecializeinfer function _map_record(@nospecialize(f), @nospecialize(x))
     x isa Symbol && return f(x)
-    x isa _Built && return x
+    x isa Union{_Built,_KernelWhole} && return x
     values = Tuple(Any[_map_record(f, getfield(x, i)) for i in 1:nfields(x)])
     x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
 end
@@ -45,10 +47,21 @@ function _local_name(slot)
     isnothing(m) ? slot : Symbol(m[1])
 end
 
+# A name for a quantity that the build makes. It is none that `constants` gives, whatever the spelling: where an
+# equation reads a name of `constants`, the run has that value and no other (`_read_quantity`). Nor is it one that the
+# build knows of a held state or of a copy, which can have no quantity (`_known_origin`).
 function _free_slot(ctx, name::Symbol)
-    while _declared(ctx, name)
+    facts = ctx.build
+    while _declared(ctx, name) || haskey(facts.constants, name) || haskey(facts.fixed, name) || haskey(facts.kept, name)
         name = Symbol(name, :_)
     end
+    name
+end
+# The quantity `name` with the type and the layout of `like`, from which a copy gives it a value.
+function _slot_like!(ctx, name::Symbol, like::Symbol)
+    _source_slot(ctx, name)
+    haskey(ctx.types, like) && (ctx.types[name] = ctx.types[like])
+    _layout_rule!(only, ctx, (name,), (like,))
     name
 end
 
@@ -56,9 +69,19 @@ end
 # whose equation only says where the initial value comes from.
 _is_root(ctx, n) = isnothing(_quantity(ctx, n).kernel) || n in ctx.roots
 
-"""Declare quantities with the equations of `record` over sources of their own."""
-Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize(record))
-    fields = filter(n -> _declared(ctx, n), _record_slots(record))
+"""
+Declare quantities with the equations of `record` over sources of their own.
+
+A field that the build knows, as one that stands for a name of `constants`, has no quantity unless an equation reads
+it as a number. The copy keeps what is known of it (`_BuildFacts.kept`): the field is a quantity of the copy that takes
+the number, and for a `Symbol` or `nothing` a name without one, until a text gives it a value of the run.
+"""
+Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record))
+    ctx = s.source
+    # A name of `constants` that a text reads as a value has a quantity (`_read_quantity`). Where the name gives a
+    # `Symbol` or `nothing`, nothing sets it, and no copy takes it from there.
+    number(n) = (known = _known_name(ctx, n); isnothing(known) || _known_value(ctx, known) isa Union{Bool,Integer})
+    fields = filter(n -> _declared(ctx, n) && number(n), _record_slots(record))
     within = Set{Symbol}(fields)
     # An equation moves to the copy if the copy holds everything it depends on.
     grounded = Dict{Symbol,Bool}()
@@ -74,7 +97,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
     copies, names = Dict{Symbol,Symbol}(), Dict{Symbol,Symbol}()
     function label!(x, path)
         x isa Symbol && return get!(names, x, path)
-        x isa _Built && return
+        x isa Union{_Built,_KernelWhole} && return
         for i in 1:nfields(x)
             label!(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
         end
@@ -100,26 +123,81 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
     foreach(copy!, fields)
     # A value that the record holds in several fields is one value in each: the
     # first field takes the copy with its equation, a later one a slot of its own.
-    placed = Set{Symbol}()
+    # `unset` are the fields without a quantity of which nothing is known: no text has given them a value so far.
+    placed, unset = Set{Symbol}(), Dict{Symbol,Symbol}()
     function place(x, path)
         if x isa Symbol
-            haskey(copies, x) || return names[x]
-            x in placed || (push!(placed, x); return copies[x])
-            to = _source_slot(ctx, _free_slot(ctx, path))
-            haskey(ctx.types, x) && (ctx.types[to] = ctx.types[x])
-            _layout_rule!(only, ctx, (to,), (x,))
+            known = _known_origin(ctx, x)
+            to = if haskey(copies, x) && x ∉ placed
+                push!(placed, x)
+                copies[x]
+            elseif haskey(copies, x)
+                _slot_like!(ctx, _free_slot(ctx, path), x)
+            elseif isnothing(known)
+                get!(() -> _free_slot(ctx, path), unset, x)
+            else
+                value = _known_value(ctx, known)
+                value isa Union{Bool,Integer} ? _slot_like!(ctx, _free_slot(ctx, path), _built_quantity(s, value)) :
+                    _free_slot(ctx, path)
+            end
+            isnothing(known) || (ctx.build.kept[to] = known)
             return to
         end
-        x isa _Built && return x
+        x isa Union{_Built,_KernelWhole} && return x
         values = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
-    place(record, stem)
+    _copied_holders(s, record, place(record, stem), Any[])
+end
+
+# A state that gave itself whole to a state it holds, `inner = part(__self__)` in the text of the state held as `m`, is
+# the holder of `m.inner` (`_KernelWhole`). After `snap = m` the holder of `snap.inner` is `snap`: `snap.inner.owner.n`
+# is `snap.n`. So the copy of such a state gets a scope of its own, in which the names are the fields of the copy.
+# `from` is the record that was copied and `to` the copy, with the holders of `from` still in it. `holders` are the
+# states whose records hold `from`, each as its scope => the copy's. A holder that is not copied with the state, as that
+# of `inner` in `snap = inner`, stays the holder.
+Base.@nospecializeinfer function _copied_holders(s, @nospecialize(from), @nospecialize(to), holders::Vector{Any})
+    _holds_whole(to) || return to
+    if to isa _KernelWhole
+        for (scope, copied) in holders
+            scope.records === to.scope.records && return _KernelWhole(copied)
+        end
+        return to
+    end
+    facts, outer = s.source.build, length(holders)
+    if from isa NamedTuple
+        for (record, scope) in Iterators.flatten((((last(h).record, last(h).scope) for h in facts.held_states), facts.holders))
+            record === from && push!(holders, scope => _KernelScope(scope.source, scope.bindings, scope.constants, (;),
+                scope.methods, Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue, scope.active, scope.reader))
+        end
+    end
+    values = Tuple(Any[_copied_holders(s, getfield(from, i), getfield(to, i), holders) for i in 1:nfields(to)])
+    made = to isa NamedTuple ? NamedTuple{fieldnames(typeof(to))}(values) : values
+    for (_, copied) in @view holders[outer+1:end]
+        for i in 1:nfields(made)
+            copied.records[fieldname(typeof(made), i)] = getfield(made, i)
+        end
+        push!(facts.holders, made => copied)
+    end
+    resize!(holders, outer)
+    made
+end
+Base.@nospecializeinfer function _holds_whole(@nospecialize(x))
+    x isa _KernelWhole && return true
+    x isa Union{Tuple,NamedTuple} || return false
+    for i in 1:nfields(x)
+        _holds_whole(getfield(x, i)) && return true
+    end
+    false
 end
 
 # The fields to copy, with the unnamed intermediate results behind them. A
-# field whose two equations differ is copied by value.
+# field whose two equations differ is copied by value. This is the one place where a
+# copy leaves out a pair: one name for both, or a name that has no quantity. What
+# the build knows of such a name was asked before (`_kernel_copy_known!`), so what is
+# left has no value: no statement built so far reads it or gives it one. One that is
+# built later can run earlier, in a loop, so the copy notes the pair (`_left_out!`).
 function _record_lanes(ctx, outputs, inputs)
     lanes, forced = Pair{Symbol,Symbol}[], Symbol[]
     pairs = Dict{Symbol,Symbol}()
@@ -150,15 +228,58 @@ end
 
 function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
     lanes, differing = _record_lanes(ctx, outputs, inputs)
-    isempty(lanes) && return Sequence()
+    marks = _left_out!(ctx, outputs, inputs)
+    isempty(lanes) && return Sequence(marks...)
     Sequence(Materialize.(unique!([forced; differing]))...,
-        CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))))
+        CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))), marks...)
 end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src))
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src)
+    asked = length(s.source.build.returned)
+    # No field of a state that another state holds which the build knows takes a value of the run.
+    _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs, inputs, dest, src)
-    _copy_lanes(s.source, outputs, inputs)
+    _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, src), _kernel_paired(s, src, dest))
+    # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
+    _kernel_copy_known!(s, outputs, inputs, 1)
+    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs))
+end
+
+# `x` as it is copied from or to `other`. A named tuple that a quantity holds as one value stands for its fields where
+# `other` is a record, so that a text means the same however the build holds each of the two.
+Base.@nospecializeinfer function _kernel_paired(s, @nospecialize(x), @nospecialize(other))
+    other isa NamedTuple || return x
+    x isa Symbol && return x === :self ? x : _parts!(s.source, x)
+    x isa NamedTuple || return x
+    NamedTuple{fieldnames(typeof(x))}(Tuple(Any[isdefined(other, k) ? _kernel_paired(s, getfield(x, k), getfield(other, k)) :
+        getfield(x, k) for k in _julia_names(fieldnames(typeof(x)))]))
+end
+# The same for the target of an assignment. The quantity `dest` takes the record `value` field by field if it holds a
+# named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
+# what a held state was given or keeps, or a field that is written with a dot. Any other name comes to stand for another
+# record (`_kernel_store!`). For the name of an argument that the call gave, that would leave the caller's value as it is
+# without a word, so there a record of other fields is refused.
+Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
+    ctx = s.source
+    value isa NamedTuple && dest !== :self || return dest
+    T = _whole_type(ctx, dest)
+    isnothing(T) && return dest
+    # A free update holds an argument that its text assigns under a name of its own (`_kernel_expanded`).
+    own(n) = haskey(ctx.build.frame.own, n) || (!isempty(s.active) && n in last(s.active).locals)
+    shared(n) = haskey(s.arguments, n) ? !own(n) : isdefined(s.groups, n)
+    !(target isa _Name) || dest in ctx.entries || shared(target.name) || return dest
+    same = issetequal(fieldnames(T), fieldnames(typeof(value)))
+    if same
+        record = _parts!(ctx, dest)
+        # What the build fixed of a field is no value that a quantity takes.
+        _differs_built(record, value) || return record
+    end
+    target isa _Name && target.name in ctx.build.frame.told && !own(target.name) && dest ∉ ctx.entries || return dest
+    n, f = target.name, last(s.active).name
+    throw(ArgumentError("`$n = ...` in `$f` gives $(same ? "a field that is fixed when the method is built" :
+        "a named tuple with the fields $(fieldnames(typeof(value)))") to `$n`, an argument that was told a named tuple with " *
+        "the fields $(fieldnames(T)). The caller's value would stay as it is. Assign the fields that change, as in " *
+        "`$n.field = value`, or give the new value a name of its own"))
 end
 
 # Assign records and ordinary values together, from the values held before.
@@ -166,7 +287,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     nfields(targets) == nfields(values) ||
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
     outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
-    records = false
+    records, asked = false, length(s.source.build.returned)
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
@@ -183,8 +304,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         target isa _Name && push!(s.source.build.frame.set, target.name)
         # A name that held `nothing` takes a quantity of its own.
         dest isa _Built && target isa _Name && !_holds_record(value) && (dest = _kernel_target(s, target.name))
+        # `rec = p`, where the quantity `p` holds a named tuple as one value.
+        dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
         if _holds_record(value)
             records = true
+            dest isa Symbol && (dest = _kernel_taking(s, target, dest, value))
             if target isa _Name && !(dest isa Symbol) && _differs_built(dest, value)
                 # The name held `nothing`, or a record with other fields fixed
                 # at build: it stands for another record from here on.
@@ -201,12 +325,18 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # The state's equations read an input as it was declared.
                 dest in s.source.entries && throw(ArgumentError(
                     "cannot assign a record to the input $dest here; assign its fields, or a named tuple `(; ...)`"))
-                dest = _clone_record!(s.source, dest, value)
+                dest = _clone_record!(s, dest, value)
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
                 bound[target.name] = dest
             end
-            _kernel_copy_fields!(outputs, inputs, dest, value)
+            # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
+            _kernel_copy_asked(s, dest, value)
+            paired = length(inputs)
+            _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, value), _kernel_paired(s, value, dest))
+            # A field of the record whose value the build knows gives that value, as in `copy!`.
+            _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self
+            value = _known_quantity(s, value)
             push!(outputs, _source_slot(s.source, dest))
             push!(inputs, _source_slot(s.source, value))
             push!(forced, value)
@@ -218,7 +348,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         length(outputs) == 1 && only(outputs) === only(inputs) && return Sequence()
         return _source_copy(s.source, Tuple(outputs), Tuple(inputs))
     end
-    _copy_lanes(s.source, outputs, inputs, forced)
+    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, forced))
 end
 
 # `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are.
@@ -272,12 +402,31 @@ function _project!(ctx, x::Symbol, field::Symbol)
     end
 end
 
+# The type of the named tuple that the quantity `x` holds, or `nothing` where it holds none: the one that is known, or
+# that of the example which the equations written so far give it.
+_whole_type(ctx, x::_Part) = _whole_type(x.type)
+function _whole_type(ctx, x::Symbol)
+    haskey(ctx.types, x) && return _whole_type(ctx.types[x])
+    found = _declared(ctx, x) ? _layout_found(ctx, x) : nothing
+    isnothing(found) ? nothing : _whole_type(typeof(something(found)))
+end
+_whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing
+# `x` as a record of its fields, also where its type is known by an example alone.
+function _parts!(ctx, x::Symbol)
+    T = _whole_type(ctx, x)
+    isnothing(T) && return x
+    get!(ctx.types, x, T)
+    _unpack!(ctx, x)
+end
+
 """Hold the named tuple in `x` as a record whose fields can be written."""
 function _unpack!(ctx, x::Symbol)
     T = get(ctx.types, x, Any)
     T <: NamedTuple && isconcretetype(T) || return x
     record = NamedTuple{fieldnames(T)}(map(fieldnames(T)) do field
         name = _project!(ctx, x, field)
+        # The field can have been read before the type of `x` was known.
+        get!(ctx.types, name, fieldtype(T, field))
         push!(ctx.roots, name)
         _unpack!(ctx, name)
     end)
@@ -285,8 +434,10 @@ function _unpack!(ctx, x::Symbol)
     record
 end
 Base.@nospecializeinfer function _kernel_unpack(s, @nospecialize(x))
+    # `(; whole..., a=1)`: a state that was handed whole has no list of fields to copy.
+    x isa _KernelWhole && _kernel_slots(x)
     x isa Symbol || return x
-    record = _unpack!(s.source, x)
+    record = _parts!(s.source, x)
     record isa Symbol && throw(ArgumentError("$x is not a named tuple whose fields are known here"))
     record
 end
@@ -294,16 +445,26 @@ end
 """One quantity with the value of a record, for an ordinary function that takes it whole."""
 Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
     record isa Symbol && return record
+    record isa _KernelWhole && _kernel_slots(record)
     get!(ctx.packs, record) do
         slots = filter(n -> _declared(ctx, n), _record_slots(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
         port = Dict(zip(slots, ports))
+        # A name of `constants` with a number has that value in the named tuple, whether or not an equation reads it too.
+        # Up to 0.1.95 the field was missing unless one did.
+        function number(x)
+            known = x isa Symbol && !haskey(port, x) ? _known_name(ctx, x) : nothing
+            value = isnothing(known) ? nothing : _known_value(ctx, known)
+            value isa Union{Bool,Integer} ? value : nothing
+        end
         function build(x)
-            x isa Symbol && return port[x]
+            x isa Symbol && return haskey(port, x) ? port[x] : number(x)
             # A field fixed at build has that value in the named tuple.
             x isa _Built && return isnothing(x.value) ? :nothing : x.value isa Symbol ? QuoteNode(x.value) : x.value
             fields = Any[(x isa NamedTuple ? fieldname(typeof(x), i) : i) => getfield(x, i) for i in 1:nfields(x)]
-            filter!(f -> !(last(f) isa Symbol) || haskey(port, last(f)), fields)
+            # The holder that a held state was given whole is no value that a function takes.
+            filter!(f -> !(last(f) isa _KernelWhole) &&
+                (!(last(f) isa Symbol) || haskey(port, last(f)) || !isnothing(number(last(f)))), fields)
             x isa NamedTuple ? Expr(:tuple, Expr(:parameters, (Expr(:kw, k, build(v)) for (k, v) in fields)...)) :
                 Expr(:tuple, (build(v) for (_, v) in fields)...)
         end
@@ -360,7 +521,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         _attach_kernel!(ctx, spec, (; (slot(port) => f for (port, f) in bindings)...); names=ids, prefix=name)
         ctx.instances[key] = _phase_record(spec, ids, first.(bindings))
     else
-        _clone_record!(ctx, name, template)
+        _clone_record!(s, name, template)
     end
     # `hints=(; init=(; gradient=q))` gives examples for the fields of `init`.
     example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values, name, nothing)
@@ -391,6 +552,19 @@ other input, and every field the state's equations and updates assign, is the
 instance's own and is held as `name_field`: carried by the enclosing state
 where that declares it, and otherwise an input's default or a local. Updates
 are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
+
+A state that the instance holds in turn, `inner = other()` in its text, is
+that state through the instance: `name.inner.field` reads and writes its
+field, held as `name_inner_field`, and `fit!(name.inner, x)` calls its
+update. In a text that is read as an extension's, an update is called on a
+state by the name under which that text holds it. The same for a record that
+the instance's equations make, such as a phase point `init = point(q)`:
+`name.init.q` is its field. A record that only an update of the instance
+makes has no name there.
+
+The enclosing state itself can be given whole, `inner = part(__self__)`: a
+field of that input, `owner.n` in the text of `part`, is the enclosing state's
+value of the name.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
@@ -407,12 +581,30 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
+    # The holder itself, given whole as an input, is the holder in the held state's text, as where it hands
+    # itself to an update (`_kernel_handed`). It stands in the state's record as the value that carries the
+    # holder's scope, and not as the marker `:self`. The record is read in other scopes too, by an update of
+    # another held state that is handed it and two dots deep (`m.inner.owner.n`), and `:self` is another
+    # state there. It is no quantity, so what walks the values of a record passes over it.
+    args, kws = _kernel_handed(s, args), _kernel_handed(s, kws)
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
     # A field that the holder offers to a state held in place of this one is given under its own name.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
-    record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
+    # The slots of the instance's own values. An input that is not given takes what the method has under the name of
+    # its slot, a name of `constants` among it (below). A value that the state assigns is its own whatever `constants`
+    # has under that spelling, so it is held under another name there. Up to 0.1.95 `steps` of the state held as `warm`
+    # was the number of `constants=(; warm_steps=100)` wherever an equation read it. An extension that holds such a
+    # state is refused (`_check_slots`).
+    slots = Symbol[Symbol(stem, :_, n) for n in names]
+    for (i, n) in enumerate(names)
+        isnothing(s.reader) && n ∉ inputs && haskey(ctx.build.constants, slots[i]) || continue
+        while haskey(ctx.build.constants, slots[i]) || _declared(ctx, slots[i]) || count(==(slots[i]), slots) > 1
+            slots[i] = Symbol(slots[i], :_)
+        end
+    end
+    record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, slot) for (n, slot) in zip(names, slots)]))
     # Nor does it reach a quantity of the method through the name of a slot.
     isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     # What the state keeps values in, for a state that it holds in turn.
@@ -429,6 +621,13 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         getfield(state.defaults, n)(scope)
     end
     getfield(state, :equations)(scope)
+    # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
+    # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).
+    for n in names
+        slot = getfield(record, n)
+        fixed = get(scope.records, n, nothing)
+        fixed isa _Built && !haskey(actual, n) && !_declared(ctx, slot) && (ctx.build.fixed[slot] = fixed)
+    end
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
     foreach(m -> append!(own, m.own), values(scope.members))
     for (other, m) in s.members
@@ -436,11 +635,39 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         isempty(shared) || throw(ArgumentError("$name and $other would both hold a value as `$(first(shared))`; " *
             "give one of the two states another name"))
     end
-    s.members[name] = _KernelMember(scope, state, record, own)
+    # A state that this one holds in turn. Its record was set up under the bare `name_inner`, which is the
+    # stem of its slots and no quantity. For the text that holds this state, and for one that is handed
+    # this state's record, the name is the inner state's record, as it is in this state's own text
+    # (`_kernel_named`): `name.inner.total` is the inner state's `total`, a write `name.inner.field = v` is
+    # asked as a write one dot deep (`_kernel_whole`), `update!(name.inner)` finds the inner state
+    # (`_kernel_member`), and a copy of the whole of this state copies the inner state's values with it.
+    # Read by the bare name, `name.inner.total` was a field of a quantity `name_inner` that nothing has.
+    # The same for a record that the state's equations made under one of its names, such as a phase point
+    # `init = point(q)`: `name.init.q` is that record's `q`, and a copy of the whole of this state copies
+    # the record's values with it (`_kernel_outward`).
+    # The state's own scope keeps the record it was set up with: there the inner state is found first.
+    outward = isempty(scope.members) && isempty(scope.records) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
+        _kernel_outward(scope, actual, n, getfield(record, n)) for n in names]))
+    s.members[name] = _KernelMember(scope, state, outward, own)
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
     push!(ctx.build.held_states, name => s.members[name])
     Sequence()
+end
+
+# What the text that holds a state has under the name `n` of that state, whose record has `slot` there.
+# A state that it holds in turn is that state's record. A record that its equations made under a name of
+# its own is that record: the bare name in the state's record is the stem of nothing that a quantity has,
+# so a copy of the whole state paired two such names and left the record's values out without a word
+# (`_record_lanes`). A name that the holder gave is the holder's, and what an equation of the state fixed
+# (`_Built`) stays with the state's own scope, which is asked for it (`_kernel_whole`).
+# A record that an update of the state makes later is not known where the state is set up.
+Base.@nospecializeinfer function _kernel_outward(scope, actual::Dict{Symbol,Any}, n::Symbol, @nospecialize(slot))
+    slot isa Symbol || return slot
+    haskey(scope.members, n) && return scope.members[n].record
+    haskey(actual, n) && return slot
+    made = get(scope.records, n, nothing)
+    made isa NamedTuple ? made : slot
 end
 
 function _phase_record(spec, names, bound)
@@ -498,6 +725,341 @@ _each_copy(f, x::Choose) = (_each_copy(f, x.yes); _each_copy(f, x.no))
 _each_copy(f, x::Repeat) = _each_copy(f, x.body)
 _each_copy(f, x::While) = (isnothing(x.test) || _each_copy(f, x.test); _each_copy(f, x.body))
 _each_copy(f, ::MethodInstruction) = nothing
+
+# A state that was given `fast` of `constants` is saved and restored, `saved = gate` and `copy!(gate, saved)`. The
+# build goes by `fast` for `gate.enabled`, before the restore and after it, so `saved.enabled` must hold the value of
+# `fast` where the restore runs. Whether it does is a question of the order in which the statements run, and in a loop
+# one that stands further down runs before the restore of the next round. So the restore leaves this mark where it
+# stands, the finished body is asked, and the marks are taken out of it (`_check_returned`). They are the entries
+# `first` to `last` of `_BuildFacts.returned`.
+struct _KnownAgain <: MethodInstruction
+    first::Int
+    last::Int
+end
+_each_write(f, ::_KnownAgain) = nothing
+# The copy `x`, with the mark for what it has asked since `before`, the number of the entries at its start.
+function _kernel_returned(ctx, before::Int, x::MethodInstruction)
+    last = length(ctx.build.returned)
+    last == before ? x : Sequence(_KnownAgain(before + 1, last), x)
+end
+
+# The bodies without the marks, each of which was asked in its place.
+function _check_returned(ctx, bodies)
+    facts = ctx.build
+    isempty(facts.returned) && return bodies
+    for body in bodies
+        # A name that a copy made stands here with what was copied, as if the copy had run.
+        held = Dict{Symbol,Any}(name => last(kind) for (kind, name) in facts.literals)
+        for n in Iterators.flatten((keys(facts.constants), keys(facts.fixed), keys(facts.kept)))
+            known = _known_origin(ctx, n)
+            isnothing(known) || (held[n] = _known_value(ctx, known))
+        end
+        _known_after!(ctx, held, body)
+    end
+    MethodInstruction[_without_marks(_KnownAgain, body) for body in bodies]
+end
+_without_marks(M, x::MethodInstruction) = x
+_without_marks(M, x::Sequence) =
+    Sequence(MethodInstruction[_without_marks(M, i) for i in x.instructions if !(i isa M)])
+_without_marks(M, x::Choose) = Choose(x.condition, _without_marks(M, x.yes), _without_marks(M, x.no))
+_without_marks(M, x::Repeat) = Repeat(x.count, _without_marks(M, x.body), x.index)
+_without_marks(M, x::While) =
+    While(x.condition, _without_marks(M, x.body), isnothing(x.test) ? nothing : _without_marks(M, x.test))
+
+# `held` are the names that hold a value which the build knows, wherever the run comes from. Each statement changes it
+# to what they hold after the statement, and a mark asks it.
+function _known_after!(ctx, held, x::_KnownAgain)
+    for (n, known, said) in @view ctx.build.returned[x.first:x.last]
+        value = _known_value(ctx, known)
+        get(held, n, _not_built) === value && continue
+        name = _local_name(n)
+        throw(ArgumentError("a copy gives `$said` the value of `$name`, and the build decides by `$said`, which is " *
+            "$(repr(value)), fixed when the method is built. `$name` was made as a copy of that value, and a statement " *
+            "that can run before this copy gives it another one. Copy the fields that the run gives one by one, as in " *
+            "`gate.field = value`, or give the other value another name"))
+    end
+    held
+end
+function _known_after!(ctx, held, x::Union{Publish,CopyFields})
+    # All are read before one is written.
+    values = Any[get(held, n, _not_built) for n in x.sources]
+    foreach((d, value) -> _now_holds!(held, d, value), x.destinations, values)
+    held
+end
+_known_after!(ctx, held, x::Assign) = _now_holds!(held, x.destination, get(held, x.source, _not_built))
+_known_after!(ctx, held, x::SetValue) =
+    get(held, x.destination, _not_built) == x.value ? held : _now_holds!(held, x.destination, x.value)
+function _known_after!(ctx, held, x::Transition)
+    # An entry of a bank: the array holds a value that the build knows while every entry does.
+    x.kernel isa _ReadSlice && return _now_holds!(held, only(x.outputs), get(held, first(x.inputs), _not_built))
+    if x.kernel isa _ReplaceSlice
+        n = only(x.outputs)
+        get(held, n, _not_built) === get(held, last(x.inputs), _not_built) || delete!(held, n)
+        return held
+    end
+    foreach(n -> delete!(held, n), x.outputs)
+    held
+end
+function _known_after!(ctx, held, x::MethodInstruction)
+    _each_write(n -> delete!(held, n), x)
+    held
+end
+_known_after!(ctx, held, x::Sequence) = (foreach(i -> _known_after!(ctx, held, i), x.instructions); held)
+function _known_after!(ctx, held, x::Choose)
+    other = _known_after!(ctx, copy(held), x.no)
+    _known_after!(ctx, held, x.yes)
+    _known_both!(held, other)
+end
+# A loop runs any number of rounds, also none. `held` only loses names, so this comes to an end.
+function _known_after!(ctx, held, x::Repeat)
+    while true
+        count, round = length(held), copy(held)
+        isnothing(x.index) || delete!(round, x.index)
+        _known_both!(held, _known_after!(ctx, round, x.body))
+        length(held) == count && return held
+    end
+end
+function _known_after!(ctx, held, x::While)
+    isnothing(x.test) || _known_after!(ctx, held, x.test)
+    while true
+        count, round = length(held), _known_after!(ctx, copy(held), x.body)
+        isnothing(x.test) || _known_after!(ctx, round, x.test)
+        _known_both!(held, round)
+        length(held) == count && return held
+    end
+end
+_now_holds!(held, n::Symbol, @nospecialize(value)) = (value === _not_built ? delete!(held, n) : (held[n] = value); held)
+_known_both!(held, other) = filter!(p -> get(other, first(p), _not_built) === last(p), held)
+
+# ---- A field that a copy left out ----------------------------------------
+
+# `copy!(b, a)` leaves out a field that nothing has given a value where the copy is built (`_record_lanes`): `a.seen`,
+# where the first statement that assigns it stands further down. In a loop that statement has run by the next round.
+# The copy then leaves `b.seen` as it was, and whoever reads it gets the value of a round before, or none. The same
+# without a loop, where `b.seen` is the name without a value: `snap = a` stands above the first value of `a.seen` and
+# `copy!(snap, a)` below it.
+#
+# Giving the field its value takes the copy once more, with the names of the whole method. This version refuses such a
+# method, and no other. The copy leaves a mark where it stands, for the entries `first` to `last` of
+# `_BuildFacts.left_out`, and the finished body is walked. It is refused where the source can have a value at the copy
+# and the target is read, or returned, before it takes another one.
+struct _LeftOut <: MethodInstruction
+    first::Int
+    last::Int
+end
+_each_write(f, ::_LeftOut) = nothing
+# The marks for the pairs of a copy that `_record_lanes` leaves out: one mark, or none.
+function _left_out!(ctx, outputs, inputs)
+    facts, before = ctx.build, length(ctx.build.left_out)
+    for (d, n) in zip(outputs, inputs)
+        d === n || (_declared(ctx, n) && _declared(ctx, d)) || push!(facts.left_out, d => n)
+    end
+    last = length(facts.left_out)
+    last == before ? () : (_LeftOut(before + 1, last),)
+end
+
+# What can be where the walk stands.
+struct _Gaps
+    given::Set{Symbol}           # the names that a statement can have given a value
+    # What a read does not find as the text says, with a name for the refusal (`_gap_said`): a field that a copy can have
+    # left as it was => the name that its source has for it. A value that is no named tuple and of which a field can have
+    # been written since it was given => that field. A result of a kernel, where the named tuple of the results can have
+    # been given a whole value => that named tuple.
+    open::Dict{Symbol,Symbol}
+    held::Set{Symbol}            # the names with an equation that hold what a statement gave them, wherever the run comes from
+end
+Base.copy(at::_Gaps) = _Gaps(copy(at.given), copy(at.open), copy(at.held))
+# Either of two ways to come here. Whether that adds to `at` what it did not have.
+function _either!(at::_Gaps, other::_Gaps)
+    before = (length(at.given), length(at.open), length(at.held))
+    union!(at.given, other.given)
+    foreach(((d, n),) -> get!(at.open, d, n), other.open)
+    intersect!(at.held, other.held)
+    before != (length(at.given), length(at.open), length(at.held))
+end
+
+struct _GapWalk{C}
+    ctx::C
+    readers::Dict{Symbol,Vector{Symbol}}     # a name => those whose equation reads it
+    whole::Dict{Symbol,Symbol}               # a field of a value => that value (`_wholes`)
+    others::Dict{Symbol,String}              # a value that is no named tuple => the refusal of a read of it (`_no_parts`)
+    fields::Set{Symbol}                      # the quantities that are a field of one of `others`, and no other property
+    results::Dict{Symbol,Vector{Symbol}}     # a named tuple of a kernel's results => these (`_kernel_results`)
+end
+function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), fields=Set{Symbol}(),
+        results=Dict{Symbol,Vector{Symbol}}())
+    readers = Dict{Symbol,Vector{Symbol}}()
+    for q in ctx.quantities
+        isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
+    end
+    _GapWalk(ctx, readers, whole, others, fields, results)
+end
+_has_equation(w::_GapWalk, n::Symbol) = _declared(w.ctx, n) && !isnothing(_quantity(w.ctx, n).kernel)
+# The field left as it was that a read of `n` comes to, by itself or through equations, or `nothing`.
+function _gap_behind(w::_GapWalk, at::_Gaps, n::Symbol, seen=Set{Symbol}())
+    n in seen && return nothing
+    push!(seen, n)
+    haskey(at.open, n) && return n
+    (n in at.held || !_has_equation(w, n)) && return nothing
+    # The named tuple of a kernel's results that one way to come here gave a whole value: it is that value or, on another
+    # way, the one of its equation, and both are right.
+    given = Symbol[r for r in get(w.results, n, ()) if get(at.open, r, nothing) === n]
+    isempty(given) || (seen = union(seen, given))
+    for d in _quantity(w.ctx, n).dependencies
+        # Another field of a value of which one was written is as it was. A property that is no field, as `L` of a
+        # Cholesky factor, is computed from the fields.
+        haskey(w.others, d) && n in w.fields && continue
+        found = _gap_behind(w, at, d, seen)
+        isnothing(found) || return found
+    end
+    nothing
+end
+function _gap_said(w::_GapWalk, at::_Gaps, d::Symbol)
+    haskey(w.others, d) && return w.others[d]
+    if haskey(w.results, at.open[d])
+        whole, result = _local_name(at.open[d]), _local_name(d)
+        return "`$whole` takes a whole value, and `$result` is read or returned after that. `$whole` is the named tuple of " *
+            "the results of a kernel. Each result is computed from the kernel's arguments and not from `$whole`, so it " *
+            "would not be that of the whole value. Give the whole value a name of its own"
+    end
+    to, from = _local_name(d), _local_name(at.open[d])
+    "a copy leaves out the field `$to`, which is read or returned after it. A copy takes the fields that have a value " *
+        "in both states where it stands in the text, and there `$from` or `$to` has none. `$from` can have one when " *
+        "the copy runs, as in the next round of a loop, and `$to` would keep what it was. Give both fields a value " *
+        "above the first copy between the two states"
+end
+function _asks!(w::_GapWalk, at::_Gaps, names)
+    for n in names
+        d = _gap_behind(w, at, n)
+        isnothing(d) || throw(ArgumentError(_gap_said(w, at, d)))
+    end
+end
+# A statement gives `names` a value. What is computed from them is computed again. `whole` says that it is no copy of a
+# record: such a copy takes what a kernel's results are computed from with it.
+function _gives!(w::_GapWalk, at::_Gaps, names; whole=true)
+    union!(at.given, names)
+    pending, seen = collect(Symbol, names), Set{Symbol}()
+    while !isempty(pending)
+        n = pop!(pending)
+        n in seen && continue
+        push!(seen, n)
+        delete!(at.open, n)
+        delete!(at.held, n)
+        append!(pending, get(w.readers, n, ()))
+    end
+    foreach(n -> _has_equation(w, n) && push!(at.held, n), names)
+    if whole
+        for x in names, result in get(w.results, x, ())
+            result in seen || (at.open[result] = x)
+        end
+        # One of them is written after that: the named tuple is made of all of them again.
+        for (x, results) in w.results
+            any(in(names), results) && x ∉ names && any(r -> get(at.open, r, nothing) === x, results) && (at.open[x] = x)
+        end
+    end
+    isempty(w.others) && return at
+    for field in names
+        n = field
+        while haskey(w.whole, n)
+            n = w.whole[n]
+            haskey(w.others, n) && (at.open[n] = field)
+        end
+    end
+    at
+end
+
+function _gaps_after!(w, at, x::_LeftOut)
+    for (d, n) in @view w.ctx.build.left_out[x.first:x.last]
+        _declared(w.ctx, d) || continue      # nothing reads it
+        n in at.given ? (at.open[d] = n) : haskey(at.open, n) && (at.open[d] = at.open[n])
+    end
+    at
+end
+# A value that is computed early is no read of its own: whoever reads it is asked.
+_gaps_after!(w, at, x::Materialize) = at
+_gaps_after!(w, at, x::Assign) = (_asks!(w, at, (x.source,)); _gives!(w, at, (x.destination,)))
+_gaps_after!(w, at, x::Transition) = (_asks!(w, at, x.inputs); _gives!(w, at, x.outputs))
+_gaps_after!(w, at, x::Publish) = (_asks!(w, at, x.sources); _gives!(w, at, x.destinations))
+# A copy of a record hands on what its source has, also a field that was left as it was. So whoever reads the copy is
+# asked, and not the copy itself. A value that is no named tuple is refused here: its fields would not go with it.
+function _gaps_after!(w, at, x::CopyFields)
+    found = Any[_gap_behind(w, at, n) for n in x.sources]
+    for gap in found
+        !isnothing(gap) && haskey(w.others, gap) && throw(ArgumentError(_gap_said(w, at, gap)))
+    end
+    left = Pair{Symbol,Symbol}[d => at.open[gap] for (d, gap) in zip(x.destinations, found) if !isnothing(gap)]
+    given = Symbol[d for (d, n) in zip(x.destinations, x.sources) if any(r -> haskey(at.open, r), get(w.results, n, ()))]
+    _gives!(w, at, x.destinations; whole=false)
+    for d in given, result in get(w.results, d, ())
+        at.open[result] = d
+    end
+    for (d, n) in left
+        delete!(at.held, d)
+        at.open[d] = n
+    end
+    at
+end
+function _gaps_after!(w, at, x::MethodInstruction)
+    names = Symbol[]
+    _each_write(n -> push!(names, n), x)
+    _gives!(w, at, names)
+end
+_gaps_after!(w, at, x::Sequence) = (foreach(i -> _gaps_after!(w, at, i), x.instructions); at)
+function _gaps_after!(w, at, x::Choose)
+    _asks!(w, at, (x.condition,))
+    other = _gaps_after!(w, copy(at), x.no)
+    _gaps_after!(w, at, x.yes)
+    _either!(at, other)
+    at
+end
+# A loop runs any number of rounds, also none. Each pass adds to what can be, so this comes to an end.
+function _gaps_after!(w, at, x::Repeat)
+    _asks!(w, at, (x.count,))
+    while true
+        round = copy(at)
+        isnothing(x.index) || _gives!(w, round, (x.index,))
+        _either!(at, _gaps_after!(w, round, x.body)) || return at
+    end
+end
+function _gaps_after!(w, at, x::While)
+    test!(at) = (isnothing(x.test) || _gaps_after!(w, at, x.test); _asks!(w, at, (x.condition,)); at)
+    test!(at)
+    while true
+        _either!(at, test!(_gaps_after!(w, copy(at), x.body))) || return at
+    end
+end
+
+# The bodies without the marks. Each was walked, if one of them gives a value to a name that a copy left out. A field
+# that is only returned is refused where the caller asks for it (`_output_slot`).
+function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
+    pairs = ctx.build.left_out
+    isempty(pairs) && return bodies
+    given = Set{Symbol}()
+    for body in bodies
+        _each_write(n -> push!(given, n), body)
+        _each_copy((d, _) -> push!(given, d), body)
+    end
+    if any(((d, n),) -> n in given && _declared(ctx, d), pairs)
+        _walk_gaps!(_GapWalk(ctx), bodies, outputs)
+    end
+    MethodInstruction[_without_marks(_LeftOut, body) for body in bodies]
+end
+# Walks each body, and puts the refusal in the place of an output that is read from what is left open at its end.
+function _walk_gaps!(w::_GapWalk, bodies, outputs::Dict{Symbol,Any})
+    for body in bodies
+        at = _gaps_after!(w, _Gaps(Set{Symbol}(), Dict{Symbol,Symbol}(), Set{Symbol}()), body)
+        isempty(at.open) && continue
+        asked = Pair{Symbol,Symbol}[n => x for (n, x) in outputs if x isa Symbol]
+        for q in w.ctx.quantities
+            # A name of the build's own is no output.
+            haskey(outputs, q.name) || startswith(String(q.name), '#') || push!(asked, q.name => q.name)
+        end
+        for (n, x) in asked
+            gap = _gap_behind(w, at, x)
+            isnothing(gap) || (outputs[n] = _NoOutput(_gap_said(w, at, gap)))
+        end
+    end
+end
 
 _rename(r, x::Materialize) = Materialize(r(x.quantity))
 _rename(r, x::Assign) = Assign(r(x.destination), r(x.source))
@@ -588,6 +1150,138 @@ function _merge_copies!(ctx, bodies::Vector)
     merge!(empty!(ctx.seconds), seconds)
     MethodInstruction[_rename(kept, body) for body in bodies], kept
 end
+
+# ---- A named tuple that is written in parts ------------------------------
+
+# A named tuple can be one value: an input of the caller, a random stream, or the result of a function. A text that
+# writes a field of it, `p.n = v`, or draws from it, gives a value to the quantity of that field (`_project!`), and the
+# quantity `p` stays as it was. Where the text of a state itself writes a field, `p` is held as a record from the start
+# (`_unpack_arguments!`) and no one reads `p`. The write can stand elsewhere: in a method without `!`, in a state that
+# another one holds, in the default of an argument. Up to 0.1.95 the method then returned `p` as it came in, and a
+# function that took `p` whole did not see the write.
+#
+# So the finished method is asked. `ctx.projections` has every quantity that is a field of a named tuple, whatever text
+# the write stands in. Where one of them is written, whoever reads the named tuple whole reads the one that is made of
+# its fields as they are (`_pack!`): an instruction, an equation, the caller. An assignment to `p` itself needs
+# nothing. It takes the value, and the fields are computed from it again. That does not hold for the results of a kernel
+# that names them (`_kernel_results`): a read of one after such an assignment is refused.
+
+# The quantities that are a field of another one, each with that one. The results of a kernel that names them are
+# none: there the named tuple is computed from them (`_kernel_bound_equation`).
+function _wholes(ctx)
+    whole = Dict{Symbol,Symbol}()
+    for ((x, _), field) in ctx.projections
+        _quantity(ctx, field).dependencies == (x,) && (whole[field] = x)
+    end
+    whole
+end
+# The named tuples that a kernel's named results make, of those that the method gives a whole value, each with them.
+function _kernel_results(ctx, whole::Dict{Symbol,Symbol}, written)
+    results = Dict{Symbol,Vector{Symbol}}()
+    for ((x, _), result) in ctx.projections
+        x in written && !haskey(whole, result) && push!(get!(Vector{Symbol}, results, x), result)
+    end
+    results
+end
+# The named tuples with a field among `writes`, at any depth.
+function _partly_written(whole::Dict{Symbol,Symbol}, writes)
+    partly = Set{Symbol}()
+    for n in writes
+        while haskey(whole, n) && whole[n] ∉ partly
+            n = whole[n]
+            push!(partly, n)
+        end
+    end
+    partly
+end
+
+# The bodies in which each named tuple that they write in parts is read as the parts are. `outputs` are the quantities
+# in which the caller finds the values of the method's names. A method that writes no part comes back as it is.
+function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
+    isempty(ctx.projections) && return bodies
+    whole, written = _wholes(ctx), Set{Symbol}()
+    for body in bodies
+        _each_write(n -> push!(written, n), body)
+        _each_copy((d, _) -> push!(written, d), body)
+    end
+    partly, results = _partly_written(whole, written), _kernel_results(ctx, whole, written)
+    isempty(partly) && isempty(results) && return bodies
+    # What is no named tuple stays as it is, and a read of it after the write is refused.
+    others, fields = Dict{Symbol,String}(), Set{Symbol}()
+    for n in partly
+        T = _no_parts(ctx, n)
+        isnothing(T) && continue
+        others[n] = _no_parts_said(n, T)
+        for ((x, field), slot) in ctx.projections
+            x === n && hasfield(T, field) && push!(fields, slot)
+        end
+    end
+    setdiff!(partly, keys(others))
+    joined = Dict{Symbol,Symbol}()
+    join(n::Symbol) = n in partly ? get!(() -> _joined!(ctx, n), joined, n) : n
+    # The equation of a field says what it has before anything writes it: what the named tuple came in with.
+    for i in eachindex(ctx.quantities)
+        q = ctx.quantities[i]
+        isnothing(q.kernel) || haskey(whole, q.name) || !any(in(partly), q.dependencies) ||
+            (ctx.quantities[i] = Quantity(q.name, map(join, q.dependencies), q.kernel))
+    end
+    for (n, x) in outputs
+        x isa Symbol && (outputs[n] = join(x))
+    end
+    for n in partly
+        # A part of an input can be asked for too, as `pack_rng`. A name of the build's own, as `#update!_12_name`, is no
+        # output.
+        haskey(outputs, n) || startswith(String(n), '#') || (outputs[n] = join(n))
+    end
+    reads = MethodInstruction[_joining(ctx, join, body) for body in bodies]
+    isempty(joined) && (reads = bodies)
+    isempty(others) && isempty(results) || _walk_gaps!(_GapWalk(ctx, whole, others, fields, results), reads, outputs)
+    reads
+end
+# One quantity with the fields of `x` as they are. `x` itself, where nothing says what fields it has: a source that has
+# types alone knows none of a value which the method computes, and one with examples refuses such a method
+# (`_resolve_layouts!`).
+_joined!(ctx, x::Symbol) = _pack!(ctx, _parts!(ctx, x))
+# The type of a value whose fields are written and that is no named tuple, as a `struct` that a function returned, or
+# `nothing`. This is asked when the bodies are built, so every equation that can give an example of `x` is there.
+function _no_parts(ctx, x::Symbol)
+    isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) || return nothing
+    found = _layout_found(ctx, x; again=true)
+    isnothing(found) && return nothing
+    T = typeof(something(found))
+    T <: NamedTuple && return (ctx.types[x] = T; nothing)
+    T
+end
+# The refusal of a read of it.
+Base.@nospecializeinfer _no_parts_said(x::Symbol, @nospecialize(T)) =
+    "the method writes a field of `$(_local_name(x))`, and `$(_local_name(x))` is read whole after that or returned, or " *
+        "a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. Give " *
+        "the new value a name of its own"
+# In the place of an output that a method cannot give (`_output_slot`).
+struct _NoOutput
+    words::String
+end
+# The quantity in which the caller finds the output `n`.
+_output_slot(slots::Dict{Symbol,Any}, n::Symbol) = (slot = get(slots, n, n); slot isa _NoOutput ? throw(ArgumentError(slot.words)) : slot)
+
+# `x` with `r(n)` in place of each name `n` that it reads, and with every name that it writes.
+function _joining(ctx, r, x::Materialize)
+    # A quantity without an equation has its value already.
+    _declared(ctx, x.quantity) && !isnothing(_quantity(ctx, x.quantity).kernel) ? Materialize(r(x.quantity)) : x
+end
+_joining(ctx, r, x::Assign) = Assign(x.destination, r(x.source))
+_joining(ctx, r, x::Transition) = Transition(x.outputs, x.kernel, map(r, x.inputs))
+_joining(ctx, r, x::Publish) = Publish(x.destinations, map(r, x.sources))
+function _joining(ctx, r, x::CopyFields)
+    sources = map(r, x.sources)
+    made = Symbol[to for (n, to) in zip(x.sources, sources) if n !== to]
+    isempty(made) ? x : Sequence(Materialize.(unique!(made))..., CopyFields(x.destinations, sources))
+end
+_joining(ctx, r, x::Union{Supply,SetValue}) = x
+_joining(ctx, r, x::Sequence) = Sequence(MethodInstruction[_joining(ctx, r, i) for i in x.instructions])
+_joining(ctx, r, x::Choose) = Choose(x.condition, _joining(ctx, r, x.yes), _joining(ctx, r, x.no))
+_joining(ctx, r, x::Repeat) = Repeat(x.count, _joining(ctx, r, x.body), x.index)
+_joining(ctx, r, x::While) = While(x.condition, _joining(ctx, r, x.body), isnothing(x.test) ? nothing : _joining(ctx, r, x.test))
 
 # ---- Evaluate a field before the copy that will need it ------------------
 

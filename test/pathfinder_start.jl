@@ -306,8 +306,9 @@ end
     @test single.usable
     @test single.position isa Vector{Float32} && single.inverse_mass isa Vector{Float32} && single.elbo isa Float32
     # Each module against the interpreter. Three iterations: no end of a path then hangs on a last digit. Two starts
-    # as the lanes of one `jax.vmap`, of which the second has no density at its point and gives no start: JAX goes on
-    # computing for it while the first runs, and nothing of that may raise or reach a result.
+    # as the lanes of one map, written with `runtime_checks = :checkify` as `holds_jax_values` does for several calls.
+    # The second has no density at its point and gives no start: JAX goes on computing for it while the first runs,
+    # and nothing of that may raise or reach a result.
     short = (; rng=random_stream(5), max_iterations=3)
     lanes = ((; short..., position=[1.0, -2.0, 0.5]), (; short..., position=[-2.0, 0.0, 0.0], rng=random_stream(6)))
     holds_jax_values(

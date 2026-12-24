@@ -384,9 +384,11 @@ end
     # Pathfinder with its mean, its draws from the stream and their resampling, against compiled Julia. Three
     # iterations: no end of a path then hangs on a last digit.
     approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
-    # Two paths as the lanes of one `jax.vmap`. The second starts at the maximum and ends before its first iteration.
-    # JAX goes on computing for it while the first runs, with a direction of zero, and nothing of that may raise or
-    # reach a result.
+    # Two paths as the lanes of one map, written and mapped as the README says of a module that is mapped over
+    # chains (`runtime_checks = :checkify`, and `rkm_checks` in `test/optimization_jax.py`). The second starts at
+    # the maximum and ends before its first iteration. JAX goes on computing for it while the first runs, with a
+    # direction of zero and no pair: the mean of its Gaussian then reads `factors[rank - i + 1]` with `rank = 0`,
+    # the place before the first. Nothing of that may raise or reach a result.
     lanes = (approximate, (; approximate..., position=zeros(3), rng=random_stream(6)))
     holds_jax_values(
         "pathfinder" => () -> jax_case(path, approximate, transition!(prepared; approximate...)),
