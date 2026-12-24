@@ -137,8 +137,8 @@ _advance_slots(method::MethodSpec) =
     _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first))
 
 """
-    nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                        observers=(), inputs=(;))
+    nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
+                        pieces=nothing, observers=(), inputs=(;))
 
 The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Use it when
 the target is a Julia function, a `BlackBoxKernel` with a `NativeBinding`,
@@ -156,7 +156,9 @@ caller that passes its tree by name and keeps a list of names of another
 layout leaves the other fields at the prototypes' start values on every call,
 and no check can see that.
 
-`observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
+`rule`, which is `:dynamichmc` where it is left out, `pieces`, `observers` and
+`inputs` are those of [`reactive_nuts_method`](@ref). Leave `rule` out beside
+pieces of `:stan`: `rule=:dynamichmc` written out is refused there.
 """
 function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}

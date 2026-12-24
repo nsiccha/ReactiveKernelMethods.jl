@@ -183,7 +183,9 @@ and a method's name says what the method does:
   a free update, as `leapfrog!`.
 - **A method named with a final `!` changes the state.** A method without
   changes nothing and returns its value; it can hold a loop and can be the
-  entry of `compile_state_transition`.
+  entry of `compile_state_transition`. Where an argument of it holds a stream
+  or another named tuple, it does not assign that name: a new value takes a
+  name of its own, as in `mine = (; r..., counter=0)`.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is
@@ -1679,7 +1681,7 @@ small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
 and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
 solve returned float64 there and the density failed. Put `python/` (and
-Treebars' `python/` for the lane test) on `PYTHONPATH`.
+Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
 It compares trace blocks and outcomes after warm-up and sampling interruptions

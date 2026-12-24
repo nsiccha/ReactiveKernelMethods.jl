@@ -2,25 +2,33 @@
 
     python mclmc.py DIRECTORY
 
-DIRECTORY holds the two modules (mclmc_step.py, mclmc_tuning.py) and the calls
-that test/mclmc.jl made of compiled Julia, what went in and what came out, in
-files whose calls differ in the stream alone: mclmc_step.txt for the step, and
-for the tuning mclmc_tuning.txt (stages too short for an estimate of the scale
-or of the decoherence length) and mclmc_tuning_estimating.txt (stages long
-enough for both). A module runs each call alone, and all calls of a file as
-lanes of one batched call with a stream a lane.
+DIRECTORY holds the modules mclmc_step.py and mclmc_tuning.py, both on a
+Gaussian, and mclmc_ball.py, the tuning on a target without density outside a
+ball. It also holds the calls that test/mclmc.jl made of compiled Julia, what
+went in and what came out, in files whose calls differ in the stream alone:
+
+- mclmc_step.txt, and mclmc_step_lost.txt with steps that are not taken;
+- mclmc_tuning.txt (stages too short for an estimate of the scale or of the
+  decoherence length), mclmc_tuning_estimating.txt (stages long enough for
+  both) and mclmc_tuning_lost.txt (no step of any stage is taken);
+- mclmc_ball.txt, whose second and third stage have steps that are taken and
+  steps that are not, and not the same ones in each lane.
+
+A module runs each call alone, and all calls of a file as lanes of one batched
+call with a stream a lane. The ball's module runs its calls as lanes alone.
 
 The stream after a call must be compiled Julia's exactly, which holds the
 number of the draws; their order shows in the position. Every other output
 must have compiled Julia's shape and agree to RTOL, or to ATOL where it is
 that small.
 
-Each module must also raise from a start at which the target has no finite
-value, in the words that Julia's `ArgumentError` has.
+The step's and the tuning's module must also raise from a start at which the
+target has no finite value, in the words that Julia's `ArgumentError` has.
 
-One process and four compilations: each module alone and batched. The lengths
-of the stages are arguments and the tuning's two files have as many calls, so
-its second file compiles nothing, and neither does the call that must raise.
+One process and five compilations: those two modules alone and batched, and
+the ball's batched. The lengths of the stages, the scale and the step size are
+arguments and the files of a module have as many calls each, so its further
+files compile nothing, and neither does the call that must raise.
 Every check runs and prints its result, also after one that failed, and the
 process fails if any did.
 """
@@ -160,10 +168,12 @@ def lanes(module):
     return run
 
 
-def check(name, files):
+def check(name, files, only_lanes=False):
     """Whether every check of one module passed, on each file of its calls.
 
     A module that does not load, or a call that does not trace or run, fails its check.
+    With `only_lanes` the module is compiled once, as a batch: it runs no call alone, and
+    is not asked for the refusal of a start.
     """
     try:
         module = importlib.import_module(name)
@@ -172,7 +182,9 @@ def check(name, files):
         return False
     passed = True
     step = jax.jit(module.transition)
-    ways = (("alone", alone(module, step)), ("as lanes of one batched call", lanes(module)))
+    ways = [("as lanes of one batched call", lanes(module))]
+    if not only_lanes:
+        ways.insert(0, ("alone", alone(module, step)))
     for file in files:
         try:
             calls = read_calls(f"{directory}/{file}.txt")
@@ -191,6 +203,8 @@ def check(name, files):
                 print("\n".join(f"  {line}" for line in found))
             else:
                 print(f"{file}, {len(calls)} calls {what}: the stream after the call and every output are compiled Julia's")
+    if only_lanes:
+        return passed
     try:
         found = refused(module, step)(read_calls(f"{directory}/{files[0]}.txt"))
     except Exception:
@@ -200,6 +214,7 @@ def check(name, files):
 
 
 if __name__ == "__main__":
-    results = [check("mclmc_step", ["mclmc_step"]),
-               check("mclmc_tuning", ["mclmc_tuning", "mclmc_tuning_estimating"])]
+    results = [check("mclmc_step", ["mclmc_step", "mclmc_step_lost"]),
+               check("mclmc_tuning", ["mclmc_tuning", "mclmc_tuning_estimating", "mclmc_tuning_lost"]),
+               check("mclmc_ball", ["mclmc_ball"], only_lanes=True)]
     sys.exit(0 if all(results) else 1)

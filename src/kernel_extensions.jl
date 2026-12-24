@@ -118,11 +118,11 @@
 # always, and a count kept there would differ between targets
 # (`_check_guarded`). NUTS's test of a turn by DynamicHMC's rule and Stan's is
 # called so; BlackJAX's is not. A value that a layer changes goes into the call
-# of `next` as an expression, as in `next(u, v, 2 .* rho)`. The expression is
-# of functions of Julia and dotted calls (`turns_on_nothing`,
-# test/extensions.jl). A kernel of the module in it is not built in this
-# version: the build knows no shape for the result of such a call. A layer may
-# listen at points too, and there it assigns only its own, as an observer does.
+# of `next` as an expression, as in `next(u, v, 2 .* rho)` (`turns_on_nothing`,
+# test/extensions.jl). A value that takes several steps is the result of a
+# kernel of the module, called in that expression with names as its arguments
+# (`turns_on_emptied`). A layer may listen at points too, and there it assigns
+# only its own, as an observer does.
 #
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what

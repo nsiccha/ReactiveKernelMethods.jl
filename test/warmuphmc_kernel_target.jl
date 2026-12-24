@@ -128,6 +128,38 @@ end
     end
 end
 
+@kernel returning_target(position, control) = begin
+    logdensity = -dot(position, position) / 2
+    gradient = -position
+    return logdensity, gradient
+end
+@kernel returning_position_target(position) = begin
+    logdensity = -dot(position, position) / 2
+    gradient = -position
+    return logdensity, gradient
+end
+# Its two results are expressions, and ReactiveKernels has them as one, the tuple.
+@kernel returning_expressions(position, control) = begin
+    return -dot(position, position) / 2, -position
+end
+@testset "a warm-up takes the kernel itself, with the boundary of its text: $label" for (label, build) in
+        (("diagonal", diagonal), ("dense", dense))
+    plain = build(kernel_target())
+    names, a = warmuphmc_carried(plain.method), plain.fresh()
+    run!(a, plain.method.method)
+    for target in (returning_target, returning_expressions,
+            PureKernel(returning_expressions; have=HAVE, want=:__return__))
+        bare = build(target)
+        b = bare.fresh()
+        run!(b, bare.method.method)
+        @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, bare.method)))
+        # The module has it inside.
+        @test endswith(jax_source(bare.method, names), "\nTARGET_BINDING = None\n")
+    end
+    # A kernel without a `PureKernel` is checked as one with it.
+    @test occursin("takes the position and the centring controls", refusal(() -> build(returning_position_target)))
+end
+
 @testset "a kernel that names its results gives them in the order it names them: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
     plain = build(kernel_target())

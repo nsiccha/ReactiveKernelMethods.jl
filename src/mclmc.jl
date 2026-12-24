@@ -49,6 +49,12 @@ end
 # A step backwards in time turns the direction away from the gradient: it is
 # the same flow for the time -step_size towards -e. Where the gradient is zero
 # the direction stays.
+#
+# For a large δ straight against the direction the sum is zero, and rounding can
+# put it a last place below. There `log1p` is a `DomainError` in Julia, a failed
+# runtime check in JAX and an error status in C++, each of which ends the call.
+# So the argument stops at -1: the kinetic energy is then -Inf, and the step is
+# not taken.
 @kernel microcanonical_kick!(z; step_size) = begin
     force = z.scale .* z.gradient
     strength = sqrt(dot(force, force))
@@ -59,7 +65,7 @@ end
     near = -expm1(-turn)
     far = -expm1(-2 * turn)
     z.direction = (2 * (1 - near) .* z.direction .+ (far + cosine * near * near) .* toward) ./ (2 - far * (1 - cosine))
-    z.kinetic += freedom * (turn + log1p(-far * (1 - cosine) / 2))
+    z.kinetic += freedom * (turn + log1p(max(-far * (1 - cosine) / 2, -one(far))))
 end
 
 # The partial refresh of the direction for the time `duration`: the direction
@@ -175,7 +181,8 @@ end
 # narrower.
 #
 # An energy error that is not finite, of a step that was not taken, counts as
-# the excess 2^q: it proposes half the step size. This is not in the papers.
+# the excess 2^q: an estimate that proposes half the step size, averaged with
+# the others. This is not in the papers.
 #
 # `rule` is `(; total, weight, target, order, n_averaged, trust)`: the two sums and
 # the rule's numbers. The update returns the step size for the next step, and
@@ -191,12 +198,6 @@ end
     rule.weight = forgetting * rule.weight + confidence
     proposed = ifelse((rule.total > 0) & isfinite(rule.total), (rule.total / rule.weight)^(-1 / power), step_size)
     return proposed
-end
-
-# Forget every estimate: the rule begins again.
-@kernel restart_step_size!(rule) = begin
-    rule.total = zero(rule.total)
-    rule.weight = zero(rule.weight)
 end
 
 # The rule of the scale: the running mean and variance of positions that
@@ -226,13 +227,48 @@ end
     return step_size, failed
 end
 
-# Stage 2: `n` more steps, whose positions give the scale: the standard
-# deviation of each coordinate, where the steps found one. The flow's unit of
-# length changes with the scale, by the factor `stretch` (the root mean square
-# of new scale over old), so the step size is divided by it and the rule of
-# the step size begins again. The decoherence length becomes sqrt(d), which is
-# the size of a target of unit variances (arXiv:2212.08549, section 2.6).
-# A step that was not taken gives no position.
+# Stage 2: `n` more steps. The positions of its first part give the scale, the
+# standard deviation of each coordinate where the steps found one, and the last
+# fifth of its steps, at least five, runs at that scale. A step that was not
+# taken gives no position. The decoherence length becomes sqrt(d), which is the
+# size of a target of unit variances (arXiv:2212.08549, section 2.6).
+#
+# The flow's unit of length changes with the scale, and the step size with it.
+# Coordinate i, with the scale s_i and the standard deviation σ_i, adds to the
+# variance of the energy error in proportion to (step_size s_i / σ_i)^q, with q
+# the rule's exponent. If the new scale is the standard deviation, the step size
+# at the same target is the old one times
+#
+#     carry = mean((old scale / new scale)^q)^(1 / q),
+#
+# which the coordinate sets whose scale shrank most. The rule's estimates are
+# taken along: each stands for a size to the power -q, so their sum is divided
+# by carry^q. Written with logarithms and the largest term taken out, the sum
+# does not overflow, and with a scale that is left the carry is exactly 1.
+#
+# The scale is an estimate, and of positions that are not independent: after
+# 100 steps the scale of the one narrow coordinate of a Gaussian was 0.3 of its
+# standard deviation in one run of a hundred, and the size carried over was then
+# three times too large. That multiplies the variance of the energy error by
+# 3^6, and MCLMC has no accept step to remove the bias. So the rule goes on for
+# the last fifth of the stage, and the size that the stage returns was tried at
+# the new scale. An estimate that is too large counts with its q-th power, so a
+# few steps bring such a size down. The steps are the stage's own: no call of
+# the target is added. BlackJAX 1.7.1 does this with steps of its own, a third
+# of the stage's number, and leaves the step size as it was.
+#
+# The step that sets the scale is one of the loop's, and the loop is one. With a
+# loop for each part the program would hold the step twice.
+#
+# A first part with fewer than ten positions leaves the scale, as one position
+# does, so the stage needs fifteen steps to set one. Two positions give a
+# coordinate half of its move from the one to the other, which is near zero for
+# a coordinate that the direction hardly points along, and at that scale the
+# coordinate hardly moves again. Ten is the count from which the standard
+# deviation of `n` independent normal draws is above half of the true one 98
+# times in 100; for two draws it is 48 times, for five 87.
+# The positions of a chain are not independent, so ten is a lower bound for a
+# stage that estimates anything, and no length to choose.
 #
 # Whether the steps found a coordinate's variance is asked inside the line
 # that takes the new scale, and has no name of its own. A dotted comparison
@@ -253,21 +289,29 @@ end
     moments.weight = zero(moments.weight)
     moments.spread = zero(moments.spread)
     failed = 0
-    for _ in 1:n
+    last_position = n - max(div(n, 5), 5)
+    for i in 1:n
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
         failed += ifelse(isfinite(energy_error), 0, 1)
         if isfinite(energy_error)
             fit_moments!(moments; x = z.position, weight = step_size)
         end
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
+        if i == last_position
+            variance = moments.spread ./ moments.weight
+            enough = i - failed >= 10
+            new_scale = ifelse.(enough .& (variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
+            power = 2 * (rule.order + 1)
+            narrowing = log.(z.scale ./ new_scale)
+            most = maximum(narrowing)
+            carry = exp(most + log(sum(exp.(power .* (narrowing .- most))) / length(z.position)) / power)
+            z.scale = new_scale
+            rule.total = rule.total / carry^power
+            step_size = step_size * carry
+            decoherence_length = sqrt(oftype(step_size, length(z.position)))
+        end
     end
-    variance = moments.spread ./ moments.weight
-    new_scale = ifelse.((variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
-    ratio = new_scale ./ z.scale
-    stretch = sqrt(dot(ratio, ratio) / length(z.position))
-    z.scale = new_scale
-    restart_step_size!(rule)
-    step_size = step_size / stretch
+    # A stage of fewer than six steps has no step that sets the length.
     decoherence_length = sqrt(oftype(step_size, length(z.position)))
     return step_size, decoherence_length, failed
 end
@@ -409,7 +453,8 @@ end
 # `position` is the array that sizes what a method returns, so a call's has the axes of the build's (`sized` of
 # `_checks_entry`), and `direction`, `scale` and a cached `gradient` have its length by the conditions below.
 # `kicks` and `drifts` size nothing: the text walks the row it is given (`symmetric_splitting!`), so the
-# interpreter takes a row with any number of stages, and compiled Julia one with the build's.
+# interpreter takes a row with any number of stages, and compiled Julia one with the build's, or any where its
+# `data` names both.
 #
 # Nothing here makes an array, so the check of a compiled call allocates nothing.
 #
@@ -420,7 +465,7 @@ _is_step_count(n) = n isa Integer && n >= 0
 function _mclmc_entry(x::NamedTuple)
     position = x.position
     position isa AbstractVector{Float64} || throw(ArgumentError(
-        "MCLMC draws from a stream, which gives 64-bit numbers: the position is a vector of Float64, got $(typeof(position))"))
+        "MCLMC is written for Float64: the position is a vector of Float64, got $(typeof(position))"))
     d = length(position)
     d >= 2 || throw(ArgumentError("MCLMC needs a position of at least two coordinates: its direction lies on a sphere, got $d"))
     at = findfirst(!isfinite, position)
@@ -541,7 +586,11 @@ chains stepped side by side stay in step.
 - `rng` is a stream, `random_stream(key)`. The step draws two normal vectors
   from it inside its method, so every target computes them from the same key.
   Pass each step its own stream, `transition!(prepared; rng=random_stream(seed, t, 0))`,
-  or a Julia generator, `transition!(prepared, generator)`.
+  or a Julia generator, `transition!(prepared, generator)`. **A call without
+  either draws from the stream that the method was built with, so every such
+  call draws the same numbers:** a loop of `transition!(prepared; position,
+  direction)` turns the direction by the same two vectors at every step, and
+  its chain is no MCLMC chain.
 - `scale` is a diagonal preconditioner, a standard deviation for each
   coordinate (not a variance): the step runs in the coordinates
   `position ./ scale`, and `step_size` and `decoherence_length` are lengths
@@ -566,11 +615,12 @@ evaluates the target, so the target's value at a finite position is looked at
 where the step runs: before anything else, in every form, with the words "the
 log density at the start is not finite" or "the gradient at the start is not
 finite". It is an `ArgumentError` in Julia. The JAX module raises it as its
-runtime checks do (`runtime_checks`); with the default `:raise`, a raise in one
-lane of `jax.vmap` ends the call for every lane. The C++ function returns the
-status 1 and no message ([`cpp_source`](@ref)). A step whose outputs a chain
-hands to the next one never meets this refusal: a step that is not taken goes
-back to its start.
+runtime checks do (`runtime_checks`). In a batch of chains one such start ends
+the call for every chain, with `:raise` and with `:checkify`, and the words do
+not say which chain it was: evaluate the target at every start before the
+call. The C++ function returns the status 1 and no message
+([`cpp_source`](@ref)). A step whose outputs a chain hands to the next one
+never meets this refusal: a step that is not taken goes back to its start.
 [`finite_start_method`](@ref) draws a start at which both are finite.
 
 **A call is held to what this constructor asks.** `position`, `direction`,
@@ -589,7 +639,8 @@ in the same words, and convert a number as it does (`step_size = 1` is taken):
   method is built, with `splitting`:** compiled Julia takes a row with as many
   stages as the build's alone, and refuses another with a `DimensionMismatch`
   that names the input. The interpreter walks the row it is given, whatever
-  its number of stages.
+  its number of stages, and so does compiled Julia where
+  `prepare_julia(method; data=(:kicks, :drifts))` names both.
 - A `position` of another length than the build's is refused with a
   `DimensionMismatch` that names it, and so are a `direction`, a `scale` and a
   cached `gradient` that do not match the position. Build a method for each
@@ -615,8 +666,8 @@ where the refresh is off. Hold the numbers of a call of theirs to the same
 conditions. A position with a NaN or an infinity they refuse where the target
 has no finite value there, in the words above.
 
-The position is `Float64`, as a stream draws 64-bit numbers, and has at least
-two coordinates.
+The method is written for `Float64`, so the position is a vector of `Float64`.
+It has at least two coordinates.
 
 The step is Robnik and Seljak's (arXiv:2303.18221), in the discrete form of
 Robnik, De Luca, Silverstein and Seljak (arXiv:2212.08549, eq. 15 and 16) with
@@ -698,9 +749,22 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    weight of the width `trust` in the ratio of the two step sizes. The step
    size keeps adapting through the other two stages.
 2. **Scale.** The standard deviation of each coordinate, from the positions of
-   this stage weighted by their step sizes, becomes the `scale` (standard
-   deviations, not variances); the step size is carried over into the scale's
-   unit, and the decoherence length becomes `sqrt(d)`.
+   the stage's first part weighted by their step sizes, becomes the `scale`
+   (standard deviations, not variances), and the decoherence length becomes
+   `sqrt(d)`. The step size is carried over into the scale's unit, and the last
+   fifth of the stage's steps, at least five, runs at the new scale with the
+   rule going on. The stage should be many times as long as the chain takes to
+   forget its position in its slowest coordinate: with the effective sample
+   size `n_eff` a coordinate's standard deviation is off by the fraction
+   `1 / sqrt(2 n_eff)`, 7% at a hundred, and a stage that sees a piece of the
+   path alone gives a scale that is too small. A stage of fewer than fifteen
+   steps leaves the scale as it was, as `n_scale=0` does, and so does a longer
+   one whose first part has fewer than ten positions; a step that was not taken
+   gives none. Ten independent draws are the fewest whose standard deviation is
+   above half of the true one 98 times in 100, and two give one near zero for
+   some coordinate, which then hardly moves again. Fifteen is where the stage
+   begins to estimate, and no length to choose. Nothing bounds the new scale
+   against the old one.
 3. **Decoherence length.** The stage's `n` positions give each coordinate an
    effective sample size `n_eff` ([`effective_sample_size`](@ref), one chain,
    not split), and `n / n_eff` is the number of steps the chain takes for one
@@ -716,6 +780,28 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    gives `n` positions at most the size `n log10(n)`, which is below `n` for
    fewer than ten.
 
+**The returned step size was tried at the returned scale, whatever the length
+of the third stage.** Where the second stage sets the scale, it converts the
+step size and the rule's estimates to it by the rule's own law: the size at the
+target goes as `mean((old scale / new scale)^q)^(1 / q)` with `q = 2 (order + 1)`,
+if the new scale is the standard deviation. A scale from few positions is not,
+so the stage's last fifth runs at the new scale, and the third stage goes on
+with the same estimates.
+
+- With `n_length=0` the returned size is the one that the second stage ends
+  with, and the returned length is `sqrt(d)`: a caller who samples with that
+  length needs no third stage. On four Gaussians of 5 and 50 coordinates the
+  size was between 0.5 and 1.4 times the one that the rule settles at with
+  that scale, in 98 of 100 runs with a second stage of 100 or 300 steps, and
+  between 0.5 and 1.8 times it with one of 15 to 30 steps.
+- Once settled, the size varies from run to run by 5% to 11%, as one standard
+  deviation, on Gaussians of 5 to 300 coordinates. `n_averaged` sets that
+  spread, and longer stages do not lower it further.
+- A tuning of fewer than `n_averaged` steps in all has only its own few
+  estimates. An energy error is a random number and its square one estimate,
+  so after one step the variance at the returned size can be many times the
+  target, or a small part of it.
+
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
 (`transition!(prepared; n_scale=5000)`). The third stage stores its positions,
@@ -728,7 +814,9 @@ Every number of the rule is an input under its keyword's name as well:
 are the inputs `kicks` and `drifts`, as for a step, with the row's `order`,
 which sets the rule's exponent: a call that gives another row's weights gives
 that row's order too. In compiled Julia it has as many stages as the build's
-row: name the scheme where the method is built, with `splitting`.
+row, or any number where `prepare_julia(method; data=(:kicks, :drifts))` names
+both. To run one scheme alone, name it where the method is built, with
+`splitting`.
 
 **A call is held to what this constructor asks,** as a call of
 [`mclmc_method`](@ref) is: `run!` and `transition!` refuse, in the
@@ -761,7 +849,8 @@ the tuning runs, before its first step and in every form.
 `value_and_gradient`, `rng`, `scale`, `splitting` and `control` are as for
 [`mclmc_method`](@ref), with `scale` and `decoherence_length` the ones the
 tuning starts from. The first direction is drawn from the stream, uniformly
-on the sphere. The outputs are `step_size`, `decoherence_length`, `scale`,
+on the sphere. A call without a stream or a generator repeats the draws of the
+stream that the tuning was built with. The outputs are `step_size`, `decoherence_length`, `scale`,
 `position`, `direction`, `logdensity`, `gradient`, `rng` and the three counts
 `n_step_size_failed`, `n_scale_failed` and `n_length_failed`. A call evaluates
 the target once at its start and then once for each drift of the row in every
@@ -799,10 +888,15 @@ exceptions, the weight of an estimate and the mean in the decoherence length:
 - The exponent of the rule follows the order of the splitting (6 for order
   two, 10 for order four); the paper and the code have 6 throughout.
 - The papers give no formula for the scale and none for a step that fails.
-  As in the code, a position counts with its step size and the rule begins
-  again once the scale is set. Unlike the code, the step size is first carried
-  into the new scale's unit and the stage has no further steps of its own, and
-  a failed step proposes half the step size (the code: 0.8 of it, as a cap).
+  As in the code, a position counts with its step size, and steps at the new
+  scale follow once it is set. Unlike the code, those steps are the last fifth
+  of the stage's own and not a third of its number in addition, the step size
+  is first converted to the new scale, and the rule keeps its estimates, where
+  the code's begins again. A failed step counts as one estimate of a step size
+  twice too large, among those that the rule averages: the first of all halves
+  the step size, and one after many settled estimates lowers it by about 18%
+  for a splitting of order two and by about 30% for one of order four. The code
+  caps the next step size at 0.8 of the failed one.
 
 `test/mclmc.jl` holds the four forms to one another: the interpreter,
 compiled Julia, the JAX module (a chain alone and chains as lanes of one

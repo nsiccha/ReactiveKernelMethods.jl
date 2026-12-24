@@ -50,9 +50,12 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
     s
 end
 # `bodies` are the instructions of the methods built from `s`. They say which
-# sizes that decided a branch are sizes of the entries (`_entry_conditions`).
+# sizes that decided a branch are sizes of the entries (`_entry_conditions`),
+# and whether a bank's length is a number that every run has as the example has
+# it (`_check_bank_lengths`).
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
+    _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
         conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
 end
@@ -144,16 +147,33 @@ end
 
 # The layouts of an equation's values. Its fields have the same types for every
 # equation, where a closure would carry the types of its ports and expressions.
-struct _MathLayout <: Function
+struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
 end
-function (m::_MathLayout)(args)
+function (m::_MathLayout)(args; again::Bool=false)
     env = _kernel_arguments(m.ports,args)
+    again && (env[_SECOND_PASS] = true)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
+function _equation_text(m::_MathLayout, inputs, outputs)
+    # The package writes some equations itself, as `x[i]` for a read at a vector of indices. The quantities
+    # stand in the place of its names, so that the text is the author's `A[rows]`.
+    ours = m.author === @__MODULE__
+    ours && !all(_plain_name, inputs) && return nothing
+    names = Dict{Symbol,Symbol}(ours ? zip(m.ports, inputs) : ())
+    written = String[]
+    for x in m.expressions
+        x = _with_names(x, names)
+        # A name or a number alone has a shape.
+        push!(written, x isa Expr ? string(x) : x isa Symbol ? String(x) : "...")
+    end
+    _equation_text(outputs, join(written, ", "))
+end
+_with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
+    x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
@@ -426,12 +446,10 @@ function _source_literal(s,n,value)
     isnothing(s.layouts) || _record_layout!(s,n,value)
     SetValue(_source_slot(s,n),value)
 end
-# The index of a loop has the type of the numbers up to its count. It has no one
-# value, and its layout is a zero, as that of a number that an equation computes.
 function _source_index(s,n,count)
     if !isnothing(s.layouts)
         _layout_rule!(s,(n,),(count,)) do args
-            zero(eltype(1:only(args)))
+            one(eltype(1:only(args)))
         end
     end
     _source_slot(s,n)

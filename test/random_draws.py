@@ -157,6 +157,17 @@ def check_kept(rows, d):
         assert counter_of(rng) == len(slots)
 
 
+def check_calls(rows):
+    """The draws of one call come in Julia's order, in a call of an update and of a function."""
+    for name in ("by_update", "by_function"):
+        module = importlib.import_module(name)
+        step = jax.jit(module.transition)
+        for key, start, end, *numbers in rows:
+            out = run(module, step, dict(x=0., rng=stream(key, start)))
+            close([out[n] for n in module.OUTPUTS if n != "rng"], numbers, name)
+            assert counter_of(out["rng"]) == end
+
+
 def check_draws(d, n_keys, n_items):
     module = importlib.import_module("sample")
     step = jax.jit(module.transition)
@@ -185,7 +196,7 @@ def check_draws(d, n_keys, n_items):
 
 if __name__ == "__main__":
     check_draws(int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))
-    steps, dense, loops, addresses, kept = [], [], [], [], []
+    steps, dense, loops, addresses, kept, calls = [], [], [], [], [], []
     with open(f"{directory}/julia_results.txt") as file:
         for line in file:
             kind, *fields = line.split()
@@ -198,6 +209,8 @@ if __name__ == "__main__":
                 addresses.append((int(fields[0]), int(fields[1]), int(fields[2]), fields[3] == "true", float(fields[4])))
             elif kind == "kept":
                 kept.append((int(fields[0]), np.array(fields[1:1 + D], float), [int(f) for f in fields[1 + D:]]))
+            elif kind == "calls":
+                calls.append((*map(int, fields[:3]), *map(float, fields[3:])))
             else:
                 key, x, tries, counter, walked, scale, walk_counter = fields
                 loops.append((int(key), float(x), int(tries), int(counter), float(walked), float(scale),
@@ -209,6 +222,7 @@ if __name__ == "__main__":
     check_loops(loops)
     check_addressed(addresses)
     check_kept(kept, D)
+    check_calls(calls)
     check_vectors(directory, D, jnp.int64, FLOAT32_TOLERANCE)
     print(f"Draws inside the method: {len(steps)} HMC and Metropolis steps and {len(loops)} loops "
           f"match today's modules and compiled Julia, alone and in a batch; {len(addresses)} draws by purpose "

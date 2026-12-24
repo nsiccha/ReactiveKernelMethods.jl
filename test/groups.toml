@@ -75,8 +75,8 @@ programs = [
 
 # 889 s with nuts_cpp.jl and without extensions.jl, which took 750 s on a hosted
 # runner. nuts_cpp.jl took 283 s on 24 December, 24 s of them for the two
-# variants that are now in nuts_cpp_enzyme.jl. extensions.jl skips three tests
-# without RK_JAX_PYTHON and none with it.
+# variants that are now in nuts_cpp_enzyme.jl. extensions.jl skips its runs of
+# emitted JAX modules without RK_JAX_PYTHON, and nothing with it.
 nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl", "extensions.jl"]
 
 # 983 s on 24 December, in a process with other files before it. Of these at

@@ -605,16 +605,22 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
 end
 
 """
-    reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
+    reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
                          float_type=Float64, randomness=nuts_randomness(), record_leaves=false,
-                         observers=(), inputs=(;))
+                         pieces=nothing, observers=(), inputs=(;))
 
 Construct one fixed-metric NUTS transition. The target binding takes
 `(position, control)` and returns `(logdensity, gradient)`. With cached
 initial log density and gradient, it runs once per visited leaf.
-`rule` is `:dynamichmc`, `:stan` or `:blackjax`, and `metric` is `:diagonal` or
-`:dense`. `:stan` makes the three turn tests of `:dynamichmc` and also counts
-a dot product of exactly zero as a turn, as Stan does.
+`rule` is `:dynamichmc`, which it is where it is left out, `:stan` or
+`:blackjax`, and `metric` is `:diagonal` or `:dense`. `:stan` makes the three
+turn tests of `:dynamichmc` and also counts a dot product of exactly zero as a
+turn, as Stan does.
+`pieces` are the texts of the method, as [`nuts_pieces`](@ref) gives them, in
+place of those of `rule`. They say which rule they are of. With pieces of
+`:dynamichmc` or `:stan`, leave `rule` out: beside Stan's pieces,
+`rule=:dynamichmc` written out is refused. Give pieces of `:blackjax` together
+with `rule=:blackjax`.
 The output `acceptance_rate` is the mean acceptance probability of the visited
 leaves. Under `:dynamichmc` and `:stan` it is at most 1, as in DynamicHMC. Under
 `:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the
