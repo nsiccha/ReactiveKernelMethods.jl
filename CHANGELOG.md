@@ -382,10 +382,11 @@ each with what to write. No default of a keyword changes.
   segment_evaluations". Build the chains of a batch from one prototype.
 - **Breaking: an input of a state whose name ends in `!` is an update.** A
   state that took a value under such a name is given an update there now
-  (the entry on authoring below). A value given for it is refused ("is an
-  update; give it one by its name"), a state that is compiled alone asks
-  `bindings` for the update, and a default other than `nothing` is refused
-  where the state is defined. Give the value a name without `!`.
+  (the entry "Authoring: an update among a state's inputs", below). A value
+  given for it is refused ("is an update; give it one by its name"), a state
+  that is compiled alone asks `bindings` for the update, and a default other
+  than `nothing` is refused where the state is defined. Give the value a
+  name without `!`.
 - **Not refused, and the draws differ: a warm-up that changes its
   centring.** The retained gradients come into the new frame by
   differentiation and no longer by an evaluation of the target at every
@@ -462,8 +463,8 @@ each with what to write. No default of a keyword changes.
   state that holds the sums says how many values they hold, as in
   `q = shifted_sums(; count=n)`. Without it the state is refused ("has no
   value for its input count"). An observer that holds the sums as the
-  manual of 0.1.95 shows them is refused so too; the entry above says what
-  it writes.
+  manual of 0.1.95 shows them is refused so too; the first entry of the
+  warm-up above ("what a text of 0.1.95 meets") says what it writes.
 - The restart test and the refit of `warmuphmc_method` use the same rule.
   Their results do not change.
 
