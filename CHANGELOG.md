@@ -201,6 +201,49 @@ this file. An entry that breaks something a dependant relies on says
   reads two dots deep or copies such a state whole. No state that the package
   holds makes a record by an equation. For the packages that use this one,
   the reading is the one above.
+- **Breaking: the call of an update on a held state that was handed on is
+  refused where two states answer to it.** A state that is handed to an
+  update, as `twice` in `run_it!(twice)`, is known there by what its names
+  stand for. Two held states that were given the same values under the same
+  input names, and that keep nothing of their own, are the same by that.
+
+  ```julia
+  @kernel adds(t) = begin
+      step!() = begin
+          t += 1
+      end
+  end
+  @kernel doubles(t) = begin
+      step!() = begin
+          t *= 2
+      end
+  end
+  @kernel two_rules(t) = begin
+      up = adds(t)
+      twice = doubles(t)
+      run_it!(p) = begin
+          step!(p)
+      end
+      go!() = begin
+          run_it!(twice)
+      end
+  end
+  ```
+
+  - **What such a text ran up to 0.1.95:** `step!(p)` ran the update of one
+    of the two states, whichever was handed on, without a word. In this
+    text it was that of `up`: `go!` gave 4.0 from `t = 3.0`, where 6.0 is
+    right.
+  - **The build refuses the call now,** and names both states in the order
+    in which they are held. The same for a state that is handed to the
+    update of another held state, and for one named with a dot,
+    `step!(runner.mine)`.
+  - **What to change:** call the update in the text that holds the state, by
+    its name there, as in `step!(twice)`; or give one of the two definitions
+    another input name or a field of its own.
+  - **What is built as before:** a text that only reads, writes or copies
+    the fields of the state that it is handed, two held states of one
+    definition, and two states of which one has a field of its own.
 - **Fixed, in the words of a refusal: `a += 1` among the equations of a
   state.** Among the equations nothing runs, and `a += 1` there is
   `a = a + 1`: an equation that gives the name its value from the name

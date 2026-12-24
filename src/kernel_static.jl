@@ -617,8 +617,10 @@ end
 # is held (`_KernelMember`), or `nothing` for a record of another kind. The build keeps every held state of
 # the method (`_BuildFacts`), since a record is handed on: to a free update, and to an update of another
 # held state, whose scope does not hold this one. Two held states with the same names for the same
-# quantities have one record, and the first answers: they own no field, so no equation of theirs fixed
-# one, and what `constants` gives is asked by the quantity.
+# quantities have one record, and this gives the first. For a field that is read, written or copied that
+# is right: they own no field, so no equation of theirs fixed one, and what `constants` gives is asked by
+# the quantity. For the call of an update it is not, and the call is refused where the two states have
+# different texts (`_check_one_held`).
 Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTuple))
     for held in s.source.build.held_states
         last(held).record === record && return held

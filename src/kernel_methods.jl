@@ -595,6 +595,31 @@ Base.@nospecializeinfer function _kernel_member(s, @nospecialize(record::NamedTu
     held = _kernel_held(s, record)
     isnothing(held) ? nothing : last(held)
 end
+# A held state that is handed on, or named with a dot, is known by its record alone, and `member` is the first that
+# has it (`_kernel_member`). Two states have one record where they were given the same values under the same input
+# names and keep nothing of their own, as two states without an input or a field do. Two of one text do the same, and
+# either may answer. Where the texts differ and one of them has an update `name`, the call could run the update of the
+# wrong state, and it is refused. Every held state of the method is asked, in the order in which they are held: the
+# record can come from another state's text than the one that makes the call. A state that is called by its own name
+# is not in doubt, and neither is one whose fields are read, written or copied: both records name the same quantities.
+Base.@nospecializeinfer function _check_one_held(s, name::Symbol, @nospecialize(receiver), member::_KernelMember)
+    receiver isa Symbol && get(s.arguments, receiver, receiver) === receiver && return
+    found = Pair{Symbol,Any}[]
+    for held in s.source.build.held_states
+        last(held).record === member.record || continue
+        any(f -> last(f).state === last(held).state, found) || push!(found, held)
+    end
+    length(found) > 1 || return
+    i = findfirst(f -> isdefined(getfield(last(f).state, :methods), name), found)
+    isnothing(i) && return
+    update = isempty(s.active) || !(last(s.active) isa _KernelRoutine) ? "an update" : "`$(last(s.active).name)`"
+    handed = receiver isa Symbol ? "`$receiver`, a state that it was handed" : "a state that it names with a dot"
+    states = join(("`$n`, a state `$(getfield(m.state, :name))`" for (n, m) in found), "; ")
+    throw(ArgumentError("$update calls `$name` on $handed, and the build cannot tell which of these it is: $states. " *
+        "They were given the same values under the same input names and keep nothing of their own. Call the update in the " *
+        "text that holds the state, by the state's name there, as in `$name($(first(found[i])))`; or give one of " *
+        "the definitions another input name or a field of its own."))
+end
 # What a receiver that is written with a dot stands for in a call: the record, where it is one. A field
 # that holds one value is an argument like any other, and names no state.
 Base.@nospecializeinfer _kernel_receiver(@nospecialize(x)) = x isa NamedTuple ? x : nothing
@@ -609,6 +634,7 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     end
     member = _kernel_member(s, receiver)
     isnothing(member) && return _callee_by_name(s, name, outer, _dotted_call(s, name, receiver))
+    _check_one_held(s, name, receiver, member)
     methods = getfield(member.state, :methods)
     isdefined(methods, name) && return _MemberMethod(member.scope, getfield(methods, name))
     # An update of the enclosing state, or a free one, takes the state as an argument.

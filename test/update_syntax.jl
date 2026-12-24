@@ -2006,6 +2006,93 @@ end
         T[picked, :, :] = V
     end
 end
+# States that keep nothing of their own. Two that are given the same values have one record, by which a state that is
+# handed on is known, so the call of an update on it could mean either. `doubles_named` is `doubles` with another
+# name for its input, and its record is another one.
+@kernel adds_one(t) = begin
+    step!() = begin
+        t += 1
+    end
+end
+@kernel doubles(t) = begin
+    step!() = begin
+        t *= 2
+    end
+end
+@kernel doubles_named(level) = begin
+    step!() = begin
+        level *= 2
+    end
+end
+# It holds one state, and its update is handed another.
+@kernel runs_given(t) = begin
+    mine = doubles(t)
+    run_given!(p) = begin
+        step!(p)
+    end
+end
+@kernel two_rules(t, u, shown) = begin
+    up = adds_one(t)
+    twice = doubles(t)
+    renamed = doubles_named(t)
+    far = doubles(u)
+    runner = runs_given(t)
+    run_it!(p) = begin
+        step!(p)
+    end
+    show!(p) = begin
+        shown = 10p.t
+    end
+    raise!(p) = begin
+        p.t += 10
+    end
+    take!(p, q) = begin
+        copy!(p, q)
+    end
+    hands_up!() = begin
+        run_it!(up)
+    end
+    hands_twice!() = begin
+        run_it!(twice)
+    end
+    hands_across!() = begin
+        run_given!(runner, up)
+    end
+    names_with_a_dot!() = begin
+        step!(runner.mine)
+    end
+    names_both!() = begin
+        step!(up)
+        step!(twice)
+    end
+    hands_renamed!() = begin
+        run_it!(renamed)
+    end
+    hands_far!() = begin
+        run_it!(far)
+    end
+    shows!() = begin
+        show!(twice)
+    end
+    raises!() = begin
+        raise!(twice)
+    end
+    takes!() = begin
+        take!(twice, far)
+    end
+end
+# Two states of one text do the same, so either may answer.
+@kernel two_twins(t) = begin
+    left = adds_one(t)
+    right = adds_one(t)
+    run_it!(p) = begin
+        step!(p)
+    end
+    hands_both!() = begin
+        run_it!(left)
+        run_it!(right)
+    end
+end
 end
 
 module UpdateSyntaxPlain
@@ -3169,4 +3256,36 @@ end
     bindings = (; given=x -> x)
     @test_throws r"given is a function given in `bindings`.*by position" build(:bound!, :x; bindings)
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
+end
+
+@testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
+    build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
+    # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
+    @testset "$name" for (name, begins) in ((:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed"),
+            (:hands_twice!, "`run_it!` calls `step!` on `p`, a state that it was handed"),
+            (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed"),
+            (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot"))
+        text = try
+            build(name)
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test startswith(text, "ArgumentError: $begins, and the build cannot tell which of these it is: " *
+            "`up`, a state `adds_one`; `twice`, a state `doubles`.")
+        @test occursin("by the state's name there, as in `step!(up)`; or give one of the definitions another input name or a " *
+            "field of its own.", text)
+    end
+    # Built: each state is called by its own name; the input has another name, or was given another value; and the
+    # fields of the state that is handed on are read, written or copied.
+    @testset "$name" for (name, expected) in ((:names_both!, (8.0, 5.0, 0.0)), (:hands_renamed!, (6.0, 5.0, 0.0)),
+            (:hands_far!, (3.0, 10.0, 0.0)), (:shows!, (3.0, 5.0, 30.0)), (:raises!, (13.0, 5.0, 0.0)),
+            (:takes!, (5.0, 5.0, 0.0)))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
+    @test only(values(run!(twins))) == 5.0
+    @test only(values(transition!(prepare_julia(twins)))) == 5.0
 end
