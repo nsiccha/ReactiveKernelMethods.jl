@@ -136,7 +136,7 @@ end
     # A chain's state holds the caller's arrays, and a copy of every other input.
     state = fresh()
     @test read!(state, :data) === data
-    @test read!(state, :position) !== prototype.position
+    @test read!(state, :draws) == prototype.draws && read!(state, :draws) !== prototype.draws
     # A method without data has none, and its prototype no field for them.
     plain = build(; logdensity=unit_density, ad_backend=AD)
     @test isempty(plain.method.data) && !haskey(plain.prototype, :data)

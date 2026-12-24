@@ -281,7 +281,8 @@ this file. An entry that breaks something a dependant relies on says
   its text in `return logdensity, gradient`. A kernel whose text returns the
   two in another form is taken as before: as expressions
   (`return -dot(q, q) / 2, -q`), or as one tuple under a name
-  (`pair = (a, b)` and `return pair`).
+  (`pair = (a, b)` and `return pair`). A list, `[a, b]`, is taken in Julia
+  only. For JAX return a tuple: JAX has no array of a number and a vector.
 - **A kernel that returns one number is refused when the method is built,** in
   words that say that its gradient is missing and what to return. So is one
   that returns one array of numbers. The build knows what a kernel returns from
