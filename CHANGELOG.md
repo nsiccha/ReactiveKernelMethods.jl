@@ -317,6 +317,241 @@ this file. An entry that breaks something a dependant relies on says
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.
 
+### The warm-up and the states it holds: what a text of 0.1.95 meets
+
+The four entries after this one are the warm-up's. This one names in one
+place what 0.1.95 takes and this version refuses or answers differently,
+each with what to write. No default of a keyword changes.
+
+- **Breaking: a warm-up that adapts its centring names its backend.**
+  `warmuphmc_method` on a prototype built with `centering=:adapt` is refused
+  without `ad_backend`: "the prototype adapts its centring: name the backend
+  that differentiates the frame's maps, as in `ad_backend=AutoEnzyme()`
+  after `using Enzyme`". Write `warmuphmc_method(; value_and_gradient,
+  prototype, centering=k, ad_backend=AutoEnzyme())`. A prototype with fixed
+  controls builds as before.
+- **Breaking: `shifted_sums` takes `count`.** 0.1.95 names the state among
+  the package's accumulators, and its manual shows an observer that holds it
+  as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
+  the state is held: "sums has no value for its input count; pass it, or
+  give it a default". The words that follow are the general ones for a state
+  that an extension holds, and they offer a header input for a value that
+  the state only reads. A count is a value of the run, so the holder keeps
+  it in a field of its own: 0 where it starts the sums, one more with each
+  value it adds, and given as `count=`. In an observer of NUTS:
+
+  ```julia
+  @kernel leaf_sums() = begin
+      sums = shifted_sums(sum_from, sum_total, sum_squares; count=sum_count)
+      observe_initial!(; z) = begin
+          sum_count = 0
+          sum_from = zero(z.position)
+          sum_total = zero(z.position)
+          sum_squares = zero(z.position)
+          start!(sums, z.position)
+      end
+      observe_leaf!(; z) = begin
+          add!(sums, z.position)
+          sum_count += 1
+      end
+  end
+  ```
+
+  A state of a method gives a count that it keeps, as `count=n`. The sums
+  have two more names of their own, `mean` and `sd`, which their holder has
+  as `sums_mean` and `sums_sd` and reads as `sums.mean` and `sums.sd`.
+- **Breaking: a chain's state has seven fields fewer,** the pending row and
+  the pending draw (`halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot`,
+  `draw_pending_column`). Build a chain's state from this version's
+  prototype or state specification. A state or a specification that 0.1.95
+  built or saved is not one of a method of this version.
+- **Breaking: two updates of the warm-up's text are gone,** `store!` of
+  `leaf_recorder` and `store_draw!` of the chain, which stored the pending
+  row and the pending draw after every evaluation. `leaf_recorder` is not
+  exported and no page of the manual shows it. A text that imports and holds
+  it calls no `store!` (the call is refused: "has no update `store!`"),
+  carries no `pending`, `pending_slot`, `pending_q` and `pending_g` for it,
+  and names the arrays that it gives as `rows` in `stored_outside` where its
+  method is built. Without that the rows are still right, and a batch under
+  JAX `vmap` selects the whole ring where the recorder keeps a row.
+- **Breaking: one count of evaluations for a batch.** A quorum of
+  `warmuphmc_method` refuses chains that were built with different
+  `segment_evaluations`: "the chains of a batch must hold the same
+  segment_evaluations". Build the chains of a batch from one prototype.
+- **Breaking: an input of a state whose name ends in `!` is an update.** A
+  state that took a value under such a name is given an update there now
+  (the entry on authoring below). A value given for it is refused ("is an
+  update; give it one by its name"), a state that is compiled alone asks
+  `bindings` for the update, and a default other than `nothing` is refused
+  where the state is defined. Give the value a name without `!`.
+- **Not refused, and the draws differ: a warm-up that changes its
+  centring.** The retained gradients come into the new frame by
+  differentiation and no longer by an evaluation of the target at every
+  row. They agree within rounding, so the distribution of outcomes is the
+  same, and the draws for a given key are not those of 0.1.95.
+- **Not refused, and the emitted text differs: a JAX module of the
+  warm-up.** It gives a batch one count of evaluations and stores a row and
+  a draw after their branches. Its numbers are the same. A module that
+  0.1.95 exported runs as it did until it is exported again.
+- **Names that the warm-up's text has now,** and that an extension can
+  therefore not keep a field or take an input under: `draw_slot`, and the
+  mean and the spread of each of the sums that the chain and its recorder
+  hold (`halo_q_mean`, `halo_q_sd`, `halo_g_mean`, `halo_g_sd`,
+  `moved_q_mean`, `moved_q_sd`, `moved_g_mean`, `moved_g_sd`). The build
+  names the one it meets. The seven fields above are free.
+
+### The warm-up: a change of centring moves the retained rows by differentiation
+
+- **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
+  adapts its centring, and does not build such a warm-up without it. It is the
+  DifferentiationInterface backend that differentiates the centring frame's two
+  maps, as in `ad_backend=AutoEnzyme()` after `using Enzyme`. To change: add
+  the keyword where `centering=k` is passed. The backend's package must be
+  loaded when the method is built, also where only JAX is emitted. A prototype
+  with fixed controls does not read the keyword.
+- When a chain changes its centring controls, each retained halo row's
+  gradient is taken into the new frame through the derivative of the frame's
+  two maps, as WarmupHMC does, and the target is evaluated once, for the
+  chain's current point. Before, the target was evaluated at every moved row
+  as well: up to 1,000 times per change with the default `recording_target`,
+  and up to 2,000 times per group of walks in the whole-chain comparisons of
+  level walks. Those evaluations were not counted in `evaluations`. The moved
+  gradients agree with the re-evaluated ones within rounding, so a warm-up
+  that changes its centring has the same distribution of outcomes and not the
+  same draws as in 0.1.95. Emitted JAX differentiates the maps with
+  `jax.value_and_grad`; an exported module has the new transport after a new
+  export.
+
+### The warm-up's text: a row and a draw are stored where the rule says, and the diagonal scale rule is written once
+
+- **Breaking:** the state of a chain of `warmuphmc_method` loses seven
+  fields: `halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot` and
+  `draw_pending_column`. `warmuphmc_prototype`, `warmuphmc_carried` and
+  `warmuphmc_state_spec` no longer name them. To change: build a chain's
+  state from this version's prototype or state specification, and do not hand
+  a state that an earlier version built or saved to a method of this version.
+  The warm-up's draws and counts do not change.
+- `compile_state_transition` takes `stored_outside=(:rows,)`. It names arrays
+  that an update writes one entry at a time inside a branch, as in
+  `if picked; rows[slot] = point; end`. Under JAX `vmap` a branch selects
+  each array it writes whole, for every chain. For a named array the branch
+  notes the index and the entry, and one store follows the outermost branch,
+  so the branch selects an index and an entry. The array must hold at least
+  one entry. A branch in which a path writes the array twice, reads it after
+  the write, writes it in a loop or assigns it as a whole is refused, with
+  the write named. Without the keyword no method changes.
+- The text of `warmuphmc_method` writes a row of the halo where a leaf is
+  kept and a draw where a transition retains one, and names the ring and the
+  draws in `stored_outside`. Before, it kept a pending row and a pending draw
+  in the seven fields above and stored both by hand after every evaluation.
+- `diagonal_scale(position_sd, gradient_sd, previous)` is the scale rule of a
+  diagonal metric, `sqrt(sd(position) / sd(gradient))` coordinate by
+  coordinate, as a rule that a state holds: `fit = diagonal_scale(q.sd, g.sd,
+  scales)`, with `using ReactiveKernelMethods: diagonal_scale`. `fit.scale` is
+  the new scale and `fit.skipped` says which coordinates the window did not
+  determine: fewer than two points, a spread that is zero or not finite, or an
+  estimate that is not a finite positive number. A skipped coordinate keeps
+  `previous`. The rule gives no zero and no NaN and raises nothing.
+  `position_scale(position_sd, previous)` is the same from positions alone.
+- **Breaking:** `shifted_sums` takes `count`, the number of values its sums
+  hold, and gives `q.sd` and `q.mean`, the corrected standard deviation and
+  the mean of each coordinate. `sd` is NaN below two values. To change: a
+  state that holds the sums says how many values they hold, as in
+  `q = shifted_sums(; count=n)`. Without it the state is refused ("has no
+  value for its input count"). An observer that holds the sums as the
+  manual of 0.1.95 shows them is refused so too; the entry above says what
+  it writes.
+- The restart test and the refit of `warmuphmc_method` use the same rule.
+  Their results do not change.
+
+### The warm-up's JAX round: one count of evaluations for a batch, and a benchmark arm for the round a fit runs
+
+- **Breaking:** a quorum of `warmuphmc_method` refuses a batch whose chains
+  were built with different `segment_evaluations`. `quorum_state` and `run!`
+  throw an `ArgumentError`, and `begin_quorum` and `run_quorum` of an emitted
+  JAX module raise "the chains of a batch must hold the same
+  segment_evaluations". Before, each chain ran its own count. To change: build
+  the chains of a batch from one prototype, and run chains with another count
+  as a batch of their own. One chain's `run` and the fit drivers (`run_fits`)
+  are unchanged: the drivers already passed one count.
+- `QuorumMethod` takes `common`: the names of source quantities that every
+  chain of a batch holds with the same value. `warmuphmc_method` names
+  `segment_evaluations`. A method that names none is built, run and emitted
+  as before, and its emitted text is the same text.
+- The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
+  common quantity from the first chain and give it to every chain as one
+  value. The warm-up's evaluation loop then has one test for the batch. With
+  a count per chain, `jax.vmap` selected every value that loop carries, about
+  100 of them and the halo among them, at every evaluation, by whether the
+  chain still ran. The results are the same numbers. On a standard normal
+  target with 512 chains a round takes 6.1 to 6.5 s where it took 7.7 to
+  11.5 s (CPU, 100 dimensions, five calls of each in turn on a loaded host),
+  and 0.16 s where it took 0.18 s (RTX 5060 Ti, 20 dimensions). The compile
+  time does not change. An exported module runs a count per chain until it is
+  exported again.
+- `benchmark/nuts`: `emit_jax.jl` also writes `warmup_checkify.py`, the
+  warm-up with `runtime_checks = :checkify`, and `warmup_round_jax.py --arm
+  rkm-lanes` times the round as a fit pays for it: the chain's `run` of that
+  module, mapped and compiled as `python/rkm_lanes.py` does. The arm `rkm`
+  times `round_quorum` of the default-mode module, which no fit driver runs.
+  On the GPU the fit's round compiles in 6.3 s and takes 0.07 s, where
+  `round_quorum` compiles in 15 s and takes 0.19 s, and BlackJAX's window
+  adaptation compiles in 2.3 s (one run of each, 512 chains, 20 dimensions).
+  The difference between the two RKM arms is the runtime checks of a
+  default-mode module in a batch, which is ReactiveKernels' text.
+  ReactiveKernels 0.2.284 changes that text; the times here are of modules
+  emitted by 0.2.267. `warmup_round_variants.py` compares the two texts in
+  either direction (`checkbarrier`, `checkfused`).
+  `warmup_round_jax.py` gave the judge three thresholds where the judge reads
+  six, and its second call of the RKM arm did nothing; both are corrected.
+  Five scripts beside it say where the round's trace and compile time is
+  (`warmup_round_branches.py`, `warmup_round_parts.py`,
+  `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
+
+### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
+
+- A state can take an update among its inputs. An input whose name ends in
+  `!` is an update that the state's holder gives where it holds the state, as
+  in `path = walk(x; observe! = see!)`. The held state calls it by the
+  input's name, `observe!(leaf)`, and it runs on the holder's fields. The
+  holder gives one of its own updates, an update it was given itself, or a
+  free update. With `observe! = nothing` in the state's inputs a state that is
+  given none calls nothing; without that default the update is required.
+  Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
+  comparison, and that spelling is refused with the way to write it. A state
+  that is compiled alone takes the update from `bindings`. The samplers of
+  the package do not call an observer this way: NUTS and the warm-up call
+  the states that a builder adds at their points, `observe_initial!` and
+  `observe_leaf!` (0.1.95, "Another package adds code to a sampler"), and
+  no state of the package takes an update among its inputs.
+- In a state's equations `leaf = (; position = z.position, error)` puts
+  quantities under one name. `leaf.error` reads one of them, and an update
+  that is handed `leaf` reads the fields it needs. Nothing is copied. Each
+  entry is a name; an expression needs a name of its own first. Such a record
+  is a way to read the quantities and no value of the state: a transition
+  returns the quantities, and `outputs` cannot name the record.
+- A state reads a record of a state it holds, and a transition returns it.
+  When an update of the held state assigns `right = (; x, v)`, its holder
+  reads `path.right.x` after that update, and `outputs=(:path_right,)`
+  returns the record as one named tuple. Before, the read named a quantity
+  that did not exist ("cannot infer sampler layout for path_right") and the
+  output was unknown.
+- A held state carries a named tuple that its updates write. Where
+  `stats = moments(; x)` holds a state with the input `a` and `a` is not
+  given, the entry `stats_a=(; n, mu, var)` is that named tuple, the held
+  state's updates assign it, and `outputs=(:stats_a,)` returns it. Before,
+  this was refused ("cannot assign a record to the input stats_a here"),
+  while a state compiled alone could carry one.
+- A bank of a held state is part of the storage of its holder's transition.
+  Before, a held state that reads an entry of its bank on a path that has not
+  written it was refused ("local ... is read before assignment"), while the
+  same state compiled alone was not.
+- `flags = .!flags` and `done = !done` are negations in an update. Before,
+  `.!flags` was refused with "no update `.!` is defined here", because a call
+  whose name ends in `!` was read as a call of an update.
+
 ## 0.1.95
 
 ### What changes for a text that built before
@@ -1778,151 +2013,6 @@ over a generator".
   that gives the place, it wrote that field. This held up to 0.1.93. Such a
   kernel is now handed to ReactiveKernels whole. No kernel of this package
   has either text.
-
-### The warm-up: a change of centring moves the retained rows by differentiation
-
-- **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
-  adapts its centring, and does not build such a warm-up without it. It is the
-  DifferentiationInterface backend that differentiates the centring frame's two
-  maps, as in `ad_backend=AutoEnzyme()` after `using Enzyme`. To change: add
-  the keyword where `centering=k` is passed. The backend's package must be
-  loaded when the method is built, also where only JAX is emitted. A prototype
-  with fixed controls does not read the keyword.
-- When a chain changes its centring controls, each retained halo row's
-  gradient is taken into the new frame through the derivative of the frame's
-  two maps, as WarmupHMC does, and the target is evaluated once, for the
-  chain's current point. Before, the target was evaluated at every moved row
-  as well: up to 1,000 times per change with the default `recording_target`,
-  and up to 2,000 times per group of walks in the whole-chain comparisons of
-  level walks. Those evaluations were not counted in `evaluations`. The moved
-  gradients agree with the re-evaluated ones within rounding, so a warm-up
-  that changes its centring has the same distribution of outcomes and not the
-  same draws as in 0.1.93. Emitted JAX differentiates the maps with
-  `jax.value_and_grad`; an exported module has the new transport after a new
-  export.
-
-### The warm-up's text: a row and a draw are stored where the rule says, and the diagonal scale rule is written once
-
-- **Breaking:** the state of a chain of `warmuphmc_method` loses seven
-  fields: `halo_pending`, `halo_pending_slot`, `halo_pending_q`,
-  `halo_pending_g`, `draw_pending`, `draw_pending_slot` and
-  `draw_pending_column`. `warmuphmc_prototype`, `warmuphmc_carried` and
-  `warmuphmc_state_spec` no longer name them. To change: build a chain's
-  state from this version's prototype or state specification, and do not hand
-  a state that an earlier version built or saved to a method of this version.
-  The warm-up's draws and counts do not change.
-- `compile_state_transition` takes `stored_outside=(:rows,)`. It names arrays
-  that an update writes one entry at a time inside a branch, as in
-  `if picked; rows[slot] = point; end`. Under JAX `vmap` a branch selects
-  each array it writes whole, for every chain. For a named array the branch
-  notes the index and the entry, and one store follows the outermost branch,
-  so the branch selects an index and an entry. The array must hold at least
-  one entry. A branch in which a path writes the array twice, reads it after
-  the write, writes it in a loop or assigns it as a whole is refused, with
-  the write named. Without the keyword no method changes.
-- The text of `warmuphmc_method` writes a row of the halo where a leaf is
-  kept and a draw where a transition retains one, and names the ring and the
-  draws in `stored_outside`. Before, it kept a pending row and a pending draw
-  in the seven fields above and stored both by hand after every evaluation.
-- `diagonal_scale(position_sd, gradient_sd, previous)` is the scale rule of a
-  diagonal metric, `sqrt(sd(position) / sd(gradient))` coordinate by
-  coordinate, as a rule that a state holds: `fit = diagonal_scale(q.sd, g.sd,
-  scales)`, with `using ReactiveKernelMethods: diagonal_scale`. `fit.scale` is
-  the new scale and `fit.skipped` says which coordinates the window did not
-  determine: fewer than two points, a spread that is zero or not finite, or an
-  estimate that is not a finite positive number. A skipped coordinate keeps
-  `previous`. The rule gives no zero and no NaN and raises nothing.
-  `position_scale(position_sd, previous)` is the same from positions alone.
-- **Breaking:** `shifted_sums` takes `count`, the number of values its sums
-  hold, and gives `q.sd` and `q.mean`, the corrected standard deviation and
-  the mean of each coordinate. `sd` is NaN below two values. To change: a
-  state that holds the sums says how many values they hold, as in
-  `q = shifted_sums(; count=n)`. Without it the state is refused ("has no
-  value for its input count").
-- The restart test and the refit of `warmuphmc_method` use the same rule.
-  Their results do not change.
-
-### The warm-up's JAX round: one count of evaluations for a batch, and a benchmark arm for the round a fit runs
-
-- **Breaking:** a quorum of `warmuphmc_method` refuses a batch whose chains
-  were built with different `segment_evaluations`. `quorum_state` and `run!`
-  throw an `ArgumentError`, and `begin_quorum` and `run_quorum` of an emitted
-  JAX module raise "the chains of a batch must hold the same
-  segment_evaluations". Before, each chain ran its own count. To change: build
-  the chains of a batch from one prototype, and run chains with another count
-  as a batch of their own. One chain's `run` and the fit drivers (`run_fits`)
-  are unchanged: the drivers already passed one count.
-- `QuorumMethod` takes `common`: the names of source quantities that every
-  chain of a batch holds with the same value. `warmuphmc_method` names
-  `segment_evaluations`. A method that names none is built, run and emitted
-  as before, and its emitted text is the same text.
-- The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
-  common quantity from the first chain and give it to every chain as one
-  value. The warm-up's evaluation loop then has one test for the batch. With
-  a count per chain, `jax.vmap` selected every value that loop carries, about
-  100 of them and the halo among them, at every evaluation, by whether the
-  chain still ran. The results are the same numbers. On a standard normal
-  target with 512 chains a round takes 6.1 to 6.5 s where it took 7.7 to
-  11.5 s (CPU, 100 dimensions, five calls of each in turn on a loaded host),
-  and 0.16 s where it took 0.18 s (RTX 5060 Ti, 20 dimensions). The compile
-  time does not change. An exported module runs a count per chain until it is
-  exported again.
-- `benchmark/nuts`: `emit_jax.jl` also writes `warmup_checkify.py`, the
-  warm-up with `runtime_checks = :checkify`, and `warmup_round_jax.py --arm
-  rkm-lanes` times the round as a fit pays for it: the chain's `run` of that
-  module, mapped and compiled as `python/rkm_lanes.py` does. The arm `rkm`
-  times `round_quorum` of the default-mode module, which no fit driver runs.
-  On the GPU the fit's round compiles in 6.3 s and takes 0.07 s, where
-  `round_quorum` compiles in 15 s and takes 0.19 s, and BlackJAX's window
-  adaptation compiles in 2.3 s (one run of each, 512 chains, 20 dimensions).
-  The difference between the two RKM arms is the runtime checks of a
-  default-mode module in a batch, which is ReactiveKernels' text.
-  ReactiveKernels 0.2.284 changes that text; the times here are of modules
-  emitted by 0.2.267. `warmup_round_variants.py` compares the two texts in
-  either direction (`checkbarrier`, `checkfused`).
-  `warmup_round_jax.py` gave the judge three thresholds where the judge reads
-  six, and its second call of the RKM arm did nothing; both are corrected.
-  Five scripts beside it say where the round's trace and compile time is
-  (`warmup_round_branches.py`, `warmup_round_parts.py`,
-  `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
-
-### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
-
-- A state can take an update among its inputs. An input whose name ends in
-  `!` is an update that the state's holder gives where it holds the state, as
-  in `path = walk(x; observe! = see!)`. The held state calls it by the
-  input's name, `observe!(leaf)`, and it runs on the holder's fields. The
-  holder gives one of its own updates, an update it was given itself, or a
-  free update. With `observe! = nothing` in the state's inputs a state that is
-  given none calls nothing; without that default the update is required.
-  Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
-  comparison, and that spelling is refused with the way to write it. A state
-  that is compiled alone takes the update from `bindings`.
-- In a state's equations `leaf = (; position = z.position, error)` puts
-  quantities under one name. `leaf.error` reads one of them, and an update
-  that is handed `leaf` reads the fields it needs. Nothing is copied. Each
-  entry is a name; an expression needs a name of its own first. Such a record
-  is a way to read the quantities and no value of the state: a transition
-  returns the quantities, and `outputs` cannot name the record.
-- A state reads a record of a state it holds, and a transition returns it.
-  When an update of the held state assigns `right = (; x, v)`, its holder
-  reads `path.right.x` after that update, and `outputs=(:path_right,)`
-  returns the record as one named tuple. Before, the read named a quantity
-  that did not exist ("cannot infer sampler layout for path_right") and the
-  output was unknown.
-- A held state carries a named tuple that its updates write. Where
-  `stats = moments(; x)` holds a state with the input `a` and `a` is not
-  given, the entry `stats_a=(; n, mu, var)` is that named tuple, the held
-  state's updates assign it, and `outputs=(:stats_a,)` returns it. Before,
-  this was refused ("cannot assign a record to the input stats_a here"),
-  while a state compiled alone could carry one.
-- A bank of a held state is part of the storage of its holder's transition.
-  Before, a held state that reads an entry of its bank on a path that has not
-  written it was refused ("local ... is read before assignment"), while the
-  same state compiled alone was not.
-- `flags = .!flags` and `done = !done` are negations in an update. Before,
-  `.!flags` was refused with "no update `.!` is defined here", because a call
-  whose name ends in `!` was read as a call of an update.
 
 ## 0.1.93
 
