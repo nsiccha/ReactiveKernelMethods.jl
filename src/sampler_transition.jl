@@ -19,7 +19,7 @@ component per position coordinate. A cached gradient has the same requirement.
 Julia checks entry arguments before drawing from an RNG. Errors during the
 step, including target and proposal errors, can still advance it.
 """
-struct SamplerTransition{Names,P,I,O,F,R}
+struct SamplerTransition{Names,P,I,O,F,R,C}
     method::MethodSpec
     program::ResolvedMethod
     exemplars::P
@@ -28,6 +28,9 @@ struct SamplerTransition{Names,P,I,O,F,R}
     gradient::Union{Symbol,Nothing}
     draw::F
     random_inputs::R
+    # What an entry must hold beyond its layout: `check(entry)` throws for an entry that the method refuses, or
+    # `nothing` for a method that asks nothing (`_checks_entry`).
+    check::C
 end
 
 # The entry examples are also the values of omitted entry inputs, so a
@@ -128,8 +131,19 @@ function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gr
     program = resolve_method(method; valid=inputs, outputs, locals, cache_mode, arrays)
     entry = NamedTuple{inputs}(prototypes)
     exemplars = _compact_exemplars(prototypes, entry)
-    SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs)}(
-        method, program, exemplars, entry, outputs, gradient, draw, random_inputs)
+    SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs),
+        Nothing}(method, program, exemplars, entry, outputs, gradient, draw, random_inputs, nothing)
+end
+
+# The transition that holds the entry of every call to `check`: `check(entry)` gets the entry by name, the values
+# of the call over those of the build, and throws for an entry that the method refuses. A constructor that calls
+# the same function on its keywords then refuses at a call what it refuses where the method is built, in the same
+# words. The check runs before a key is taken from a generator, and before the layout is held to the build.
+function _checks_entry(s::SamplerTransition{Names}, check) where Names
+    exemplars = getfield(s, :exemplars)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(s.draw),
+        typeof(s.random_inputs),typeof(check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient,
+        s.draw, s.random_inputs, check)
 end
 
 function _sampler_vector(position, name, value)
@@ -199,6 +213,7 @@ end
 
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
     entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
+    isnothing(s.check) || s.check(entry)
     # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`).
     rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? rng : _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))

@@ -136,6 +136,28 @@ this file. An entry that breaks something a dependant relies on says
 - Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
   all -Inf, have no weights".
 
+### A call of `lbfgs_method`, `finite_start_method` and `pathfinder_method` refuses the settings that the constructor refuses
+
+- **Breaking: a setting that the constructor refuses is refused at a call
+  too,** by `run!` and by `transition!`, in the same words. In 0.1.95 a call
+  took it: `n_draws_elbo = 0` made every ELBO exactly 0 and kept the Gaussian of
+  the first iterate, `max_trials = 0` returned the start with
+  `converged = false`, and `first_step = 0.0`, a `curvature` above 1, a negative
+  tolerance, `init_radius = 0.0` and a negative `max_iterations` all passed.
+  Give a value that the constructor takes.
+- The conditions stand in one function, which the three constructors call on
+  their keywords and every call on its entry. The check of a call runs before a
+  key is taken from a Julia generator, so a refused call leaves the generator
+  as it was.
+- The JAX module and the C++ source take the numbers they are given, as before:
+  their caller holds the settings to these conditions.
+- `SamplerTransition` has a seventh type parameter, the type of that check, and
+  a field for it. Code that writes `SamplerTransition{Names}` or reads the
+  documented fields is not affected.
+- Tests: `test/lbfgs_method.jl`, "a path from a start that is drawn", and
+  `test/pathfinder_method.jl`, "a start that is drawn, and what the constructor
+  refuses".
+
 ## 0.1.95
 
 ### What changes for a text that built before

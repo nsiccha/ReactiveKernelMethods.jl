@@ -265,6 +265,11 @@ end
     @test_throws "n_draws must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0), n_draws=0)
     @test_throws "n_draws_elbo must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0),
         n_draws_elbo=0)
+    # A call refuses what the constructor refuses, in the same words, on the interpreter and in compiled Julia.
+    for run in path_ways()
+        @test_throws "n_draws_elbo must be at least one" run((; rng=random_stream(1), n_draws_elbo=0))
+        @test_throws "max_trials must be at least one" run((; rng=random_stream(1), max_trials=0))
+    end
     @test_throws "Pathfinder needs a stream" pathfinder(gaussian; position=zeros(N), rng=nothing)
     @test_throws "a stream draws 64-bit numbers" pathfinder(gaussian; position=zeros(Float32, N), rng=random_stream(0))
 end

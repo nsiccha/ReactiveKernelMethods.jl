@@ -263,6 +263,8 @@ The covariance is held as its diagonal and one rank-one factor per stored pair, 
 of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
 are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
 `n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
+`run!` and `transition!` hold an input of a call to what this constructor asks of it, as [`lbfgs_method`](@ref)
+does: `n_draws_elbo = 0` is refused at a call as it is here.
 """
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
@@ -277,7 +279,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
     _check_stream(T, rng, "Pathfinder")
     n_draws >= 1 || throw(ArgumentError("n_draws must be at least one"))
-    n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
+    _check_settings((; n_draws_elbo))
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     inputs = (; position=q, control, settings..., start..., rng, n_draws_elbo=Int(n_draws_elbo),
         draws=zeros(T, length(q), n_draws), log_ratios=zeros(T, n_draws), resampled=zeros(Int, n_draws))
@@ -290,7 +292,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
-    draws_from(path, :rng)
+    draws_from(_checks_entry(path, _check_settings), :rng)
 end
 
 """
