@@ -74,6 +74,13 @@ def _signature(tree):
                                            for a in leaves])
 
 
+def _installed_version(package):
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
 def _environment(bundle):
     files = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
              "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
@@ -88,14 +95,16 @@ def _environment(bundle):
                                                 for d in jax.devices()],
         host=platform.node(), system=platform.platform(), xla_flags=os.environ.get("XLA_FLAGS", ""),
         prng="threefry2x32", key_scheme="rkm-fit-key-v1", compiler_options=_compiler_options())
-    # ReactiveKernels solves a model's ODE with these two packages, and the model's module takes the choice of
-    # solver from RK_JAX_ODE_KERNEL when it is loaded. A model that imports neither is not built through them.
+    # What a model's module may need beyond JAX. ReactiveKernels solves an ODE with both packages. A model without
+    # one can import equinox for its loops, inside functions that a fit need not call, so a missing package is no
+    # error here. Only a module with an ODE has a choice of solver, read from RK_JAX_ODE_KERNEL when it is loaded.
     source = (bundle.directory / "model.py").read_text(encoding="utf-8")
-    solver = [n for n in ("diffrax", "equinox")
-              if re.search(rf"^\s*(import\b.*\b{n}\b|from\s+{n}\b)", source, re.MULTILINE)]
-    if solver:
-        environment.update(ode=dict(packages={n: importlib.metadata.version(n) for n in solver},
-            kernel=getattr(bundle.model, "RK_ODE_KERNEL", os.environ.get("RK_JAX_ODE_KERNEL", "auto"))))
+    packages = {n: _installed_version(n) for n in ("diffrax", "equinox")
+                if re.search(rf"^\s*(import\b.*\b{n}\b|from\s+{n}\b)", source, re.MULTILINE)}
+    if packages:
+        environment.update(model_packages=packages)
+    if hasattr(bundle.model, "RK_ODE_KERNEL"):
+        environment.update(ode_kernel=bundle.model.RK_ODE_KERNEL)
     return environment
 
 

@@ -60,6 +60,18 @@ def other_version(package):
     return patch("importlib.metadata.version", lambda name: "0+other" if name == package else version(name))
 
 
+def not_installed(package):
+    """``package`` is looked up as one that is not installed."""
+    version = importlib.metadata.version
+
+    def lookup(name):
+        if name == package:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return version(name)
+
+    return patch("importlib.metadata.version", lookup)
+
+
 def check_refused(resume, changed):
     """``resume()`` is refused by the restart identity. ``changed`` names what differs."""
     try:

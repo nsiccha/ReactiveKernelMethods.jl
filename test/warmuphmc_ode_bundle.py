@@ -73,7 +73,8 @@ def check_restart_identity(directory):
     with TemporaryDirectory() as scratch:
         output = Path(scratch) / "run"
         assert start(output, resume=False)
-        assert set(fit_ledger(output)["identity"]["environment"]["ode"]["packages"]) == {"diffrax", "equinox"}
+        environment = fit_ledger(output)["identity"]["environment"]
+        assert set(environment["model_packages"]) == {"diffrax", "equinox"} and "ode_kernel" in environment
         assert start(output)
         for package in ("diffrax", "equinox"):
             with other_version(package):

@@ -9,6 +9,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from threading import Event
 from unittest.mock import patch
@@ -20,9 +21,10 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import treebars as tb
-from changed_runner import RUNNER_FILES, check_changed_files, other_version
+from changed_runner import RUNNER_FILES, check_changed_files, not_installed, other_version
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint
+from rkm_fits import (_environment, admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key,
+                      fit_ledger, fingerprint)
 from rkm_storage import Store, output_lock
 from rkm_lanes import LaneExecutables
 from rkm_trace import TraceIndex
@@ -161,9 +163,18 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert Store(path).manifest() == result
     # This model solves no ODE. What an ODE is solved with is not in its identity,
     # and a change of it refuses nothing (test/warmuphmc_ode_bundle.py has the refusals).
-    assert "ode" not in result["identity"]["environment"]
+    assert not {"model_packages", "ode_kernel"} & set(result["identity"]["environment"])
     with other_version("diffrax"), other_version("equinox"), patch.dict(os.environ, RK_JAX_ODE_KERNEL="off"):
         assert run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True) == result
+    # A model without an ODE can import equinox for its loops, inside a function
+    # that no fit calls. It has no solver to choose, and equinox may be missing.
+    loops = args.output / "loops"
+    shutil.copytree(shared.directory, loops)
+    with (loops / "model.py").open("a") as source:
+        source.write("\n\ndef _loop():\n    from equinox.internal import while_loop\n    return while_loop\n")
+    with not_installed("equinox"):
+        environment = _environment(ExportBundle(loops, kind="fixed_dense", chains=2))
+    assert environment["model_packages"] == {"equinox": None} and "ode_kernel" not in environment
     tb.update_progress(progress, "A resume is refused for a changed runner file, not for a solver the model lacks")
 
     staged = args.output / "staged"
