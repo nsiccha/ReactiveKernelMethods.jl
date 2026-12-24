@@ -154,7 +154,7 @@ end
     end
     said = "data input data is assigned by the method; data stays the same for every call of a run"
     copied = R.ResolvedPublish((:data,), (:other,))
-    methods = (
+    writers = (
         # A copy into the input.
         R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,), sequence(copied)),
         # The same copy in an arm of a branch, which a call need not take.
@@ -164,7 +164,7 @@ end
         R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
             sequence(R.ResolvedCall((:data,), box(:twice, x -> 2 .* x), (:other,)))),
     )
-    for m in methods
+    for m in writers
         examples = NamedTuple{m.inputs}(map(n -> n === :flag ? true : zA, m.inputs))
         @test refusal(() -> prepare_julia(m, examples; data=(:data,))) == said
         @test refusal(() -> jax_source(m; data=(:data,))) == said
