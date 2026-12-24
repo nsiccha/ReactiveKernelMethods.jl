@@ -35,10 +35,10 @@ the six Float64 injected transitions pass. Inverse round-trip checks use a
 per-coordinate bound for the cancellation introduced by subtracting a location
 after a small forward scale.
 
-The full JAX command currently fails in Float32 centering: the emitted
-`sqrt(convert(eltype(x), 2pi))` domain guard applies NumPy to a tracer.
-Float32 NUTS independently fails on an emitted NumPy cast of `-Inf` in the
-energy-error kernel. Both failures also reproduce with the unchanged canonical
+At that source the full JAX command failed in Float32 centering: the emitted
+`sqrt(convert(eltype(x), 2pi))` domain guard applied NumPy to a tracer.
+Float32 NUTS independently failed on an emitted NumPy cast of `-Inf` in the
+energy-error kernel. Both failures also reproduced with the unchanged canonical
 RKM `9cc657d0` at the same RK pin. They prevent complete Float32 JAX integration
 acceptance; the scalar passes do not establish that acceptance. The full command
 keeps these failures visible. Independent passing groups can be run with:
@@ -47,3 +47,9 @@ keeps these failures visible. Independent passing groups can be run with:
 python3 test/logexp/jax_check.py /path/to/output --parts scalar
 python3 test/logexp/jax_check.py /path/to/output --precision Float64
 ```
+
+The expression of the first failure is not in the package any more. It stood in
+the package's own HSGP spectrum, which went when an HSGP cell's scale became
+BayesianRegressionModels' function, and this check's HSGP cell went with it.
+The Float32 centering part has not run since, so whether it passes now is not
+known.
