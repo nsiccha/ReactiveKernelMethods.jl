@@ -184,6 +184,23 @@ this file. An entry that breaks something a dependant relies on says
   ends in the phase of the fit compiled with them; whether the bits of the
   two are equal is printed and not held.
 
+### A JAX warm-up that is given a point near a maximum starts at the target's scale
+
+- **Fixed: such a chain started far from the point, with a unit metric.** A
+  `WarmupHMCBundle` with `init="pathfinder_from_start"`, or with a position
+  given for each chain, runs Pathfinder from that point. Near a maximum the
+  optimizer stops after one step, and the one Gaussian that BlackJAX has scored
+  then is that of the point itself, with the unit covariance. The chain started
+  at a draw from it: for a target with the scale 0.01, some 100 standard
+  deviations away. Nothing said so.
+- Such a point now counts as one that gives no fit, as a point with a gradient
+  of exactly zero did: Pathfinder runs again from the point moved by 0.05 and
+  then by 1 in each coordinate, times a standard normal number, and if neither
+  gives a fit the chain starts at the point itself with a unit metric.
+- Starts from uniform points, `init="pathfinder"` without a position, are
+  unchanged. So are points from which the optimizer takes two steps or more.
+- Test: `test/warmuphmc_pathfinder.py`, `given_points_near_a_maximum`.
+
 ### Declared data in a JAX module
 
 - **Breaking: `jax_source(...; data)` refuses a method that assigns a
