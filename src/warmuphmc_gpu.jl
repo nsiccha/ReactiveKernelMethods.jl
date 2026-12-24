@@ -28,9 +28,9 @@ another; the result also carries every chain's outcome (see
 
 The result's `diagnostics` is the fit's report as the README describes it under
 "What a fit's diagnostics say", with every chain counted from 1 as in `chains`.
-If its `"status"` is not `"ok"`, the sampler warns and says why. The report
-needs the packages of `python/requirements-fits.txt` in that Python; without
-them its status is `"error"`.
+If its `"status"` is not `"ok"`, the sampler warns and says why. PythonCall's
+Python needs the packages of `python/requirements-fits.txt` for it; without them
+no fit starts.
 """
 struct WarmupHMCGPU
     chains::Int
