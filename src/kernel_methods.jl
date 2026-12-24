@@ -216,6 +216,14 @@ function _kernel_ref(s, n::Symbol)
     haskey(s.arguments, n) && return s.arguments[n]
     # A name that the lowering of an equation made (`_kernel_scratch!`) is no name of the text, so the reader is not asked.
     isnothing(s.reader) || _kernel_is_scratch(s, n) || _kernel_reads(s, n)
+    _kernel_named(s, n)
+end
+# What a name of the state stands for, past the arguments of the update that is being built: a record of
+# the state, which is also where an equation fixed the name (`_kernel_bind!`), a state that it holds, or
+# the quantity that `groups` gives the name. In a state that another holds, `groups` is that state's
+# record, so the quantity is the held state's own. The name alone comes here after the arguments
+# (`_kernel_ref`), and a field named through the receiver comes here at once (`_kernel_own`).
+function _kernel_named(s, n::Symbol)
     haskey(s.records, n) && return s.records[n]
     haskey(s.members, n) && return s.members[n].record
     _record_get(s.groups, n, n === :__self__ ? :self : n)

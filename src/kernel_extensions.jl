@@ -460,15 +460,21 @@ Base.@nospecializeinfer function _kernel_no_field(s, @nospecialize(x::NamedTuple
         "What else the method has reaches an extension through its header: an input of the method, or a field " *
         "that the method offers for reading"))
 end
-# A field named through the receiver, `self.field` (`_kernel_field`,
-# `_kernel_peek`): in a text that is read as an extension's it is a name like
-# any other, and one that the text takes.
-# In a held state it is that state's own value of the name, as the name alone is.
+# A field named through the receiver, `self.field`, and `t.field` in a free
+# update that was given the state whole (`_kernel_field`, `_kernel_peek`): what
+# the name alone is in that text, past the arguments of the update
+# (`_kernel_named`). In a text that is read as an extension's it is a name
+# like any other, and one that the text takes. In a state that another state
+# holds it is the held state's own value of the name, and what an equation of
+# the state fixed is fixed through the receiver too.
 # The build asks what it knows by the same name, where a condition reads the
 # field and where an assignment writes it (`_kernel_known_field`,
 # `_kernel_whole`): asked by the field's bare name, `self.record` would be the
 # method's `record` of `constants`, past the reader.
-_kernel_own(s, field::Symbol) = isnothing(s.reader) ? field : (_kernel_reads(s, field); _record_get(s.groups, field, field))
+function _kernel_own(s, field::Symbol)
+    isnothing(s.reader) || _kernel_reads(s, field)
+    _kernel_named(s, field)
+end
 _own_fields(state::_KernelState) = state.fields
 _own_inputs(state::_KernelState) = state.inputs
 _own_fields(@nospecialize(routine::_KernelRoutine)) = ()

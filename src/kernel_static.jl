@@ -540,17 +540,17 @@ end
 
 # What the build knows of a name, no text writes while the method runs. `held` is what `name` stands for
 # where it is written (`_kernel_ref`): the quantity that `_kernel_static` asks `constants` about, so a
-# parameter that was handed a name of `constants` is asked as that name is. A quantity with the name of
-# an equation that the state fixed is that equation's, reached by another name (`groups`, the state
-# given whole). The build's own literal for a name of `constants` does not come here (`_read_quantity`,
-# `_kernel_expand`).
+# parameter that was handed a name of `constants` is asked as that name is. A quantity that is the one of
+# a name which an equation of the state fixed is that equation's, reached by another name of `groups`
+# (`_kernel_fixed_at`). The build's own literal for a name of `constants` does not come here
+# (`_read_quantity`, `_kernel_expand`).
 Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held))
     held isa _Built && throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
         "give the value of the run another name"))
     held isa Symbol || return held
-    fixed = get(s.records, held, nothing)
-    fixed isa _Built && _kernel_unfixed(s, name, fixed)
+    fixed = _kernel_fixed_at(s, held)
+    isnothing(fixed) || _kernel_unfixed(s, name, fixed)
     value = _constant_value(s, held)
     value === _not_built && return held
     throw(ArgumentError(
@@ -559,13 +559,25 @@ Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(
         "the build decides by that value, so no update assigns the name. Give the value of the run another name"))
 end
 
+# What an equation of the state fixed under a name whose quantity is `slot`, or `nothing`. The records are
+# by the names of the state, and a quantity is spelt as its name only where `groups` gives the name no
+# other: in a state that another state holds, every name has a quantity of the holder's
+# (`_kernel_instance!`). So the records are not asked by the spelling of a quantity. Asked so, a held
+# state that fixed `mode` and was given its holder's quantity `mode` under another name was refused the
+# write to that other name.
+function _kernel_fixed_at(s, slot::Symbol)
+    for (n, fixed) in s.records
+        fixed isa _Built && _record_get(s.groups, n, n) === slot && return fixed
+    end
+    nothing
+end
+
 # `t.field = value`: the record `base` whose field is written. Where the update was given the state whole
 # (`__self__`), `field` is a name of the state, and a field of a table of `constants` is that table's.
-# The question goes to the name that is written (`_kernel_own`). In a text of the method that is the field's
-# name. In a text that is read as an extension's the reader is asked first, as for the name alone, and a
-# field of a held state is that state's slot (`passes_record`), which a name of `constants` with the
-# field's spelling (`record`) says nothing about. What an equation of the state fixed is under the
-# field's own name in either.
+# The question goes to what the name stands for where it is written (`_kernel_own`): what an equation of
+# the state fixed, or the quantity of the name. In a text that is read as an extension's the reader is
+# asked first, as for the name alone, and a field of a held state is that state's slot (`passes_record`),
+# which a name of `constants` with the field's spelling (`record`) says nothing about.
 #
 # Where `t` is the record of a state that another state holds, the field is a name of the held state, and
 # that state's own scope is asked (`_kernel_held`): there an equation of the held state fixed the name, or
@@ -584,8 +596,7 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
     end
     base isa Symbol || return base
     if base === :self
-        written = _kernel_own(s, field)
-        _kernel_unfixed(s, field, haskey(s.records, field) ? s.records[field] : written)
+        _kernel_unfixed(s, field, _kernel_own(s, field))
     else
         table = get(s.records, base, nothing)
         table isa NamedTuple && isdefined(table, field) && getfield(table, field) isa _Built && _kernel_slots(getfield(table, field))

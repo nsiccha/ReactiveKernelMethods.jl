@@ -1026,6 +1026,14 @@ end
             a += centering
         end
     end
+    # The same field through the receiver: what the equation fixed is fixed there too.
+    equation_receiver!() = begin
+        if isnothing(self.centering)
+            a += 1
+        else
+            a += self.centering
+        end
+    end
     # An update gives no name `nothing`, as a name, as a field of a named tuple or under a condition
     # that the build decides: `names!`, `record!`, and `in_loop!` and `forwarded!` where `prior` is
     # `nothing`, are refused where the name would take it.
@@ -1588,6 +1596,61 @@ end
         add!(gate)
     end
 end
+# A field through the receiver is what the name alone is in that text: `self.seen` in a method of a state,
+# and `t.seen` in a free update that was given the state whole. In a state that another state holds that
+# is the held state's own value, here `inner_seen`, and not the holder's `seen`.
+@kernel see_one!(t) = begin
+    t.seen += 1
+end
+@kernel sightings(seen) = begin
+    by_name!() = begin
+        seen += 1
+    end
+    by_receiver!() = begin
+        self.seen += 1
+    end
+    by_whole!() = begin
+        see_one!(__self__)
+    end
+end
+@kernel holds_sightings(seen) = begin
+    inner = sightings()
+    # The holder's `seen` takes its own ten, and nothing of what the held state counts.
+    receiver!() = begin
+        by_receiver!(inner)
+        by_whole!(inner)
+        seen += 10
+    end
+    # The same count by the three ways, and by the name alone.
+    mixed!() = begin
+        by_name!(inner)
+        by_receiver!(inner)
+        by_whole!(inner)
+    end
+    names!() = begin
+        by_name!(inner)
+        by_name!(inner)
+        by_name!(inner)
+    end
+end
+# A held state that fixed `mode` by its equation, and whose `level` is its holder's quantity `mode`: the
+# spelling of a quantity is no name of the state, so the write to `level` is not asked about `mode`.
+@kernel levelled(level, prior) = begin
+    mode = isnothing(prior) ? nothing : prior.shift
+    raise!() = begin
+        if isnothing(mode)
+            level += 1
+        else
+            level += mode
+        end
+    end
+end
+@kernel holds_levelled(mode, prior) = begin
+    inner = levelled(; level=mode, prior)
+    go!() = begin
+        raise!(inner)
+    end
+end
 # A size that no array of an entry gives: it follows from the number `n`.
 @kernel counted(a, x, n) = begin
     from_number!() = begin
@@ -1781,6 +1844,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_field_name" => (part(:field_name!), (5.0,), 0),
         "build_equation_nothing" => (part(:equation!), (2.0,), 0),
         "build_equation_value" => (part(:equation!, with), (5.0,), 0),
+        "build_equation_receiver" => (part(:equation_receiver!), (2.0,), 0),
+        "build_equation_receiver_value" => (part(:equation_receiver!, with), (5.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
     ]
@@ -2102,6 +2167,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        # A field through the receiver in a state that another state holds is the held state's own, by
+        # `self.seen` and by `t.seen` in a free update given the state whole. Up to 0.1.94 both were the
+        # holder's `seen`.
+        "member_through_receiver" => (owned(S.holds_sightings, :receiver!, (; seen=10.0, inner_seen=0.0), (:seen, :inner_seen)),
+            (20.0, 2.0), 0),
+        # The receiver and the name alone give the same count.
+        "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
+        # the write to `level` was refused up to 0.1.94.
+        "held_given_a_quantity_spelt_as_its_fixed_name" => (owned(S.holds_levelled, :go!, (; mode=1.0, prior=nothing), (:mode,)),
+            (2.0,), 0),
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
         "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
