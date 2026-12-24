@@ -854,6 +854,30 @@ this file. An entry that breaks something a dependant relies on says
   a layer puts in place of another.
 - Tested in `test/update_syntax.jl`.
 
+### A method without `!` does not write into a stream that it was given
+
+- **Breaking: such a method of a state is no longer built.** A method
+  without `!` that writes a field of an argument which holds a stream or
+  another named tuple, as in `r.counter = 0` and `r.counter += 1`, or copies
+  into it with `copy!(r, q)`, is refused where its call is built, whether
+  the build holds the argument as a record or as one value.
+- **Up to 0.1.95 what such a line did depended on how the build held the
+  stream.**
+  - Held as a record (see the section above for when), it overwrote the
+    caller's stream.
+  - Held as one value, `r.counter = 0` moved the stream for the draws that
+    followed in the same transition, and the transition gave the stream back
+    as it was. `copy!(r, q)` changed a copy that the call held.
+- **What to change:** give the new value a name of its own,
+  `mine = (; r..., counter=0)`, and draw from that. Or name the method with
+  `!` if it is to change what it is given: an update that hands a stream to
+  such a method has it changed.
+- Not asked: what a method without `!` writes through an update that it
+  calls, as in `f!(r)`; a write into an array that it is given, which
+  changes the call's copy as before; and a routine that a layer puts in
+  place of another.
+- Tested in `test/update_syntax.jl`.
+
 ### An update can call the function whose name it assigns
 
 - A free update such as
