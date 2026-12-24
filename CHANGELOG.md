@@ -9,6 +9,48 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### Dual averaging is written once, as three plain functions that a package can take
+
+- **Added: `dual_averaging_restart`, `dual_averaging_update` and
+  `dual_averaging_update_used`,** exported. They are dual averaging's
+  arithmetic over the record of its state,
+  `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at a step
+  size, one update as Stan, DynamicHMC and WarmupHMC run it, and one as
+  BlackJAX runs it. The next transition takes `exp(state.log_step)`, and the
+  step size to keep is `exp(state.log_step_bar)`.
+- **The text is one file in plain Julia, `src/dual_averaging.jl`:** function
+  definitions with their docstrings, which name `Base` and nothing else. It
+  has no module, no `using` and no macro of this package. This package
+  includes the file with `@traceable` on each definition (`_traceable_text`
+  in `src/adaptation.jl`), so a kernel calls the functions and every form of
+  a method is printed from them. A package that wants the rule without this
+  package takes the file as it is.
+- **Changed inside, and no number of a warm-up changes.** The updates
+  `restart!`, `fit!` and `fit_used!` of the state `dual_averaging` call the
+  functions and take the fields of what they return. The step-size rule of
+  the NUTS segment and the start of its state call them too. Before, the
+  arithmetic stood twice, in the state and in two functions of the segment,
+  and a test held the two equal; `fit_used!` had no function.
+  `test/fixed_dense.jl` holds the functions and the state's updates against
+  the arithmetic written out, bit for bit, in `Float32` and `Float64`.
+- **Two differences from DynamicHMC at the edges,** for a package that calls
+  the functions where it called DynamicHMC's `adapt_stepsize`:
+  - **The functions check nothing.** DynamicHMC refuses an acceptance rate
+    outside 0 to 1, a NaN included, and a step size that is not positive. A
+    package that wants such a check keeps it at its call.
+  - **With a `Float32` step size the functions stay in `Float32`.**
+    DynamicHMC's root of the iteration is a `Float64` there.
+
+  For `Float64` the operations and their order are those of
+  `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
+- **The state of the functions has no averaged step size before the first
+  update:** `log_step_bar` is zero until one has run. `dual_averaging_state`
+  and `dual_averaging_start` give the record that `warmuphmc_method` runs on,
+  as before: dual averaging's fields, and beside them
+  `averaged_step_size = step_size`, `adapting = true` and the settings.
+
 ## 0.1.95
 
 ### What changes for a text that built before
