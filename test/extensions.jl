@@ -112,6 +112,16 @@ function emitted_jax(python, source, names; inputs=(;))
                 bound = jax.jit(step)(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
                     jnp.ones_like(q), ()$more)
                 print("bound_same", int(all(bool(jnp.array_equal(bound[k], out[k], equal_nan=True)) for k in out)))
+                # Neither takes a depth limit of 0.
+                refused = 0
+                for call in (lambda: rkm_nuts.bind_nuts(extended, value_and_gradient=joint, max_depth=0),
+                             lambda: extended.pack_inputs(jax.random.key(731), q, 0.0, -q, 0.25, jnp.ones_like(q), (),
+                                                          0, 1000.0$more)):
+                    try:
+                        call()
+                    except ValueError as error:
+                        refused += "max_depth" in str(error)
+                print("depth_refused", refused)
             """)
         printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
         Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
@@ -781,6 +791,7 @@ end
         @test values["total"] == values["visited"] + 7
         @test 0 < values["exceeded"] == values["tape_exceeded"]
         @test values["bound_same"] == 1
+        @test values["depth_refused"] == 2
     end
 end
 

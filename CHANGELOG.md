@@ -9,6 +9,26 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## The version after 0.1.96
+
+This heading gets its number where the change is merged.
+
+### NUTS refuses a depth limit of 0
+
+- **Breaking: `max_depth = 0` is refused** by `reactive_nuts_prototypes`,
+  `nuts_segment_prototypes`, the C++ entries of a transition and of a segment
+  (status 1), `pack_inputs` of an emitted JAX module and `bind_nuts` of
+  `rkm_nuts`. The first two and the C++ entries took it. The transition then
+  took no step: it stayed where it was and returned `NaN` as its acceptance
+  rate, which a segment that adapts gave on to its step size. The warm-ups
+  and the entry of one leaf refused it already, and DynamicHMC does.
+  - The refusal names the range, `max_depth must be in 1:62`, also for a limit
+    that is too large.
+  - What to change: a depth limit of at least 1. A chain that is not to move
+    needs no transition.
+  - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
+    step-size search, which has no tree.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

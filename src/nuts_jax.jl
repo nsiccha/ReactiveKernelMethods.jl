@@ -1,5 +1,5 @@
 # The Python forms of the values that the entry makes (`_nuts_starts`).
-_jax_axis(n) = n === :dimension ? "d" : n === :max_depth ? "depth" : n === :tape ? "1 << max_depth" : string(n)
+_jax_axis(n) = n === :dimension ? "d" : n === :tape ? "1 << max_depth" : string(n)
 _jax_start(name::Symbol) = String(name)
 _jax_start(x::Bool) = "flag"
 _jax_start(x::Integer) = "counter"
@@ -87,6 +87,8 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
                 max_depth, divergence_threshold$more):$taken
+    if max_depth < $(first(_NUTS_DEPTHS)) or max_depth > $(last(_NUTS_DEPTHS)):
+        raise ValueError("$_NUTS_DEPTH_REFUSAL")
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
     if gradient.shape != position.shape or gradient.dtype != position.dtype:
@@ -98,8 +100,6 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     zero = jnp.zeros((), dtype=position.dtype)
     counter = jnp.asarray(0)
     flag = jnp.asarray(False)
-    # JAX traces the read in the leaf loop even when no doubling is allowed.
-    depth = max(1, max_depth)
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
@@ -110,9 +110,6 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
                 or doubling_draws.ndim != 1 or directions.size < max_depth
                 or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
             raise ValueError("injected momentum or draw tape has the wrong shape")
-        if max_depth == 0:
-            # Empty tapes are valid here. Supply exemplars to the traced loop body.
-            key = (momentum, jnp.zeros((1,), dtype=bool), zero[None], zero[None])
         leaf_key = (key[2], jnp.ones_like(counter))
         doubling_key = zero
     else:

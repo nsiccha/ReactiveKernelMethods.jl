@@ -399,7 +399,8 @@ nuts_segment_outputs(::MethodSpec) = (_SEGMENT_TRACE..., _SEGMENT_STATE...)
         inputs=(;))
 
 Values for every source of a segment, constructed without evaluating the
-target. Shapes are checked as the emitted entry checks them. A `:lowrank`
+target. Shapes are checked as the emitted entry checks them, and `max_depth`
+is at least 1. A `:lowrank`
 segment takes `metric_directions` (d × k) and `metric_variances` (length k,
 positive); another takes neither. `inputs` gives a value for every input that
 an extension added to the method, by name, as in `inputs=(; limit=0.5)`.
@@ -425,9 +426,9 @@ function _replay_prototypes(method; variates, position, control, step_size, inve
     graph = method.graph
     T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.p)
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
-    d, D, n = length(position), Int(max_depth), Int(n_transitions)
+    d, n = length(position), Int(n_transitions)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    0 <= D < 8sizeof(Int) - 1 || throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    D = _nuts_depth(max_depth)
     n >= 0 || throw(ArgumentError("n_transitions must be nonnegative"))
     size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
     lowrank = _lowrank_prototypes(graph, T, d, metric_directions, metric_variances)
@@ -1033,7 +1034,7 @@ end
             throw(ArgumentError("dimension must be at least 1"))
         end
         if max_depth < 0 || max_depth > 62
-            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+            throw(ArgumentError("max_depth must be in 0:62"))
         end
         _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
     end

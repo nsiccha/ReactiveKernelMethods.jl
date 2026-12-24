@@ -64,6 +64,7 @@ function failures(a, out, metric)
     shapes = (
         (; position=Float64[]) => DimensionMismatch,
         (; max_depth=-1) => ArgumentError,
+        (; max_depth=0) => ArgumentError,
         (; max_depth=63) => ArgumentError,
         (; inverse_mass=mass) => DimensionMismatch,
         (; key=(k[1][1:end-1], k[2], k[3], k[4])) => DimensionMismatch,
@@ -99,9 +100,11 @@ function host_source(name, cases, expected; failures=())
     host_program(decl, String(take!(body)), calls)
 end
 
+# An entry refuses a depth limit of 0 (`failures`). One generator draws all cases in turn, so those with that
+# limit are drawn and left out, and the others keep their numbers.
 const CASES = (d=(1, 3, 5), max_depth=(0, 1, 4, 7))
 cases(metric; model=GAUSSIAN) = (rng = Xoshiro(20261204);
-    [case(rng, d, depth, metric; model) for d in CASES.d for depth in CASES.max_depth])
+    filter(a -> a.max_depth > 0, [case(rng, d, depth, metric; model) for d in CASES.d for depth in CASES.max_depth]))
 
 const MODELS = (gaussian=GAUSSIAN, student=STUDENT)
 # The AD target in one diagonal and one dense variant: its gradient binding is

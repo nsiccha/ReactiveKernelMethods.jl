@@ -501,6 +501,12 @@ function nuts_outputs(method::MethodSpec)
     haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
 end
 
+# The depth limits that an entry of NUTS takes. With a limit of 0 a transition
+# would take no step: it could not move, and its acceptance rate would be 0/0.
+const _NUTS_DEPTHS = 1:(8sizeof(Int) - 2)
+const _NUTS_DEPTH_REFUSAL = "max_depth must be in $_NUTS_DEPTHS"
+_nuts_depth(max_depth) = max_depth in _NUTS_DEPTHS ? Int(max_depth) : throw(ArgumentError(_NUTS_DEPTH_REFUSAL))
+
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
@@ -511,7 +517,7 @@ evaluating the target or drawing randomness. A diagonal inverse mass is a vector
 a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
-shape (max_depth, length(position)). `inputs` gives a value for every input
+shape (max_depth, length(position)), and `max_depth` is at least 1. `inputs` gives a value for every input
 that an extension added to the method, by name, as in `inputs=(; limit=0.5)`:
 it is taken at the type of the builder's example, and a value of another kind
 is refused.
@@ -526,8 +532,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    0 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("max_depth exceeds the integer tree capacity"))
-    depth = Int(max_depth)
+    depth = _nuts_depth(max_depth)
     expected = metric_type <: AbstractVector ? (d,) : (d, d)
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse_mass must have shape $expected"))
     mass = convert(metric_type, inverse_mass)

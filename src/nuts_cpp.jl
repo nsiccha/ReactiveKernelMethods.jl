@@ -19,8 +19,8 @@ function _nuts_entry_checks(d, cached, specific)
 end
 
 _tree_depth_check() = quote
-    if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
-        throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    if max_depth < $(first(_NUTS_DEPTHS)) || max_depth > $(last(_NUTS_DEPTHS))
+        throw(ArgumentError($_NUTS_DEPTH_REFUSAL))
     end
 end
 

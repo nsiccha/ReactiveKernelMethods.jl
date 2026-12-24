@@ -102,10 +102,10 @@ end
 # method's graph. A low-rank method also keeps arrays whose size is the number
 # of directions, which a tree does not have.
 function _advance_tree(graph::MethodGraph, slots, position::AbstractVector{T}, max_depth) where {T}
-    1 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("invalid advance depth limit"))
+    depth = _nuts_depth(max_depth)
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    values = _nuts_workspace(graph, d, Int(max_depth); only=slots)
+    values = _nuts_workspace(graph, d, depth; only=slots)
     eltype(values[:momentum]) === T ||
         throw(ArgumentError("the method computes in $(eltype(values[:momentum])) and the position is $T"))
     values[:in_transition] = false
@@ -231,7 +231,6 @@ function nuts_advance_prototypes(method::MethodSpec; variates, position, logdens
         metric_directions=nothing, metric_variances=nothing, inputs::NamedTuple=(;))
     _advance_rule(method)
     logdensity === nothing && throw(ArgumentError("advancing requires a cached log density and gradient"))
-    max_depth >= 1 || throw(ArgumentError("invalid advance depth limit"))
     values = _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
         n_transitions=1, max_depth, divergence_threshold, logdensity, gradient,
         metric_directions, metric_variances)

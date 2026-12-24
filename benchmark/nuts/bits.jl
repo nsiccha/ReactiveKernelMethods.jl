@@ -159,7 +159,7 @@ function segment_case(rng, d, D, n; adapting=true, metric=:diagonal, k=2)
 end
 
 function segment_part()
-    cases = ((1, 1, 3, true), (3, 4, 6, true), (5, 7, 8, false), (3, 0, 2, true), (2, 5, 12, true), (4, 6, 0, true), (6, 3, 9, false))
+    cases = ((1, 1, 3, true), (3, 4, 6, true), (5, 7, 8, false), (3, 1, 2, true), (2, 5, 12, true), (4, 6, 0, true), (6, 3, 9, false))
     for rule in (:dynamichmc, :blackjax), metric in (SMALL ? (:diagonal,) : (:diagonal, :lowrank))
         m = nuts_segment_method(; value_and_gradient=TARGET, rule, metric)
         inputs, outputs = nuts_segment_inputs(m), nuts_segment_outputs(m)
