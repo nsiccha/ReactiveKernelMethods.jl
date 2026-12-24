@@ -124,6 +124,15 @@ const KNOWN_UNPREPARED = Set{String}()
 #   (`replace!` of `shifted_sums`), and `halo_*_added` and `halo_*_dropped`
 #   come back with adaptive centring: `_julia_math_fused` joins such a buffer
 #   to a loop under `+`, `-`, `*` and `/` only.
+# Dual averaging since 0.1.96, where its arithmetic is functions over the record
+# of its state (`src/dual_averaging.jl`) and the state gives a function the
+# fields as a record written in the call:
+# - `da_average` is in both lists. The Julia driver writes no kernel that makes
+#   a record, and in JAX the function it calls is `@traceable`.
+# - The calls in `restart!` and `fit!` are passed on for the same reasons. Each
+#   is a local of its update, and so is each field read from its result: their
+#   names carry the number of quantities the method had when the update was
+#   written into it, one number for every place that calls the update.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
@@ -162,18 +171,19 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
-            :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
-            :stopped, :summary, :thin, :variance_cond]),
-    "warmuphmc window, adaptive centring" => (;
-        julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
-            :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond,
+        julia = [:block_means, :da_average, :inverse_mass, :log_densities, :sampling_depths, :variance_cond,
             :warmup_depths],
-        jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
-            :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
-            :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
-            :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
+        jax = [Symbol("#condition7"), :block_means, :da_average, :da_log_step, :da_log_step_bar, :da_mu, :gradient,
+            :half_size, :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass,
+            :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
+    "warmuphmc window, adaptive centring" => (;
+        julia = [:block_means, :centering_acc, :centering_gap, :da_average, :inverse_mass, :leaf_location,
+            :leaf_model, :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending,
+            :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_average, :da_log_step,
+            :da_log_step_bar, :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location,
+            :leaf_model, :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control,
+            :row_model, :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
 )
 
 # Guarded branches in each sampler's program; a sampler without an entry has none.
