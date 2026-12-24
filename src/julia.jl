@@ -1128,9 +1128,10 @@ is made until a kernel that this package does not answer for is given the
 quantity. A result is written into its destination as before, so no result
 holds an array of an input. The driver follows an input's array by name: a
 quantity is taken to hold one only where the input, or a quantity that may
-hold one, stands in what it is computed from. Every other quantity is copied
-into its own storage as before, so a kernel that returns the caller's array
-without an argument that holds it has it copied.
+hold one, stands in what it is computed from. Every other quantity is stored
+as it was before an input was lent: copied into its own storage, or the
+data's own array where it holds declared `data`. So a kernel that returns the
+caller's array without an argument that holds it has it copied.
 
 A binding is given the values of its arguments as they are and must write none
 of them (`NativeBinding`). Nothing checks that, so a kernel that this package
@@ -1176,8 +1177,9 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     # Every store whose value a call did not put into its own slot was written
     # as one that asks. A question stays only where the value may be one of
     # the lent arrays, followed by name through the finished code. Every other
-    # store is the one that copies, as every store did before an input was
-    # lent, and so is right whatever its value is.
+    # store is the store of 0.1.94, from before an input was lent (a copy into
+    # its slot, or with declared data the data's own array), and so is right
+    # whatever its value is.
     asks = !isempty(lent) && _julia_lent_only!(body,
         Set{Symbol}(_julia_value(p, program.inputs[i]) for i in lent), p.input_leaves)
     written = Set{Symbol}()

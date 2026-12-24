@@ -15,15 +15,20 @@
 #   * after a store that asks, and after it is assigned a name that may;
 #   * after any other assignment that the pass does not know, if a name that
 #     may hold one stands in what is assigned.
-# It holds none after a store into a slot that does not ask (such a store
-# copies into the slot), after `_julia_own!`, and after a call that fills its
-# destination and returns it (`slot .= ...`, `_JULIA_FILLS`). A value may be a
-# lent array if a name that may hold one stands in it: a kernel can return its
-# argument. A branch gives the union of its arms, and a loop the union over
-# any number of passes.
+# It holds none after a store into a slot that does not ask (its result is the
+# slot, or with declared data the data's own array), after `_julia_own!`, and
+# after a call that fills its destination and returns it (`slot .= ...`,
+# `_JULIA_FILLS`). A value may be a lent array if a name that may hold one
+# stands in it: a kernel can return its argument. A branch gives the union of
+# its arms, and a loop the union over any number of passes.
 #
-# Not asking is always right for a store: one that does not ask copies, as
-# every store did before an input was lent, so there the pass can only lose a
+# Not asking is always right for a store. One that does not ask is the store
+# of 0.1.94, from before an input was lent: it copies into its slot, or with
+# declared data gives the data's own array where its value is one. And a slot
+# is free to be written at its store whether the store asks or not: no place
+# reads a bank but by the name that holds it, a name's storage is its own for
+# the whole of the name's span (julia_banks.jl), and whether a store that asks
+# keeps is not known before the call. So there the pass can only lose a
 # saving. It loses one where a kernel returns a lent array that none of its
 # arguments holds by name (a binding that has the array from elsewhere).
 #
@@ -33,10 +38,19 @@
 # step errs towards "may hold one", a name is cleared only by a form that the
 # pass knows, the list of the lent arrays counts as one of them wherever it
 # stands, and code with a form that the pass does not read is left as the
-# emitter wrote it (`_julia_lent_binds`). What the pass follows is the name
-# and not the array. Where a caller gives one array for a lent input and for
-# an input that is not lent, a store of the second copies and a kernel is
-# handed the second as the caller gave it, both as before an input was lent.
+# emitter wrote it (`_julia_lent_binds`).
+#
+# What the pass follows is the name and not the array. A caller may give one
+# array for a lent input and for a second input, and the second is then
+#   * an input that the method writes. A name that has the array by way of
+#     the second is the result of a store that does not ask, so it holds its
+#     slot. The second itself, until a write reaches it, is handed to a kernel
+#     as the caller gave it, as in every version.
+#   * declared data. A quantity that holds the second holds the caller's
+#     array, as the rule of data has it, and is no name that may hold a lent
+#     array. So a kernel that the package does not answer for is handed that
+#     array with no copy before the call. That is what every version up to
+#     0.1.94 did: a binding receives data as they are.
 
 # Calls that fill their first argument and return it.
 const _JULIA_FILLS = (:_julia_gather_last!, :_julia_scatter_last!, :(LinearAlgebra.mul!))
@@ -277,7 +291,7 @@ end
 # lent input only where its value may be one, and returns whether a place
 # still asks: whether the list of the lent arrays, named `list`, still stands
 # in the code. `lent` are the names of the entry inputs whose arrays the
-# driver lends. A store that no longer asks is the store that copies.
+# driver lends. A store that no longer asks is the store of 0.1.94.
 function _julia_lent_only!(@nospecialize(body), lent::Set{Symbol}, list::Symbol)
     s = _JuliaLent(copy(lent), list, IdDict{Expr,Bool}(), true, false)
     _julia_lent_read!(s, body, Set{Symbol}[])

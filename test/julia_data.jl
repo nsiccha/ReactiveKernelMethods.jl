@@ -386,10 +386,11 @@ end
 
 # A store asks for an input only where its value may be one of the lent arrays
 # (julia_lent.jl): where a name that may hold one stands in the value. Every
-# other store is the one that copies, as every store did before an input was
-# lent. So a store that does not ask is right whatever its value is, and a
-# kernel that returns the caller's array without an argument that holds it by
-# name has it copied.
+# other store is the store of 0.1.94, from before an input was lent: a copy
+# into the quantity's storage, or with declared data the data's own array. So
+# a store that does not ask is right whatever its value is, and a kernel that
+# returns the caller's array without an argument that holds it by name has it
+# copied.
 
 # The code of a driver as the emitter writes it, and what remains of it.
 function asked_less(code, lent...)
