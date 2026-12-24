@@ -108,6 +108,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
 "device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
 "warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"

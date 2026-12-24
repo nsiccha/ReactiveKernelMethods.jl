@@ -3,7 +3,15 @@
 `nuts_advance.jl` runs many chains of the one-step NUTS as one kernel of
 ReactiveKernels' device form on KernelAbstractions' CPU backend, and holds them
 to the same chains in compiled Julia. Its header says what it compares and
-within which tolerance. It has not been run yet.
+within which tolerance.
+
+`prepare_device.jl` tests the package's own entry to that form, `prepare_device`
+with `transition!`, `keep!`, `kept` and `device_failure`: a small method against
+the interpreter, what the entry refuses, and the one-step NUTS against both the
+route by hand of `nuts_advance.jl` and compiled Julia.
+
+`chains.jl` holds what the two files share: the chains, their target and the
+comparison. Neither file has been run yet.
 
 ## Why a project of its own
 
@@ -34,14 +42,15 @@ package has to pin that version or a later one.
 
 ```sh
 julia --startup-file=no --project=test/device test/device/nuts_advance.jl
+julia --startup-file=no --project=test/device test/device/prepare_device.jl
 ```
 
 One process on one thread is enough. Use the host's normal compute admission.
 
 ## Where it runs
 
-On our hosts, by hand: the file is under `[local]` in `test/groups.toml`. No
-hosted job runs it. `test/environment.jl` builds one environment, from
+On our hosts, by hand: both files are under `[local]` in `test/groups.toml`. No
+hosted job runs them. `test/environment.jl` builds one environment, from
 `test/Project.toml`, and every job of `.github/workflows/test.yml` runs its
-group in that one. A hosted job for this file would need that script to build
+group in that one. A hosted job for these files would need that script to build
 another project, and a job with a build and a cache key of its own.
