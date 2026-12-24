@@ -196,16 +196,29 @@ end
 function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
+    by_name = nothing
     while true
         k = findfirst(eachindex(rules)) do i
             !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
                 any(n -> !haskey(values, n), rules[i].outputs)
         end
-        isnothing(k) && return
+        isnothing(k) && break
         asked[k] = true
-        _take_layouts!(s, rules[k], _ask_again(rules[k], values), waiting, missing, ready)
+        result = _ask_again(rules[k], values)
+        if result isa NamedTuple && length(rules[k].outputs) > 1
+            by_name = (rules[k], fieldnames(typeof(result)))
+            continue
+        end
+        _take_layouts!(s, rules[k], result, waiting, missing, ready)
         _follow_layouts!(s, waiting, missing, ready)
     end
+    isnothing(by_name) && return
+    # `a, b = f(x)` takes a plain tuple apart, and numbers under names have no shape there.
+    rule, names = by_name
+    all(n -> haskey(values, n), rule.outputs) && return
+    text = something(_equation_text(rule.infer, rule.inputs, rule.outputs), "($(join(rule.outputs, ", "))) = ...")
+    throw(ArgumentError("cannot infer sampler layout for $(join(rule.outputs, ", ")): the function in `$text` returns its " *
+        "numbers under the names $(join(names, ", ")); take them by name, as in `(; $(join(names, ", "))) = f(x)`"))
 end
 
 # The layout of `name` as far as the equations written so far give it, or

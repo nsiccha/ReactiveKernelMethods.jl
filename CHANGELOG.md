@@ -961,12 +961,17 @@ this file. An entry that breaks something a dependant relies on says
 - `(; low, high) = widened(ends, by)` builds too where `widened` is a
   function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
   build knew the shape of one number and of a plain tuple of numbers, and
-  only of numbers. It now knows it for named tuples too, as the argument and
-  as the result. As before, the function is not run for it and has to be pure.
-- An equation of a state can have such an argument too,
-  `width = gap_of((; low, high), scale)`. The build does not know the shape
-  of one number that a function makes of a named tuple, and says so; an
-  example gives it, `hints=(; width=0.0)`.
+  only of numbers. Several numbers that a function returns together, plain or
+  under names, now have a shape also where it takes a named tuple of numbers.
+  As before, the function is not run for it and has to be pure.
+- One number that a function makes of a named tuple still has no shape of its
+  own. The build says so where the name is new, as in
+  `gap = gap_of((; low, high), scale)`: an earlier line starts the name,
+  `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
+- `a, b = widened(ends, by)`, which takes such a result by position, is not
+  built, as before. The build now says to take the numbers by name.
+- An equation of a state can have such an argument too, with such an example:
+  `width = gap_of((; low, high), scale)` and `hints=(; width=0.0)`.
 - **Refused in words,** where the kernel's definition is read:
   - `ends = (; low, high)` as an equation of a state, which was the same
     syntax error up to 0.1.95. Declare the fields, and write the named tuple

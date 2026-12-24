@@ -945,6 +945,14 @@ end
     widen!() = begin
         (; low, high) = widened((; low=low, high=high), scale)
     end
+    # By name: the left side has another order than the function's result.
+    widen_other_order!() = begin
+        (; high, low) = widened((; low=low, high=high), scale)
+    end
+    widen_by_place!() = begin
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
     given_gap!() = begin
         scale = given((; low=low, high=high), scale)
     end
@@ -3379,12 +3387,14 @@ end
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
     @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
-            (:widen!, (; low=-1.0, high=5.5), (;)),
+            (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
             (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
         s = build(name, keys(expected); kw...)
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)
     end
+    @test_throws "returns its numbers under the names low, high; take them by name, as in `(; low, high) = f(x)`" build(
+        :widen_by_place!, (:scale,))
     # The build knows the shape of numbers that a function returns under names, and not of one number that it
     # makes of a named tuple. An example gives it.
     equation(; kw...) = compile_state_transition(UpdateSyntax.record_equation, :take!, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
