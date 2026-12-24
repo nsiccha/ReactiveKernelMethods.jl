@@ -35,6 +35,9 @@ else
             @test !isempty(fit.execution.device_name)
             @test fit.execution.compile_seconds >= 0 && fit.execution.compute_seconds > 0
             @test length(fit.execution.chains) >= 3
+            # 64 draws a chain are few: the report need not read `ok`, and then the fit warns.
+            @test fit.execution.diagnostics["admitted_chains"] == fit.execution.chains
+            @test fit.execution.diagnostics["status"] in ("ok", "disagree", "unchecked")
             @test size(fit.draws) == (length(p.point), sum(fit.execution.lengths))
             @test all(fit.draws[p.fixed, :] .== p.point[p.fixed])
             @test all(isfinite, fit.draws) && any(fit.draws[p.free, 2:end] .!= fit.draws[p.free, 1:end-1])

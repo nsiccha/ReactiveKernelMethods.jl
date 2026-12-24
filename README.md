@@ -1446,6 +1446,10 @@ that of the log density. A chain with another status has no `result`.
 | `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
 | `error` | The report itself failed. The entry has the exception. |
 
+Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
+the reason. BayesianRegressionModels' fit has the whole report as
+`fit.execution.diagnostics`, there with every chain counted from 1.
+
 What the words do not say:
 
 - **`ok` does not say that the posterior has one mode.** No chain may have found
@@ -1615,15 +1619,18 @@ python3 -B test/warmuphmc_pathfinder.py /new/targets.json
 julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
 
-The import regression checks run on CPU with a Python environment with JAX and BlackJAX:
+The import regression checks and the check of the warning that Julia's GPU sampler
+gives run on CPU with a Python environment with JAX, BlackJAX and
+`python/requirements-fits.txt`:
 
 ```sh
 JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/python_imports.jl
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/gpu_diagnostics.jl
 python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e 'using Treebars; print(joinpath(pkgdir(Treebars), "python"))')"
 ```
 
-`RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
-interpreter is configured. The tests compare fresh source trees before and
+`RKM_PYTHON_TESTS=1` includes the PythonCall checks in `runtests.jl` when that
+interpreter is configured. The import tests compare fresh source trees before and
 after imports and include a control that demonstrates bytecode writes.
 
 `test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC

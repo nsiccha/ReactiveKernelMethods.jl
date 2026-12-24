@@ -25,6 +25,12 @@ sampler raises an error with the admitted and required counts if fewer than
 returned draws are the admitted chains' retained draws, one chain after
 another; the result also carries every chain's outcome (see
 `rkm_fits.SELECTION_WARNING`).
+
+The result's `diagnostics` is the fit's report as the README describes it under
+"What a fit's diagnostics say", with every chain counted from 1 as in `chains`.
+If its `"status"` is not `"ok"`, the sampler warns and says why. The report
+needs the packages of `python/requirements-fits.txt` in that Python; without
+them its status is `"error"`.
 """
 struct WarmupHMCGPU
     chains::Int
@@ -43,4 +49,36 @@ struct WarmupHMCGPU
         new(chains, min_completed, seed === nothing ? nothing : UInt32(seed),
             output === nothing ? nothing : String(output), lanes, float_type, NamedTuple(settings))
     end
+end
+
+# Why the diagnostics of a fit do not read `ok`, or `nothing` if they do.
+# `report` is the runner's (`python/rkm_diagnostics.py`), chains counted from 1.
+function _diagnostics_warning(report)
+    status = report["status"]
+    status == "ok" && return nothing
+    place(w) = haskey(w, "coordinate") ? "`$(w["coordinate"])`" : "the log density"
+    number(x) = string(round(x; sigdigits=3))
+    left_out = [left for left in get(report, "left_out", ()) if left["result"] in ("disagrees", "unchecked")]
+    reasons = String[]
+    status == "error" && push!(reasons, "The report failed with $(report["error_type"]): $(report["error"])")
+    status == "nonfinite" && push!(reasons, "A recorded draw of some chain is not finite.")
+    rhat = get(report, "max_rhat", nothing)
+    rhat === nothing || rhat <= report["rhat_threshold"] || push!(reasons,
+        "R-hat of the kept chains is $(number(rhat)) for $(place(report["worst"]["max_rhat"])), " *
+        "above $(report["rhat_threshold"]).")
+    status == "unavailable" && haskey(report, "reason") && push!(reasons, "R-hat $(report["reason"]).")
+    for (name, undefined) in sort!(collect(get(report, "undefined", ())); by=first)
+        push!(reasons, "`$name` is undefined for $(place(undefined["first"])), the first of $(undefined["count"]).")
+    end
+    for left in left_out
+        verdict = left["result"] == "disagrees" ? "disagrees" : "neither clearly agrees nor clearly disagrees"
+        worst = left["worst"]
+        shift = worst === nothing ? "." :
+            ". Its largest shift is $(number(worst["shift"])), in the $(worst["measure"]) of $(place(worst))."
+        push!(reasons, "Chain $(left["chain"]), left out unfinished with $(left["draws"]) draws, " *
+            verdict * " with the kept chains" * shift)
+    end
+    isempty(left_out) || push!(reasons, "With `min_completed` equal to `chains`, no chain is left out.")
+    string("The diagnostics of this fit read `", status, "`. The result's `diagnostics` has the whole report.",
+        ("\n- " * reason for reason in reasons)...)
 end

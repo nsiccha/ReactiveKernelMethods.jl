@@ -156,6 +156,23 @@ function _read_gpu_draws(py, output, fit_id, ledger)
     py.fits.admitted_draws(output, fit_id)
 end
 
+# A Python value read from JSON, as Julia's own.
+_julia(x::Py) = pyisinstance(x, pybuiltins.dict) ?
+        Dict{String,Any}(pyconvert(String, k) => _julia(x[k]) for k in x) :
+    pyisinstance(x, pybuiltins.list) ? Any[_julia(v) for v in x] : pyconvert(Any, x)
+
+# The attempt's diagnostics with chains counted from 1. Warns unless they read `ok`.
+function _diagnostics(attempt)
+    report = _julia(attempt["diagnostics"])
+    haskey(report, "admitted_chains") && (report["admitted_chains"] = report["admitted_chains"] .+ 1)
+    foreach(left -> left["chain"] += 1, get(report, "left_out", ()))
+    # The one infinite value that the runner spells as a text.
+    get(report, "max_rhat", nothing) == "Infinity" && (report["max_rhat"] = Inf)
+    warning = RKM._diagnostics_warning(report)
+    warning === nothing || @warn warning
+    report
+end
+
 function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     py = _python()
     execution = _accelerator(py)
@@ -169,13 +186,14 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     draws = pyconvert(Matrix{Float64}, py.np.asarray(result["draws"], dtype=py.np.float64))
     log_density = pyconvert(Vector{Float64}, py.np.asarray(result["log_density"], dtype=py.np.float64))
     isempty(draws) && error("the GPU warm-up admitted no chain")
+    diagnostics = _diagnostics(ledger["attempts"][_FIT_ID])
     timing = result["batch_timing"] # This run has one fit in the batch.
     (; draws=permutedims(draws), execution..., log_density,
        compile_seconds=pyconvert(Float64, timing["compile"]), compute_seconds=pyconvert(Float64, timing["device"]),
        transfer_seconds=pyconvert(Float64, timing["transfer"]),
        chains=pyconvert(Vector{Int}, result["chains"]) .+ 1,
        lengths=pyconvert(Vector{Int}, result["lengths"]),
-       outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), seed)
+       outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), diagnostics, seed)
 end
 
 function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
