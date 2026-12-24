@@ -216,6 +216,42 @@ end
     @test_throws "needs a stream" importance_resampling_method(; log_ratios=zeros(3), rng=nothing)
 end
 
+# A density that is finite at the one point `control` and -∞ at every other, with the gradient of a standard normal
+# density everywhere: a path from that point finds no step, and no draw of its Gaussian has a density.
+point_mass(x, control) = (x == control ? -dot(x, x) / 2 : -Inf), -x
+
+@testset "ratios that are no numbers, or that are all -Inf, have no weights" begin
+    again = importance_resampling_method(; log_ratios=zeros(4), rng=random_stream(0))
+    for run in ways(again)
+        # A -Inf among finite ratios is a weight of zero, and its draw is never taken. Four draws are fewer than
+        # the smoothing needs, so the three other weights are a third each.
+        out = run((; log_ratios=[0.0, -Inf, 0.0, 0.0], rng=random_stream(1)))
+        @test out.log_weights[2] == -Inf
+        @test out.log_weights[[1, 3, 4]] ≈ fill(-log(3), 3) rtol = 1e-14
+        @test out.effective_size ≈ 3 rtol = 1e-14
+        @test !(2 in out.resampled) && issorted(out.resampled)
+        # A NaN or +Inf is no ratio, and of ratios that are all -Inf no draw has a weight.
+        @test_throws "log_ratios holds a NaN or +Inf" run((; log_ratios=[0.0, NaN, 1.0, 2.0], rng=random_stream(1)))
+        @test_throws "log_ratios holds a NaN or +Inf" run((; log_ratios=[0.0, Inf, 1.0, 2.0], rng=random_stream(1)))
+        @test_throws "log_ratios are all -Inf" run((; log_ratios=fill(-Inf, 4), rng=random_stream(1)))
+        # The refused call leaves the method as it was.
+        @test run((; log_ratios=zeros(4), rng=random_stream(1))).resampled == 1:4
+        # The number of draws is that of the build. The interpreter runs on the `resampled` of the build, and with
+        # two ratios for this method of four it returned `[1, 2, 0, 0]`. Both ways refuse the call at its entry
+        # and name the input.
+        short = (; log_ratios=zeros(2), rng=random_stream(1))
+        @test_throws DimensionMismatch("`log_ratios` has the axes (Base.OneTo(2),), and the method is built for " *
+            "the axes (Base.OneTo(4),); build a method for each size") run(short)
+        @test_throws "`log_ratios` has the axes (Base.OneTo(5),)" run((; log_ratios=zeros(5), rng=random_stream(1)))
+        @test run((; log_ratios=zeros(4), rng=random_stream(1))).resampled == 1:4
+    end
+    # Pathfinder comes to the last case by itself where no draw of its Gaussian has a finite density. On the
+    # interpreter alone: the weights are the same kernel as above, which ran both ways.
+    stuck = pathfinder(point_mass; position=[1.0, 0.0], control=[1.0, 0.0], rng=random_stream(0), n_draws=4,
+        max_trials=1)
+    @test_throws "log_ratios are all -Inf" run!(stuck; rng=random_stream(1))
+end
+
 @testset "a start that is drawn, and what the constructor refuses" begin
     v = 4.0
     control = spherical(v, MODE)
@@ -237,6 +273,14 @@ end
     @test_throws "n_draws must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0), n_draws=0)
     @test_throws "n_draws_elbo must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0),
         n_draws_elbo=0)
+    # A call refuses what the constructor refuses, in the same words, on the interpreter and in compiled Julia.
+    for run in path_ways()
+        @test_throws "n_draws_elbo must be at least one" run((; rng=random_stream(1), n_draws_elbo=0))
+        @test_throws "max_trials must be at least one" run((; rng=random_stream(1), max_trials=0))
+        # A position of another length than the build's is refused at the entry, by name.
+        @test_throws "`position` has the axes (Base.OneTo($(N + 1)),)" run((; rng=random_stream(1),
+            position=zeros(N + 1)))
+    end
     @test_throws "Pathfinder needs a stream" pathfinder(gaussian; position=zeros(N), rng=nothing)
     @test_throws "a stream draws 64-bit numbers" pathfinder(gaussian; position=zeros(Float32, N), rng=random_stream(0))
 end

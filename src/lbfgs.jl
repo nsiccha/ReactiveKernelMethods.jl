@@ -190,17 +190,52 @@ end
     end
 end
 
+# What the settings of a path, of a start that is drawn and of Pathfinder must hold, each under its name. This is
+# the one place that says it. The constructors call it on the keywords they were given, and every call on its
+# entry (`_checks_entry`), so a call refuses what the constructor refuses, in the same words. A record holds the
+# names that its method has, and a name that it lacks is not asked for. Only numbers are held to these: a value
+# that is no number is refused where the entry's types are checked.
+function _check_settings(x::NamedTuple)
+    if haskey(x, :history_length) && x.history_length isa Real
+        x.history_length >= 1 || throw(ArgumentError("history_length must be at least one pair"))
+    end
+    if haskey(x, :max_iterations) && x.max_iterations isa Real
+        x.max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
+    end
+    if haskey(x, :max_trials) && x.max_trials isa Real
+        x.max_trials >= 1 || throw(ArgumentError("max_trials must be at least one"))
+    end
+    if haskey(x, :first_step) && x.first_step isa Real
+        isfinite(x.first_step) && x.first_step > 0 ||
+            throw(ArgumentError("first_step must be finite and positive"))
+    end
+    if haskey(x, :curvature) && x.curvature isa Real && x.sufficient_increase isa Real
+        0 < x.sufficient_increase < x.curvature < 1 ||
+            throw(ArgumentError("the conditions on a step need 0 < sufficient_increase < curvature < 1"))
+    end
+    if haskey(x, :gradient_tolerance) && x.gradient_tolerance isa Real && x.relative_tolerance isa Real
+        x.gradient_tolerance >= 0 && x.relative_tolerance >= 0 ||
+            throw(ArgumentError("a tolerance must be nonnegative"))
+    end
+    if haskey(x, :init_radius) && x.init_radius isa Real
+        isfinite(x.init_radius) && x.init_radius > 0 ||
+            throw(ArgumentError("init_radius must be finite and positive"))
+    end
+    if haskey(x, :max_tries) && x.max_tries isa Real
+        x.max_tries >= 1 || throw(ArgumentError("max_tries must be at least one"))
+    end
+    if haskey(x, :n_draws_elbo) && x.n_draws_elbo isa Real
+        x.n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
+    end
+    nothing
+end
+
 # Checks and examples that the constructors of a path share.
 function _lbfgs_settings(::Type{T}, position, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) where T
     isempty(position) && throw(ArgumentError("a position without coordinates has no maximum to find"))
-    history_length >= 1 || throw(ArgumentError("history_length must be at least one pair"))
-    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
-    max_trials >= 1 || throw(ArgumentError("max_trials must be at least one"))
-    isfinite(first_step) && first_step > 0 || throw(ArgumentError("first_step must be finite and positive"))
-    0 < sufficient_increase < curvature < 1 ||
-        throw(ArgumentError("the conditions on a step need 0 < sufficient_increase < curvature < 1"))
-    gradient_tolerance >= 0 && relative_tolerance >= 0 || throw(ArgumentError("a tolerance must be nonnegative"))
+    _check_settings((; history_length, max_iterations, max_trials, first_step, sufficient_increase, curvature,
+        gradient_tolerance, relative_tolerance))
     (; history_length=Int(history_length), max_iterations=Int(max_iterations), max_trials=Int(max_trials),
         first_step=T(first_step), sufficient_increase=T(sufficient_increase), curvature=T(curvature),
         gradient_tolerance=T(gradient_tolerance), relative_tolerance=T(relative_tolerance))
@@ -219,8 +254,7 @@ end
 function _lbfgs_start(position::Vector{T}, rng, init_radius, max_tries) where T
     isnothing(init_radius) && return (;), (), (; random_start=false)
     _check_stream(T, rng, "a start that is drawn")
-    isfinite(init_radius) && init_radius > 0 || throw(ArgumentError("init_radius must be finite and positive"))
-    max_tries >= 1 || throw(ArgumentError("max_tries must be at least one"))
+    _check_settings((; init_radius, max_tries))
     (; rng, init_radius=T(init_radius), max_tries=Int(max_tries)), (_finite_start,), (; random_start=true)
 end
 
@@ -238,7 +272,11 @@ compiles, `jax_source` emits as a JAX module and `cpp_source` with `cpp_header` 
 [`hamiltonian_monte_carlo`](@ref), and a JAX module takes its implementation with
 `module.bind(value_and_gradient = ...)`. `position` is the example and the default start. The settings are inputs
 of the transition, so a call can change them without a new build; `history_length` and `first_inverse_hessian`
-are fixed when the method is built.
+are fixed when the method is built. `run!` and `transition!` hold a setting of a call to what this constructor
+asks of it, and refuse it in the same words. The JAX module and the C++ source take the numbers they are given.
+The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`,
+or any other array of a call, whose axes are not those of the build, with a `DimensionMismatch` that names the
+input.
 
 The results are `position`, `logdensity` and `gradient` at the end of the path, `direction`, `converged`,
 `iterations` and `evaluations`, the number of calls of `value_and_gradient`. `direction` is the inverse Hessian
@@ -291,7 +329,9 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, drawn...),
         hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
-    # A path whose start is drawn takes its stream's key from a Julia generator at the call.
+    # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's
+    # key from a Julia generator at the call.
+    ascent = _checks_entry(ascent, _check_settings)
     drawn.random_start ? draws_from(ascent, :rng) : ascent
 end
 
@@ -306,7 +346,9 @@ takes its stream as `rng = random_stream(key)` or one key from a Julia generator
 `transition!(prepared, generator)`.
 
 The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws.
-`finite` is false when no try gave finite values; `position` is then the last try.
+`finite` is false when no try gave finite values; `position` is then the last try. `init_radius` and `max_tries`
+are inputs of the transition, and `run!` and `transition!` refuse at a call the values that this constructor
+refuses, and an array whose axes are not those of the build.
 """
 function finite_start_method(; value_and_gradient, position::AbstractVector{Float64}, rng, control=(),
         init_radius=2, max_tries::Integer=100)
@@ -317,5 +359,5 @@ function finite_start_method(; value_and_gradient, position::AbstractVector{Floa
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
-    draws_from(drawn, :rng)
+    draws_from(_checks_entry(drawn, _check_settings), :rng)
 end

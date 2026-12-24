@@ -166,6 +166,6 @@ function draws_from(s::SamplerTransition{Names}, name::Symbol) where Names
     haskey(s.inputs, name) || throw(ArgumentError("the transition has no entry input $name"))
     draw = (rng, entry) -> NamedTuple{(name,)}((random_stream(rand(rng, Int64)),))
     exemplars = getfield(s, :exemplars)
-    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing}(
-        s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing,
+        typeof(s.check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing, s.check)
 end

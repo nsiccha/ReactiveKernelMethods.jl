@@ -318,6 +318,79 @@ this file. An entry that breaks something a dependant relies on says
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.
 
+### `importance_resampling_method` and `pathfinder_method` refuse log ratios of which no weights can be made
+
+- **Breaking: a call with a `NaN` or `+Inf` among `log_ratios`, or with ratios
+  that are all `-Inf`, is refused.** In 0.1.95 it returned `log_weights` that
+  were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
+  ones, and nothing said so. It is now an `ArgumentError` that names
+  `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
+  the same words as its runtime checks do (`runtime_checks`), and the C++ source
+  throws `std::invalid_argument`. A caller whose ratios can be such tests them
+  before the call, `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or
+  catches the refusal.
+- **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
+  is never taken.
+- **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
+  no draw of the kept Gaussian has a finite log density: with a single draw
+  outside the support, or from a start at which the gradient is not finite.
+  That call is refused in the same words, after the path and the draws. With
+  few draws, give more; or catch the refusal and take another start.
+- `psis_log_weights` checks nothing, as before. Its docstring now says that it
+  returns weights that are all `NaN` for such ratios.
+- Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
+### A call of `lbfgs_method`, `finite_start_method` and `pathfinder_method` refuses the settings that the constructor refuses
+
+- **Breaking: a setting that the constructor refuses is refused at a call
+  too,** by `run!` and by `transition!`, in the same words. In 0.1.95 a call
+  took it: `n_draws_elbo = 0` made every ELBO exactly 0 and kept the Gaussian of
+  the first iterate, `max_trials = 0` returned the start with
+  `converged = false`, and `first_step = 0.0`, a `curvature` above 1, a negative
+  tolerance, `init_radius = 0.0` and a negative `max_iterations` all passed.
+  Give a value that the constructor takes.
+- The conditions stand in one function, which the three constructors call on
+  their keywords and every call on its entry. The check of a call runs before a
+  key is taken from a Julia generator, so a refused call leaves the generator
+  as it was.
+- The JAX module and the C++ source take the numbers they are given, as before:
+  their caller holds the settings to these conditions.
+- `SamplerTransition` has a seventh type parameter, the type of that check, and
+  a field for it. Code that writes `SamplerTransition{Names}` or reads the
+  documented fields is not affected.
+- Tests: `test/lbfgs_method.jl`, "a path from a start that is drawn", and
+  `test/pathfinder_method.jl`, "a start that is drawn, and what the constructor
+  refuses".
+
+### `run!` refuses an array of another length than `lbfgs_method`, `finite_start_method`, `pathfinder_method` or `importance_resampling_method` was built with
+
+- **Breaking, and a wrong result in 0.1.95: the interpreter took an array of
+  another length.** `run!` of an `importance_resampling_method` built for four
+  draws, with `log_ratios = zeros(2)`, returned `resampled == [1, 2, 0, 0]`
+  beside two `log_weights`: it ran over the ratios given and wrote into the
+  `resampled` of the build. `run!` of `lbfgs_method` with a `position` of
+  another length threw `DimensionMismatch("replacement slice axes")` when it
+  stored its first pair, or returned where the path ended before one. This is
+  by reading the source of 0.1.95; no run of 0.1.95 confirmed it.
+- **Now** `run!` and `transition!` of the four methods refuse, at the entry of
+  the call, every array whose axes are not those of the build, with a
+  `DimensionMismatch` that names the input and both axes:
+  "`log_ratios` has the axes (Base.OneTo(2),), and the method is built for the
+  axes (Base.OneTo(4),); build a method for each size". Build one method for
+  each number of draws and each number of coordinates.
+- **Compiled Julia refused such a call before,** with
+  `DimensionMismatch("Julia transition array axes")`. For these four methods
+  the words are now the ones above; the type of the error is the same.
+- The docstring of `importance_resampling_method` says that the number of draws
+  is fixed when the method is built, and those of the three others say it of
+  the number of coordinates.
+- The interpreter of the other methods of the package is unchanged.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights" and "a start that is drawn, and what the
+  constructor refuses"; `test/lbfgs_method.jl`, "the search doubles and bisects
+  to a step that meets both conditions".
+
 ## 0.1.95
 
 ### What changes for a text that built before

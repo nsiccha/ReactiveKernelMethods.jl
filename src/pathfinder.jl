@@ -160,7 +160,20 @@ end
 # (`prepare_nonallocating requires single-output recipes`), and prepares a function that takes one apart inside
 # itself. So the smoothing runs once for each of the two; one call with both results serves again when
 # ReactiveKernels prepares it.
+#
+# No weight is made of ratios that are no ratios. A NaN or +Inf is none, and of ratios that are all -Inf every
+# weight would be 0 / 0; a -Inf among finite ratios is a weight of zero. The largest ratio says which it is: `max`
+# gives NaN where one ratio is NaN, +Inf where one is +Inf, and -Inf where all are. The refusal is an
+# `ArgumentError` on the interpreter and in compiled Julia; the JAX module raises it as its runtime checks do, and
+# the C++ source throws `std::invalid_argument`. It stands in the function of the weights, which every form
+# computes.
 @traceable function _smoothed_log_weights(log_ratios, n)
+    top = -Inf
+    for i in 1:n
+        top = max(top, log_ratios[i])
+    end
+    top < Inf || throw(ArgumentError("log_ratios holds a NaN or +Inf; a log ratio is a number below +Inf"))
+    top != -Inf || throw(ArgumentError("log_ratios are all -Inf, so no draw has a weight; one must be finite"))
     log_weights, pareto_shape = psis_log_weights(log_ratios, n)
     log_weights
 end
@@ -241,11 +254,18 @@ The results are
 `best_iteration` is 0 and `elbo` is `-Inf` when the path could not leave its first point; the draws are then from
 the Gaussian with the mean `position .+ gradient` and the unit covariance.
 
+A draw at which the log density is not finite has the log ratio `-Inf` and the weight zero. Where no draw has a
+finite log ratio there are no weights, and the call is refused as [`importance_resampling_method`](@ref) refuses
+such ratios, after the path and the draws: with few draws, give more, or catch the refusal and take another start.
+
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
 of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
 are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
 `n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
+`run!` and `transition!` hold an input of a call to what this constructor asks of it, as [`lbfgs_method`](@ref)
+does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
+method was built with.
 """
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
@@ -260,7 +280,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
     _check_stream(T, rng, "Pathfinder")
     n_draws >= 1 || throw(ArgumentError("n_draws must be at least one"))
-    n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
+    _check_settings((; n_draws_elbo))
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     inputs = (; position=q, control, settings..., start..., rng, n_draws_elbo=Int(n_draws_elbo),
         draws=zeros(T, length(q), n_draws), log_ratios=zeros(T, n_draws), resampled=zeros(Int, n_draws))
@@ -273,7 +293,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
-    draws_from(path, :rng)
+    draws_from(_checks_entry(path, _check_settings), :rng)
 end
 
 """
@@ -284,12 +304,21 @@ proposal's at draw `m`, up to a constant, and `rng = random_stream(key)` is the 
 that the resampling takes. A call takes its stream as `rng = random_stream(key)` or one key from a Julia
 generator, `transition!(prepared, generator)`.
 
+The number of draws is fixed when the method is built: it is the length of the `log_ratios` given there, and
+`run!` and `transition!` refuse `log_ratios` of another length with a `DimensionMismatch` that names the input.
+Build one method for each number of draws.
+
 The results are `resampled`, `log_weights`, `pareto_shape`, `effective_size` and the stream `rng` after the draw.
 `log_weights`, with their Pareto shape, are those of [`psis_log_weights`](@ref), and `effective_size` is their
 [`kish_effective_size`](@ref). `resampled` holds as many draw numbers as there are draws, in increasing order:
 systematic resampling takes draw `m` either `floor(M * w[m])` or that plus one times, for its weight `w[m]` and
 `M` draws, so `draws[:, resampled]` is an equally weighted sample. One draw of it is a column chosen uniformly
 from `resampled`.
+
+A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken. Ratios with a
+`NaN` or `+Inf` among them, and ratios that are all `-Inf`, have no weights: a call with them is refused with an
+`ArgumentError` that names `log_ratios`, and returns nothing. The JAX module raises the same words as its runtime
+checks do (`runtime_checks`), and the C++ source throws `std::invalid_argument`.
 """
 function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng)
     isempty(log_ratios) && throw(ArgumentError("log_ratios needs at least one draw"))
@@ -300,5 +329,5 @@ function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng
         bindings=(; importance_weights=_importance_weights),
         hints=(; importance_weights=(zero(ratios), 0.0, 0.0)),
         outputs=(:resampled, :log_weights, :pareto_shape, :effective_size, :rng))
-    draws_from(again, :rng)
+    draws_from(_checks_entry(again), :rng)
 end

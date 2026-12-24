@@ -72,6 +72,12 @@ end
         @test !short.converged
         @test short.evaluations == 1 + 3
         @test short.direction == short.gradient == -axis
+        # A position of another length than the method was built with is refused at the entry, by name. The
+        # interpreter would otherwise run on the pairs of the build. The method runs as before afterwards.
+        @test_throws DimensionMismatch("`position` has the axes (Base.OneTo($(N + 1)),), and the method is built " *
+            "for the axes (Base.OneTo($N),); build a method for each size") run((; position=zeros(N + 1), control))
+        @test_throws "`position` has the axes (Base.OneTo($(N - 1)),)" run((; position=zeros(N - 1), control))
+        @test run((; position=axis, control, max_iterations=1, first_step=8.0)).position == 0 .* axis
     end
 end
 
@@ -228,7 +234,8 @@ end
 @testset "a path from a start that is drawn" begin
     control = spherical(4.0, MODE)
     ascent = lbfgs(gaussian; position=zeros(N), control, rng=random_stream(0), init_radius=2)
-    for run in ways(ascent), seed in (3, 4)
+    both = ways(ascent)
+    for run in both, seed in (3, 4)
         out = run((; rng=random_stream(seed)))
         @test out.finite && out.tries == 1 && out.rng == (; key=seed, counter=N)
         @test out.converged
@@ -239,6 +246,25 @@ end
     given = run!(ascent, generator)
     @test given.rng == random_stream(rand(reference, Int64), N) && given.converged
     @test generator == reference
+    # A call refuses what the constructor refuses, in the same words, on the interpreter and in compiled Julia:
+    # each setting of the path and of the start that a call can change.
+    refused = (("max_trials must be at least one", (; max_trials=0)),
+        ("first_step must be finite and positive", (; first_step=0.0)),
+        ("0 < sufficient_increase < curvature < 1", (; curvature=1.5)),
+        ("a tolerance must be nonnegative", (; gradient_tolerance=-1.0)),
+        ("a tolerance must be nonnegative", (; relative_tolerance=-1.0)),
+        ("max_iterations must be nonnegative", (; max_iterations=-1)),
+        ("init_radius must be finite and positive", (; init_radius=0.0)),
+        ("max_tries must be at least one", (; max_tries=0)))
+    for run in both, (words, setting) in refused
+        @test_throws words run((; rng=random_stream(3), setting...))
+    end
+    # A refused call takes no key from a generator and leaves the method as it was.
+    @test_throws "max_trials must be at least one" run!(ascent, generator; max_trials=0)
+    @test generator == reference
+    for run in both
+        @test run((; rng=random_stream(3))).converged
+    end
 end
 
 @testset "the forms of the two methods, and a compiled iteration that allocates nothing" begin
