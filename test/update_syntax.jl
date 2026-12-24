@@ -1019,6 +1019,16 @@ end
     field_name!() = begin
         a += sum(values[family.scale])
     end
+    # A comparison of a fixed value is decided too. Only the middle arm is built: the input has no `dense`.
+    compared!() = begin
+        if family.scale == :identity
+            a += sum(bucket.dense)
+        elseif bucket.rounds > 2 && family.scale != :identity
+            a += sum(bucket.loading)
+        else
+            a += sum(bucket.dense)
+        end
+    end
     equation!() = begin
         if isnothing(centering)
             a += 1
@@ -1959,6 +1969,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_table_value" => (part(:table_value!), (1.5,), 0),
         "build_table_count" => (part(:count!), (7.0,), 0),
         "build_field_name" => (part(:field_name!), (5.0,), 0),
+        "build_compared" => (part(:compared!), (4.0,), 0),
         "build_equation_nothing" => (part(:equation!), (2.0,), 0),
         "build_equation_value" => (part(:equation!, with), (5.0,), 0),
         "build_equation_receiver" => (part(:equation_receiver!), (2.0,), 0),
