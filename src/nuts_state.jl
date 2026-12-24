@@ -79,7 +79,8 @@ end
 
 # The second examples of a caller's inputs, and what each pair of numbers
 # stands for. The first examples are the caller's own. An array
-# or an integer inside a tuple is moved too, and nothing follows it.
+# or an integer inside a tuple is moved too, and nothing follows it: its steps
+# are its own, also where a named array has as many entries.
 #
 # Axes of the caller's arrays that have one number in the first example have one
 # in the second: a text may multiply a 3 x 3 matrix by a vector of 3. An axis of
@@ -87,11 +88,11 @@ end
 function _second_example(added::NamedTuple)
     here, there = _with_tape(_NUTS_EXAMPLE), _with_tape(_NUTS_SECOND)
     pairs = Dict{Pair{Int,Int},Any}((here[n] => there[n]) => n for n in keys(here))
-    taken, steps = Ref(0), Dict{Int,Int}()
+    taken, steps = Ref(0), Dict{Tuple{Bool,Int},Int}()
     step() = _own_step(taken[] += 1)
     function axis(n::Int, name, i::Int)
         n == 1 && return 1
-        m = n + get!(step, steps, n)
+        m = n + get!(step, steps, (isnothing(name), n))
         isnothing(name) || push!(get!(() -> _ArgumentAxis(Pair{Symbol,Int}[]), pairs, n => m).of, name => i)
         m
     end

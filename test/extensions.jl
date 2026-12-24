@@ -4340,7 +4340,8 @@ end
 end
 
 @testset "no size of the two examples of a NUTS method is another one, moved by a small number" begin
-    added = (; edges=zeros(4), weights=zeros(4), eye=zeros(5, 5), single=zeros(1, 6), rows=3)
+    added = (; edges=zeros(4), weights=zeros(4), eye=zeros(5, 5), single=zeros(1, 6), rows=3,
+        tables=(; counts=zeros(4), more=zeros(4)))
     larger, sizes = R._second_example(added)
     every = collect(keys(sizes))
     # The five of the method, an axis of 4 that two arrays have, those of 5 and 6, and the integer.
@@ -4352,6 +4353,8 @@ end
     @test size(larger.edges) == size(larger.weights) != (4,)
     @test size(larger.single, 1) == 1 && size(larger.single, 2) != 6
     @test sizes[4 => length(larger.edges)].of == [:edges => 1, :weights => 1]
+    # Nothing follows an array inside a tuple, and a field that has its size follows no named array in its place.
+    @test size(larger.tables.counts) == size(larger.tables.more) && !haskey(sizes, 4 => length(larger.tables.counts))
 end
 
 @testset "a NUTS state gives an observer's field the size of the array that the caller gives" begin
@@ -4441,8 +4444,9 @@ end
     drawn = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
         observers=(leaf_moments, over_edges), inputs=added)
     jax = jax_nuts_source(drawn; outputs)
-    agree = jax_nuts_source(reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32,
-        observers=(weighs_edges,), inputs=(; edges=zeros(4), weights=zeros(4))); outputs=fields)
+    single = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32,
+        observers=(weighs_edges,), inputs=(; edges=zeros(4), weights=zeros(4)))
+    agree = jax_nuts_source(single; outputs=(nuts_outputs(single)..., :weighted))
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a field of an added array's size"
     else
