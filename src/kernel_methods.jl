@@ -970,7 +970,7 @@ Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, a
     fields = _julia_names(fieldnames(typeof(getfield(kernel,:want))))
     flat = _by_position(kernel)
     joint = _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
-    _bound_field_layout!(ctx,joint,args,flat)
+    _bound_layout!(ctx,name,joint,args,flat)
     _source_recipe(ctx,true,joint,flat,args)
     slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
     for (i,slot) in enumerate(slots)
@@ -1030,7 +1030,7 @@ Base.@nospecializeinfer function _kernel_bound_record(s, home, @nospecialize(des
     results = Tuple(slots)
     _hint_results!(ctx,name,actual,slots,fields)
     flat = _by_position(kernel)
-    _bound_field_layout!(ctx,results,args,flat)
+    _bound_layout!(ctx,name,results,args,flat)
     _source_recipe(ctx,false,results,flat,args)
 end
 
@@ -1049,6 +1049,7 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         derived || return _kernel_bound_record(s,home,dest,target,name,actual,kernel,args)
         dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
     end
+    called = kernel
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
         example = _given_example(s.source.layouts,actual)
@@ -1059,16 +1060,10 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         for (i,n) in enumerate(outputs)
             _hand_example!(s.source,n,dest isa Symbol ? x -> _given_example(x,actual) : x -> Tuple(_given_example(x,actual))[i])
         end
-    elseif dest isa Tuple
-        kernel isa PureKernel && _bound_field_layout!(s.source,dest,args,kernel)
-    elseif !isnothing(s.source.layouts) && !haskey(s.source.layouts.values,dest)
-        if kernel isa PureKernel
-            _bound_field_layout!(s.source,dest,args,kernel)
-        elseif kernel isa BlackBoxKernel
-            _layout_rule!(_CallableLayout(getfield(getfield(kernel,:native),:callable)),s.source,(dest,),args)
-        end
+        called = _checked_result(name,kernel,examples)
     end
-    _source_recipe(s.source,derived,dest,kernel,args)
+    _bound_layout!(s.source,name,dest,args,kernel)
+    _source_recipe(s.source,derived,dest,called,args)
 end
 
 # `(values, slopes) = Expr(:kr_map, cell, (A, b), (2, 0), (:value, :slope), (true, false))`:

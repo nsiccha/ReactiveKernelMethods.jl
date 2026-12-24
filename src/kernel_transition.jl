@@ -70,17 +70,25 @@ end
 # A callable bound to an RK graph exposes equations just like the enclosing
 # phase point. Propagate layout exemplars through its selected producers
 # without evaluating the callable. An opaque equation can still take a hint.
-Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecialize(kernel::PureKernel))
-    isnothing(ctx.layouts) && return
-    outputs = _source_names(ctx, dest)
-    all(n -> haskey(ctx.layouts.values, n), outputs) && return
+Base.@nospecializeinfer function _own_layout(@nospecialize(kernel::PureKernel))
     wants = kernel.want isa Symbol ? (kernel.want,) : kernel.want
-    dest isa Symbol || length(outputs) == length(wants) || return
-    wants isa Tuple && all(n -> n isa Symbol, wants) || return
+    wants isa Tuple && all(n -> n isa Symbol, wants) || return nothing
     spec = getfield(kernel, :spec)
     plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
-    _layout_rule!(_CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan,
-        _julia_names(wants), kernel.want isa Symbol), ctx, outputs, deps)
+    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), kernel.want isa Symbol)
+end
+_own_layout(kernel::BlackBoxKernel) = _CallableLayout(getfield(getfield(kernel, :native), :callable))
+_own_layout(@nospecialize(kernel)) = nothing
+
+# The rule of `dest = name(deps...)` for a bound `kernel`. Every call has one, also
+# where its results have examples already: a transposed vector is looked for there.
+Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize(dest), @nospecialize(deps), @nospecialize(kernel))
+    isnothing(ctx.layouts) && return
+    outputs, own = _source_names(ctx, dest), nothing
+    all(n -> haskey(ctx.layouts.values, n), outputs) || (own = _own_layout(kernel))
+    # `a, b = f(x)` takes the results of a kernel, each by its name.
+    dest isa Symbol || own isa _CutLayout && length(own.wants) == length(outputs) || (own = nothing)
+    _layout_rule!(_CallLayout(name, something(own, kernel)), ctx, outputs, _source_names(ctx, deps))
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
@@ -251,6 +259,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
             _attach_field_call!(ctx, recipe, inputs, second, bindings)
         else
             _source_recipe(ctx, true, second, _field_recipe(recipe), Tuple(inputs))
+            _layout_rule!(_CallLayout(nothing, _field_recipe(recipe)), ctx, (second,), Tuple(inputs))
         end
         _layout_rule!(only, ctx, (second,), (field(v),))
         ctx.seconds[field(v)] = second

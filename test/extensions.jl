@@ -1381,6 +1381,12 @@ end
         inner = r * y
     end
 end
+@kernel doubles_result(x, y) = begin
+    go!() = begin
+        r = turned(x)
+        doubled = r .* 2
+    end
+end
 @kernel takes_row(r, y) = begin
     go!() = begin
         inner = r * y
@@ -1389,6 +1395,44 @@ end
 @kernel scales_row(r) = begin
     go!() = begin
         doubled = r .* 2
+    end
+end
+
+# Beside a number under the name of the product. Two equations whose shape the build does not know, with a number for
+# the result: on the first the row and the matrix agree, on the second they do not. The same through a function.
+@kernel starts_number(x, y, c) = begin
+    go!() = begin
+        inner = zero(c)
+        r = transpose(x)
+        inner = r * y
+    end
+end
+@kernel squares_of_row(x, c) = begin
+    go!() = begin
+        total = zero(c)
+        r = transpose(x)
+        total = sum(abs2, r; init=0.0)
+    end
+end
+@kernel squares_in_place(x, c) = begin
+    go!() = begin
+        total = zero(c)
+        total = sum(abs2, transpose(x); init=0.0)
+    end
+end
+@kernel asks_for_number(x, y) = begin
+    go!() = begin
+        r = transpose(x)
+        kind = 0
+        if r * y isa Number
+            kind = 1
+        end
+    end
+end
+@kernel hands_row_on(x, y) = begin
+    go!() = begin
+        r = transpose(x)
+        inner = energy(r, y)
     end
 end
 
@@ -1420,21 +1464,64 @@ end
         @test refused(names_adjoint, (:inner,); hints=(; r)) == said("r", "inner = r * y")
     end
     @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=transpose(x))) == said("r", "inner = r * y")
-    # An input whose example is one. It keeps its entries, from which the run starts.
+    # An input whose example is one. The method keeps a matrix with its entries, from which the run starts.
     @test refused(takes_row, (:inner,); inputs=(; r=transpose(x), y)) == said("r", "inner = r * y")
-    @test only(values(run!(compile_state_transition(scales_row, :go!, (; r=transpose(x)); outputs=(:doubled,))))) == [2.0 4.0 6.0]
+    scales = compile_state_transition(scales_row, :go!, (; r=transpose(x)); outputs=(:doubled,))
+    @test scales.inputs.r isa Matrix{Float64} && scales.inputs.r == [1.0 2.0 3.0]
+    @test only(values(run!(scales))) == [2.0 4.0 6.0]
+    # The product into a name that holds a number.
+    @test refused(starts_number, (:inner,); inputs=(; x, y, c=1.5)) == said("r", "inner = r * y")
+    # An equation whose shape the build does not know, also as a condition: nothing tells the two kinds apart. With
+    # the transpose in the equation itself no name keeps it.
+    unknown(text, instead) = "`r` is given a transposed vector. A name keeps one as a matrix of one row, and the build " *
+        "knows no shape for `$text`, so it cannot tell whether the targets of this method agree there. $instead"
+    in_place = "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as " *
+        "in `transpose(x) * y`"
+    @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r; init = 0.0)", in_place)
+    @test refused(asks_for_number, (:kind,)) == unknown("r * y isa Number", in_place)
+    @test only(values(run!(compile_state_transition(squares_in_place, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    # A function of `bindings` that is given the row, with an example of its result. The build asks the function's own
+    # type or equations, and the example does not say that the two agree.
+    handed(energy, example) = refused(hands_row_on, (:inner,); bindings=(; energy), hints=(; energy=example))
+    in_function = "Give `energy` the vector itself, and transpose it in that function"
+    @test handed((r, y) -> vec(r) .+ y, zeros(3)) == unknown("inner = energy(r, y)", in_function)
+    @test startswith(handed((r, y) -> r * y, 0.0), "`r` is given a transposed vector.") &&
+        endswith(handed((r, y) -> r * y, 0.0), "would disagree. " * in_function)
+    @test handed((r, y) -> sum(abs2, r) + sum(y), 0.0) == "a method was built"
+    # A function that returns a transposed vector, where the example is a matrix.
+    @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=flat)) == said("r", "inner = r * y")
+    # Where Julia does not know the type of what the function returns, the build takes the example, and the first call
+    # stops in both Julia forms. A matrix passes, and so does a transposed vector whose example is one.
+    @noinline unknown_type(f) = x -> Base.inferencebarrier(f)(x)
+    calls(turned, example; state=calls_for_row, outputs=(:inner,)) = compile_state_transition(state, :go!, (; x, y);
+        bindings=(; turned), hints=(; turned=example), outputs)
+    both_forms(method) = (() -> run!(method), () -> transition!(prepare_julia(method)))
+    stops = "`turned` returned a transposed vector, and the example of its result in `hints` is a matrix of one row. Julia does " *
+        "not know the type of this result before the call, so the build took the example, and the targets of this method would " *
+        "disagree. Return a matrix, as `reshape(x, 1, :)` is, or give a transposed vector as the example"
+    for form in both_forms(calls(unknown_type(transpose), flat))
+        @test_throws stops form()
+    end
+    for form in both_forms(calls(unknown_type(x -> reshape(x, 1, :)), flat))
+        @test only(values(form())) == [8.5]
+    end
+    for (turned, example) in ((unknown_type(transpose), transpose(x)), (transpose, flat)),
+            form in both_forms(calls(turned, example; state=doubles_result, outputs=(:doubled,)))
+        @test only(values(form())) == [2.0 4.0 6.0]
+    end
     # What has one shape for both is built, and so is `dot`.
     built = compile_state_transition(uses_named_row, :go!, (; x, y, A); outputs=(:scaled, :through, :total, :inner))
     scaled, through, total, inner = values(run!(built))
     @test scaled == [2.0 4.0 6.0] && through == [4.0 7.0 3.0] && (total, inner) == (6.0, 8.5)
 
     # At random: every equation that is built has one shape, for the row and for the matrix, and it is Julia's. In some
-    # draws `r` or the result has an example before its equation is read. An equation without a shape is built only
-    # where its result has an example, and nothing compares it then.
+    # draws `r` or the result has an example before its equation is read. An equation whose shape the build does not
+    # know is refused with such an example too.
     known = Dict{Symbol,Any}(:x => x, :y => y, :A => A, :c => 1.5)
     ways = (:(transpose(x)), :(x'), :(c * adjoint(x)), :(transpose(x) * A * A), :(map((s, t) -> s + 2 * t, transpose(x), transpose(y))))
     rng = Xoshiro(20261224)
     # The example of the result, or what the build says.
+    reads(x, n) = x === n || x isa Expr && any(a -> reads(a, n), x.args)
     function resolved(way, text, hints)
         source = R.MethodSource(; inputs=(; x, y, A, c=1.5), hints)
         R._layout_rule!(R._MathLayout([:x, :y, :A, :c], Any[way], @__MODULE__), source, (:r,), (:x, :y, :A, :c))
@@ -1451,17 +1538,18 @@ end
     for _ in 1:1500
         way, text = rand(rng, ways), drawn_text(rng, (:r, :r, :r, :x, :y, :A, :c, 2), 2)
         first_r, first_out = rand(rng, (nothing, flat, transpose(x))), rand(rng, 1:4)
-        text isa Expr || continue
+        text isa Expr && reads(text, :r) || continue
         r = drawn_value(way, known)
         both = map(v -> drawn_julia(text, merge(known, Dict{Symbol,Any}(:r => v))), (r, Matrix(r)))
         hints = isnothing(first_r) ? (;) : (; r=first_r)
         out = resolved(way, text, hints)
-        out isa String && occursin("cannot infer sampler layout for out", out) && continue
+        unknown = out isa String && occursin("cannot infer sampler layout for out", out)
         first_out <= 2 && !isnothing(both[first_out]) && (hints = (; hints..., out=both[first_out]); out = resolved(way, text, hints))
-        out isa String && (turned_down += 1; continue)
+        out isa String && (turned_down += !unknown; continue)
         kept += 1
         shape = drawn_shape(out)
-        all(value -> !isnothing(value) && drawn_shape(value) == shape, both) || push!(wrong, "r = $way; out = $text; $(keys(hints))")
+        !unknown && all(value -> !isnothing(value) && drawn_shape(value) == shape, both) ||
+            push!(wrong, "r = $way; out = $text; $(keys(hints))")
     end
     @test isempty(wrong)
     @test kept > 200 && turned_down > 50
