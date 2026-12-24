@@ -303,6 +303,10 @@ end
         taken = rows[1]
     end
 end
+# A copy of the second input. The test hands it a group of two values for the first.
+@kernel takes_a_pair(pair, m) = begin
+    beside = m
+end
 # Every form of a length that is taken. Each update writes and reads the last entry that the length gives with
 # `n = 3` and `sizes.count = 5`, so an array with fewer entries fails.
 @kernel knows_its_length(x, n, sizes, wide) = begin
@@ -3792,6 +3796,13 @@ end
         @test only(values(run!(built))) == 4.0
         @test only(values(transition!(prepare_julia(built)))) == 4.0
     end
+    # The build tells the inputs of an equation by their places. A name of the equation that stands for a group
+    # of two inputs moves the next one, so there the equation says nothing of a length.
+    pairs_up = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
+    trace = R._LengthTrace(R.MethodSource(; inputs=(; a=1, b=2, n=3)), Set([:a, :b, :n]), Dict{Symbol,Vector{Any}}())
+    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Dict{Symbol,Tuple}())
+    @test end_of((:a, :n)) === (:n,)
+    @test end_of((:a, :b, :n)) === nothing
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
     copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
     @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
