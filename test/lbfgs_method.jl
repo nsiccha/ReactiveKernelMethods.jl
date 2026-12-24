@@ -72,6 +72,12 @@ end
         @test !short.converged
         @test short.evaluations == 1 + 3
         @test short.direction == short.gradient == -axis
+        # A position of another length than the method was built with is refused at the entry, by name. The
+        # interpreter would otherwise run on the pairs of the build. The method runs as before afterwards.
+        @test_throws DimensionMismatch("`position` has the axes (Base.OneTo($(N + 1)),), and the method is built " *
+            "for the axes (Base.OneTo($N),); build a method for each size") run((; position=zeros(N + 1), control))
+        @test_throws "`position` has the axes (Base.OneTo($(N - 1)),)" run((; position=zeros(N - 1), control))
+        @test run((; position=axis, control, max_iterations=1, first_step=8.0)).position == 0 .* axis
     end
 end
 

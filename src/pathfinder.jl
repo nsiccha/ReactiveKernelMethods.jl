@@ -264,7 +264,8 @@ of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings o
 are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
 `n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
 `run!` and `transition!` hold an input of a call to what this constructor asks of it, as [`lbfgs_method`](@ref)
-does: `n_draws_elbo = 0` is refused at a call as it is here.
+does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
+method was built with.
 """
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
@@ -303,6 +304,10 @@ proposal's at draw `m`, up to a constant, and `rng = random_stream(key)` is the 
 that the resampling takes. A call takes its stream as `rng = random_stream(key)` or one key from a Julia
 generator, `transition!(prepared, generator)`.
 
+The number of draws is fixed when the method is built: it is the length of the `log_ratios` given there, and
+`run!` and `transition!` refuse `log_ratios` of another length with a `DimensionMismatch` that names the input.
+Build one method for each number of draws.
+
 The results are `resampled`, `log_weights`, `pareto_shape`, `effective_size` and the stream `rng` after the draw.
 `log_weights`, with their Pareto shape, are those of [`psis_log_weights`](@ref), and `effective_size` is their
 [`kish_effective_size`](@ref). `resampled` holds as many draw numbers as there are draws, in increasing order:
@@ -324,5 +329,5 @@ function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng
         bindings=(; importance_weights=_importance_weights),
         hints=(; importance_weights=(zero(ratios), 0.0, 0.0)),
         outputs=(:resampled, :log_weights, :pareto_shape, :effective_size, :rng))
-    draws_from(again, :rng)
+    draws_from(_checks_entry(again), :rng)
 end

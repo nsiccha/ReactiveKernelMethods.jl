@@ -158,6 +158,34 @@ this file. An entry that breaks something a dependant relies on says
   `test/pathfinder_method.jl`, "a start that is drawn, and what the constructor
   refuses".
 
+### `run!` refuses an array of another length than `lbfgs_method`, `finite_start_method`, `pathfinder_method` or `importance_resampling_method` was built with
+
+- **Breaking, and a wrong result in 0.1.95: the interpreter took an array of
+  another length.** `run!` of an `importance_resampling_method` built for four
+  draws, with `log_ratios = zeros(2)`, returned `resampled == [1, 2, 0, 0]`
+  beside two `log_weights`: it ran over the ratios given and wrote into the
+  `resampled` of the build. `run!` of `lbfgs_method` with a `position` of
+  another length threw `DimensionMismatch("replacement slice axes")` when it
+  stored its first pair, or returned where the path ended before one. This is
+  by reading the source of 0.1.95; no run of 0.1.95 confirmed it.
+- **Now** `run!` and `transition!` of the four methods refuse, at the entry of
+  the call, every array whose axes are not those of the build, with a
+  `DimensionMismatch` that names the input and both axes:
+  "`log_ratios` has the axes (Base.OneTo(2),), and the method is built for the
+  axes (Base.OneTo(4),); build a method for each size". Build one method for
+  each number of draws and each number of coordinates.
+- **Compiled Julia refused such a call before,** with
+  `DimensionMismatch("Julia transition array axes")`. For these four methods
+  the words are now the ones above; the type of the error is the same.
+- The docstring of `importance_resampling_method` says that the number of draws
+  is fixed when the method is built, and those of the three others say it of
+  the number of coordinates.
+- The interpreter of the other methods of the package is unchanged.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights" and "a start that is drawn, and what the
+  constructor refuses"; `test/lbfgs_method.jl`, "the search doubles and bisects
+  to a step that meets both conditions".
+
 ## 0.1.95
 
 ### What changes for a text that built before

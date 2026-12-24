@@ -274,6 +274,9 @@ compiles, `jax_source` emits as a JAX module and `cpp_source` with `cpp_header` 
 of the transition, so a call can change them without a new build; `history_length` and `first_inverse_hessian`
 are fixed when the method is built. `run!` and `transition!` hold a setting of a call to what this constructor
 asks of it, and refuse it in the same words. The JAX module and the C++ source take the numbers they are given.
+The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`,
+or any other array of a call, whose axes are not those of the build, with a `DimensionMismatch` that names the
+input.
 
 The results are `position`, `logdensity` and `gradient` at the end of the path, `direction`, `converged`,
 `iterations` and `evaluations`, the number of calls of `value_and_gradient`. `direction` is the inverse Hessian
@@ -345,7 +348,7 @@ takes its stream as `rng = random_stream(key)` or one key from a Julia generator
 The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws.
 `finite` is false when no try gave finite values; `position` is then the last try. `init_radius` and `max_tries`
 are inputs of the transition, and `run!` and `transition!` refuse at a call the values that this constructor
-refuses.
+refuses, and an array whose axes are not those of the build.
 """
 function finite_start_method(; value_and_gradient, position::AbstractVector{Float64}, rng, control=(),
         init_radius=2, max_tries::Integer=100)
