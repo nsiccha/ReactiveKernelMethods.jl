@@ -371,7 +371,9 @@ input `n`, is refused where the method is built: test `n`, or give it in
 `pending = Vector{typeof(x)}(undef, n)` declares a bank: `n` values shaped like
 `x`, which is a number, an array or a named tuple of those. An update reads
 and writes one of them at a time, as `y = pending[i]` and `pending[i] = y`
-with `i` or `i + 1` for the index. The declaration allocates nothing. Each
+with `i` or `i + 1` for the index. The length `n` is an integer, an input or a
+power of an input such as `2^n`; one that the text computes is refused where
+the method is built. The declaration allocates nothing. Each
 field of the values is one array whose first axis counts the values, and these
 arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the

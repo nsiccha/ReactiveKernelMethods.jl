@@ -240,7 +240,7 @@ end
         worst_seen = max(worst_seen, abs(energy_error))
     end
 end
-# A length that the text computes and names first. What the build takes it for, the probe below says.
+# A length that the text computes and names first, as the length itself and as the power of one.
 @kernel names_its_length(max_depth) = begin
     observe_initial!(; z) = begin
         worst_level = zero(z.energy)
@@ -248,8 +248,22 @@ end
         by_level = Vector{typeof(worst_level)}(undef, levels)
         by_level[1] = z.energy
     end
-    observe_leaf!(; z, energy_error) = begin
-        worst_level = max(worst_level, abs(energy_error))
+end
+@kernel names_its_power(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = max_depth + 1
+        by_leaf = Vector{typeof(worst_level)}(undef, 2^levels)
+        by_leaf[1] = z.energy
+    end
+end
+# A length under a name that is a copy of an input: its value is the input's.
+@kernel copies_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        copied_depth = max_depth
+        by_copy = Vector{typeof(worst_level)}(undef, copied_depth)
+        by_copy[1] = z.energy
     end
 end
 
@@ -3518,17 +3532,23 @@ end
                 by_level = Vector{typeof(worst_level)}(undef, max_depth + 1)
             end
         end))
-    # A probe, nothing asserted: the same length under a name that the text assigns first. By reading, the
-    # build knows the type of a computed number and not its value, takes 0 for it and makes one entry.
-    named_length = ext_probe() do
-        local watched, state
-        watched = reactive_nuts_method(; value_and_gradient=target, observers=(names_its_length,))
-        state = reactive_nuts_state(watched; EXT_ARGS...)
-        "built; in a state of depth $(EXT_ARGS.max_depth) the array of `max_depth + 1` entries has " *
-            "$(length(read!(state, :by_level)))"
+    # The same length under a name that the text assigns first is refused when the method is built. The build
+    # knows the type of a computed number and not its value, and counted it as 0, which made one entry.
+    unknown_length(observer) = message(() -> begin
+        reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
+        "a method was built"
+    end)
+    known_lengths = "The length is an integer, an input as `max_depth`, or a power of an input as `2^max_depth`."
+    for (observer, declared) in (
+            (names_its_length, "`by_level = Vector{typeof(worst_level)}(undef, levels)`"),
+            (names_its_power, "`by_leaf = Vector{typeof(worst_level)}(undef, 2 ^ levels)`"))
+        words = unknown_length(observer)
+        @test occursin("$declared: the build has no number of entries for this array. `levels` counts as 0 there", words)
+        @test occursin(known_lengths, words)
     end
-    @info "probe: the length of an array under a name that the text assigns first" outcome = named_length
-    @test named_length isa String
+    # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
+    copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
+    @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin

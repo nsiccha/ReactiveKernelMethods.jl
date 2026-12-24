@@ -10,7 +10,8 @@
 # entries is one array with the entry index as its first axis, so an entry of
 # vectors is a row of a matrix. The number of entries is fixed when the method
 # is built: it is the value of `max_depth` in the example inputs. It can also
-# be an integer, or a power of an entry value, as in `2^max_depth`.
+# be an integer, or a power of an entry value, as in `2^max_depth`. A number
+# that the text computes is no such length (`_check_bank_length`).
 struct _KernelBank
     slots::Any      # the array of each field, in the shape of an entry
     like::Any       # the fields of the entry it was declared with
@@ -30,8 +31,27 @@ function _bind_name!(s, name::Symbol, @nospecialize(value))
     (haskey(s.arguments, name) ? s.arguments : s.records)[name] = value
 end
 
-# The storage for entries like `like`. `capacity` is a quantity or an integer.
-Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(like), capacity)
+# The layouts keep the value of an input, of an integer and of a copy of one,
+# and of a number that an equation computes only its type, as a zero
+# (`_layout_call`). Taken for a length, that zero made a bank of one entry, and
+# every later entry had no place. So a zero is a length only as an input's own.
+function _check_bank_length(ctx, name::Symbol, counted::Symbol, n::Integer, written::Expr)
+    n > 0 || counted in ctx.entries || throw(ArgumentError(
+        "`$name = $written`: the build has no number of entries for this array. `$(_bank_length_name(written))` " *
+        "counts as 0 there, as every number does that the text computes: the build knows its type and not its " *
+        "value. The length is an integer, an input as `max_depth`, or a power of an input as `2^max_depth`. An " *
+        "array in the shape of another value starts from that value, as `zero(x)`"))
+    nothing
+end
+# The name in the length of a declaration as written: `n` of `n` and of `2^n`.
+function _bank_length_name(written::Expr)
+    n = last(written.args)
+    Meta.isexpr(n, :call, 3) ? last(n.args) : n
+end
+
+# The storage for entries like `like`. `capacity` is a quantity or an integer,
+# and `written` the right side of the declaration, for a refusal.
+Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(like), capacity, written::Expr)
     ctx = s.source
     stem = _kernel_ref(s, name)
     if stem isa _KernelBank
@@ -54,6 +74,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         else
             sized = capacity isa Symbol ? (field, capacity) : capacity isa _BankPower ? (field, capacity.exponent) : (field,)
             _layout_rule!(ctx, (slot,), sized) do args
+                length(sized) == 2 && args[2] isa Integer && _check_bank_length(ctx, name, sized[2], args[2], written)
                 n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
                 n isa Integer || throw(ArgumentError("the number of entries of the bank $name must be an integer"))
                 x, n = args[1], max(Int(n), 1)
@@ -75,10 +96,10 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
 end
 
 # `name = Vector{typeof(like)}(undef, capacity)`.
-Base.@nospecializeinfer function _kernel_bank_declare!(s, name::Symbol, @nospecialize(like), capacity)
+Base.@nospecializeinfer function _kernel_bank_declare!(s, name::Symbol, @nospecialize(like), capacity, written::Expr)
     capacity isa Union{Symbol,Integer,_BankPower} || throw(ArgumentError(
         "the number of entries of the bank $name must be a name, an integer or a power of a name such as `2^n`"))
-    _kernel_bank!(s, name, like, capacity)
+    _kernel_bank!(s, name, like, capacity, written)
     Sequence()
 end
 
@@ -178,7 +199,7 @@ function _kr_bank_assignment(lhs, rhs, env, plain, assign)
         power = Meta.isexpr(n, :call, 3) && n.args[1] === :^ && n.args[2] isa Integer && _is_dotted_name(n.args[3])
         capacity = n isa Integer ? n : power ? _kr_call(:_BankPower, n.args[2], _kr_call(:_kernel_slots, _kr_member(n.args[3], env))) :
             _kr_call(:_kernel_slots, _kr_member(n, env))
-        return _kr_call(:_kernel_bank_declare!, env, QuoteNode(lhs), _kr_member(like, env), capacity)
+        return _kr_call(:_kernel_bank_declare!, env, QuoteNode(lhs), _kr_member(like, env), capacity, QuoteNode(rhs))
     end
     entry = _kr_bank_entry(lhs)
     if !isnothing(entry)

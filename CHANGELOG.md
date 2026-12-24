@@ -556,6 +556,19 @@ this file. An entry that breaks something a dependant relies on says
   manual also names as a limit of this version what is taken without a
   word: a size that happens to be 5, 7 or 128 is taken for the dimension,
   the depth or `2^depth`.
+- **Breaking: an array whose length the text computes is refused.** In a
+  `@kernel` state, `levels = max_depth + 1` and then
+  `rows = Vector{typeof(x)}(undef, levels)`, or `undef, 2^levels`, was built
+  as an array of one entry, without a word: the build knows the type of a
+  computed number and counts its value as 0. A write to a second entry was
+  an index error in Julia, and an emitted JAX module that runs under `jit`
+  without `checkify` dropped it. This holds for the text of a state that a
+  caller transitions as well as for an observer's. The method is now refused
+  where it is built, in words that show the declaration. What to write: a
+  length that is an integer, an input, a copy of one of these, or a power of
+  an input such as `2^max_depth`. A state of one's own and a chain also take
+  the computed length as an input; a NUTS state follows the depth and
+  `2^depth` alone.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also
