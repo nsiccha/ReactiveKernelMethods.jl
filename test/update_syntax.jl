@@ -1258,6 +1258,79 @@ end
         raise_handed!(__self__)
     end
 end
+# What an update does with an entry of an argument, or by a copy onto it. A plain value is held in a copy, and
+# a record that is handed whole is not.
+@kernel mark_handed!(state) = begin
+    state.xs[1] = 10state.a
+end
+@kernel mark_free!(v, by) = begin
+    v[1] = 10by
+end
+@kernel told_parts(a, xs, ys) = begin
+    mark!(v) = begin
+        v[1] = 10a
+    end
+    # The next round reads an entry for the next entry alone.
+    sum_up!(v) = begin
+        for i in 2:length(v)
+            v[i] += v[i - 1]
+        end
+    end
+    onto!(to, from) = begin
+        copy!(to, from)
+    end
+    # What the first statement gives the name is lost with the entry.
+    start_anew!(v) = begin
+        v = zero(v)
+        v[1] = 10a
+    end
+    mark_and_sum!(v) = begin
+        v[1] = 10a
+        a = sum(v)
+    end
+    marked!(v) = begin
+        v[1] = 10a
+        return v
+    end
+    taken!(to, from) = begin
+        copy!(to, from)
+        return to
+    end
+    marks!() = begin
+        mark!(xs)
+    end
+    sums_up!() = begin
+        sum_up!(xs)
+    end
+    copies!() = begin
+        onto!(xs, ys)
+    end
+    starts_anew!() = begin
+        start_anew!(xs)
+    end
+    marks_free!() = begin
+        mark_free!(xs, a)
+    end
+    marks_and_sums!() = begin
+        mark_and_sum!(xs)
+    end
+    takes_marked!() = begin
+        xs = marked!(xs)
+    end
+    takes_copied!() = begin
+        xs = taken!(xs, ys)
+    end
+    marks_handed!() = begin
+        mark_handed!(__self__)
+    end
+    # The update of `copies!`, told two records.
+    copies_a_record!() = begin
+        point = (; first=a, second=2a)
+        other = (; first=3a, second=4a)
+        onto!(point, other)
+        a = point.first + point.second
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -2853,5 +2926,40 @@ end
         s = build(name)
         @test only(values(run!(s))) == expected
         @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+end
+
+@testset "a write into an argument that was told as a value, and that nothing reads, is refused where the method is built" begin
+    build(name) = compile_state_transition(UpdateSyntax.told_parts, name, (; a=1.0, xs=[1.0, 2.0], ys=[3.0, 4.0]);
+        outputs=(:a, :xs))
+    words(name) = try
+        build(name)
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @testset "$name" for (name, update, argument, statement, instead) in (
+            (:marks!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."),
+            (:sums_up!, "sum_up!", "v", "v[i] += v[i - 1]", "s.v[...] = ..."),
+            (:copies!, "onto!", "to", "copy!(to, from)", "copy!(s.to, ...)"),
+            (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."))
+        text = words(name)
+        @test first(split(text, '\n')) == "ArgumentError: `$update` writes into `$argument`, an argument that is a plain value " *
+            "in this call, in `$statement`, and nothing else in it reads `$argument` after that"
+        @test occursin("update_syntax.jl:", text)
+        @test occursin("Return the value and let the caller take it, as in `$argument = $update(...)`; or have the update " *
+            "handed the state that holds the value, and write through a dot, as in `$instead`.", text)
+    end
+    # The first of the two statements that are lost is the one that is said.
+    @test startswith(words(:starts_anew!), "ArgumentError: `start_anew!` assigns `v`, the name of one of its arguments, in " *
+        "`v = zero(v)`, and nothing else in it reads `v` after that")
+    # Built: the update reads what it wrote, or returns it; it is handed the state whole; or the argument is a
+    # record, onto which the same text copies that is refused for a value.
+    @testset "$name" for (name, expected) in ((:marks_and_sums!, (12.0, [1.0, 2.0])), (:takes_marked!, (1.0, [10.0, 2.0])),
+            (:takes_copied!, (1.0, [3.0, 4.0])), (:marks_handed!, (1.0, [10.0, 2.0])),
+            (:copies_a_record!, (7.0, [1.0, 2.0])))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
 end

@@ -872,16 +872,20 @@ this file. An entry that breaks something a dependant relies on says
   statement, with the file and the line below. It holds for a method of a
   state, for a free update, and for the rules and the observers of another
   package.
+- **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
+  argument that the call gives as a plain value, and nothing in the update
+  reads `x` afterwards. The copy took the write, and the caller's array
+  stayed as it was. A record or a state that is handed whole takes the
+  write, as in `copy!(z, z0)` for a phase point `z`, so one text can be built
+  for one call and refused for another.
 - What to change. Return the value and let the caller take it, as in
   `total = add!(total, xs)`; or assign a field of the state's own, under
   another name than the argument's; or hand the update the state and write
-  through a dot, as in `s.total += xs[i]`.
+  through a dot, as in `s.total += xs[i]` and `s.x[i] = v`.
 - What is built as before: an update that reads the name after the
   assignment, wherever its text can come to the read, also in the next round
   of a loop and in an arm that a build cuts; one that returns the name; and
-  every write through a state or a record that is handed whole. `x[i] = v`
-  and `copy!(x, v)` on an argument are taken as before. They change the
-  update's copy too, where `x` is a value and no record.
+  every write through a state or a record that is handed whole.
 - Tested in `test/update_syntax.jl` and, for a rule and an observer, in
   `test/extensions.jl`.
 

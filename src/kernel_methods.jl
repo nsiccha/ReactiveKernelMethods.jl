@@ -2053,6 +2053,10 @@ end
 # round of a loop and in an arm that a build cuts. A read that only gives the
 # name its next value is none, as in `total += xs[i]` in a loop: the sum is
 # lost all the same.
+#
+# `x[i] = v` and `copy!(x, v)` write into that copy too, where the call gives
+# `x` as a plain value. A record that is handed whole is not copied, so there
+# the write arrives, and the call decides (`_kernel_lost`).
 
 # The names among `names` that `x` reads. The name of a keyword or of a field
 # that `x` makes is no read, and neither is the variable of a generator.
@@ -2066,10 +2070,10 @@ end
 _kr_calls_update(x) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
     (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS)) || any(_kr_calls_update,x.args))
 # The names that are read from `x` on, where `live` are those read after it.
-# Each assignment to a name that is not among those goes to `found`, as the
-# name, the statement and its line: the last one in the text comes first.
-# `loop` holds what is read where the loop around `x` ends and where its next
-# round begins.
+# Each assignment to a name that is not among those goes to `found`, as `:name`
+# or, for a write into an entry and a copy, `:part`, with the name, the statement
+# and its line: the last one in the text comes first. `loop` holds what is read
+# where the loop around `x` ends and where its next round begins.
 function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, loop=nothing)
     before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,loop)
     x isa Expr || return _kr_reads!(copy(live),x,names)
@@ -2113,30 +2117,45 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         return before(macroexpand(caller,x),live)
     elseif x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
         lhs, rhs = x.args
-        assigned, after = Set{Symbol}(), copy(live)
+        assigned, entered, after = Set{Symbol}(), Set{Symbol}(), copy(live)
         for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,)), name in (Meta.isexpr(t,:parameters) ? t.args : (t,))
-            # `v[i] = x` and `s.field = x` use what the name holds.
-            name isa Symbol ? name in names && push!(assigned,name) : _kr_reads!(after,name,names)
+            if name isa Symbol
+                name in names && push!(assigned,name)
+            elseif Meta.isexpr(name,:ref) && first(name.args) in names
+                push!(entered,first(name.args))
+                foreach(i -> _kr_reads!(after,i,names),name.args[2:end])
+            else
+                _kr_reads!(after,name,names)       # `s.field = x` uses what the name holds
+            end
         end
-        unread = setdiff(assigned,after)
-        isempty(unread) || push!(found,(first(sort!(collect(unread))),x,line))
+        unread, lost = setdiff(assigned,after), setdiff(entered,after)
+        isempty(lost) || push!(found,(:part,first(sort!(collect(lost))),x,line))
+        isempty(unread) || push!(found,(:name,first(sort!(collect(unread))),x,line))
         setdiff!(after,assigned)
         # The value of a name that nothing reads: what it is computed from is not read for that name's own sake.
         # An update that computes it may keep what it is told, so there each read counts.
-        own = lhs isa Symbol && !_kr_calls_update(rhs) ? unread : Set{Symbol}()
+        own = (lhs isa Symbol || Meta.isexpr(lhs,:ref)) && !_kr_calls_update(rhs) ? union(unread,lost) : Set{Symbol}()
         haskey(_kr_updates,x.head) && union!(after,setdiff(assigned,own))
         # `a = b = x` gives `a` what `b` holds.
         Meta.isexpr(rhs,:(=)) && _kr_reads!(after,first(rhs.args),names)
         return setdiff(before(rhs,after),own)
+    elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES && x.args[2] in names
+        name, from = x.args[2:3]
+        after = _kr_reads!(copy(live),from,names)
+        name in live && return after
+        push!(found,(:part,name,x,line))
+        return _kr_calls_update(from) ? after : setdiff(after,(name,))
     end
     _kr_reads!(copy(live),x,names)
 end
-# The first such assignment of an update, or nothing.
+# What an update assigns and nothing reads: the first assignment to the name of an argument, or nothing, and for each
+# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line.
 function _kr_unread(name::Symbol, arguments, body, caller::Module, line)
-    endswith(String(name),'!') || return nothing
     found = Any[]
-    _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
-    isempty(found) ? nothing : last(found)
+    endswith(String(name),'!') && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
+    of(kind) = Any[f[2:4] for f in Iterators.reverse(found) if first(f) === kind]
+    names = of(:name)
+    isempty(names) ? nothing : first(names), unique(first,of(:part))
 end
 @noinline _kernel_unread(update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode) = throw(ArgumentError(
     "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
@@ -2144,6 +2163,18 @@ end
     "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
     "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
     "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."))
+# The same for a write into an entry of an argument and for a copy onto it, where this call gives a plain value. What
+# is no single quantity in the update's scope is a record, whose fields are the caller's.
+function _kernel_lost(s, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
+    slot = get(s.arguments,name,nothing)
+    slot isa Symbol && slot !== :self || return
+    instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
+    throw(ArgumentError("`$update` writes into `$name`, an argument that is a plain value in this call, in " *
+        "`$(_statement_said(statement))`, and nothing else in it reads `$name` after that$(_place_said(line))\n" *
+        "Such a write changes the update's copy of what it was told, and not the caller's value. Return the value and " *
+        "let the caller take it, as in `$name = $update(...)`; or have the update handed the state that holds the value, " *
+        "and write through a dot, as in `$instead`."))
+end
 
 # Arguments with a default are a name and the assignment that gives it.
 function _kr_signature(args, what)
@@ -2282,7 +2313,7 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
     body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
-    unread = _kr_unread(name,[pos;kw],authored,caller,line)
+    unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -2325,6 +2356,7 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     built = _kr_mark_known(body,once,added,env)
     # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
     built = _kr_block(built,env,line,caller,false)
+    isempty(lost) || (built = Expr(:block,(_kr_call(:_kernel_lost,env,QuoteNode(name),QuoteNode.(l)...) for l in lost)...,built))
     isnothing(unread) || (built = _kr_call(:_kernel_unread,QuoteNode(name),QuoteNode.(unread)...))
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
