@@ -133,7 +133,8 @@ end
     pair = unit_pair(position)
     return pair
 end
-# The two in a list, which is an array and yet no array of numbers.
+# The two in a list, which is an array and yet no array of numbers. It is for Julia alone: JAX has no array of a number
+# and a vector.
 @traceable unit_list(position) = Any[-dot(position, position) / 2, -position]
 @kernel returning_called_list(position, control) = begin
     return unit_list(position)
