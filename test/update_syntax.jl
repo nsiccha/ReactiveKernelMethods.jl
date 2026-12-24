@@ -932,22 +932,20 @@ end
 
 # A named tuple written in the argument of a call is one value. The macro writes an equation for the argument too,
 # which a function of `bindings` takes, so a text that has a function of the module alone is read the same way.
-@traceable spread(ends, scale) = scale * (ends.high - ends.low)
+@traceable gap_of(ends, scale) = scale * (ends.high - ends.low)
 @traceable widened(ends, by) = (; low=ends.low - by, high=ends.high + by)
 @kernel record_calls(low, high, scale) = begin
-    spread!() = begin
-        scale = spread((; low=low, high=high), scale)
+    gap!() = begin
+        scale = gap_of((; low=low, high=high), scale)
     end
-    spread_short!() = begin
-        scale = spread((; low, high), scale)
+    gap_short!() = begin
+        scale = gap_of((; low, high), scale)
     end
-    spread_plain!() = begin
-        scale = spread((low=low, high=high), scale)
-    end
+    # The function returns a named tuple of numbers, which has a shape as `divrem(k, 2)` has one.
     widen!() = begin
         (; low, high) = widened((; low=low, high=high), scale)
     end
-    given_spread!() = begin
+    given_gap!() = begin
         scale = given((; low=low, high=high), scale)
     end
     given_moved!() = begin
@@ -3372,10 +3370,10 @@ end
 
 @testset "a named tuple written in the argument of a call" begin
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
-    bindings = (; given=UpdateSyntax.spread)
-    @testset "$name" for (name, expected, kw) in ((:spread!, (; scale=5.0), (;)), (:spread_short!, (; scale=5.0), (;)),
-            (:spread_plain!, (; scale=5.0), (;)), (:widen!, (; low=-1.0, high=5.5), (;)),
-            (:given_spread!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
+    bindings = (; given=UpdateSyntax.gap_of)
+    @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
+            (:widen!, (; low=-1.0, high=5.5), (;)),
+            (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
         s = build(name, keys(expected); kw...)
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)

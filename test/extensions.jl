@@ -1221,6 +1221,12 @@ end
     # array and one that returns an array have none.
     @test R._joint_example(divrem, Any[5, 2]) === (0, 0)
     @test R._joint_example(frexp, Any[8.0]) === (0.0, 0)
+    # Under names, and of a named tuple of numbers, as the functions of dual averaging have them.
+    named = (; low=1.0, count=2)
+    @test R._joint_example(x -> (; low=x, count=1), Any[3.0]) === (; low=0.0, count=0)
+    @test R._joint_example((r, by) -> (; low=r.low + by, count=r.count + 1), Any[named, 1.0]) === (; low=0.0, count=0)
+    @test R._joint_example(r -> sum(r.low), Any[(; low=[1.0, 2.0])]) === R._unknown_layout
+    @test R._joint_example(r -> (; low=r.low, again=rand()), Any[named]) === R._unknown_layout
     @test all(x -> x === R._unknown_layout, (R._joint_example(x -> (x, rand()), Any[1.0]),
         R._joint_example(extrema, Any[[1.0, 2.0]]), R._joint_example(x -> (x, [x]), Any[1.0]), R._joint_example(sin, Any[1.0])))
     splits_five = compile_state_transition(splits_inside, :go!, (; k=5); outputs=(:folded,))

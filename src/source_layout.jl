@@ -454,17 +454,21 @@ function _outer_example(@nospecialize(a), @nospecialize(b))
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
 
-# Several numbers that a function of Julia returns together, as `divrem(k, 2)`.
-# As for one number, inference reads the function's code and never runs it, and
-# only a pure function has a layout.
+# Several numbers that a function of Julia returns together, as `divrem(k, 2)`,
+# or under names, as `(; mu, m) = restart(step_size)`. It may take numbers
+# together too, as `update((; mu, m), rate)`. As for one number, inference
+# reads the function's code and never runs it, and only a pure function has a
+# layout.
 function _joint_example(@nospecialize(fn), args::Vector{Any})
-    all(a -> a isa Number, args) || return _unknown_layout
+    all(a -> a isa Number || _is_numbers(a), args) || return _unknown_layout
     T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
-    !isnothing(T) && T <: Tuple && isbitstype(T) || return _unknown_layout
+    !isnothing(T) && T <: Union{Tuple,NamedTuple} && isbitstype(T) || return _unknown_layout
     parts = Any[fieldtypes(T)...]
     !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
-    Tuple(Any[zero(t) for t in parts])
+    zeros = Tuple(Any[zero(t) for t in parts])
+    T <: NamedTuple ? NamedTuple{fieldnames(T)}(zeros) : zeros
 end
+_is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && all(i -> getfield(x, i) isa Number, 1:nfields(x))
 
 # A call with keywords on numbers, or entry by entry over arrays when dotted.
 # As for `_layout_call`, inference reads the function's code and never runs it.

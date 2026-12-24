@@ -953,11 +953,16 @@ this file. An entry that breaks something a dependant relies on says
 
 ### An update can write a named tuple in the argument of a call
 
-- `scale = spread((; low=low, high=high), scale)` in an update builds, for a
+- `scale = gap_of((; low=low, high=high), scale)` in an update builds, for a
   function of the module and for one given in `bindings`. Up to 0.1.95 the
   definition of the kernel stopped with `syntax: invalid syntax ; low = low,
   high = high`, whatever the function was. The way around it was a line of
   its own, `ends = (; low, high)`, and `ends` in the call.
+- `(; low, high) = widened(ends, by)` builds too where `widened` is a
+  function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
+  build knew the shape of one number and of a plain tuple of numbers, and
+  only of numbers. It now knows it for named tuples too, as the argument and
+  as the result. As before, the function is not run for it and has to be pure.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
