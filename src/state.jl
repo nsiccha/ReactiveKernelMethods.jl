@@ -9,9 +9,13 @@ struct Quantity
     name::Symbol
     dependencies::Tuple{Vararg{Symbol}}
     kernel::Union{Nothing,_MethodKernel}
+    # One constructor for every kernel and every count of dependencies: a kernel's type holds its argument
+    # names, and a tuple's type its length (the rule at the head of bindings.jl).
+    Base.@nospecializeinfer Quantity(name::Symbol, @nospecialize(dependencies::Tuple), @nospecialize(kernel)) =
+        new(name, dependencies, kernel)
 end
 Quantity(name::Symbol) = Quantity(name, (), nothing)
-Quantity(name::Symbol, deps, kernel) = Quantity(name, Tuple(deps), kernel)
+Base.@nospecializeinfer Quantity(name::Symbol, @nospecialize(deps), @nospecialize(kernel)) = Quantity(name, Tuple(deps), kernel)
 
 # ---- What holds at entry -------------------------------------------------------
 #

@@ -15,7 +15,8 @@ makedocs(
         devbranch = "master",
     ),
     pages = [
-        "Authoring" => ["Harmonic trajectory" => "index.md", "Random draws" => "draws.md"],
+        "Authoring" => ["Harmonic trajectory" => "index.md", "Random draws" => "draws.md",
+            "Adding code to a sampler" => "extending.md"],
         "Samplers" => [
             "Metropolis–Hastings" => "samplers/metropolis.md",
             "Hamiltonian Monte Carlo" => "samplers/hmc.md",

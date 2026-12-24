@@ -530,13 +530,32 @@ returns the emitted driver.
 For repeated transitions, prepare `template = NamedTuple{program.inputs}(prototypes)`
 once. `resolved_inputs(template, (; key, position, logdensity, gradient))`
 replaces those four fields and borrows the other values in signature order.
-Pass the result as `transition!(workspace, destinations, oracle!; inputs=args)`.
+Bind the target with `bound = bind_julia_oracle(workspace, oracle!)` and pass
+the result as `transition!(workspace, destinations, bound; inputs=args)`.
 
-From 0.1.7, a downstream package can train this Julia sampler once and use it
-with new callable types. Bind each model with
-`bound = bind_julia_oracle(workspace, oracle!)` and pass `bound` to
-`transition!`. Keep the model out of the control and workspace types. Supply
-fresh or recomputed density and gradient inputs when changing the target.
+`bound` is of one type for every target, so Julia compiles the transition once
+for a workspace's types, and for a new `oracle!` only the call of `oracle!`
+itself. `transition!` takes `oracle!` in the handle's place too and computes
+the same, compiled again for every new function. The handle holds the target
+as `Any`, so each call of the target is dispatched at run time: about 65 ns
+for each gradient of an 8-coordinate Gaussian, and nothing that showed beside
+the host's spread for a 56-coordinate panel model differentiated by Enzyme; it
+allocates nothing ([measured](benchmark/precompile/heldout/README.md)).
+
+[`examples/samplers/nuts.jl`](examples/samplers/nuts.jl) is this first use
+from the method to the result. From 0.1.95 the image of an installed package
+holds the transition that the example runs: the NUTS workload makes the
+example's call, under either stopping rule. Its types are a `Vector{Float64}`
+position, a `UInt64` key, no control (`control=()`), the diagonal metric,
+`gradient=:eval` and every output of `nuts_outputs(method)`. The number of
+coordinates and `max_depth` are values of a workspace and not types, so they
+can be any. A call with another control's type or another list of outputs has
+its transition compiled at the first call, once for every bound target.
+
+From 0.1.7, a downstream package can train this Julia sampler once in the same
+way and use it with new callable types. Keep the model out of the control and
+workspace types. Supply fresh or recomputed density and gradient inputs when
+changing the target.
 The [downstream package fixture](test/precompile_consumer/RKMSamplerConsumer/src/RKMSamplerConsumer.jl)
 shows the two top-level precompile workloads. The first prepares the kernel
 methods. The second prepares a workspace and runs the transition with a
@@ -612,7 +631,10 @@ source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
 and WebAssembly. ESS and R-hat follow numpyro 0.22's `effective_sample_size`
 and `split_gelman_rubin`; PSIS follows arviz-stats 1.3's `psislw`.
 `test/diagnostics.jl` holds them to those libraries' recorded outputs, ESS and
-R-hat within 1e-9 and PSIS within 1e-12, natively and on each target.
+R-hat within 1e-9 and PSIS within 1e-12, natively and on each target. The ESS
+has one bound that numpyro's has not, the one of Stan's estimator: it is never
+negative and at most `m n log10(m n)` for `m n` draws, and a recorded value of
+numpyro's above that is held at the bound.
 
 ```julia
 using ReactiveKernelMethods
@@ -652,7 +674,11 @@ effective = kish_effective_size(log_weights, n)
   precision, and `n` has to be a 64-bit integer.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
-  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
+  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first. It
+  shares their upper bound, `m n log10(m n)`, which draws that go back and
+  forth around their mean reach, and which is below `m n` for fewer than ten
+  draws. It does not add the term those three add for such draws before the
+  bound.
   `split_rhat(Z, m, n)` leaves out the middle draw of an odd length. Both take
   the values as they are given; `coordinate_ess_rhat` passes them the normal
   scores of the ranks. A constant coordinate gives NaN.

@@ -119,7 +119,7 @@ end
 """
     riemannian_hmc(value_and_gradient, metric_and_jacobian; position, noise, uniform,
                    step_size, n_steps, control=(), metric_only=nothing, max_iterations=50,
-                   tolerance=32eps(eltype(position)), reverse_tolerance=...)
+                   tolerance=32eps(eltype(position)), reverse_tolerance=..., bindings=(;))
 
 One Riemannian HMC transition with a dense position-dependent mass matrix.
 The target returns `(logdensity, gradient)`. The metric returns `(G, dG)`
@@ -143,13 +143,18 @@ The returned position, log density, gradient and unflipped momentum describe
 the accepted phase point (the starting point after rejection). Diagnostics
 include convergence in both directions, reconstruction error, and the log
 acceptance probability. See Girolami & Calderhead (2011), generalized leapfrog.
+
+`bindings=(; generalized_leapfrog! = my_step!)` puts a routine in place of the implicit step (manual:
+"Adding code to a sampler"). The routine takes `(z; step_size, max_iterations, tolerance)` and calls the
+step it replaces as `next`. It reads its arguments and what they hold, and writes of the phase point
+what the standard step writes.
 """
 function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         position::AbstractVector{T}, noise=nothing, uniform=nothing, step_size, n_steps::Integer,
         control=(), metric_only=nothing, max_iterations::Integer=50, tolerance=32eps(eltype(position)),
         reverse_tolerance=16 * tolerance, cached=nothing,
         bindings::NamedTuple=(;)) where {T<:Union{Float32,Float64}}
-    # `bindings` replaces routines of `_RIEMANNIAN_OPEN`; it is not public yet.
+    # `bindings` replaces routines of `_RIEMANNIAN_OPEN`.
     replaced = _riemannian_replaced(bindings)
     q = Vector{T}(position)
     d = length(q)

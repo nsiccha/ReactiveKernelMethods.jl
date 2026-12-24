@@ -99,21 +99,69 @@ and each name of `using mod: ...` or `import mod: ...`.
 function module_names(tree, mod::Symbol)
     aliases = module_aliases(tree, mod)
     found = Symbol[]
-    walk_expr(tree) do x
-        x isa Expr || return
-        if x.head === :. && length(x.args) == 2 && x.args[1] in aliases && x.args[2] isa QuoteNode &&
-                x.args[2].value isa Symbol
-            push!(found, x.args[2].value)
-        elseif x.head in (:import, :using)
-            for a in x.args
-                a isa Expr && a.head === :(:) && _import_name(a.args[1]) == [mod] || continue
-                for item in a.args[2:end]
-                    name = _import_name(item)
-                    isnothing(name) || push!(found, last(name))
-                end
+    walk_expr(x -> append!(found, _named_here(x, mod, aliases)), tree)
+    found
+end
+
+# The bindings of `mod` that the node `x` names by itself, not counting what
+# stands below it: one place each.
+function _named_here(x, mod::Symbol, aliases)
+    found = Symbol[]
+    x isa Expr || return found
+    if x.head === :. && length(x.args) == 2 && x.args[1] in aliases && x.args[2] isa QuoteNode &&
+            x.args[2].value isa Symbol
+        push!(found, x.args[2].value)
+    elseif x.head in (:import, :using)
+        for a in x.args
+            a isa Expr && a.head === :(:) && _import_name(a.args[1]) == [mod] || continue
+            for item in a.args[2:end]
+                name = _import_name(item)
+                isnothing(name) || push!(found, last(name))
             end
         end
     end
+    found
+end
+
+# `@static if isdefined(mod, :name) ... end`: the pair of `name` and the `if`,
+# else `nothing`. The module is written by its own name, not by an alias.
+function _static_defined(x, mod::Symbol)
+    x isa Expr && x.head === :macrocall && length(x.args) == 3 && x.args[1] === Symbol("@static") || return nothing
+    test = x.args[3]
+    test isa Expr && test.head === :if && length(test.args) >= 2 || return nothing
+    asked = test.args[1]
+    asked isa Expr && asked.head === :call && length(asked.args) == 3 && asked.args[1] === :isdefined &&
+        asked.args[2] === mod && asked.args[3] isa QuoteNode && asked.args[3].value isa Symbol || return nothing
+    asked.args[3].value => test
+end
+
+"""
+    names_where_defined(tree, mod::Symbol) -> Vector{Symbol}
+
+The entries of `module_names(tree, mod)` that are compiled only where `mod`
+has the name: each place that names `name` in the first arm of an
+`@static if isdefined(mod, :name)`, at any depth below it. A place in another
+arm of that test, under the test of another name or of another module, or
+under an `if` without `@static` is not among them.
+"""
+function names_where_defined(tree, mod::Symbol)
+    aliases = module_aliases(tree, mod)
+    found = Symbol[]
+    function visit(x, tested)
+        append!(found, filter(in(tested), _named_here(x, mod, aliases)))
+        x isa Expr || return nothing
+        guarded = _static_defined(x, mod)
+        if isnothing(guarded)
+            foreach(a -> visit(a, tested), x.args)
+        else
+            name, test = guarded
+            visit(test.args[1], tested)
+            visit(test.args[2], (tested..., name))
+            foreach(a -> visit(a, tested), test.args[3:end])
+        end
+        nothing
+    end
+    visit(tree, ())
     found
 end
 

@@ -373,22 +373,36 @@ function _join_facts(left::Vector{_ValidityFact}, right::Vector{_ValidityFact}, 
     facts
 end
 
-# The `i`th output of a kernel, if its equation is `true` or `false`.
-_literal_bool(kernel, i) = nothing
-function _literal_bool(kernel::PureKernel, i)
-    want = kernel.want isa Symbol ? (kernel.want,) : kernel.want
-    spec = kernel.spec
-    id = _field_id(spec, spec.ports[want[i]])
-    for recipe in spec.graph.recipes
-        any(v -> _field_id(spec, v) == id, recipe.outputs) || continue
-        return recipe.source isa Bool ? recipe.source : nothing
+# The `i`th output of a kernel, if its equation is `true` or `false`. A pure kernel's type holds its argument
+# names and its generated function, and a method has a kernel for nearly every equation. So this is one method
+# for all of them, by the rule at the head of bindings.jl: `getfield` reads the kernel, and no closure holds
+# its specification. `_field_id` takes a `KernelSpec` and nothing else, and the `getproperty` of a `KernelSpec`
+# answers `ports` and `graph` with the fields of those names.
+Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
+    kernel isa PureKernel || return nothing
+    want = getfield(kernel, :want)
+    name = want isa Symbol ? (want,)[i] : want isa Tuple ? getfield(want, i) : want[i]
+    spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
+    id = _field_id(spec, getfield(spec, :ports)[name])
+    for recipe in getfield(spec, :graph).recipes
+        # A tuple at the pinned ReactiveKernels. `nfields` of anything else would
+        # count something other than its outputs, so anything else is refused.
+        outputs = recipe.outputs::Tuple
+        for k in 1:nfields(outputs)
+            _field_id(spec, getfield(outputs, k)) == id || continue
+            return recipe.source isa Bool ? recipe.source : nothing
+        end
     end
     nothing
 end
 function _const_bool_recipe(graph, name)
-    q = graph.quantities[graph.index[name]]
-    q.kernel isa PureKernel && length(q.kernel.spec.graph.recipes) == 1 || return nothing
-    _literal_bool(q.kernel, 1)
+    kernel = graph.quantities[graph.index[name]].kernel
+    kernel isa PureKernel || return nothing
+    spec = getfield(kernel, :spec)
+    # The same field: a specification of another kind is read as before.
+    recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
+    length(recipes) == 1 || return nothing
+    _literal_bool(kernel, 1)
 end
 
 function _known_bool_condition(s, name)

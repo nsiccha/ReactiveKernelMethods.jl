@@ -22,5 +22,8 @@ function oracle!(gradient, q, control)
     -dot(q,q)/2
 end
 args = Tuple(NamedTuple{inputs}(prototypes))
-result = NamedTuple{outputs}(transition!(native, destinations, oracle!; inputs=args))
+# The handle is of one type for every target, so Julia compiles the transition once
+# for a workspace's types. The image of an installed package holds it for this call.
+bound = bind_julia_oracle(native, oracle!)
+result = NamedTuple{outputs}(transition!(native, destinations, bound; inputs=args))
 @show result.position result.logdensity result.n_states result.depth result.turning result.diverged result.acceptance_rate calls[]
