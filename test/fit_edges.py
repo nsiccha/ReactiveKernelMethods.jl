@@ -153,7 +153,8 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
 
     # A resume goes on only with the runner files the run began with. The
     # identity is compared before any fit's status is read, so a finished run
-    # shows it without a fit. A refusal leaves the run as it was.
+    # shows it without a fit. A refusal writes an `error-*.json` beside the
+    # manifest and leaves the manifest as it was.
     assert set(result["identity"]["environment"]["runtime"]) == set(RUNNER_FILES)
     assert check_changed_files(lambda: run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True),
                                RUNNER_FILES) == result
