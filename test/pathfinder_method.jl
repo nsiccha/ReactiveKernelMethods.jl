@@ -76,6 +76,17 @@ end
         @test out.spread == ones(N)
         @test out.log_ratios ≈ fill(N * log(2π) / 2, DRAWS) rtol = 1e-9
         @test out.rng == (; key=way, counter=DRAWS * N + 1)
+        @test out.finite
+        # Two other paths have no iterate after their first point: one that starts at the maximum, where the
+        # gradient test holds, and one that may take no iteration. Both keep the same kind of Gaussian.
+        top = run((; position=MODE, control, rng=random_stream(way)))
+        @test top.converged && top.finite && top.iterations == 0
+        @test top.best_iteration == 0 && top.elbo == -Inf
+        @test top.mean == MODE && top.spread == ones(N)
+        none = run((; position=start, control, rng=random_stream(way), max_iterations=0))
+        @test !none.converged && none.finite && none.iterations == 0
+        @test none.best_iteration == 0 && none.elbo == -Inf
+        @test none.mean ≈ MODE rtol = 1e-14
     end
 end
 
@@ -258,6 +269,20 @@ point_mass(x, control) = (x == control ? -dot(x, x) / 2 : -Inf), -x
         @test log_weights[inside] ≈ log_ratios[inside] .- log(sum(exp, log_ratios[inside])) rtol = 1e-14
         @test shape == Inf
     end
+    # With fewer than 25 draws the tail would have fewer than five, and with 25 to 29 the first quartile of its
+    # five is the smallest, of which the fit makes no shape. Neither is smoothed, and neither shape is one of a
+    # bad sample. From 30 draws on the same ratios are smoothed.
+    for (n, unfitted) in ((24, isinf), (25, isnan), (29, isnan))
+        few = -abs2.(1:n) ./ 24
+        log_weights, shape = psis_log_weights(few, n)
+        @test unfitted(shape) && !(shape <= 0.7)
+        @test log_weights ≈ few .- log(sum(exp, few)) rtol = 1e-14
+    end
+    @test isfinite(last(psis_log_weights(-abs2.(1:30) ./ 24, 30)))
+    small = run!(pathfinder(gaussian; position=zeros(N), control=model(Matrix(correlated(N)), MODE),
+        rng=random_stream(0), n_draws=24); rng=random_stream(1))
+    @test small.pareto_shape == Inf
+    @test small.log_weights ≈ small.log_ratios .- log(sum(exp, small.log_ratios)) rtol = 1e-12
     # A tail of finite ratios alone is smoothed as before, also where every ratio below it is -Inf.
     exact = fill(-Inf, 30)
     exact[5:5:30] = -3 .* (1:6) ./ 6

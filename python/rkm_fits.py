@@ -74,8 +74,9 @@ def _signature(tree):
 
 
 def _environment():
-    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py", "rkm_storage.py", "rkm_trace.py",
-             "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py", "rkm_compaction.py")
+    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
+             "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
+             "rkm_compaction.py")
     return dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
@@ -117,6 +118,8 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     (lanes >= chains) to share tuning. For GPU replica exchange, ``lanes`` bounds physical
     concurrency. The group
     manifest's ``lane_plan`` records the chosen width and allocator budget.
+    The manifest's ``shared_inputs`` names the prepared inputs that the batch
+    was given once because they are equal in all its fits.
     """
     return _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize=True)
 
@@ -452,5 +455,6 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         manifest.update(allocation=result["allocation"], reused=result["reused"])
         if result.get("compilations"):
             manifest["compilations"] = result["compilations"]
-    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"])
+    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"],
+                    shared_inputs=result["shared_inputs"])
     return manifest

@@ -25,10 +25,10 @@ A NUTS transition names two points. A point is a routine that the method calls a
 | `observe_leaf!` | at every state that a leapfrog step adds, after the state is weighed | `z`, `energy_error`, `index` |
 
 - `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
-- `energy_error` is the energy of the transition's first state less the energy of this one, and `-Inf` for a state that the target cannot evaluate. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states.
+- `energy_error` is the energy of the transition's first state less the energy of this one. Under `:dynamichmc` and `:stan` it is `-Inf` for every state whose log density is not finite. Under `:blackjax`, which is also the rule of `fixed_dense_method`, it is `-Inf` where that difference is NaN, and `+Inf` for a state whose log density is `+Inf`. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states, so under `:blackjax` such a state counts there as accepted.
 - `index` is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.
 
-An observer is a state that defines a routine under the name of a point. The routine takes those of the point's values that it names:
+An observer is a state that defines a routine under the name of a point, and no routine under another name: a helper is a routine of the module, as the test's `call_through!`, or an update of a state that the observer holds, as `call!` of the test's `counts_calls`. The routine at a point takes those of the point's values that it names:
 
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel energy_watch", to=r"^end$", limit=12)
@@ -60,6 +60,21 @@ A setting is a keyword of the prototype's builder, `warmuphmc_prototype` or `fix
 
 An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`.
 
+A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method's own, with the keyword `outputs`: `nuts_inputs(method; outputs)`, `nuts_segment_inputs(method; outputs)` or `nuts_advance_inputs(method; outputs)`. The test resolves and runs a method with this helper:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*run_program\(method, prototypes, valid, outputs\) = begin$", to=r"^\s*end$")
+```
+
+On the leaf step it asks for the count of `leaf_count` beside the step's own outputs, twice:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*outputs = \(nuts_advance_outputs\(leaf\)\.\.\., :visited\)$",
+    to=r"^\s*second_leaf = run_program\(leaf, carried, nuts_advance_inputs\(leaf; outputs\), outputs\)$")
+```
+
+Without the keyword a list is for the method's own outputs, and a resolve for a field of an observer can be refused with the name of a source that the list lacks. The values for the list come from the prototypes (`reactive_nuts_prototypes`, `nuts_segment_prototypes`, `nuts_advance_prototypes`). The list has a field of an observer where a call reads the field as it was left. On the leaf step that is every field that a leaf builds on, as a count or a largest value: one call makes one leaf, and `observe_initial!` runs only in the call that begins a transition. So the caller of the leaf step carries such a field as it carries the tree: the first call takes the field's value from the prototypes, and every later call takes what the call before returned for it. A caller that gives the prototype's value at every call gets the count of one leaf from every call, and nothing refuses that. `nuts_advance_result` takes the values of `nuts_advance_outputs(method)` alone, so the field is read from the program's result beside them.
+
 ## An input of the observer's own
 
 A name in the header that the method does not have is an input that the observer adds:
@@ -76,7 +91,9 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 
 - **The example gives the input its type.** A floating-point example takes the method's floating-point type, whatever precision it was written in. An integer stays an integer and a flag a flag.
 - **A value given later takes the example's type.** `reactive_nuts_state` and `reactive_nuts_prototypes` take the value as `inputs=(; limit=0.5)` too. A floating-point input takes a real number, an integer input an integer, a flag a flag, and an array an array of as many dimensions. Any other value is refused, by the Julia entries and by the emitted JAX entry alike. A whole floating-point number such as `2.0` is no integer.
-- **A NUTS state sizes an observer's field by the position or the depth.** A method built by `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method` is built once, at an example of its own, and its state takes each size of that example for a size of its own. A field that is sized by an added array has no place in that: where the state is built it is refused, unless the array's example happens to have a size of the method's example, and then the state's example gives the field that size of the state without a word. Where the observer's text starts the field from the array, a run then gives the field back with the array's own size and with the numbers of the text: through the interpreter (`run!` on the state, `run_resolved` at a segment's prototypes), through `nuts_transition_kernel`, `jax_nuts_source` and `nuts_segment_kernel`, and through the C++ entries `nuts_cpp_source` and `nuts_segment_cpp_source` where the caller's buffer has room for it, while `prepare_julia` at the state's examples stops with a `DimensionMismatch`. So an observer of such a method does not size a field by an added array in this version, and does not hold `welford`, which needs its input `eye` in the shape of its matrix. A chain, built at its prototype, holds it.
+- **A NUTS state follows three sizes of an observer's field: the dimension, the depth and `2^depth`.** A method built by `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method` is built once, at an example of its own, of 5 coordinates and a depth of 7. Its state reads each axis of a value that the method keeps by its number of entries at that example: 5 entries are the dimension, 7 the depth and 128 the `2^depth` states of the longest trajectory, and an axis of 1 stays 1. A segment's state reads two more, 3 as its transitions and, under a low-rank metric, 2 as its directions. An axis of any other number of entries is refused where the state is built, in words that name the number. So a field has exactly one of the three sizes on each axis: a fixed length such as 10 is refused there, and so is a length of 10 that is given in `inputs`. The length in `Vector{typeof(x)}(undef, n)` is an integer, an input such as `max_depth` or a power of an input such as `2^max_depth`. Another expression in that place, as `max_depth + 1`, is refused where the text is defined, and a name that the text computes, as `levels = max_depth + 1`, where the method is built: the build knows the type of a computed number and not its value. A number that `ifelse` takes and the index of a loop are computed numbers.
+- **A limit of this version: a size that happens to be one of those numbers is taken for the size it stands for.** A field of 5 entries, written as a fixed size, gets as many entries as the position has, one of 7 as many as the depth and one of 128 as many as `2^depth`, and on a segment one of 3 as many as the transitions, without a word. Nothing in a built method says which size an axis was meant to be.
+- **A field that is sized by an added array** has no place in this either: where the state is built it is refused, unless the array's example happens to have a size of the method's example, and then the state's example gives the field that size of the state without a word. Where the observer's text starts the field from the array, a run then gives the field back with the array's own size and with the numbers of the text: through the interpreter (`run!` on the state, `run_resolved` at a segment's prototypes), through `nuts_transition_kernel`, `jax_nuts_source` and `nuts_segment_kernel`, and through the C++ entries `nuts_cpp_source` and `nuts_segment_cpp_source` where the caller's buffer has room for it, while `prepare_julia` at the state's examples stops with a `DimensionMismatch`. So an observer of such a method does not size a field by an added array in this version, and does not hold `welford`, which needs its input `eye` in the shape of its matrix. A chain, built at its prototype, holds it.
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
@@ -93,7 +110,7 @@ code("test/extensions.jl"; from=r"^@kernel leaf_sums\(", to=r"^end$", limit=12)
 - **The accumulator keeps its values in fields of the observer.** The observer's own text assigns each of them, and that assignment is the field's start and its shape. An update of the accumulator writes those fields and nothing else of the method.
 - **A value that the accumulator only reads is an input in the observer's header,** given where the accumulator is held, as `aim` is in `leaf_averaging` below.
 - **Each accumulator keeps its values in fields of its own.** Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as `sums.delta` is: an update that assigns it is refused, whether the accumulator was given the value where it is held (`other = resets(sums.delta)`), or its update is told the value or handed the other accumulator at the call. It may read such a value.
-- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. An assignment to the name of an argument changes the update's copy of what it was told, and not the caller's value. An accumulator writes a field of the observer only where it was given that field where it is held.
+- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. An assignment to the name of an argument changes the update's copy of what it was told, and not the caller's value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for `x[i] = v` and `copy!(x, v)` where the call gives `x` as a plain value; a record that is handed whole takes the write. An accumulator writes a field of the observer only where it was given that field where it is held.
 - **What is handed whole is no copy.** An update that is handed the phase point `z` or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method's, as every field of `z` is, and where the other accumulator keeps the field as its own. Where the field is one of the observer's own, the text is built and the write arrives. A second name for a record, as an equation `again = kept` gives one, is the same record and no copy, so a write through one name shows through the other.
 
 A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator's name: `averaging.step` is `averaging_step`. This observer tells `dual_averaging` the acceptance probability of each state of a transition, `exp(min(energy_error, 0))`:
@@ -172,11 +189,15 @@ A rule may hold a state in its own text, and that state may be the package's dua
 code("test/extensions.jl"; from=r"^@kernel holds_averaging", to=r"^end$", limit=12)
 ```
 
-A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told. `fixed_dense_method` has no such keyword.
+A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told.
+
+A rule state is taken by `warmuphmc_method` and by `warmuphmc_prototype`. `fixed_dense_method` has no such keyword. `nuts_segment_method` has a keyword of the same name that takes another thing: a `PureKernel` that the segment calls after every transition, as `dual_averaging_rule(float_type)` is. It refuses a rule state.
 
 ## Choose the texts of a NUTS method by a type
 
 A stopping rule can be a value of a type besides the Symbols `:dynamichmc`, `:stan` and `:blackjax`. `DynamicHMCRule()`, `StanRule()` and `BlackJAXRule()` give the methods of those Symbols. `nuts_pieces(rule, metric)` returns the texts that a method is built from, and `merge(pieces, observer)` returns them with one more observer behind those they have.
+
+The pieces say which rule they are of, and a method takes its test of a turn from them. So the pieces of `:stan` and of `StanRule()` give Stan's method wherever they are built from: under a builder that is given them as `pieces=`, under `warmuphmc_method`, which has no `rule`, and under a rule type of another package that builds on them. With pieces of DynamicHMC's rule or of Stan's a builder's `rule` is left out. Pieces of BlackJAX's rule are given together with `rule=:blackjax`, because the kernels of a method are those of the builder's `rule`. A `rule` of the package beside pieces that are of another rule is refused.
 
 Another package describes its own method with a type and one method of `nuts_pieces`. In the excerpt `R` is the test file's name for this package, `const R = ReactiveKernelMethods`:
 

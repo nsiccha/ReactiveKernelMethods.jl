@@ -136,6 +136,11 @@ end
         @test out.position ≈ [1.9, 0.0, 0.0, 0.0, 0.0] atol = 1e-6
         @test out.iterations == 2
         @test out.evaluations == 1 + 20 + 1
+        # A start beyond the wall ends the path at once, and `finite` tells it from a search without a step.
+        @test first.finite && out.finite
+        outside = run((; position=[3.0, 0.0, 0.0, 0.0, 0.0], control=near_wall))
+        @test !outside.finite && !outside.converged
+        @test outside.iterations == 0 && outside.evaluations == 1
     end
 end
 

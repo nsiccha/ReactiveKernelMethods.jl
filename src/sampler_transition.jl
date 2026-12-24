@@ -391,7 +391,11 @@ end
 """Prepare a sampler for repeated execution with the supplied entry shapes.
 
 Pass `oracle! = (gradient_dest, position, control) -> logdensity` to use an
-in-place joint target for HMC. A prepared transition borrows its result arrays
+in-place joint target for HMC. The target is bound here, once, as `transition!`
+binds a function that it is handed: a prepared sampler is of one type for
+every target, and Julia compiles its transition once.
+`oracle! = specialize_julia_oracle(f)` has Julia compile the transition for
+`f` instead. A prepared transition borrows its result arrays
 from two alternating buffers. Use one step's result as input to the next
 and copy any draws to be retained. Each concurrent chain owns its preparation.
 The step computes each array result in the buffer it returns, so a step that
@@ -412,8 +416,14 @@ function prepare_julia(s::SamplerTransition; oracle! = nothing, data=())
     current, previous = buffers(), buffers()
     ws = prepare_julia(s.program, prototypes; gradient=isnothing(oracle!) ? nothing : s.gradient, data,
         _destinations=current)
-    _PreparedSampler(s, ws, current, previous, oracle!)
+    _PreparedSampler(s, ws, current, previous, _sampler_target(ws, oracle!))
 end
+# The target a prepared sampler runs with. A function is bound once, here, so
+# that the prepared sampler is of one type for every function; a handle of
+# either kind is taken as it is.
+_sampler_target(ws::JuliaWorkspace, ::Nothing) = nothing
+_sampler_target(ws::JuliaWorkspace, own::_OwnJuliaOracle) = own
+_sampler_target(ws::JuliaWorkspace, oracle!) = bind_julia_oracle(ws, oracle!)
 
 @inline transition!(p::_PreparedSampler; updates...) = _run_sampler(p, nothing, (; updates...))
 

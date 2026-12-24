@@ -161,7 +161,8 @@ import ReactiveKernelMethods as RKM
         println("jax_source of `pair[i]`: ", isempty(refusal) ? "emitted, its lines above" : refusal)
     @test occursin(refused, refusal)
     # The parts of `sides` have one type. The example's place is 2, and
-    # resolved_jax.py calls the module at 1 and at 2.
+    # resolved_jax.py calls the module at 1 and at 2, and at 0 and at 3,
+    # outside the record.
     side_source = jax_source(side_at; prototypes=(; sides=(left=2.0, right=5.0), left=2, r=0.0))
 
     # Float32 resolved QuorumMethod keeps Float32 kernels and never forces x64.

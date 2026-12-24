@@ -91,10 +91,21 @@ const PYTHON_NUMERICS = Dict(
             "jnp.concatenate", "jnp.empty", "jnp.eye", "jnp.isfinite", "jnp.sum", "jnp.where", "jnp.zeros",
             "jnp.zeros_like"]),
     "rkm_warmuphmc.py" => (computes="the warm-up's keys, halo uniforms and start: per-transition key folds, " *
+            "a stream's second key, the kind of a given key, " *
             "the Pathfinder start with its redraw loop and covariance diagonal, and the momentum of a replayed tape",
         names=["jax.lax.cond", "jax.lax.while_loop", "jax.random.fold_in", "jax.random.normal",
             "jax.random.split", "jax.random.uniform", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.full",
-            "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros"]),
+            "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros",
+            # `stream_fold` is ReactiveKernels' `random_fold` in Python, for a chain's second key.
+            # ReactiveKernels gives Python no function for it. `test/warmup_draws.jl` holds the two together.
+            "jax.extend.random.threefry_2x32", # the block that the fold is, JAX's own
+            "jax.lax.bitcast_convert_type",    # a signed key as unsigned bits, and the block's bits as a key
+            "jnp.uint64",                      # those bits, which are shifted into words without a sign
+            "jnp.uint32",                      # the two words of a key and of a counter, as the block takes them
+            # `_key_kind` and `_check_key` refuse a key of the other kind by name. They read types, not numbers.
+            "jnp.issubdtype",                  # whether a key's type is JAX's key type or an integer type
+            "jnp.integer",                     # the integer types it is compared with
+            "jnp.ndim"]),                      # one integer is a stream's key, two are a JAX key's raw words
 )
 
 @testset "python/ computes with JAX only in the recorded modules" begin

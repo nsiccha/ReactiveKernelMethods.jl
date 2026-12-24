@@ -150,6 +150,8 @@ end
 end
 # Keys enough that rounding to the nearest `Float32` goes up for some uniform numbers and not for others.
 const VECTOR_KEYS = (KEYS..., -831, 1:8...)
+# Chains and transitions whose streams the 32-bit JAX module is given.
+const TRANSITION_STREAMS = ((7, 3), (831, 5))
 # The step as a JAX module in `dir`, with what compiled Julia draws for it: per
 # key the uniform numbers by their bits and the normal numbers.
 function write_float32_vectors(dir)
@@ -164,6 +166,17 @@ function write_float32_vectors(dir)
     write(joinpath(dir, "julia_vectors.txt"), join(rows, '\n'))
 end
 
+# The first place in the streams `keys` whose uniform number is 1 as the
+# nearest `Float32`: one of the numbers from 1 - 2^-25, which come once in
+# 2^25 draws.
+function rounds_to_one(keys; chunk=2^16, limit=2^28)
+    for key in keys, start in 0:chunk:limit-1
+        i = findfirst(u -> Float32(u) == 1f0, random_uniforms(key, start, chunk))
+        isnothing(i) || return (; key, counter=start + i - 1)
+    end
+    nothing
+end
+
 @testset "a vector of draws as long as a Float32 vector is Float32" begin
     step = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
         outputs=(:uniforms, :normals, :rng))
@@ -174,14 +187,105 @@ end
         append!(went_up, Float32.(exact) .> exact)
         expected = (; uniforms=Float32.(exact, RoundToZero), normals=Float32.(random_normals(key, D, D)),
             rng=random_stream(key, 2D))
-        @test all(0 .< expected.uniforms .<= exact)
         for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
             @test actual.uniforms isa Vector{Float32} && actual.normals isa Vector{Float32}
+            # The step's uniform numbers are cut toward zero: above 0 and at most the 64-bit number.
+            @test all(0 .< actual.uniforms .<= exact)
             @test actual == expected
         end
     end
     # The step took both sides of its rounding.
     @test any(went_up) && !all(went_up)
+    # At the top of its range a uniform number is 1 as the nearest `Float32`,
+    # which is what `oftype(x, rand(rng))` gives for a single draw. The
+    # vector's number there is the `Float32` below 1.
+    edge = rounds_to_one(KEYS)
+    @test edge !== nothing
+    if edge !== nothing
+        exact = random_uniforms(edge.key, edge.counter, D)
+        @test oftype(1f0, first(exact)) == 1f0
+        stream = random_stream(edge.key, edge.counter)
+        for actual in (run!(step; rng=stream), transition!(prepared; rng=stream))
+            @test first(actual.uniforms) === prevfloat(1f0)
+            @test actual.uniforms == Float32.(exact, RoundToZero)
+        end
+    end
+end
+
+# A written `Float64` is kept. The vector is then 64-bit numbers whatever the
+# type of the vector whose length it takes, as every vector of draws was
+# before a `Float32` vector had draws of its own.
+@kernel vectors64!(s; rng) = begin
+    uniforms = rand(rng, Float64, length(s.x))
+    normals = randn(rng, Float64, length(s.x))
+    return uniforms, normals
+end
+
+@testset "a vector of draws written with Float64 is 64-bit numbers for a Float32 vector" begin
+    step = compile_state_transition(like32, vectors64!, (; x=zeros(Float32, D), rng=random_stream(0));
+        outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    for key in KEYS
+        expected = (; uniforms=random_uniforms(key, 0, D), normals=random_normals(key, D, D),
+            rng=random_stream(key, 2D))
+        for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+            @test actual.uniforms isa Vector{Float64} && actual.normals isa Vector{Float64}
+            @test actual == expected
+        end
+    end
+end
+
+# As long as a vector that the update computes. The build chooses a draw's
+# type where it builds the draw, and by reading it knows no type for a
+# computed vector there, so that the draws would be 64-bit numbers. Nothing
+# has run this form. The test holds the numbers in whichever type they come,
+# and counts the form as broken where they are not `Float32`.
+@kernel computed32!(s; rng) = begin
+    doubled = 2f0 .* s.x
+    normals = randn(rng, length(doubled))
+    return normals
+end
+function computed_draws(key)
+    step = compile_state_transition(like32, computed32!, (; x=ones(Float32, D), rng=random_stream(0));
+        outputs=(:normals, :rng))
+    out = run!(step; rng=random_stream(key))
+    T = eltype(out.normals)
+    (; T, same=out.normals == T.(random_normals(key, 0, D)) && out.rng == random_stream(key, D))
+end
+
+@testset "a vector of draws as long as a Float32 vector that the update computes" begin
+    answer = try
+        computed_draws(first(KEYS))
+    catch error
+        sprint(showerror, error)
+    end
+    println("A vector of draws as long as a computed Float32 vector: ", answer)
+    built = answer isa NamedTuple
+    # The numbers are the stream's, in the type they come in.
+    @test !built || answer.same
+    float32 = built && answer.T === Float32
+    @test float32 broken=!float32
+end
+
+@testset "a refused draw lists the calls that the page on draws lists" begin
+    # The calls in the first column of the page's table.
+    page = read(joinpath(pkgdir(ReactiveKernelMethods), "docs", "src", "draws.md"), String)
+    table = first(split(last(split(page, "\n## The calls\n"; limit=2)), "\n## "; limit=2))
+    names_in(text) = [String(m[1]) for m in eachmatch(r"`([^`]+)`", text)]
+    calls = reduce(vcat, names_in(split(row, '|')[2]) for row in split(table, '\n') if startswith(row, "| `"))
+    @test length(calls) == 9 && allunique(calls)
+    refusal = try
+        macroexpand(@__MODULE__, :(@kernel three_numbers!(s; rng) = begin
+            drawn = rand(rng, 3)
+            return drawn
+        end))
+        "the text was taken"
+    catch error
+        sprint(showerror, error)
+    end
+    @test occursin("cannot use `rand(rng, 3)`; draw with ", refusal)
+    listed = names_in(last(split(refusal, "; draw with "; limit=2)))
+    @test sort(listed) == sort(calls)
 end
 
 @testset "a stream is given at construction, or the draws are" begin
@@ -578,7 +682,7 @@ end
             samplers = (; hmc=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(INVERSE_MASS)),
                 dense=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(DENSE_INVERSE_MASS)),
                 mh=metropolis_hastings(density; position, scale=.5f0, rng=random_stream(0)))
-            cases = String[]
+            cases, typed = String[], String[]
             for (name, sampler) in pairs(samplers)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
                 # What compiled Julia returns, for the Python side to compare.
@@ -587,13 +691,32 @@ end
                     out = transition!(prepared; rng=random_stream(key))
                     push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
                 end
+                # The stream of a transition, which the page advises for a
+                # chain. Its key is a fold and so beyond 32 bits.
+                name === :hmc || continue
+                for (seed, transition) in TRANSITION_STREAMS
+                    stream = random_stream(seed, transition, 0)
+                    out = transition!(prepared; rng=stream)
+                    push!(typed, join((name, stream.key, out.accepted, out.log_acceptance, out.position...), ' '))
+                end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
+            write(joinpath(dir, "julia_typed_keys.txt"), join(typed, '\n'))
             # A vector of each kind of draw for a `Float32` vector.
             write_float32_vectors(dir)
             # A 32-bit module runs without JAX's 64-bit mode: a process of its own.
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
+            # A key beyond 32 bits enters a 32-bit module as a typed JAX key,
+            # by the page. No test passed one before, so the form is not among
+            # the checks that must hold: it counts as broken where the module
+            # does not take the key or gives other numbers than compiled Julia.
+            file = joinpath(dir, "typed_keys_answer.txt")
+            answer = isfile(file) ? read(file, String) : "no answer"
+            println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)
+            agrees = startswith(answer, "agrees")
+            @test agrees || startswith(answer, "differs") || startswith(answer, "refused")
+            @test agrees broken=!agrees
         end
     end
 end

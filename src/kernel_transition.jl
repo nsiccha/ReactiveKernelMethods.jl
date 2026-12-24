@@ -338,6 +338,10 @@ defines is a name of that text alone: a function that several states share is
 a function of their module, marked `@traceable` for JAX and C++. Every state
 needs its inputs, and two methods of one name are refused.
 
+A call of a name that nothing defines is refused when the method is built. A
+name is defined by the module, also below the text, by `bindings`, or by the
+block around the text. A call in an arm that the build cuts is not asked.
+
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
 `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
@@ -371,7 +375,9 @@ input `n`, is refused where the method is built: test `n`, or give it in
 `pending = Vector{typeof(x)}(undef, n)` declares a bank: `n` values shaped like
 `x`, which is a number, an array or a named tuple of those. An update reads
 and writes one of them at a time, as `y = pending[i]` and `pending[i] = y`
-with `i` or `i + 1` for the index. The declaration allocates nothing. Each
+with `i` or `i + 1` for the index. The length `n` is an integer, an input or a
+power of an input such as `2^n`; one that the text computes is refused where
+the method is built. The declaration allocates nothing. Each
 field of the values is one array whose first axis counts the values, and these
 arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the

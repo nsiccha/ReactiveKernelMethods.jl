@@ -18,9 +18,9 @@
 # on a busy machine), so a file that starts a group pays here for compilation
 # that an earlier file paid for there. They were taken before
 # builder_specializations.jl went to the front of the runner and before
-# nuts_cpp.jl, nuts_segment.jl, diagnostics.jl and sampler_forms.jl went under
-# [local]: `nuts` and `claims` hold less than their seconds say, and the group
-# `rest` (seven files at 0.1.94) has no seconds yet.
+# the wasm32 sets of diagnostics.jl (diagnostics_wasm.jl) went under [local] and
+# sampler_forms.jl into a group of its own: `claims` holds less than its seconds
+# say, and the group `rest` (seven files at 0.1.94) has no seconds yet.
 #
 # The Python checks under test/ (`*.py`) run in no group either. Most read what
 # a Julia script of [local] wrote, and they run on our hosts after it.
@@ -39,8 +39,12 @@ core = [
 ]
 
 # 475 s without warmup_draws.jl, which was added after the seconds were taken
-# (80 to 95 s alone in a warm session with its JAX part, at 0.1.91).
-warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl"]
+# (80 to 95 s alone in a warm session with its JAX part, at 0.1.91), and without
+# warmuphmc_kernel_target.jl, which has no seconds yet.
+warmup = [
+    "warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl",
+    "warmuphmc_kernel_target.jl",
+]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were
 # taken: five small modules, and one Python process that runs them.
@@ -61,15 +65,32 @@ optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
 # No seconds yet: the commit that names the two files ran neither of them.
 mclmc = ["splitting.jl", "mclmc.jl"]
 
-# 443 s
-programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
+# 443 s without orchestration_stored.jl, which was added after the seconds were
+# taken: writing its two bundles took 143 s as the first work of a process
+# (24 December, 0.1.95, one CPU of another host).
+programs = [
+    "prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "orchestration_stored.jl",
+    "resolved_kernel.jl",
+]
 
-# 889 s with nuts_cpp.jl and without extensions.jl, which has no seconds yet.
-# extensions.jl skips three tests without RK_JAX_PYTHON and none with it.
-nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl", "extensions.jl"]
+# 889 s with nuts_cpp.jl and without extensions.jl, which took 750 s on a hosted
+# runner. nuts_cpp.jl took 283 s on 24 December, 24 s of them for the two
+# variants that are now in nuts_cpp_enzyme.jl. extensions.jl skips three tests
+# without RK_JAX_PYTHON and none with it.
+nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl", "extensions.jl"]
 
-# 735 s with diagnostics.jl and sampler_forms.jl
-claims = ["wasm_sources.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
+# 983 s on 24 December, in a process with other files before it. Of these at
+# most 51 s were the build of the AD target's segments, which needs Enzyme built
+# for clang and is now in nuts_segment_enzyme.jl.
+nuts-segment = ["nuts_segment.jl"]
+
+# 735 s with sampler_forms.jl
+claims = ["wasm_sources.jl", "diagnostics.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
+
+# 1,035 s with its SVI row, in a process with three other files before it
+# (24 December, one thread). That row runs with RKM_PYTHON_TESTS set, as it is
+# in every hosted job; without it the file skips the row.
+forms = ["sampler_forms.jl"]
 
 # 978 s, in a process of its own. Outside test/runtests.jl.
 brm = ["brm_centering.jl"]
@@ -97,13 +118,10 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "brm_gpu_svi.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 
-# A switch that no hosted job sets. The file needs no card.
-"sampler_forms.jl" = "its SVI row runs only with RKM_GPU_TESTS set; without it the file skips that row"
-
 # Enzyme built for clang, and wasm32.
-"nuts_cpp.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
-"nuts_segment.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
-"diagnostics.jl" = "its wasm32 sets need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
+"nuts_cpp_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"nuts_segment_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"diagnostics_wasm.jl" = "its modules need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
 
 # Checks outside test/runtests.jl, each run by hand as its first lines say.
 "precompile_consumer/runtests.jl" = "a process of its own that builds the package image with the NUTS workload on"
@@ -117,7 +135,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "warmuphmc_bundle.jl" = "writes the bundles that test/warmuphmc_lanes.py reads"
 "warmuphmc_ode_bundle.jl" = "writes the exports that test/warmuphmc_ode_bundle.py reads"
 "warmuphmc_pathfinder.jl" = "the comparison for test/warmuphmc_pathfinder.py, with its targets"
-"orchestration_export.jl" = "writes bundles for the public runner"
+"orchestration_export.jl" = "writes the bundles that orchestration_stored.jl compares and the Python fit checks run"
 
 # The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test
 # files have not run as a whole on any machine.
