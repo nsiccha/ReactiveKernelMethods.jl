@@ -152,7 +152,9 @@ end
 # of the first restart. Either way no transition has adapted the step size before the read, and none does
 # later: the transitions that adapt are those with a number below the limit. The average is then over no
 # step, `exp(0) = 1`, and the chain goes on with a step size of 1 whatever the search had found, as
-# WarmupHMC does and as the docstring of `warmuphmc_method` says.
+# the docstring of `warmuphmc_prototype` says. This test set holds what this version does, which is a
+# fault of it and no rule that it keeps. WarmupHMC did the same up to 0.3.60; from 0.3.61 it samples at
+# these limits with a step size that passed the test of its search, and searches again after each restart.
 #
 # The settings make the two reads come early. A tree of depth 3 has at most 7 leaves, so the first
 # transition does not end a window of 20 evaluations. A ring of one row holds fewer than two leaves, so
