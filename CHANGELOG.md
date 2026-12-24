@@ -882,6 +882,130 @@ this file. An entry that breaks something a dependant relies on says
   the refusal now ends "a rule type is given as a value of it,
   `StanRule()`".
 
+### The warm-ups' random draws as kernels: what a reading of 0.1.95 found
+
+- **Breaking, and fixed: Python's state of a dense chain that draws from a
+  stream has two keys.** `rkm_warmuphmc.warmuphmc_state` gave a chain of
+  `fixed_dense_method` built with `warmuphmc_randomness(:stream)` its one
+  `key` for both of the chain's keys. Sampling transition `t` then drew the
+  random numbers of warm-up transition `t`, the same momentum, directions and
+  choices, and nothing said so. The builder now takes `sampling_key`, as
+  Julia's `fixed_dense_state` does, and refuses such a chain without it.
+  Write
+
+  ```python
+  state = warmuphmc_state(module, spec, key=17, sampling_key=rkm_warmuphmc.stream_fold(17, 0), ...)
+  ```
+
+  - `rkm_warmuphmc.stream_fold(key, data)` is new: ReactiveKernels'
+    `random_fold` in Python, so that `stream_fold(key, 0)` is the second key
+    that Julia's `random_fold(key, 0)` is. No transition of the warm-up draws
+    under it.
+  - **What to make anew:** every draw of a dense chain in `:stream` whose
+    state came from Python's builder since 0.1.95. Such a chain's warm-up is
+    as it was. A state built in Julia was never wrong: `fixed_dense_state`
+    requires both keys.
+  - **What carried the fault:** nothing that the package exports or runs. No
+    exporter of the package builds a dense method with `:stream`, and the fit
+    runner and the bundles pass JAX keys, which such a method does not take.
+    Only a state that a caller built by hand with Python's builder carried it.
+  - A method whose chain has one key refuses `sampling_key`.
+  - `test/warmup_draws.py` builds the dense chain through the builder and
+    holds its two keys to those of Julia's state, `stream_fold` to
+    `random_fold` at 18 keys and counters, and the refusal of a chain from
+    one key.
+- **Breaking, and fixed: a dense chain with JAX keys needs its second key
+  too.** The default mode had the same fault, and is older: since 0.1.78
+  `rkm_warmuphmc.warmuphmc_state` gave a dense chain without `sampling_key`
+  its one JAX key for both of the chain's keys. Sampling transition `t` then
+  drew under `jax.random.fold_in(key, t)`, which is the key of warm-up
+  transition `t`: the same normal numbers for the momentum, the same
+  directions and the same choices. The builder now refuses such a chain, in
+  the words it has for a stream. Write
+
+  ```python
+  state = warmuphmc_state(module, spec, key=key, sampling_key=jax.random.fold_in(key, 0), ...)
+  ```
+
+  No transition of the warm-up draws under that key. A caller who writes the
+  chain's `sampling_key` into the state afterwards now gives the builder one
+  as well.
+  - **What to make anew:** the draws of a dense chain in the default mode
+    whose state came from Python's builder since 0.1.78, where nobody wrote
+    another `sampling_key` into the state. Its warm-up is as it was. A state
+    built in Julia was never wrong.
+  - **What is not affected:** the fits of `rkm_fits`, which write the two
+    keys of every chain into its state, and every chain of
+    `warmuphmc_method`, which has one key. `ExportBundle.template` gives the
+    builder a second key now; the runner overwrites both, so no fit draws
+    other numbers.
+- **Fixed: Python takes a stream's key by its bits, as Julia does.**
+  `rkm_warmuphmc.stream_key`, and with it `warmuphmc_state` and
+  `stream_fold`, takes any integer by its low 64 bits: `2**64 - 1` is the
+  key -1, as `typemax(UInt64)` is in `warmuphmc_state` and
+  `fixed_dense_state`. A key from `2**63`, an unsigned 64-bit hash for one,
+  was an overflow error in Python. One integer now gives one chain on both
+  sides.
+- **A key of the other kind is refused by name where the state is built.**
+  `rkm_warmuphmc.warmuphmc_state` refuses a JAX key for a method that draws
+  from a stream, and an integer for a method that reads a JAX key, in words
+  that say what to pass. Before, the first failed in JAX's words about a
+  key's type and the second in the round's first transition. Julia refused
+  both mixtures where the method is built and still does;
+  `warmuphmc_state` and `fixed_dense_state` now also refuse a key of a
+  stream's chain that is no integer.
+- **Breaking, and fixed: a vector of draws written with `Float64` is 64-bit
+  numbers again.** In 0.1.95 `rand(rng, Float64, length(x))` and
+  `randn(rng, Float64, length(x))` with a `Float32` vector `x` gave `Float32`
+  draws: the written type was accepted and dropped, and the vector's type
+  decided. They give the 64-bit numbers of 0.1.94 again, for every `x`.
+  - **What to make anew:** what a method of your own drew with 0.1.95 from a
+    vector draw written with `Float64` as long as a `Float32` vector. No text
+    of the package writes that form, so no sampler of the package and no
+    stored program of it changes.
+  - A draw without a written type is as it was.
+  - The refusal of a draw that an update cannot use, such as `rand(rng, 3)`,
+    lists the calls to write instead. It left these two out, and now takes its
+    list from the calls that the package knows. A test compares it with the
+    table of `docs/src/draws.md`.
+- **A vector of draws is `Float32` where the vector is a `Float32` input of
+  the method.** 0.1.95 said "as long as a `Float32` vector". The build chooses
+  the draw's type where it builds the draw, and by its text it knows no type
+  there for a vector that the method computes, so such a draw would be 64-bit
+  numbers. `docs/src/draws.md` now names the limit and says what to write:
+  the length of an input of that length. `test/random_draws.jl` draws as long
+  as a computed vector, which no test did, and counts the form as broken
+  where the draws are not `Float32`.
+- **The page's advice for a single uniform number was wrong.**
+  `docs/src/draws.md` advised `oftype(x, randn(rng))` for a single draw in a
+  `Float32` method. The same conversion of `rand(rng)` gives 1 once in 2^25
+  draws, because every number from `1 - 2^-25` rounds to `1f0`. The page now
+  says so: compare the 64-bit number, or take the number from a vector,
+  `rand(rng, length(x))`, which is rounded toward zero. A test finds such a
+  place in a stream and holds the vector's number there to the `Float32`
+  below 1. No code changes.
+- **A stream for each transition in a 32-bit JAX module.** The page advises
+  `random_stream(seed, t, 0)` for a chain and says that a key beyond 32 bits
+  enters a 32-bit JAX module as a typed JAX key. The key of such a stream is
+  always beyond 32 bits, and no test passed one. The page now says how the
+  typed key is made from the key's two words, and
+  `test/random_draws_float32.py` gives the `hmc` module two such streams
+  against compiled Julia. The form counts as broken in the test where the
+  module does not take the key.
+- **The halo of a `Float32` chain compares a rounded number.** The page and
+  the docstring of `warmuphmc_randomness` said that a `Float32` chain in
+  Julia "compares the 64-bit uniform numbers". The choices of a leaf and of
+  a doubling do. The halo's choice of a leaf compares the number rounded to
+  the nearest `Float32`, and a 32-bit JAX module compares it cut to
+  `Float32`, so the two can take another leaf for the halo, at most once in
+  2^25 leaves. Both texts now say so. No code changes, and no draw.
+- **Not known yet: a `Float32` warm-up with a stream as a JAX module.** By
+  reading, the state that Python's builder gives does not fit such a module,
+  which holds the keys that a round computes as typed JAX keys.
+  `test/warmup_draws.jl` tries it for the first time and counts the form as
+  broken where JAX does not take the state.
+  `docs/src/samplers/warmup.md` says that no test has run it.
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:

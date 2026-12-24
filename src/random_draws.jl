@@ -38,9 +38,11 @@ counter-based draw at the stream's counter and advances the counter, so
 compiled Julia, the interpreter, JAX and C++ compute it from the same
 definition. Uniforms, coins and indices have the same bits on every target;
 normals and exponentials can differ in the last places where a target rounds
-differently. The draws are 64-bit numbers. A vector of draws as long as a
-`Float32` vector is `Float32`: the same normal numbers rounded, and the same
-uniform numbers rounded toward zero.
+differently. The draws are 64-bit numbers. A vector of draws as long as an
+input of the method that is a `Float32` vector is `Float32`: the same normal
+numbers rounded, and the same uniform numbers rounded toward zero. Written
+with the type, `rand(rng, Float64, length(x))` or
+`randn(rng, Float64, length(x))`, the vector is 64-bit numbers for every `x`.
 
 A draw that must not move when another draw is skipped names its place
 instead of using the counter: `random_uniform(random_fold(rng.key, purpose), position)`,
@@ -89,10 +91,14 @@ end
 end
 
 const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms=counter_uniforms!,
-    normal=counter_normal!, normals=counter_normals!, exponential=counter_exponential!, index=counter_index!)
+    normal=counter_normal!, normals=counter_normals!, exponential=counter_exponential!, index=counter_index!,
+    uniforms64=counter_uniforms!, normals64=counter_normals!)
 
 # A vector of draws as long as a `Float32` vector is the same draws in
-# `Float32`, so that it can stand where the vector stands. A normal number is
+# `Float32`, so that it can stand where the vector stands. The build takes
+# these where it knows the vector's type as it builds the draw
+# (`_kernel_draw`), which it does for an input of the method, and not where
+# the draw is written with `Float64`. A normal number is
 # rounded to the nearest one. A uniform number is rounded toward zero, which
 # keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
 # Where rounding to the nearest went up, the number is the next `Float32`

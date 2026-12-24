@@ -27,8 +27,9 @@ function diagonal(::Type{T}=Float64; mode=:stream, key=17) where {T}
     prototype = warmuphmc_prototype(T, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=24, segment_length=8, (stream ? (; key=0) : (;))...)
     method = warmuphmc_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
-    fresh() = warmuphmc_state(method, prototype; key=stream ? key : UInt64(key), position=T[0.3, -0.4, 0.2],
-        inverse_mass=T[0.5, 1.0, 1.5])
+    # A chain's first state, under the case's key or under another one.
+    fresh(; root=key) = warmuphmc_state(method, prototype; key=stream ? root : UInt64(root),
+        position=T[0.3, -0.4, 0.2], inverse_mass=T[0.5, 1.0, 1.5])
     (; method, prototype, fresh)
 end
 
@@ -40,8 +41,8 @@ function dense(::Type{T}=Float64; mode=:stream, key=17) where {T}
     prototype = fixed_dense_prototype(T, 3; warmup=40, n_draws=8, segment_evaluations=40, max_tree_depth=3,
         (stream ? (; key=0) : (;))...)
     method = fixed_dense_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
-    fresh() = fixed_dense_state(method, prototype; key=stream ? key : UInt64(key),
-        sampling_key=stream ? random_fold(key, 0) : UInt64(key + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
+    fresh(; root=key) = fixed_dense_state(method, prototype; key=stream ? root : UInt64(root),
+        sampling_key=stream ? random_fold(root, 0) : UInt64(root + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
         inverse_mass=T.(METRIC))
     (; method, prototype, fresh)
 end
@@ -87,8 +88,8 @@ deviation(a, b) = typeof(a) == typeof(b) && isequal(a, b) ? 0.0 : Inf
 tolerance(case) = sqrt(eps(eltype(case.prototype.position)))
 
 # What a chain carries after each of `rounds` rounds, in the interpreter and in compiled Julia.
-function interpreted(case, rounds)
-    carried, state = warmuphmc_carried(case.method), case.fresh()
+function interpreted(case, rounds; state=case.fresh())
+    carried = warmuphmc_carried(case.method)
     map(1:rounds) do _
         run!(state, case.method.method)
         NamedTuple{carried}(carried_values(state, carried))
@@ -111,6 +112,7 @@ function compiled(case, rounds)
 end
 
 const DIAGONAL, DENSE = diagonal(), dense()
+const DIAGONAL32 = diagonal(Float32)
 # Rounds enough for a new metric: the diagonal one from the halo, the dense one at the end of its slow window.
 const ROUNDS = (; diagonal=3, dense=6)
 
@@ -125,10 +127,16 @@ const ROUNDS = (; diagonal=3, dense=6)
         @test momentum isa Vector{T}
         @test momentum == T.(random_normals(random_fold(key, 0), 0, 3)) ./ sqrt.(mass)
         @test tree_key === key
-        forward, subtree_key, choice_key = invoke_kernel(draws.doubling, tree_key, 2)
-        @test forward === random_bool(random_fold(key, 1), 2)
-        @test subtree_key === random_fold(random_fold(key, 2), 2)
-        @test choice_key === random_fold(random_fold(key, 3), 2)
+        # A doubling folds its purpose into the transition's key first and its
+        # depth second. The depth asked is none of the purposes 0 to 4, so the
+        # two places cannot be exchanged unseen: the other order is another key.
+        depth = 5
+        forward, subtree_key, choice_key = invoke_kernel(draws.doubling, tree_key, depth)
+        @test forward === random_bool(random_fold(key, 1), depth)
+        @test subtree_key === random_fold(random_fold(key, 2), depth)
+        @test choice_key === random_fold(random_fold(key, 3), depth)
+        @test subtree_key != random_fold(random_fold(key, depth), 2)
+        @test choice_key != random_fold(random_fold(key, depth), 3)
         # A probability on either side of the draw's uniform.
         leaf, choice, halo = random_uniform(subtree_key, 5), random_uniform(choice_key, 0),
             random_uniform(random_fold(key, 4), 7)
@@ -162,11 +170,22 @@ end
     case = diagonal()
     state = warmuphmc_state(case.method, case.prototype; key=typemax(UInt64), position=zeros(3), inverse_mass=ones(3))
     @test read!(state, :chain_key) === Int64(-1)
+    # Nothing but an integer is the key of a stream.
+    @test_throws "takes an integer for a key" warmuphmc_state(case.method, case.prototype; key=1.5,
+        position=zeros(3), inverse_mass=ones(3))
+    @test_throws "takes an integer for a key" fixed_dense_state(DENSE.method, DENSE.prototype; key=17,
+        sampling_key=(17, 0))
+    # A key from 2^63 and the `Int64` with its bits are one key, and so are their folds.
+    @test random_fold(typemax(UInt64), 0) === random_fold(-1, 0)
+    @test random_fold(UInt64(2)^63, 7) === random_fold(typemin(Int64), 7)
     # The exported state names the keys, which are integers like the counts.
     spec = warmuphmc_state_spec(case.method, case.prototype)
     kinds = Dict(entry.name => entry.kind for entry in spec)
     @test all(name -> kinds[name] == "stream_key", ("key", "chain_key", "tree_key", "subtree_key", "choice_key"))
     @test kinds["transitions"] == "int"
+    # The dense chain's second key is a key of the stream too.
+    dense_kinds = Dict(entry.name => entry.kind for entry in warmuphmc_state_spec(DENSE.method, DENSE.prototype))
+    @test dense_kinds["chain_key"] == "stream_key" && dense_kinds["sampling_key"] == "stream_key"
 end
 
 @testset "the momentum's factor as a kernel" begin
@@ -178,16 +197,21 @@ end
         @test factor isa M
         @test factor ≈ RKM._refresh_factor(metric, old, true)
         @test factor * factor' * metric ≈ I
-        @test invoke_kernel(kernel, metric, factor, false) == factor
+        # A metric that did not change keeps the factor it is given, which
+        # here is not the metric's.
+        @test old != factor
+        @test invoke_kernel(kernel, metric, old, false) == old
     end
 end
 
 @testset "a round in the interpreter and in compiled Julia" begin
+    references = Dict{String,Any}()
     for (label, case, rounds) in (("diagonal", DIAGONAL, ROUNDS.diagonal),
-            ("diagonal, Float32", diagonal(Float32), ROUNDS.diagonal),
+            ("diagonal, Float32", DIAGONAL32, ROUNDS.diagonal),
             ("dense", DENSE, ROUNDS.dense), ("dense, Float32", dense(Float32), ROUNDS.dense))
         @testset "$label" begin
             reference, result = interpreted(case, rounds), compiled(case, rounds)
+            references[label] = reference
             worst = 0.0
             for round in 1:rounds, name in keys(reference[round])
                 a, b = reference[round][name], result[round][name]
@@ -210,10 +234,23 @@ end
             end
         end
     end
-    # The interpreter gives the same chain for the same key, and another one for another key.
-    @test isequal(interpreted(DIAGONAL, 1), interpreted(DIAGONAL, 1))
-    @test !isequal(interpreted(DIAGONAL, 1), interpreted(diagonal(; key=18), 1))
-    @test !isequal(interpreted(DENSE, 1), interpreted(dense(; key=18), 1))
+    # The interpreter gives the same chain for the same key.
+    @test isequal(interpreted(DIAGONAL, 1), references["diagonal"][1:1])
+    # Another key gives another chain. A chain carries its key, so two states
+    # differ before a number is drawn. What is compared is what the draws
+    # decide, the place the chain has reached: a chain whose draws ignored its
+    # key would reach one place under 17 and under 18.
+    for (label, case, rounds) in (("diagonal", DIAGONAL, ROUNDS.diagonal), ("dense", DENSE, ROUNDS.dense))
+        ours, other = last(references[label]), last(interpreted(case, rounds; state=case.fresh(; root=18)))
+        @test (ours.chain_key, other.chain_key) == (17, 18)
+        @test other.position != ours.position
+        # The diagonal chain's running key is its own key with the count of its
+        # transitions folded in, at the end of every round. The dense chain
+        # counts the transitions of its two parts, which the next set holds.
+        label == "diagonal" || continue
+        @test all(round -> round.key === random_fold(17, round.transitions), references[label])
+        @test other.key === random_fold(18, other.transitions) && other.transitions > 0
+    end
 end
 
 # Before a call for which the package does not answer, a driver asks of a name that may hold an array which
@@ -260,6 +297,18 @@ end
     run!(state, DENSE.method)
     @test read!(state, :phase) == 4 && read!(state, :draw_index) == 8
     @test read!(state, :key) === random_fold(random_fold(17, 0), 8)
+    # Every random number of a transition is a function of the transition's
+    # key, so the two parts share no number while they share no such key. With
+    # one integer for both keys, sampling transition t would draw the momentum
+    # of warm-up transition t.
+    draws = RKM._typed_randomness(warmuphmc_randomness(:stream), Float64)
+    noise(root, t) = first(invoke_kernel(draws.momentum_and_tree, invoke_kernel(draws.transition_key, root, t),
+        zeros(3), ones(3)))
+    for t in 1:8
+        @test random_fold(17, t) != random_fold(random_fold(17, 0), t)
+        @test noise(17, t) != noise(random_fold(17, 0), t)
+    end
+    @test noise(17, 3) == noise(17, 3)
 end
 
 # --- JAX ------------------------------------------------------------------------------
@@ -288,20 +337,77 @@ function write_case(directory, name, case, rounds)
     Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES, "initial" => initial, "final" => final)
 end
 # What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
-loader(case) = Dict("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
+loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
     "position" => [0.3, -0.4, 0.2], "inverse_mass" => [0.5, 1.0, 1.5])
+# The spec of the same warm-up, `diagonal` or `dense`, with the default draws, whose keys are JAX keys in Python.
+native_spec(warmup) = (case = warmup(; mode=:native); warmuphmc_state_spec(case.method, case.prototype))
+# The dense chain's first state has two keys, as `fixed_dense_state` takes
+# them, a metric that is a matrix, and a step size, which the builder leaves
+# at the prototype's. `folds` are keys that Python's `stream_fold` must give.
+# A key from 2^63 is the key with its bits on both sides, so `bits` is what
+# Python's `stream_key` must give for it. Such a key is written in decimal
+# digits as a string, which every JSON reader takes as it stands. The later
+# places have a key, a counter or both beyond 32 bits, so that each of the four
+# words that the block takes has a value of its own.
+const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17, -1),
+    (typemax(UInt64), 0), (UInt64(2)^63, 7), (UInt64(2)^63 + 17, 1), (17, typemax(UInt64)),
+    (0, 0), (17, 2^32 - 1), (17, 2^32), (2^32, 17), (3 * 2^32 + 5, 7 * 2^32 + 11), (typemin(Int64), typemax(Int64)),
+    (random_fold(-5, 3), random_fold(17, 2)), (random_fold(17, 2), random_fold(-5, 3))]
+dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => random_fold(17, 0),
+    "inverse_mass" => [METRIC[i, :] for i in axes(METRIC, 1)], "step_size" => 0.4,
+    "folds" => [Dict{String,Any}("key" => string(key), "data" => string(data), "bits" => key % Int64,
+                    "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
+
+# A `Float32` warm-up that draws from a stream, as a JAX module in JAX's 64-bit
+# mode. Nothing has run this form, and by reading the state that Python's
+# builder gives does not fit the module: a 32-bit module holds what
+# `random_fold` gives as one of JAX's typed keys, and the builder gives the
+# chain's keys as 64-bit integers. So the case is not one of `cases`, which
+# must all agree. Python tries it with the keys held in each of the two ways
+# and writes what happened, and the test reports it.
+function write_float32_case(directory)
+    case = merge(write_case(directory, "diagonal32", DIAGONAL32, ROUNDS.diagonal), loader(DIAGONAL32),
+        Dict{String,Any}("float" => "Float32", "tolerance" => tolerance(DIAGONAL32)))
+    write(joinpath(directory, "float32.json"), JSON.json(case))
+    nothing
+end
+# What became of the case: `agrees`, `differs`, `refused` (by JAX, for the
+# state's types), or `not emitted` where Julia gave no module.
+function float32_answers(directory, emission)
+    emission === nothing || return Dict("integers" => Dict("outcome" => "not emitted", "words" => emission))
+    file = joinpath(directory, "float32_answers.json")
+    isfile(file) ? JSON.parsefile(file) : Dict("integers" => Dict("outcome" => "no answer", "words" => ""))
+end
 
 @testset "a round in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
-            cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL)),
-                write_case(directory, "dense", DENSE, ROUNDS.dense)]
+            cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL),
+                    Dict{String,Any}("native_spec" => native_spec(diagonal))),
+                merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE),
+                    Dict{String,Any}("native_spec" => native_spec(dense)))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
+            emission = try
+                write_float32_case(directory)
+            catch error
+                sprint(showerror, error)
+            end
             python = ENV["RK_JAX_PYTHON"]
             script = joinpath(@__DIR__, "warmup_draws.py")
             environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
                 "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
             @test success(pipeline(setenv(`$python $script $directory`, environment); stdout, stderr))
+            answers = float32_answers(directory, emission)
+            for held in ("integers", "typed")
+                haskey(answers, held) && println("diagonal, Float32, in JAX from the builder's state with its keys as ",
+                    held, ": ", answers[held]["outcome"], ". ", answers[held]["words"])
+            end
+            # `integers` is the builder's state as it is. The form holds where
+            # that state agrees with the interpreter, and counts as broken
+            # where it does not, so the answer is in the counts either way.
+            outcome = answers["integers"]["outcome"]
+            @test outcome in ("agrees", "differs", "refused", "not emitted")
+            @test outcome == "agrees" broken=(outcome != "agrees")
         end
     else
         @test_skip "set RK_JAX_PYTHON to run the warm-ups' draw kernels in JAX"

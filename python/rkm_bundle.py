@@ -209,7 +209,8 @@ class ExportBundle(_ExportedModel):
             log_densities=(segment_draws,), trace_divergent=(segment_draws,))
         spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e
                 for e in self.metadata["state_spec"]]
-        state = warmuphmc_state(self.module, spec, key=jax.random.key(0),
+        # The runner writes each chain's own two keys over these.
+        state = warmuphmc_state(self.module, spec, key=jax.random.key(0), sampling_key=jax.random.key(1),
             position=np.zeros(d, self.dtype), inverse_mass=np.eye(d, dtype=self.dtype), dtype=self.dtype)
         settings = dict(segment_length=segment_draws, warmup=self.settings["warmup"],
             n_draws=self.settings["draws"], max_depth=depth,
