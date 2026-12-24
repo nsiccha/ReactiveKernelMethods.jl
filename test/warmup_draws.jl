@@ -292,8 +292,8 @@ end
 # What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
 loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
     "position" => [0.3, -0.4, 0.2], "inverse_mass" => [0.5, 1.0, 1.5])
-# The spec of the same warm-up with the default draws, whose key is a JAX key in Python.
-native_spec() = (case = diagonal(; mode=:native); warmuphmc_state_spec(case.method, case.prototype))
+# The spec of the same warm-up, `diagonal` or `dense`, with the default draws, whose keys are JAX keys in Python.
+native_spec(warmup) = (case = warmup(; mode=:native); warmuphmc_state_spec(case.method, case.prototype))
 # The dense chain's first state has two keys, as `fixed_dense_state` takes
 # them, a metric that is a matrix, and a step size, which the builder leaves
 # at the prototype's. `folds` are keys that Python's `stream_fold` must give.
@@ -332,8 +332,9 @@ end
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
             cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL),
-                    Dict{String,Any}("native_spec" => native_spec())),
-                merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE))]
+                    Dict{String,Any}("native_spec" => native_spec(diagonal))),
+                merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE),
+                    Dict{String,Any}("native_spec" => native_spec(dense)))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             emission = try
                 write_float32_case(directory)

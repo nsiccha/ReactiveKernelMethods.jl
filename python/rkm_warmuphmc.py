@@ -216,31 +216,32 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     A dense chain (``fixed_dense_method``) has two keys, ``key`` for its
     warm-up and ``sampling_key`` for its draws, as Julia's
     ``fixed_dense_state`` takes them. Transition ``t`` of either part draws
-    under its key with ``t`` folded in, so one key for both gives the draws
-    the random numbers of the warm-up. A chain that draws from a stream
-    requires ``sampling_key``: pass ``sampling_key=stream_fold(key, 0)``,
-    under which no transition of the warm-up draws. With JAX keys
-    ``sampling_key`` may be left out, and the chain's ``sampling_key`` is then
-    ``key`` until the caller writes another one into the state.
+    under its key with ``t`` folded in, so one key for both would give the
+    draws the random numbers of the warm-up. Such a chain is refused without
+    ``sampling_key``. Pass ``sampling_key=jax.random.fold_in(key, 0)``, or
+    ``sampling_key=stream_fold(key, 0)`` for a chain that draws from a stream:
+    no transition of the warm-up draws under it.
     """
     kinds = {entry["name"]: entry["kind"] for entry in spec}
     _check_key("key", key, kinds)
-    if sampling_key is None:
-        if kinds.get("sampling_key") == "stream_key":
-            raise ValueError(
-                "this chain has two keys, `key` for its warm-up and `sampling_key` for its draws, and "
-                "`sampling_key` is missing. The same integer for both would give the draws the random numbers "
-                "of the warm-up: pass `sampling_key=rkm_warmuphmc.stream_fold(key, 0)`, under which no "
-                "transition of the warm-up draws")
-    elif kinds.get("sampling_key") not in ("key", "stream_key"):
+    # An extension's input may have the name too. It is a number of its own.
+    two_keys = kinds.get("sampling_key") in ("key", "stream_key")
+    if two_keys and sampling_key is None:
+        same, second = (("integer", "rkm_warmuphmc.stream_fold(key, 0)") if kinds["sampling_key"] == "stream_key"
+                        else ("key", "jax.random.fold_in(key, 0)"))
+        raise ValueError(
+            "this chain has two keys, `key` for its warm-up and `sampling_key` for its draws, and "
+            f"`sampling_key` is missing. The same {same} for both would give the draws the random numbers "
+            f"of the warm-up: pass `sampling_key={second}`, under which no transition of the warm-up draws")
+    if two_keys:
+        _check_key("sampling_key", sampling_key, kinds)
+    elif sampling_key is not None:
         raise ValueError("`sampling_key` is the second key of a dense chain (`fixed_dense_method`), and this "
                          "method's chain has one key: leave `sampling_key` out")
-    else:
-        _check_key("sampling_key", sampling_key, kinds)
     values = {}
     for entry in spec:
         name, kind = entry["name"], entry["kind"]
-        root = sampling_key if name == "sampling_key" and sampling_key is not None else key
+        root = sampling_key if name == "sampling_key" else key
         if kind == "key":
             values[name] = root
             continue

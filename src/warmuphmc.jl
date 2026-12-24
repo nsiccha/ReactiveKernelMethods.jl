@@ -742,8 +742,8 @@ integer for both would give the draws the random numbers of the warm-up. Take
 `sampling_key = random_fold(key, 0)`, which no transition of the warm-up
 uses: `fixed_dense_state(method, prototype; key=17, sampling_key=ReactiveKernels.random_fold(17, 0), ...)`.
 Python's `rkm_warmuphmc.warmuphmc_state` takes the same two keys, with
-`sampling_key=rkm_warmuphmc.stream_fold(17, 0)`, and refuses such a chain from
-one.
+`sampling_key=rkm_warmuphmc.stream_fold(17, 0)`, and refuses a dense chain from
+one key in every mode.
 """
 function warmuphmc_randomness(mode=:native)
     mode === :stream && return _WHMC_STREAM_DRAWS

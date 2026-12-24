@@ -9,7 +9,9 @@ floating-point values to a scaled deviation of 1e-7 (the two compilers round
 differently). A case with a spec starts from the state that
 ``rkm_warmuphmc.warmuphmc_state`` builds from it and an integer key. The dense
 chain has two keys: the builder gives the two that Julia's state has, and
-refuses to build the chain from one.
+refuses to build the chain from one. It refuses the same warm-up with the
+default draws, whose keys are JAX keys, in the same words, and the state that a
+dense bundle builds has two keys.
 
 A ``Float32`` case, where the directory has one, is not among the cases that
 must agree: what its module does with the builder's state is written to
@@ -32,7 +34,10 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_warmuphmc import stream_fold, stream_key, warmuphmc_state
+from rkm_bundle import ExportBundle
+from rkm_warmuphmc import stream_fold, stream_key, transition_key, warmuphmc_state
+
+ROOT = Path(__file__).resolve().parents[1]
 
 DTYPES = {"Float64": jnp.float64, "Float32": jnp.float32, "Int64": jnp.int64, "Bool": jnp.bool_}
 
@@ -57,6 +62,39 @@ def refused(build, words):
     raise AssertionError(f"built a state that must be refused with: {words}")
 
 
+def check_jax_keys(case):
+    """The keys of the case's warm-up with the default draws, which are JAX keys: what the builder refuses."""
+    def build(**keys):
+        # The refusals come before the module is asked for anything.
+        return warmuphmc_state(None, case["native_spec"], **keys, position=case["position"],
+                               inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+
+    refused(lambda: build(key=17), "`key` is an integer, the key of a stream, and this method reads a JAX key")
+    refused(lambda: build(key=jnp.asarray(17)), "this method reads a JAX key")
+    key = jax.random.key(17)
+    if "sampling_key" not in case:
+        refused(lambda: build(key=key, sampling_key=jax.random.key(1)), "leave `sampling_key` out")
+        return
+    # Up to 0.1.95 the builder gave this chain `key` for both of its keys, so sampling transition t drew the
+    # random numbers of warm-up transition t.
+    words = refused(lambda: build(key=key), "sampling_key=jax.random.fold_in(key, 0)")
+    assert "`sampling_key` is missing" in words, words
+    refused(lambda: build(key=key, sampling_key=17), "`sampling_key` is an integer, the key of a stream")
+
+
+def check_bundle_keys():
+    """The state that a dense bundle builds with JAX keys: its two parts share no transition's key."""
+    bundle = ExportBundle(ROOT / "test/generated/orchestration/fixed_dense-Float64", kind="fixed_dense",
+                          chains=2, draws=5, warmup=20, max_tree_depth=3)
+    prepared = bundle.prepare(dict(shift=np.zeros(3), scale=np.array([1.0, 2.0, 0.5])))
+    values = bundle.template(prepared, 5)[0]
+    chain, sampling = (values[bundle.module.QUANTITIES.index(name)] for name in ("chain_key", "sampling_key"))
+    words = lambda root, t: tuple(np.asarray(jax.random.key_data(transition_key(root, t))).tolist())
+    # Both parts count their transitions from 1.
+    warmup, draws = ({words(root, t) for t in range(1, 41)} for root in (chain, sampling))
+    assert len(warmup) == len(draws) == 40 and not warmup & draws, "the draws reuse the warm-up's keys"
+
+
 def check_keys(case, method, built, build):
     """The keys of the state that the builder gave: one for the diagonal chain, two for the dense one."""
     read = lambda name: int(built[0][method.QUANTITIES.index(name)])
@@ -64,11 +102,7 @@ def check_keys(case, method, built, build):
     # A key of the other kind is refused by name, before the module is asked for anything.
     refused(lambda: build(key=jax.random.key(0)), "`key` is a JAX key, and this method draws from a stream")
     refused(lambda: build(key=1.5), "whose key is an integer")
-    if "native_spec" in case:
-        native = lambda key: warmuphmc_state(None, case["native_spec"], key=key, position=case["position"],
-                                             inverse_mass=case["inverse_mass"], dtype=jnp.float64)
-        refused(lambda: native(17), "`key` is an integer, the key of a stream, and this method reads a JAX key")
-        refused(lambda: native(jnp.asarray(17)), "this method reads a JAX key")
+    check_jax_keys(case)
     if "sampling_key" not in case:
         # A chain with one key takes no second one.
         refused(lambda: build(sampling_key=1), "leave `sampling_key` out")
@@ -223,6 +257,7 @@ def main(directory):
     directory = Path(directory)
     for case in json.loads((directory / "cases.json").read_text()):
         check(case, directory)
+    check_bundle_keys()
     # The script's exit is the verdict on the cases above alone. What the
     # `Float32` case does is written for Julia's test to report.
     case = directory / "float32.json"

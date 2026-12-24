@@ -87,12 +87,14 @@ method = fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
 state = fixed_dense_state(method, prototype; key=17, sampling_key=random_fold(17, 0), position, step_size, inverse_mass)
 ```
 
-Python's builder takes the two keys as `fixed_dense_state` does and refuses such a chain from one. `rkm_warmuphmc.stream_fold(key, data)` is `random_fold` in Python:
+Python's builder takes the two keys as `fixed_dense_state` does and refuses a dense chain from one, in this mode and in the default mode. `rkm_warmuphmc.stream_fold(key, data)` is `random_fold` in Python:
 
 ```python
 from rkm_warmuphmc import stream_fold, warmuphmc_state
 state = warmuphmc_state(module, spec, key=17, sampling_key=stream_fold(17, 0), position=position, inverse_mass=inverse_mass, dtype=jnp.float64)
 ```
+
+In the default mode the keys are JAX keys, and transition `t` draws under `jax.random.fold_in(root, t)`. The second key is then `sampling_key=jax.random.fold_in(key, 0)`.
 
 The builder leaves the step size at the prototype's. Write another one into the state with the module's writer of `step_size`.
 

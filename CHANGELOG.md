@@ -242,12 +242,35 @@ this file. An entry that breaks something a dependant relies on says
     exporter of the package builds a dense method with `:stream`, and the fit
     runner and the bundles pass JAX keys, which such a method does not take.
     Only a state that a caller built by hand with Python's builder carried it.
-  - A chain with JAX keys may leave `sampling_key` out and write its own into
-    the state afterwards, as the fit runner does; where it is given, it is the
-    chain's second key. A method whose chain has one key refuses it.
+  - A method whose chain has one key refuses `sampling_key`.
   - `test/warmup_draws.py` builds the dense chain through the builder and
     holds its two keys to those of Julia's state, `stream_fold` to
     `random_fold`, and the refusal of a chain from one key.
+- **Breaking, and fixed: a dense chain with JAX keys needs its second key
+  too.** The default mode had the same fault, and is older: since 0.1.78
+  `rkm_warmuphmc.warmuphmc_state` gave a dense chain without `sampling_key`
+  its one JAX key for both of the chain's keys. Sampling transition `t` then
+  drew under `jax.random.fold_in(key, t)`, which is the key of warm-up
+  transition `t`: the same normal numbers for the momentum, the same
+  directions and the same choices. The builder now refuses such a chain, in
+  the words it has for a stream. Write
+
+  ```python
+  state = warmuphmc_state(module, spec, key=key, sampling_key=jax.random.fold_in(key, 0), ...)
+  ```
+
+  No transition of the warm-up draws under that key. A caller who writes the
+  chain's `sampling_key` into the state afterwards now gives the builder one
+  as well.
+  - **What to make anew:** the draws of a dense chain in the default mode
+    whose state came from Python's builder since 0.1.78, where nobody wrote
+    another `sampling_key` into the state. Its warm-up is as it was. A state
+    built in Julia was never wrong.
+  - **What is not affected:** the fits of `rkm_fits`, which write the two
+    keys of every chain into its state, and every chain of
+    `warmuphmc_method`, which has one key. `ExportBundle.template` gives the
+    builder a second key now; the runner overwrites both, so no fit draws
+    other numbers.
 - **Fixed: Python takes a stream's key by its bits, as Julia does.**
   `rkm_warmuphmc.stream_key`, and with it `warmuphmc_state` and
   `stream_fold`, takes any integer by its low 64 bits: `2**64 - 1` is the
