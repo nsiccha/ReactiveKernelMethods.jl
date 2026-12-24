@@ -927,12 +927,17 @@ coordinate and the gradient there leave the `Float32` range at the same point.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
-frame allocates under either score, most of it in the leaf score that every
-adaptive warm-up runs: 372448 to 443136 bytes a round of 64 evaluations with
-every cell scored as a block of one, and 4880 to 5120 bytes more with the
-block's score (one block of two cells, Float64, the first window's six
-rounds). Without a frame the same rounds allocate nothing in four of six and
-29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+frame allocates under either score. The numbers of this paragraph were taken
+on 22 December 2026, before 0.1.95, and the round has not been measured
+since: 372448 to 443136 bytes a round of 64 evaluations with every cell
+scored as a block of one, most of it in the leaf score that every adaptive
+warm-up runs, and 4880 to 5120 bytes more with the block's score (one block
+of two cells, Float64, the first window's six rounds); without a frame the
+same rounds allocated nothing in four of six and 29440 bytes in two. The leaf
+score has gone from 5,248 to 336 bytes since (2 cells, 11 candidates, the
+kernel prepared alone; see the changelog of 0.1.95), so a framed round
+allocates far less today than these numbers say.
+`benchmark/centering/round_bytes.jl` measures all three.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
 location and log scale once more per scored leaf, and computes each cell's
 spectral log scale once more; that benchmark has no such frame.
