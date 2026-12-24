@@ -219,12 +219,8 @@ class WarmupHMCBundle(_ExportedModel):
     Adaptive methods can then change both. The exported start is a point of
     the model: an export with centring cells has it mapped into the sampler's
     frame at the controls the chains start with, so the chains start at that
-    point of the model whatever the controls. An export with cells and no
-    walk states from before the controls were recorded has none: loaded
-    without ``initial_control`` it starts as it did, at zero and at its start
-    as given; with ``initial_control`` its start is mapped like any other.
-    A ``FitJob.initial["position"]`` is in the sampler's frame and is taken
-    as given.
+    point of the model whatever the controls. A ``FitJob.initial["position"]``
+    is in the sampler's frame and is taken as given.
     """
     kind = "warmuphmc"
 
@@ -248,12 +244,6 @@ class WarmupHMCBundle(_ExportedModel):
         self.n_cells = len(self.metadata.get("indices", []))
         states = self.metadata.get("n_states", 0)
         shares = states if self.metadata["settings"].get("centering") == "adapt" else 0
-        # The exported start is mapped at the chains' controls where the export
-        # records its controls or the caller sets one. An export with cells and
-        # no walk states from before that record, loaded without a control,
-        # keeps its start as given.
-        self._maps_start = self.n_cells > 0 and (
-            "initial_control" in self.metadata or states > 0 or initial_control is not None)
         if initial_control is None:
             initial_control = self.metadata.get("initial_control", 0.0)
         elif shares:
@@ -302,7 +292,9 @@ class WarmupHMCBundle(_ExportedModel):
             position = np.asarray(self.metadata["start"], dtype=self.dtype)
             if position.shape != (d,):
                 raise ValueError("exported start must match the coordinate layout")
-            if self._maps_start:
+            # The exported start is a point of the model: with cells it goes
+            # into the sampler's frame at the controls the chains start with.
+            if self.n_cells:
                 position = np.asarray(self.maps.inverse(jnp.asarray(position), jnp.asarray(control[0])))
 
         if direct:

@@ -1018,9 +1018,9 @@ without them. They are the controls of its native checkpoint, and
 to x. The exported start is a point of the model, and the bundle maps it
 into the sampler's frame at the controls the chains start with, so the chains
 start at that point whatever the controls. An export of such a model from
-before this record has no controls: its chains start at zero and at its
-start as given, as they did, and with `initial_control=x` its start is
-mapped like any other.
+before this record has no controls: its chains start at control zero, at its
+exported point of the model. Before, they started at that vector read in the
+sampler's frame.
 Whole-chain comparisons use up to 32 groups of walks and 500 rows per
 group. They evaluate the target in each trial frame, including the effects
 on parent coordinates. Dense exports still sample in model coordinates.

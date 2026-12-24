@@ -131,10 +131,10 @@ class BundleContract(unittest.TestCase):
         # its method starts at, and the exported start, a point of the model,
         # goes into the sampler's frame at the controls the chains start with:
         # the recorded ones, or the one given here. An export from before the
-        # record has none: loaded without a control its chains start at zero
-        # and at the start as given, with one its start is mapped as well.
-        # The cells of this model are compiled at a control of one, so the
-        # map moves a point at zero too.
+        # record has none: its chains start at zero, and its start is mapped
+        # there like any other. The cells of this model are compiled at a
+        # control of one, so the map moves a point at zero too, and a start
+        # that was left as given would show.
         start = [0.6, 0.2]
         for mode in ("fixed", "adapt"):
             for recorded in ([0.5, 0.25], None):
@@ -155,18 +155,18 @@ class BundleContract(unittest.TestCase):
                         self.assertEqual(bundle.n_controls, 2)
                         initial = bundle.initial_values(FitJob("start", {}, 5), {})
                         np.testing.assert_array_equal(initial["control"], [wanted, wanted])
-                        mapped = recorded is not None or c is not None
-                        point = np.asarray(start) + (1.0 - np.asarray(wanted) if mapped else 0.0)
+                        point = np.asarray(start) + 1.0 - np.asarray(wanted)
                         np.testing.assert_allclose(initial["position"], [point, point])
                         given = dict(position=np.ones((2, 2)), inverse_mass=np.ones((2, 2)))
                         direct = bundle.initial_values(FitJob("direct", {}, 5, given), {})
                         np.testing.assert_array_equal(direct["position"], given["position"])
                     if recorded is None:
-                        # Bit for bit what such an export started at before.
-                        legacy = WarmupHMCBundle(path, chains=2, init="start")
-                        initial = legacy.initial_values(FitJob("start", {}, 5), {})
-                        np.testing.assert_array_equal(initial["position"], [start, start])
-                        np.testing.assert_array_equal(initial["control"], np.zeros((2, 2)))
+                        # No control and a control of zero are one start.
+                        starts = [WarmupHMCBundle(path, chains=2, init="start", initial_control=c)
+                                  .initial_values(FitJob("start", {}, 5), {}) for c in (None, 0.0)]
+                        np.testing.assert_array_equal(starts[0]["position"], starts[1]["position"])
+                        np.testing.assert_array_equal(starts[0]["control"], np.zeros((2, 2)))
+                        self.assertFalse(np.allclose(starts[0]["position"], [start, start]))
 
     def test_malformed_exports_are_refused_alike(self):
         cases = ((dict(kind="other"), "kind differs|not a warmuphmc method"),
