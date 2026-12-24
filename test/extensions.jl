@@ -1172,6 +1172,8 @@ end
         @test typeof(made) === typeof(product) && size(made) == size(product)
     end
     @test R._outer_example([true], permutedims([true])) === R._unknown_layout
+    # Inside one equation the build has Julia's own row, and there it does.
+    @test eltype(R._outer_example([true], transpose([true]))) === Bool
     @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
 
     # As the start of a field, without an example of it. The numbers are 2 x x'.
@@ -1197,6 +1199,55 @@ end
     equation!(:i, :(zero(x)), :x)
     equation!(:j, :(x * transpose(i)), :x, :i)
     @test asked_again(() -> R._layout_so_far(source, :j)) == 1
+end
+
+# `r` is given a transposed vector, and the kernel's own equations go on with it as Julia's row.
+@kernel weight_of(x, y) = begin
+    r = 2 * transpose(x)
+    weight = r * y
+end
+@kernel reads_product(x, y) = begin
+    go!() = begin
+        weight = weight_of(x, y)
+        inner = transpose(x) * y
+        whole = 2 * sum(transpose(x) * y)
+        kind = zero(inner)
+        if weight isa AbstractArray
+            kind = kind - 1
+        end
+        if inner isa Number
+            kind = kind + 1
+        end
+    end
+end
+
+@testset "a transposed vector times a vector is a number, as in Julia" begin
+    x, y, A, flat, c = [1.0, 2.0, 3.0], [0.5, 1.0, 2.0], [2.0 1 0; 1 3 0; 0 0 1], [1.0 2.0 3.0], 1.5
+    values_of = Dict{Symbol,Any}(:x => x, :y => y, :A => A, :flat => flat, :c => c)
+    # The example that the build gives an equation, in the pass that is asked, beside the value that Julia gives.
+    # A name keeps a row as a plain matrix.
+    example(text, again) = R._MathLayout(collect(keys(values_of)), Any[text], @__MODULE__)(collect(Any, values(values_of)); again)
+    alike(a, b) = b isa AbstractArray ? a isa Array && eltype(a) === eltype(b) && size(a) == size(b) : typeof(a) === typeof(b)
+    first_pass = [
+        :(transpose(x) * y) => transpose(x) * y, :(adjoint(x) * y) => adjoint(x) * y,
+        :(transpose(x) * (A * y)) => transpose(x) * (A * y), :((transpose(x) * A) * y) => (transpose(x) * A) * y,
+        :((2 * transpose(x)) * y) => (2 * transpose(x)) * y, :((transpose(x) / 2 + transpose(y)) * y) => (transpose(x) / 2 + transpose(y)) * y,
+        :(transpose(x) * y + c) => transpose(x) * y + c, :(exp(-(transpose(x) * y))) => exp(-(transpose(x) * y)),
+        :((transpose(x) * y) * x) => (transpose(x) * y) * x, :(transpose(x) * y > c) => transpose(x) * y > c,
+        # A matrix of one row is no transposed vector, and a dotted operation makes one of a row.
+        :(flat * y) => flat * y, :((2 .* transpose(x)) * y) => (2 .* transpose(x)) * y,
+        # What a name keeps, and a row that is turned back.
+        :(transpose(x)) => transpose(x), :(transpose(x) * A) => transpose(x) * A, :(transpose(transpose(x))) => transpose(transpose(x))]
+    for (text, value) in first_pass
+        @test alike(example(text, false), value)
+    end
+    # What reads the number as an array of one entry was built before, and is.
+    for (text, value) in [:(sum(transpose(x) * y)) => sum(transpose(x) * y), :((transpose(x) * y)[1]) => (transpose(x) * y)[1],
+            :(length(transpose(x) * y)) => 1, :(x * transpose(y)) => x * transpose(y)]
+        @test example(text, false) === R._unknown_layout && alike(example(text, true), value)
+    end
+    built = compile_state_transition(reads_product, :go!, (; x, y); outputs=(:weight, :inner, :whole, :kind))
+    @test collect(values(run!(built))) == [17.0, 8.5, 17.0, 1.0]
 end
 
 @testset "several numbers that a function of Julia returns together have a shape" begin

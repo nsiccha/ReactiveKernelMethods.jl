@@ -9,6 +9,26 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### The build of a method
+
+- **Breaking: `transpose(x) * y` of two vectors is a number, as in Julia.**
+  The same holds for `adjoint(x) * y`, and for a row that the same equation
+  scales, adds to another or multiplies by a matrix first. The build counted
+  the product as a vector of one entry. So `transpose(x) * y + c` and
+  `transpose(x) * y > c` were refused. Where the product had a name, compiled
+  Julia stopped at the first run with a `MethodError`, and C++ was refused
+  for a name that an update assigns. A branch `if e isa Number` on such a
+  value took the other arm, on every target and without a word.
+  - What is refused now, with `inconsistent sampler layout for`: a name of
+    such a product that starts as an array of one entry, as in
+    `e = zeros(1)`, or has one for its example in `hints`. Give it a number
+    there, as `zero(c)` is.
+  - A row that has a name of its own is a matrix of one row to the build, as
+    before: after `r = transpose(x)`, the product `r * y` counts as a vector
+    of one entry. Write `dot(x, y)`, or the product in one equation.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

@@ -288,21 +288,59 @@ function method_entry_types(s)
     Dict{Symbol,Any}(n => s.types[n] for n in s.entries if haskey(s.types, n))
 end
 
+# The example of `transpose(x)` and of `adjoint(x)` for a vector of numbers is
+# Julia's own row, for as long as the equation that has it is read. A row is no
+# matrix of one row to Julia: `transpose(x) * y` is a number, and
+# `A[1:1, :] * y` a vector of one entry. A name of the method keeps the example
+# of a row as the plain matrix (`_kept_example`).
+const _Row = Union{LinearAlgebra.Transpose{T,Vector{T}},LinearAlgebra.Adjoint{T,Vector{T}}} where {T}
+_row_example(flipped::Bool, T, n::Int) =
+    flipped ? LinearAlgebra.Adjoint(Vector{T}(undef, n)) : LinearAlgebra.Transpose(Vector{T}(undef, n))
+_row_like(@nospecialize(row), T, n::Int) = _row_example(row isa LinearAlgebra.Adjoint, T, n)
+
+function _has_row(@nospecialize(x))
+    x isa Union{Tuple,NamedTuple} || return x isa _Row
+    for i in 1:nfields(x)
+        _has_row(getfield(x, i)) && return true
+    end
+    false
+end
+function _kept_example(@nospecialize(x))
+    _has_row(x) || return x
+    x isa _Row && return _array_example(_layout_eltype(x), axes(x), ())
+    fields = Tuple(Any[_kept_example(getfield(x, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
+end
+
 function _array_example(T, ax, args)
     for a in args
-        a isa AbstractArray && eltype(typeof(a)) === T && axes(a) == ax && return a
+        a isa AbstractArray && !(a isa _Row) && eltype(typeof(a)) === T && axes(a) == ax && return a
     end
     similar(Array{T}, ax)
 end
 
 _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
 
+# The result of `+` and `-` over arrays, and of `*` and `/` with a number. A row
+# stays one there, and so do rows of one kind.
+function _linear_example(@nospecialize(fn), T, ax, args::Vector{Any})
+    at = findfirst(a -> a isa _Row, args)
+    if !isnothing(at)
+        R = Base.promote_op(fn, Any[typeof(a) for a in args]...)
+        R !== Union{} && R <: _Row && return _row_like(args[at], T, length(ax[2]))
+    end
+    _array_example(T, ax, args)
+end
+
 function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
     axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
     ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
     T = Base.promote_op(*, typeof(a), typeof(b))
+    T === Union{} && return _unknown_layout
+    a isa _Row && b isa AbstractVector && return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
     T <: AbstractArray && isconcretetype(eltype(T)) || return _unknown_layout
+    T <: _Row && return _row_like(a, eltype(T), length(axes(b, 2)))
     _array_example(eltype(T),ax,(a,b))
 end
 
@@ -325,6 +363,9 @@ function _layout_callee(author, op)
         getglobal(Base, op)
     end
 end
+
+# The functions that give one number for an array.
+const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, LinearAlgebra.norm)
 
 function _layout_call(author, op, args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
@@ -352,7 +393,10 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     elseif !broadcasted && (fn === LinearAlgebra.transpose || fn === LinearAlgebra.adjoint) &&
             length(args) == 1 && only(args) isa AbstractVecOrMat
         a = only(args)
-        ax = a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
+        a isa AbstractVector && _layout_eltype(a) <: Number &&
+            return _row_example(fn === LinearAlgebra.adjoint, _layout_eltype(a), length(a))
+        # The transpose of a row is a vector again.
+        ax = a isa _Row ? (axes(a, 2),) : a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
         return _array_example(eltype(a), ax, ())
     elseif !broadcasted && (fn === Base.zero || fn === Base.copy || fn === Base.similar) &&
             length(args) == 1 && only(args) isa AbstractArray
@@ -383,7 +427,7 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
         length(args[1]) == length(args[2]) || throw(DimensionMismatch("sampler dot product lengths"))
         T = Base.promote_op(LinearAlgebra.dot, typeof.(args)...)
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
-    elseif !broadcasted && fn in (Base.sum,Base.prod,Base.maximum,Base.minimum,Base.all,Base.any,Base.length,LinearAlgebra.norm) && length(args) == 1
+    elseif !broadcasted && fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1
         a = only(args)
         a isa AbstractArray || return _unknown_layout
         T = Base.promote_op(fn, typeof(a))
@@ -408,9 +452,9 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
         ax = axes(first(arrays))
         all(a -> axes(a) == ax, arrays) || throw(DimensionMismatch("sampler array addition or subtraction axes"))
-        return _array_example(T, ax, args)
+        return _linear_example(fn, T, ax, args)
     elseif length(args) == 2 && length(arrays) == 1 && (fn === (*) || (fn === (/) && first(args) isa AbstractArray))
-        return _array_example(T, axes(only(arrays)), args)
+        return _linear_example(fn, T, axes(only(arrays)), args)
     end
     _unknown_layout
 end
@@ -424,8 +468,14 @@ function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
     kernel = isdefined(author, op) ? getglobal(author, op) : nothing
     kernel isa ReactiveKernels.KernelSpec && return _kernel_example(kernel, args)
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
+    if !isempty(args) && args[1] isa Number
+        # A number is read as an array of one entry: `sum(transpose(x) * y)`.
+        fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1 && return _number_or_unknown(Base.promote_op(fn, typeof(args[1])))
+        fn === Base.size && length(args) == 2 && args[2] isa Integer && return 0
+    end
     fn isa Function ? _joint_example(fn, args) : _unknown_layout
 end
+_number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
 
 # A kernel of the module with one result, as `y = k(x)`. ReactiveKernels puts
 # the kernel's equations in the place of such a call, so the result has the
@@ -437,15 +487,16 @@ Base.@nospecializeinfer function _kernel_example(@nospecialize(spec::ReactiveKer
     length(want) == 1 && length(have) == length(args) || return _unknown_layout
     plan = ReactiveKernels.plan(spec; have, want)
     length(plan.have) == length(args) || return _unknown_layout
-    _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true)(args; again=true)
+    _cut_layout(_CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true), args, true)
 end
 
-# A vector times a matrix of one row, as `x * transpose(y)`. An example of
-# `transpose(y)` is a plain matrix. Julia multiplies the two entry by entry for
-# the transpose and by its matrix product for the matrix, and the element types
-# differ for two arrays of flags, which therefore have no layout here.
+# A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
+# `transpose(y)` has a plain matrix for its example. Julia multiplies the two
+# entry by entry for the transpose and by its matrix product for the matrix, and
+# the element types differ for two arrays of flags, which therefore have no
+# layout here beside such a name.
 function _outer_example(@nospecialize(a), @nospecialize(b))
-    a isa Vector && b isa Matrix || return _unknown_layout
+    a isa Vector && b isa Union{Matrix,_Row} || return _unknown_layout
     size(b, 1) == 1 || throw(DimensionMismatch(
         "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
     T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
@@ -514,9 +565,9 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
         if f isa Symbol && _layout_names_base(f, env, author)
             operands = range.args[2:end]
             values = Any[_layout_expr(a, env, author) for a in operands]
-            if f === :eachindex && length(values) == 1 && values[1] isa Array
+            if f === :eachindex && length(values) == 1 && values[1] isa Union{Array,_Row}
                 return 0
-            elseif f === :axes && length(values) == 2 && values[1] isa Array && operands[2] isa Integer
+            elseif f === :axes && length(values) == 2 && values[1] isa Union{Array,_Row} && operands[2] isa Integer
                 return 0
             elseif f === :(:) && length(values) in (2, 3) && all(v -> v isa Real, values)
                 T = promote_type(Any[typeof(v) for v in values]...)
@@ -614,7 +665,13 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
                     return _unknown_layout
                 end
             end
+            # `r[:, rows]` of a row is a row.
+            a isa _Row && length(idx) == 2 && length(kept) == 2 && first(idx) === Symbol(":") &&
+                return _row_like(a, T, length(kept[2]))
             return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
+        elseif a isa Number && !isempty(idx) && haskey(env, _SECOND_PASS)
+            # A number is read as an array of one entry, as in `_layout_call_more`.
+            return all(i -> _layout_expr(i, env, author) isa Integer, idx) ? zero(typeof(a)) : _unknown_layout
         end
         return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode
@@ -659,6 +716,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         value = _layout_entry(first(operands), arrays, env, author)
         value isa Number || return _unknown_layout
         ax = axes(first(arrays))
+        row = first(arrays)
+        f === :map && length(arrays) == 1 && row isa _Row && return _row_like(row, typeof(value), length(row))
         f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
         T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout

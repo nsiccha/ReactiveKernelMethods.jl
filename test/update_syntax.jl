@@ -543,6 +543,21 @@ end
         total = total .+ added
     end
 end
+# A transposed vector times a vector is a number: beside a number, through a matrix, and for a branch on its
+# type, which the build decides. `scale` is a number, and so is `total`.
+@kernel weighed(x, y, A, scale) = begin
+    weigh!() = begin
+        total = zero(scale)
+        inner = transpose(x) * y
+        if inner isa Number
+            total = total + scale * inner
+        else
+            total = total - 1000
+        end
+        through = adjoint(x) * (A * y) + scale
+        total = total + through
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -2098,6 +2113,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # x - y = [0.5, 1.5], and half of its outer product.
         "kernel_with_one_result" => (owned(S.spreads, :add!, (; x=[1.0, 2.0], y=[0.5, 0.5]), (:total,)),
             ([0.125 0.375; 0.375 1.125],), 0),
+        # x'y = 11 and x'Ay = 3 + 2 * 2 * 4 = 19, with A = diag(1, 2): 2 * 11 + 19 + 2.
+        "product_of_two_vectors" => (owned(S.weighed, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], A=[1.0 0.0; 0.0 2.0],
+            scale=2.0), (:total,)), (43.0,), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),

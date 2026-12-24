@@ -155,7 +155,7 @@ end
 function (m::_MathLayout)(args; again::Bool=false)
     env = _kernel_arguments(m.ports,args)
     again && (env[_SECOND_PASS] = true)
-    results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
+    results = Any[_kept_example(_layout_expr(x,env,m.author)) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
 function _equation_text(m::_MathLayout, inputs, outputs)
