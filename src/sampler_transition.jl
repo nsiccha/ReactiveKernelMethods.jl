@@ -19,7 +19,7 @@ component per position coordinate. A cached gradient has the same requirement.
 Julia checks entry arguments before drawing from an RNG. Errors during the
 step, including target and proposal errors, can still advance it.
 """
-struct SamplerTransition{Names,P,I,O,F,R}
+struct SamplerTransition{Names,P,I,O,F,R,C}
     method::MethodSpec
     program::ResolvedMethod
     exemplars::P
@@ -28,6 +28,9 @@ struct SamplerTransition{Names,P,I,O,F,R}
     gradient::Union{Symbol,Nothing}
     draw::F
     random_inputs::R
+    # What an entry must hold beyond its layout: `check(entry)` throws for an entry that the method refuses, or
+    # `nothing` for a method that asks nothing (`_checks_entry`).
+    check::C
 end
 
 # The entry examples are also the values of omitted entry inputs, so a
@@ -128,8 +131,56 @@ function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gr
     program = resolve_method(method; valid=inputs, outputs, locals, cache_mode, arrays)
     entry = NamedTuple{inputs}(prototypes)
     exemplars = _compact_exemplars(prototypes, entry)
-    SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs)}(
-        method, program, exemplars, entry, outputs, gradient, draw, random_inputs)
+    SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs),
+        Nothing}(method, program, exemplars, entry, outputs, gradient, draw, random_inputs, nothing)
+end
+
+# What the entry of a call is held to by a transition of `_checks_entry`. Each array that the method sizes its
+# results by has the axes that it had where the method was built, and the refusal names the input. `settings(entry)`
+# then gets the entry by name, the values of the call over those of the build, and throws for an entry that the
+# method refuses.
+struct _EntryCheck{F,A<:NamedTuple}
+    settings::F
+    axes::A
+end
+function (check::_EntryCheck)(entry)
+    _hold_axes(check.axes, entry)
+    check.settings(entry)
+    nothing
+end
+_any_settings(entry) = nothing
+function _built_axes(inputs::NamedTuple, sized::Tuple{Vararg{Symbol}})
+    for name in sized
+        haskey(inputs, name) && getfield(inputs, name) isa AbstractArray ||
+            throw(ArgumentError("$name is no array among the inputs of the transition"))
+    end
+    NamedTuple{sized}(map(name -> axes(getfield(inputs, name)), sized))
+end
+@inline _hold_axes(::NamedTuple{()}, entry) = nothing
+@inline function _hold_axes(built::NamedTuple{names}, entry) where names
+    name = first(names)
+    value = getfield(entry, name)
+    !(value isa AbstractArray) || axes(value) == getfield(built, 1) ||
+        _refuse_axes(name, axes(value), getfield(built, 1))
+    _hold_axes(Base.tail(built), entry)
+end
+@noinline _refuse_axes(name, given, built) = throw(DimensionMismatch(
+    "`$name` has the axes $given, and the method is built for the axes $built; build a method for each size"))
+
+# The transition that holds the entry of every call to `settings` and the arrays named in `sized` to the build's axes
+# (`_EntryCheck`). A constructor that calls the same function on its keywords then refuses at a call what it refuses
+# where the method is built, in the same words. `sized` names the arrays that the method sizes its results by, as a
+# position: the interpreter runs a method on the storage of the build, so without their axes it takes one of another
+# length and returns a result that is partly the build's. An array that the method only hands on, as a control that
+# goes to the target, is not named there: `prepare_julia(method; data)` lets a call give it at another length. The
+# check runs before a key is taken from a generator, and before compiled Julia holds the layout to the build.
+function _checks_entry(s::SamplerTransition{Names}, settings=_any_settings;
+        sized::Tuple{Vararg{Symbol}}=()) where Names
+    exemplars = getfield(s, :exemplars)
+    check = _EntryCheck(settings, _built_axes(s.inputs, sized))
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(s.draw),
+        typeof(s.random_inputs),typeof(check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient,
+        s.draw, s.random_inputs, check)
 end
 
 function _sampler_vector(position, name, value)
@@ -183,8 +234,11 @@ end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
+# A transition with no random inputs and no draw takes no generator: there is nothing that it would give a key to.
 @inline _sampler_rng(::Nothing, updates, rng) = isnothing(rng) ? nothing :
-    throw(ArgumentError("supply random variates explicitly for this sampler"))
+    throw(ArgumentError("a Julia generator was given to a method that draws nothing; call it without one. " *
+        "A method of `compile_state_transition` whose update draws from a stream takes a generator after " *
+        "`draws_from(transition, name)`, and a built-in method where its constructor is given what it draws from"))
 @inline function _sampler_rng(inputs::_RandomInputs{Names,Automatic}, updates, rng) where {Names,Automatic}
     supplied = _count_supplied(inputs, updates)
     if !isnothing(rng)
@@ -197,10 +251,16 @@ _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Nam
     rng
 end
 
+# A draw that names no stream of the entry takes the generator as it is given (random_draws.jl has the other).
+@inline _one_stream(draw, updates, rng) = rng
+
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
     entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
-    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`).
-    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? rng : _sampler_rng(s.random_inputs, updates, rng)
+    isnothing(s.check) || s.check(entry)
+    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`), and
+    # not beside the stream that the key would replace (`_one_stream`).
+    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? _one_stream(s.draw, updates, rng) :
+        _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
     # Validate the layout and buffer disjointness with the variate placeholders.
     # Fresh draws replace only those slots and cannot alias a destination.
@@ -296,7 +356,11 @@ end
 """Prepare a sampler for repeated execution with the supplied entry shapes.
 
 Pass `oracle! = (gradient_dest, position, control) -> logdensity` to use an
-in-place joint target for HMC. A prepared transition borrows its result arrays
+in-place joint target for HMC. The target is bound here, once, as `transition!`
+binds a function that it is handed: a prepared sampler is of one type for
+every target, and Julia compiles its transition once.
+`oracle! = specialize_julia_oracle(f)` has Julia compile the transition for
+`f` instead. A prepared transition borrows its result arrays
 from two alternating buffers. Use one step's result as input to the next
 and copy any draws to be retained. Each concurrent chain owns its preparation.
 The step computes each array result in the buffer it returns, so a step that
@@ -317,8 +381,14 @@ function prepare_julia(s::SamplerTransition; oracle! = nothing, data=())
     current, previous = buffers(), buffers()
     ws = prepare_julia(s.program, prototypes; gradient=isnothing(oracle!) ? nothing : s.gradient, data,
         _destinations=current)
-    _PreparedSampler(s, ws, current, previous, oracle!)
+    _PreparedSampler(s, ws, current, previous, _sampler_target(ws, oracle!))
 end
+# The target a prepared sampler runs with. A function is bound once, here, so
+# that the prepared sampler is of one type for every function; a handle of
+# either kind is taken as it is.
+_sampler_target(ws::JuliaWorkspace, ::Nothing) = nothing
+_sampler_target(ws::JuliaWorkspace, own::_OwnJuliaOracle) = own
+_sampler_target(ws::JuliaWorkspace, oracle!) = bind_julia_oracle(ws, oracle!)
 
 @inline transition!(p::_PreparedSampler; updates...) = _run_sampler(p, nothing, (; updates...))
 
