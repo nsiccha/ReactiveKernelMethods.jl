@@ -1026,6 +1026,14 @@ end
             a += centering
         end
     end
+    # The same field through the receiver: what the equation fixed is fixed there too.
+    equation_receiver!() = begin
+        if isnothing(self.centering)
+            a += 1
+        else
+            a += self.centering
+        end
+    end
     # An update gives no name `nothing`, as a name, as a field of a named tuple or under a condition
     # that the build decides: `names!`, `record!`, and `in_loop!` and `forwarded!` where `prior` is
     # `nothing`, are refused where the name would take it.
@@ -1544,6 +1552,126 @@ end
         recount!(__self__)
     end
 end
+# A free update that is given a state which another state holds, and assigns a field of it that the build
+# knows. `centring` of `centred_part` is fixed by its equation where `prior` is `nothing`, and `enabled` of
+# `switched` stands for `fast` of `constants`, which its holder gave it. The updates of the held state
+# decide by what the build knows, so neither write is taken. A field that the build does not know is
+# written as before (`bump!(whole, x)` in `two_tallies`).
+@kernel centred_part(a, prior) = begin
+    centring = isnothing(prior) ? nothing : prior.shift
+    add!() = begin
+        if isnothing(centring)
+            a += 1
+        else
+            a += centring
+        end
+    end
+end
+@kernel recentre!(t, v) = begin
+    t.centring = v
+end
+@kernel holds_centred(a, prior) = begin
+    centre = centred_part(; a, prior)
+    go!() = begin
+        recentre!(centre, a)
+        add!(centre)
+    end
+end
+@kernel switched(a, enabled) = begin
+    add!() = begin
+        if enabled
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+@kernel switch!(t, v) = begin
+    t.enabled = v > 100
+end
+@kernel holds_switched(a) = begin
+    gate = switched(; a, enabled=fast)
+    go!() = begin
+        switch!(gate, a)
+        add!(gate)
+    end
+end
+# A field through the receiver is what the name alone is in that text: `self.seen` in a method of a state,
+# and `t.seen` in a free update that was given the state whole. In a state that another state holds that
+# is the held state's own value, here `inner_seen`, and not the holder's `seen`.
+@kernel see_one!(t) = begin
+    t.seen += 1
+end
+@kernel sightings(seen) = begin
+    by_name!() = begin
+        seen += 1
+    end
+    by_receiver!() = begin
+        self.seen += 1
+    end
+    by_whole!() = begin
+        see_one!(__self__)
+    end
+end
+@kernel holds_sightings(seen) = begin
+    inner = sightings()
+    # The holder's `seen` takes its own ten, and nothing of what the held state counts.
+    receiver!() = begin
+        by_receiver!(inner)
+        by_whole!(inner)
+        seen += 10
+    end
+    # The same count by the three ways, and by the name alone.
+    mixed!() = begin
+        by_name!(inner)
+        by_receiver!(inner)
+        by_whole!(inner)
+    end
+    names!() = begin
+        by_name!(inner)
+        by_name!(inner)
+        by_name!(inner)
+    end
+end
+# A held state that fixed `mode` by its equation, and whose `level` is its holder's quantity `mode`: the
+# spelling of a quantity is no name of the state, so the write to `level` is not asked about `mode`.
+@kernel levelled(level, prior) = begin
+    mode = isnothing(prior) ? nothing : prior.shift
+    raise!() = begin
+        if isnothing(mode)
+            level += 1
+        else
+            level += mode
+        end
+    end
+end
+@kernel holds_levelled(mode, prior) = begin
+    inner = levelled(; level=mode, prior)
+    go!() = begin
+        raise!(inner)
+    end
+end
+# An equation of a state under a name that `constants` gives too, here `fast`. With a value of the run on
+# its right the equation is refused, as an update that assigns the name is. With `nothing` on its right it
+# is built: from that equation on the name is `nothing`, so the update's `isnothing(fast)` is decided as
+# true, and the equation before it, which is built first, has the arm that `constants` chooses.
+@kernel constant_named_by_run(a) = begin
+    fast = a > 0
+    add!() = begin
+        a += 1
+    end
+end
+@kernel constant_named_by_build(a, b) = begin
+    gain = fast ? 2 * b : 3 * b
+    fast = nothing
+    add!() = begin
+        if isnothing(fast)
+            a += gain
+        else
+            a += 100
+        end
+    end
+end
 # A size that no array of an entry gives: it follows from the number `n`.
 @kernel counted(a, x, n) = begin
     from_number!() = begin
@@ -1720,6 +1848,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         values=(; log_scale=[1.0, 3.0], other=[5.0]), prior=nothing, n=2)
     with = (; without..., prior=(; shift=4.0))
     part(update, inputs=without; constants=fixed) = compile_state_transition(S.parts, update, inputs; outputs=(:a,), constants)
+    under(fast) = compile_state_transition(S.constant_named_by_build, :add!, (; a=1.0, b=5.0); outputs=(:a,), constants=(; fast))
     decided = [
         "build_constant" => (build(:constant!), (2.0,), 0),
         "build_constant_value" => (build(:constant_value!), (2.0,), 0),
@@ -1737,6 +1866,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_field_name" => (part(:field_name!), (5.0,), 0),
         "build_equation_nothing" => (part(:equation!), (2.0,), 0),
         "build_equation_value" => (part(:equation!, with), (5.0,), 0),
+        "build_equation_receiver" => (part(:equation_receiver!), (2.0,), 0),
+        "build_equation_receiver_value" => (part(:equation_receiver!, with), (5.0,), 0),
+        # `fast = nothing` among the equations, where `constants` gives `fast` too: the equation before it
+        # takes the arm that `constants` chooses, `2 * b` or `3 * b`, and the update has `nothing` for the name.
+        "build_equation_under_constant" => (under(true), (11.0,), 0),
+        "build_equation_under_constant_false" => (under(false), (16.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
     ]
@@ -2058,6 +2193,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        # A field through the receiver in a state that another state holds is the held state's own, by
+        # `self.seen` and by `t.seen` in a free update given the state whole. Up to 0.1.94 both were the
+        # holder's `seen`.
+        "member_through_receiver" => (owned(S.holds_sightings, :receiver!, (; seen=10.0, inner_seen=0.0), (:seen, :inner_seen)),
+            (20.0, 2.0), 0),
+        # The receiver and the name alone give the same count.
+        "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
+        # the write to `level` was refused up to 0.1.94.
+        "held_given_a_quantity_spelt_as_its_fixed_name" => (owned(S.holds_levelled, :go!, (; mode=1.0, prior=nothing), (:mode,)),
+            (2.0,), 0),
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
         "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
@@ -2146,6 +2293,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
         (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
     @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)
+    # An entry that an equation of a state reads inside a larger expression, and an index that is computed,
+    # are quantities with a name that the lowering gives them (`given_draws` has both). The build keeps those names.
+    @testset "the build keeps the scratch names of a state's equations" begin
+        ctx = ReactiveKernelMethods.MethodSource(; inputs=(; draws, k=2))
+        ReactiveKernelMethods.kernel_method(ctx, S.given_draws, :entry!)
+        scratch = ctx.build.scratch
+        @test Set(String(first(split(String(n), '#'; keepempty=false))) for n in scratch) == Set(["entry", "index"])
+        scope = ReactiveKernelMethods._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
+        @test all(n -> ReactiveKernelMethods._kernel_is_scratch(scope, n), scratch)
+        @test !ReactiveKernelMethods._kernel_is_scratch(scope, :joined)
+    end
     @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
         @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
     end
@@ -2189,6 +2347,41 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             r.weight = nothing
         end
     end))
+    # Among the equations of a state nothing runs: each gives a name its value, and what the equations
+    # return is dropped where the state is set up. A call that no name takes and a loop were built there
+    # and never ran. Each is refused where the text is read, also in a branch, with the form to write.
+    # The form that the words advise is the text of `sized_holding`: the same state held, and its update
+    # called inside an update of the holder. It builds and the call runs (`assigned_by_a_held_state` above).
+    no_step(what, step) = "$what among the equations of a state, where nothing runs: an equation gives a name its " *
+        "value, and this would be built and never run. Write the $step inside an update of the state"
+    @test_throws no_step("`one_more!(inner)` stands by itself", "call") macroexpand(S,
+        :(@kernel counted_at_setup(a, n) = begin
+            inner = counts_up(; n)
+            one_more!(inner)
+            go!() = begin
+                a += 1
+            end
+        end))
+    @test_throws no_step("`one_more!(inner)` stands by itself", "call") macroexpand(S,
+        :(@kernel counted_in_a_branch(a, n, fresh) = begin
+            inner = counts_up(; n)
+            if fresh
+                one_more!(inner)
+            end
+            go!() = begin
+                a += 1
+            end
+        end))
+    for loop in (:(for i in 1:3; one_more!(inner); end), :(while a < 3; one_more!(inner); end))
+        @test_throws no_step("a `$(loop.head)` loop stands", "loop") macroexpand(S,
+            :(@kernel counted_in_a_loop(a, n) = begin
+                inner = counts_up(; n)
+                $loop
+                go!() = begin
+                    a += 1
+                end
+            end))
+    end
     @test_throws r"`constants` fixes bucket.structured to true, and the input gives false" part(:table!,
         (; without..., bucket=(; without.bucket..., structured=false)))
     @test_throws r"`constants` fixes bucket.structured to 1.5; a value fixed when the method is built is a `Bool`, an integer, a `Symbol` or `nothing`" part(:table!;
@@ -2435,6 +2628,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "give the value of the run another name" fixes(:whole_state!)
         @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
             "give the value of the run another name" fixes(:whole_table!)
+        # A state that another state holds, handed to a free update: the held state's own scope is asked.
+        # The field that an equation of the held state fixed, and the field that stands for a name of
+        # `constants`. Both writes were taken up to 0.1.94.
+        @test_throws "`centre.centring` is nothing, fixed when the method is built, and takes a value of the run here; " *
+            "give the value of the run another name" compile_state_transition(S.holds_centred, :go!, (; a=1.0, prior=nothing);
+            outputs=(:a,))
+        @test_throws "`gate.enabled` takes a value of the run here, and `constants` gives `fast`, which it stands for here, " *
+            "as true, fixed when the method is built: the build decides by that value, so no update assigns the name. " *
+            "Give the value of the run another name" compile_state_transition(S.holds_switched, :go!, (; a=1.0); outputs=(:a,),
+            constants=(; fast=true))
         # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
         # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
         # field of the state handed whole, and a parameter of an update of the state that was handed the
@@ -2446,6 +2649,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test_throws no_write("fast", "it") writes(update)
         end
         @test_throws no_write("flag", "`fast`, which it stands for here,") writes(:handed!)
+        # An equation of a state for the name, with a value of the run on its right, meets the same words.
+        @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),
+            constants=(; fast=true))
         # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
         listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
         @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *

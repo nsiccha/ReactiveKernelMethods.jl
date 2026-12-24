@@ -351,12 +351,18 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         name in check.readonly && _problem!(check, :writes_readonly, name, at, step,
             "writes `$(_said(check, name))`, an input declared read-only")
     end
+    # The condition of an `only_saves_work` has one reader, the `if` it guards.
+    # A target that does not test it runs that branch's statements always, and
+    # that is right only while nothing else follows the condition.
+    only_tested(name) = name isa Symbol && _is_guard(name) && _problem!(check, :guard_read, name, at, step,
+        "reads `$(_said(check, name))`, the condition of an `only_saves_work`, which only its own `if` may test")
     if kind === :sequence
         for (i, s) in enumerate(_step_steps(step))
             _check_names!(check, s, string(at, "[", i, "]"))
         end
     elseif kind === :compute
         name = only(_step_call(graph, step).outputs)
+        foreach(only_tested, _step_call(graph, step).inputs)
         if known(name, "computes")
             isnothing(_graph_equation(graph, name)) && _problem!(check, :no_equation, name, at, step,
                 "computes `$(_said(check, name))`, a stored quantity, which has no equation")
@@ -366,7 +372,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         call = _step_call(graph, step)
         isempty(call.outputs) && _problem!(check, :malformed, nothing, at, step, "an update without a result")
         allunique(call.outputs) || _problem!(check, :malformed, nothing, at, step, "an update that names a result twice")
-        foreach(n -> known(n, "reads"), call.inputs)
+        foreach(n -> known(n, "reads") && only_tested(n), call.inputs)
         foreach(n -> known(n, "writes") && written(n), call.outputs)
         arity = _kernel_arity(call.kernel)
         isnothing(arity) || arity == (length(call.inputs), length(call.outputs)) ||
@@ -377,7 +383,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         length(moved.destinations) == length(moved.sources) ||
             _problem!(check, :malformed, nothing, at, step, "a copy of $(length(moved.sources)) values to $(length(moved.destinations)) quantities")
         allunique(moved.destinations) || _problem!(check, :malformed, nothing, at, step, "a copy that names a destination twice")
-        foreach(n -> known(n, "reads"), moved.sources)
+        foreach(n -> known(n, "reads") && only_tested(n), moved.sources)
         foreach(n -> known(n, "writes") && written(n), moved.destinations)
     elseif kind === :set
         name = _step_set(step).destination
@@ -387,7 +393,8 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         known(reserve.destination, "reserves") && written(reserve.destination)
         isnothing(reserve.like) || known(reserve.like, "takes its layout from")
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        known(_step_guard(step), kind in (:if, :while) ? "tests" : "counts with")
+        known(_step_guard(step), kind in (:if, :while) ? "tests" : "counts with") && kind !== :if &&
+            only_tested(_step_guard(step))
         index = kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
         isnothing(index) || (known(index, "counts in") && written(index))
         regions = _step_regions(step)
@@ -768,6 +775,8 @@ stale, and computing a quantity from its equation makes it current. It checks th
 - no instruction writes a quantity listed in `readonly`, which names inputs
   the program has to leave as they are (the program itself declares none);
 - `carried` and `merged` name only quantities their loop or branch writes;
+- the condition of an [`only_saves_work`](@ref) is read by nothing but the
+  `if` it guards, so that a target may run that branch always;
 - a `reserve` does not replace a current value, and a cache flag is not true
   where the quantity it guards is stale.
 

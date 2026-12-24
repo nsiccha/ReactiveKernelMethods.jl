@@ -650,6 +650,18 @@ end
 function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple, outputs, output_names, name::Symbol, hints::Bool, open::Bool)
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
+    # One procedure goes to every printer of ReactiveKernels, JAX among them,
+    # and the method form of the pinned ReactiveKernels has no word for a
+    # guard, so the statements under an `only_saves_work` run always here.
+    # One kind of guard stays a branch that the form tests as an ordinary
+    # `If`: one around a call that no target sees into, as a rule the model
+    # (the docstring of `only_saves_work`, `_stays_tested`).
+    # ReactiveKernels has written that word (`if only_saves_work(c) ... end`
+    # in a kernel's text: its JAX printer runs the first arm, every other
+    # printer tests). When the floor of ReactiveKernels has it, drop this
+    # line and make a guarded `ResolvedIf` that form in `_procedure_steps`;
+    # C, C++ and WebAssembly then test the guard.
+    program = _run_guarded(program)
     graph = _resolved_storage_graph(program)
     # Two merges of two with the first result stated. A merge of three leaves
     # that result untyped inside Base, and the call on it is dropped from the

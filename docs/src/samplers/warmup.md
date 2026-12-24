@@ -55,3 +55,40 @@ files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorde
 ## Running a round
 
 Julia runs a complete warm-up with `run!(states, method)`: rounds of every chain until the quorum is met. The emitted JAX modules expose `run` for a single chain's round and `run_quorum` for a batch.
+
+## The random draws
+
+A round draws a key for each transition, the momentum, the direction of each doubling, the choices of the tree and, in `warmuphmc_method`, the leaves that the halo records. `warmuphmc_randomness` gives both warm-ups these draws.
+
+With `warmuphmc_randomness(:stream)` each draw is an equation over ReactiveKernels' counter-based draws, named by its transition, its purpose and its position under the chain's key, as in [Random draws](../draws.md):
+
+```@eval kernels
+code("src/nuts_random.jl"; from=r"^@kernel _stream_momentum", to=r"^end$", until=3, limit=24)
+```
+
+The dense warm-up's factor of its metric is then an equation too, and the target is the only function of the host that a round calls. The chain's key is an `Int64` on every target: build the prototype with `key=0` and give each chain its own key.
+
+```julia
+prototype = warmuphmc_prototype(Float64, d; key=0)
+method = warmuphmc_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(:stream))
+state = warmuphmc_state(method, prototype; key=17, position, inverse_mass)
+```
+
+A draw has one definition for the interpreter, compiled Julia and an emitted JAX module, so one key gives the same chain on each, up to the rounding of each target's arithmetic. For `Float64` the directions and the uniform numbers have the same bits on every target, and the normal numbers agree to the last places. For `Float32` a chain in Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`. The state of a JAX module needs JAX's 64-bit mode.
+
+`fixed_dense_method` takes two keys for a chain: `key` for its warm-up and `sampling_key` for its draws. Transition `t` of either part draws under `random_fold(root, t)` of its root, with `t` counted from 1. The same integer for both would give the draws the random numbers of the warm-up, and `key + 100` would give them the numbers of another chain's warm-up. Take the key with 0 folded in, under which no transition of the warm-up draws:
+
+```julia
+using ReactiveKernels: random_fold
+prototype = fixed_dense_prototype(Float64, d; key=0)
+method = fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(:stream))
+state = fixed_dense_state(method, prototype; key=17, sampling_key=random_fold(17, 0), position, step_size, inverse_mass)
+```
+
+The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.15 times the default mode's at dimension 20 and 3.9 times at dimension 100. One chain alone took about the default mode's time.
+
+In compiled Julia a round of either warm-up takes the default mode's time: 0.87 to 1.06 times it at dimensions 3 and 100, measured on a busy machine.
+
+Neither round has a C++ source in this mode with ReactiveKernels 0.2.267, and each stops at one call that has no C++ translation there. `warmuphmc_method` takes the lowest and the highest draw of each block of a chain with a minimum and a maximum over one dimension of a matrix. `fixed_dense_method` builds an identity matrix for its factor, which ReactiveKernels translates from 0.2.268. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+
+The default, `:native`, draws with Julia functions of the package and their Python counterparts, and `:replay` reads supplied variates. Their numbers are unchanged, and they are not the numbers of `:stream`.

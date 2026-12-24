@@ -280,10 +280,11 @@ function _read_fields!(out, x::Choose)
     _read_fields!(out, x.no)
 end
 
-function _requested_fields(update!, fields, inputs, groups, bindings, outputs)
+Base.@nospecializeinfer function _requested_fields(update!, fields, inputs, groups,
+        @nospecialize(bindings::NamedTuple), outputs)
     probe = MethodSource(map(typeof,inputs))
     foreach(name -> _source_slot(probe,name), (values(fields)..., keys(inputs)...))
-    method = kernel_method(probe, update!; groups, bindings, supplied=keys(inputs))
+    method = first(_kernel_entry(probe, update!, bindings; groups, supplied=keys(inputs)))
     requested = Set{Symbol}(outputs)
     _read_fields!(requested, method.body)
     for quantity in method.graph.quantities
@@ -304,6 +305,7 @@ end
 """
     compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;))
     compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
+    compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
@@ -325,6 +327,16 @@ Under JAX `vmap`, conditional target work can execute on both arms; cache
 checks preserve results but do not promise per-lane evaluation counts.
 For a state with its own update methods, select the entry by name. Its fields
 are in scope inside the method.
+
+A tuple of such states in place of the one builds the entry among the methods
+of all of them. The states are one scope: a name is the same field in each, a
+bank that one declares is the other's too, and a method of one calls a method
+of another by its name where the name ends in `!`. A text that several methods
+use is then written once, as a state of its own, and each method gives it with
+the state that holds its entry. A function without `!` that a state's text
+defines is a name of that text alone: a function that several states share is
+a function of their module, marked `@traceable` for JAX and C++. Every state
+needs its inputs, and two methods of one name are refused.
 
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
@@ -393,7 +405,10 @@ For a dense real SPD matrix, a published Cholesky factor is a
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
         inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
     selected = _name_tuple(outputs)
-    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected; bindings, hints)
+    # The builder takes a named tuple. Whatever else gives names and functions
+    # by `pairs`, a dictionary for one, is made into one here, as it always was.
+    named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
+    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, named; hints)
     _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode)
 end
 
@@ -425,14 +440,19 @@ function _check_supplied(ctx, body, missed, inputs, outputs)
 end
 
 # The method of an update on one phase point, with its exemplars and the
-# quantities that hold the selected outputs.
-function _update_method(state, update!, inputs, selected; bindings, hints)
+# quantities that hold the selected outputs. `bindings` holds the type of the
+# user's function and stands before the `;` (`_standard_transition`). What is
+# asked of it is asked of its names, `bound`: a closure over `bindings` would
+# have its type in its own.
+Base.@nospecializeinfer function _update_method(state, update!, inputs, selected,
+        @nospecialize(bindings::NamedTuple); hints)
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
-    isempty(intersect(keys(inputs),keys(bindings))) || throw(ArgumentError("bind callable fields separately from numeric inputs"))
-    absent = filter(n -> !haskey(inputs,n) && !haskey(bindings,n), collect(Symbol,state.have_names))
+    bound = _julia_names(fieldnames(typeof(bindings)))
+    any(n -> haskey(inputs,n), bound) && throw(ArgumentError("bind callable fields separately from numeric inputs"))
+    absent = filter(n -> !haskey(inputs,n) && n ∉ bound, collect(Symbol,state.have_names))
     missed = setdiff(absent, _alternative_inputs(state))
     for name in (Base.tail(update!.positional)..., update!.keywords...)
-        haskey(inputs,name) || haskey(bindings,name) || haskey(update!.defaults,name) ||
+        haskey(inputs,name) || name in bound || haskey(update!.defaults,name) ||
             throw(ArgumentError("missing update argument $name"))
     end
     names = _phase_names(state)
@@ -449,26 +469,32 @@ function _update_method(state, update!, inputs, selected; bindings, hints)
         haskey(fields,name) || haskey(inputs,name) || throw(ArgumentError(
             "unknown output $name; select a declared state field, an input, or a local explicitly exported by the update's terminal return"))
     end
-    kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
+    kernels = _sampler_bindings(bindings)
     requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
     ctx = MethodSource(; inputs, hints)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
-    method, results, storage = _kernel_entry(ctx, update!; bindings=kernels, groups=group, supplied=keys(inputs),
+    method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
     method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
 end
 
-function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
+compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple; kwargs...) =
+    compile_state_transition((state,), update, inputs; kwargs...)
+
+# The method `update` among the methods of several states, as `kernel_method` builds it from a tuple of states.
+function compile_state_transition(states::Tuple{_KernelState,Vararg{_KernelState}}, update::Symbol, inputs::NamedTuple;
         outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
     for (name,spec) in pairs(phases), n in spec.have_names
         haskey(inputs,n) || haskey(bindings,n) || throw(ArgumentError("missing input $n of the phase point $name"))
     end
-    available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
-    for n in state.inputs
-        n in available || throw(ArgumentError("missing state input $n"))
+    for state in states
+        available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
+        for n in state.inputs
+            n in available || throw(ArgumentError("missing state input $n"))
+        end
     end
     for n in keys(inputs)
         haskey(bindings,n) || haskey(constants,n) || continue
@@ -479,7 +505,7 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
-    (body,), records, storage = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
+    (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)

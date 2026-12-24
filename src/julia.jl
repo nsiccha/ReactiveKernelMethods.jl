@@ -1146,6 +1146,11 @@ remain valid across workspace reuse. With a gradient binding,
 `oracle!(gdest, args...)` fills the gradient and returns the scalar log
 density. Otherwise pass `nothing`. The caller owns the validity of any cached
 value/gradient supplied as an entry input.
+
+Julia compiles the transition for the type of what it is handed as `oracle!`,
+and every function is a type of its own. `bind_julia_oracle(workspace, oracle!)`
+gives a handle of one type for every function: pass it in the function's place,
+and the transition is compiled once for a workspace's types.
 """
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F, inputs::Vararg{Any,N}) where {F,N}
     transition!(ws, out, oracle; inputs)

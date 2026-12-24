@@ -10,7 +10,9 @@ module ClaimsGuards
 # 1. `python/` holds host code. A module there that computes with JAX is
 #    either generated or on the recorded list.
 # 2. `src/` and `ext/` use ReactiveKernels through its exported and documented
-#    names, except for the recorded private names and field reads.
+#    names, except for the recorded private names and field reads. A name
+#    that only a later ReactiveKernels has is recorded as well, and is taken
+#    under a static test of that name.
 # 3. The package does not depend on a back-end package of ReactiveKernels, and
 #    only an extension that loads with such a package names it.
 using Test, TOML
@@ -138,6 +140,20 @@ const RK_PRIVATE = Dict(
     :kernel_sourceop_form => 4,
 )
 
+# Names that `src/` and `ext/` take from ReactiveKernels only where it has
+# them, with the number of places. ReactiveKernels gained such a name after
+# the version that `[compat]` starts at, so the ReactiveKernels of a test run
+# may lack it. Each place stands in the first arm of
+# `@static if isdefined(ReactiveKernels, :name)`, the arm that is compiled only
+# where the name is there. The test set asks that of every place by the parser
+# (`names_where_defined`), so an entry excuses nothing but a name taken in this
+# form. Where the loaded ReactiveKernels has the name, it is asked like every
+# other name and the entry is printed as one that can go.
+const RK_WHERE_DEFINED = Dict(
+    # src/resolved_program.jl: the mark is ReactiveKernels' from the version that exports it.
+    :only_saves_work => 1,
+)
+
 # `getfield(x, :field)` reads of ReactiveKernels structs, by file.
 const RK_FIELD_READS = Dict(
     # PreparedKernel
@@ -148,6 +164,10 @@ const RK_FIELD_READS = Dict(
     # KernelSpec
     "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
+    # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
+    # ReactiveKernels' own `getproperty`, which Julia compiles once for each
+    # kernel's specification.
+    "src/resolve_method.jl" => [:graph => 2, :ports => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
@@ -219,13 +239,49 @@ end
         [:Sub => :shown, :Sub => :_hidden, :Sub => :second, :Sub => :_imported, :Sub => :visible, :Sub => :third,
          :Sub => :fourth, :Named => :sixth, :Plain => :seventh, :Whole => :eighth]
     @test !private_name(Documented.Told, :shown) && private_name(Documented.Told, :hidden)
+    # A name taken in the first arm of the static test of that very name stands
+    # where the module has it. A place in the other arm, under the test of
+    # another name or of another module, under a test that names the module by
+    # an alias, under a plain `if`, or outside is not.
+    @test names_where_defined(Meta.parseall("""
+        import Other as O
+        @static if isdefined(Other, :late)
+            using Other: late, early
+            f() = O.late
+        else
+            g() = Other.late
+        end
+        @static if isdefined(Other, :second)
+            h() = (Other.late, Other.second)
+        end
+        @static if isdefined(Base, :late)
+            using Other: late
+        end
+        @static if isdefined(O, :late)
+            m() = (O.late, Other.late)
+        end
+        if isdefined(Other, :late)
+            k() = Other.late
+        end
+        using Other: late
+        """), :Other) == [:late, :late, :second]
 
     sources = julia_sources(ROOT, ("src", "ext"))
     trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in sources)
     named = reduce(vcat, [module_names(trees[file], :ReactiveKernels) for file in sources])
     @test length(named) > 100
-    @test all(n -> isdefined(ReactiveKernels, n), named)
-    private = filter(n -> private_name(ReactiveKernels, n), named)
+    # A name that the loaded ReactiveKernels lacks is a recorded one, in no more
+    # places than recorded, and each of those places is compiled only where
+    # ReactiveKernels has the name. It is not counted as private: it is asked
+    # when ReactiveKernels has it.
+    absent = filter(n -> !isdefined(ReactiveKernels, n), named)
+    where_defined = reduce(vcat, [names_where_defined(trees[file], :ReactiveKernels) for file in sources])
+    for (name, places) in tally(absent)
+        @test (name, places) <= (name, get(RK_WHERE_DEFINED, name, 0))
+        @test (name, places) == (name, count(==(name), where_defined))
+    end
+    shrinks("RK_WHERE_DEFINED", [n => c for (n, c) in RK_WHERE_DEFINED if count(==(n), absent) < c])
+    private = filter(n -> isdefined(ReactiveKernels, n) && private_name(ReactiveKernels, n), named)
     # What `src/` and `ext/` take from a submodule of ReactiveKernels is asked of
     # the submodule: `Procedures.Callee` is public when `Procedures` exports or
     # documents `Callee`.

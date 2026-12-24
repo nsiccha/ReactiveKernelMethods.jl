@@ -150,6 +150,70 @@ end
     @test calls[] == 0
 end
 
+# A part of a tuple or record at a place that is an input of the kernel: the
+# two kernels of the Julia driver's set in test/julia.jl. The place is a number
+# of the run, also where an example gives one.
+@kernel cpp_part_at(pair, i) = begin
+    r = pair[i] + 1.0
+end
+@kernel cpp_side_at(sides, left) = begin
+    r = sides[left] + 1.0
+end
+# The tuple and the record are made inside the method, so that the compiled
+# entry takes numbers alone.
+@kernel cpp_pair_of(a, n) = begin
+    result = (a, n)
+end
+@kernel cpp_sides_of(a, b) = begin
+    result = (left=a, right=b)
+end
+
+@testset "a part of a tuple or record at a place that is an input" begin
+    # What a failure shows of an emitted source: the lines that read a part.
+    part_lines(source) = filter(l -> occursin("std::get", l) || occursin("tuple_index", l), split(source, '\n'))
+
+    # The parts of `sides` have one type. The record has a field named like the
+    # number that gives the place, and the example's place is 2. The part read
+    # is the one at the place of the call.
+    side = PureKernel(cpp_side_at; have=(:sides, :left), want=:r)
+    graph = MethodGraph(Quantity[Quantity(n) for n in (:a, :b, :left, :sides, :r)])
+    p = RKM.ResolvedMethod(graph, (:a, :b, :left), (:r,),
+        seq(call((:sides,), pure(cpp_sides_of, (:a, :b)), (:a, :b)), call((:r,), side, (:sides, :left))))
+    proto = (; a=2.0, b=5.0, left=2, sides=(left=2.0, right=5.0), r=0.0)
+    @test [only(run_resolved(p, 2.0, 5.0, left)) for left in (2, 1)] == [6.0, 3.0]
+    @test [native_closed(p, proto, 2.0, 5.0, left) for left in (2, 1)] == [6.0, 3.0]
+    compiled(p, proto) do f, source
+        results = map((2, 1)) do left
+            out = Ref(-999.0)
+            status = ccall(f, Cint, (Cdouble, Cdouble, Int64, Ref{Cdouble}), 2.0, 5.0, left, out)
+            (Int(status), out[])
+        end
+        results == ((0, 6.0), (0, 3.0)) || foreach(println, part_lines(source))
+        @test results == ((0, 6.0), (0, 3.0))
+    end
+
+    # The parts of `pair` have two types, so the part has no one type in C++.
+    # ReactiveKernels refuses the kernel in its own words.
+    part = PureKernel(cpp_part_at; have=(:pair, :i), want=:r)
+    graph = MethodGraph(Quantity[Quantity(n) for n in (:a, :n, :i, :pair, :r)])
+    p = RKM.ResolvedMethod(graph, (:a, :n, :i), (:r,),
+        seq(call((:pair,), pure(cpp_pair_of, (:a, :n)), (:a, :n)), call((:r,), part, (:pair, :i))))
+    proto = (; a=1.5, n=4, i=1, pair=(1.5, 4), r=0.0)
+    refusal = try
+        emitted = cpp_source(p, proto; name=:rkm_fixture)
+        # Reached only if the kernel is emitted.
+        foreach(println, part_lines(emitted))
+        ""
+    catch e
+        e isa InterruptException && rethrow()
+        sprint(showerror, e)
+    end
+    refused = "a runtime tuple index needs homogeneous scalar fields"
+    occursin(refused, refusal) ||
+        println("cpp_source of `pair[i]`: ", isempty(refusal) ? "emitted, its lines above" : refusal)
+    @test occursin(refused, refusal)
+end
+
 # ReactiveKernels 0.2.242 wrote a called kernel's values into its caller
 # where the names were equal, if the call sat in a loop or a branch and the
 # called kernel declared a type. The one kernel built here calls every child

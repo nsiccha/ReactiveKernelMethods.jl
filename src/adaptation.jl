@@ -47,6 +47,34 @@
         m += 1
     end
 end
+# What a chain carries for it before the first restart, by its own names.
+_dual_averaging_fields(::Type{T}) where {T} =
+    (; mu=zero(T), m=1, hbar=zero(T), log_step=zero(T), log_step_bar=zero(T))
+
+# What the chain of `warmuphmc_method` uses of the step-size rule it holds. A
+# state that gives these can be held in place of `dual_averaging` (not public
+# yet, kernel_extensions.jl).
+#
+#   - `inputs`: the chain gives the target acceptance rate as `target`.
+#   - `offered`: a header may also name `epoch_transitions`, the number of
+#     transitions done in the window so far (0 in the first `fit!` of a window;
+#     in the `restart!` that closes a window, still that window's count), and
+#     `restarts`, the number of windows closed, the closing one included.
+#   - `updates`: `restart!(step_size)` starts the rule again from a step size,
+#     and `fit!(acceptance)` tells it the acceptance rate of one transition. An
+#     update writes the rule's own values and not what it is told. A rule may
+#     hold a state in its own text, also `dual_averaging` itself, give it of
+#     the rule's own values to keep, and call its updates from its own.
+#   - `values`: the chain reads the step size of the next transition (`step`)
+#     and the one to keep (`average`).
+#
+# Every other input of the rule is its own: the prototype carries it as
+# `da_<name>`. The text of the rule names nothing else of the chain. A binding
+# under the name `dual_averaging` stands for this state, so anything bound there
+# is a state. The fixed-metric chain (fixed.jl) holds the same rule and calls
+# `fit_used!` too; it has no such door, and its promise would name that update.
+const _STEP_SIZE_RULE = (; inputs=(:target,), offered=(:epoch_transitions, :restarts),
+    updates=(; restart! = 1, fit! = 1), values=(:step, :average))
 
 # Welford's running mean of vectors and sum of the outer products of their
 # deviations from it. After `n` values `m2 / (n - 1)` is the sample covariance.

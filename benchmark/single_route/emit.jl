@@ -132,7 +132,7 @@ function emit_advance(e, dimensions, metric)
     extra = METRICS[metric]
     # A fresh tree with the entry values of `seed`.
     start(seed, d) = (a = advance_values(seed, d, metric);
-        (; a..., tree=nuts_advance_state(a.position, a.max_depth; rule=:dynamichmc), transition=1))
+        (; a..., tree=nuts_advance_state(a.position, a.max_depth; rule=:dynamichmc, metric), transition=1))
     kernel = attempt(e, "advance kernel, $metric") do
         nuts_advance_kernel(; value_and_gradient=TARGET, rule=:dynamichmc, metric,
             advance_values(0, first(dimensions), metric)...)

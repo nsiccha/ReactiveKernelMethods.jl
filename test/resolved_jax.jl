@@ -128,6 +128,42 @@ import ReactiveKernelMethods as RKM
     @test !occursin("_build_kernel_", jax_source(inline_special))
     @test occursin("import jax.scipy.special as jsp", jax_source(inline_special))
 
+    # A part of a tuple or record at a place that is an input of the kernel:
+    # the two kernels of the Julia driver's set in test/julia.jl. The place is
+    # a number of the run, also where an example gives one.
+    @kernel resolved_part_at(pair, i) = begin
+        r = pair[i] + 1.0
+    end
+    @kernel resolved_side_at(sides, left) = begin
+        r = sides[left] + 1.0
+    end
+    place_graph = MethodGraph(Quantity.([:pair, :i, :sides, :left, :r]))
+    part_at = RKM.ResolvedMethod(place_graph, (:pair, :i), (:r,), seq(call((:r,),
+        PureKernel(resolved_part_at; have=(:pair, :i), want=:r, types=(pair=Tuple{Float64,Int}, i=Int)),
+        (:pair, :i))))
+    side_at = RKM.ResolvedMethod(place_graph, (:sides, :left), (:r,), seq(call((:r,),
+        PureKernel(resolved_side_at; have=(:sides, :left), want=:r,
+            types=(sides=NamedTuple{(:left, :right),Tuple{Float64,Float64}}, left=Int)),
+        (:sides, :left))))
+    # The parts of `pair` have two types, so the part has no one type in JAX.
+    # ReactiveKernels refuses the kernel, and its words reach the caller.
+    refusal = try
+        emitted = jax_source(part_at; prototypes=(; pair=(1.5, 4), i=1, r=0.0))
+        # Reached only if the kernel is emitted: the lines that read the part.
+        foreach(println, filter(contains("pair"), split(emitted, '\n')))
+        ""
+    catch e
+        e isa InterruptException && rethrow()
+        sprint(showerror, e)
+    end
+    refused = "a computed tuple index needs homogeneous numerical fields and an integer index"
+    occursin(refused, refusal) ||
+        println("jax_source of `pair[i]`: ", isempty(refusal) ? "emitted, its lines above" : refusal)
+    @test occursin(refused, refusal)
+    # The parts of `sides` have one type. The example's place is 2, and
+    # resolved_jax.py calls the module at 1 and at 2.
+    side_source = jax_source(side_at; prototypes=(; sides=(left=2.0, right=5.0), left=2, r=0.0))
+
     # Float32 resolved QuorumMethod keeps Float32 kernels and never forces x64.
     @kernel q32_step(x) = begin
         y = x .+ 0.5f0
@@ -161,6 +197,7 @@ import ReactiveKernelMethods as RKM
     mktempdir() do dir
         write(joinpath(dir, "carried_quorum.py"), qsrc32)
         write(joinpath(dir, "cached_quorum.py"), jax_source(qm32))
+        write(joinpath(dir, "side_at.py"), side_source)
         programs = (; precision, foreign_keyword, inline_special, while_program, nested, branch_program, repeat_program, peeled, single,
             replace_slot, bool_count, empty_program, indexed, collision)
         for (name, program) in pairs(programs)

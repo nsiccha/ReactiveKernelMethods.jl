@@ -137,7 +137,13 @@ python3 benchmark/nuts/panel_jax.py candidate-panel.json --factory reactive_nuts
 python3 benchmark/nuts/panel_work.py panel-work.json
 ```
 
-The following command checks bitwise CUDA agreement with GPU autotuning
+The oracle compares a diagonal metric bit for bit. With a dense metric it
+compares counts and flags exactly and floats to rounding (`ROUNDING` in the
+script), because the generated sampler makes one product with the metric for
+the drift where BlackJAX sums two halved ones. On the CPU that gave no
+difference in any of the oracle's dense transitions.
+
+The following command checks CUDA agreement in the same way, with GPU autotuning
 disabled for both BlackJAX and the generated sampler in the same process.
 
 ```bash

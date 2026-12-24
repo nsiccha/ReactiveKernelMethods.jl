@@ -64,6 +64,12 @@ struct _Resolution
     no_repeat::Set{Symbol}     # pure fields that are not computed again: see `_resolve_program`
     repeated::Set{Symbol}      # the fields this pass has answered a read of by computing them again
     course::_Course
+    # Whether this pass has done what the pass with copies alone would not:
+    # answered a read without a copy, or ended at the limit on replays, where
+    # that pass raises an error. Until then the two schedule alike, step for
+    # step: they differ in these places and in the mark of `_resolve_static`,
+    # which a pass sets only after a read has left every block.
+    parted::Base.RefValue{Bool}
 end
 
 # The facts on one group of paths to a point, with the values its Boolean
@@ -236,12 +242,8 @@ function _demand!(s, name)
     # only where every path to this read has assigned it. So no source is read
     # on a path that has not written it. `resolve_method` rests on that for
     # the sources it is given no entry value for, which it takes as scratch.
-    # One instruction does not come here: a copy of fields into a destination
-    # that has an equation leaves a field without a value uncopied, and the
-    # destination is computed when it is read, as `run!` does. A record copy
-    # of the front end asks for such a field first (`_record_lanes`: the
-    # fields whose two equations differ), so only a `CopyFields` built by
-    # hand passes a source without a value that way.
+    # A copy of fields comes here for every field without an equation that it
+    # copies (`_schedule!` of `CopyFields`).
     isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
         "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
         "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
@@ -318,8 +320,16 @@ end
 # it has one. Otherwise a later read of the copy names the join to split.
 function _schedule!(s, x::CopyFields, _)
     graph, flags = s.resolution.graph, s.resolution.cache_flags
+    # A destination without an equation always takes a value, so the field it
+    # copies is asked for. A field without an equation is asked for too,
+    # whatever its destination: it has a value only where a path has given it
+    # one, and the copy reads it. A field with an equation that is not current
+    # is left out, and its destination is computed when it is read, as `run!`
+    # does. `run!` itself reads the field only for a destination without an
+    # equation. The two agree on every state that `MethodState` builds from a
+    # method, which holds a value for every source.
     for (d, n) in zip(x.destinations, x.sources)
-        _is_local(graph, d) && _demand!(s, n)
+        (_is_local(graph, d) || _is_local(graph, n)) && _demand!(s, n)
     end
     to = [graph.index[d] for d in x.destinations]
     from = [graph.index[n] for n in x.sources]
@@ -363,22 +373,36 @@ function _join_facts(left::Vector{_ValidityFact}, right::Vector{_ValidityFact}, 
     facts
 end
 
-# The `i`th output of a kernel, if its equation is `true` or `false`.
-_literal_bool(kernel, i) = nothing
-function _literal_bool(kernel::PureKernel, i)
-    want = kernel.want isa Symbol ? (kernel.want,) : kernel.want
-    spec = kernel.spec
-    id = _field_id(spec, spec.ports[want[i]])
-    for recipe in spec.graph.recipes
-        any(v -> _field_id(spec, v) == id, recipe.outputs) || continue
-        return recipe.source isa Bool ? recipe.source : nothing
+# The `i`th output of a kernel, if its equation is `true` or `false`. A pure kernel's type holds its argument
+# names and its generated function, and a method has a kernel for nearly every equation. So this is one method
+# for all of them, by the rule at the head of bindings.jl: `getfield` reads the kernel, and no closure holds
+# its specification. `_field_id` takes a `KernelSpec` and nothing else, and the `getproperty` of a `KernelSpec`
+# answers `ports` and `graph` with the fields of those names.
+Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
+    kernel isa PureKernel || return nothing
+    want = getfield(kernel, :want)
+    name = want isa Symbol ? (want,)[i] : want isa Tuple ? getfield(want, i) : want[i]
+    spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
+    id = _field_id(spec, getfield(spec, :ports)[name])
+    for recipe in getfield(spec, :graph).recipes
+        # A tuple at the pinned ReactiveKernels. `nfields` of anything else would
+        # count something other than its outputs, so anything else is refused.
+        outputs = recipe.outputs::Tuple
+        for k in 1:nfields(outputs)
+            _field_id(spec, getfield(outputs, k)) == id || continue
+            return recipe.source isa Bool ? recipe.source : nothing
+        end
     end
     nothing
 end
 function _const_bool_recipe(graph, name)
-    q = graph.quantities[graph.index[name]]
-    q.kernel isa PureKernel && length(q.kernel.spec.graph.recipes) == 1 || return nothing
-    _literal_bool(q.kernel, 1)
+    kernel = graph.quantities[graph.index[name]].kernel
+    kernel isa PureKernel || return nothing
+    spec = getfield(kernel, :spec)
+    # The same field: a specification of another kind is read as before.
+    recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
+    length(recipes) == 1 || return nothing
+    _literal_bool(kernel, 1)
 end
 
 function _known_bool_condition(s, name)
@@ -876,7 +900,10 @@ function _schedule_placed(resolution, facts::_Facts, instruction, place::_BlockP
                 # With the rules that avoid copies this ends the pass in a
                 # refusal, and the pass with copies alone schedules the method.
                 # No enclosing block holds this join, so none answers the read.
-                resolution.avoid_copies && throw(_PathDependentRead(err.quantity, err.join, false, false, err.in_loop))
+                if resolution.avoid_copies
+                    resolution.parted[] = true
+                    throw(_PathDependentRead(err.quantity, err.join, false, false, err.in_loop))
+                end
                 error("resolve_method: the schedule of $site did not settle in $limit attempts. The last read it " *
                     "could not place is of $(err.quantity), current on some paths only after $(err.join.site). " *
                     "This is a defect of the scheduler: please report the method.")
@@ -884,6 +911,7 @@ function _schedule_placed(resolution, facts::_Facts, instruction, place::_BlockP
             moved = true
             if avoid && resolution.graph.index[err.quantity] in err.join.differed &&
                     _compute_earlier!(xs, mark.pc, pc, err.direct, resolution.graph, err.quantity)
+                resolution.parted[] = true
             elseif origin isa _ResidualWhile
                 # The first round may have ended the loop, and leave a field
                 # current that the later rounds make stale. This copies nothing.
@@ -902,6 +930,7 @@ function _schedule_placed(resolution, facts::_Facts, instruction, place::_BlockP
                 # apart, costs no evaluation.
                 push!(get!(() -> Symbol[], repeats, mark.pc), err.quantity)
                 push!(resolution.repeated, err.quantity)
+                resolution.parted[] = true
                 moved = false
             elseif origin isa Choose
                 tail = xs[mark.pc+1:pc]
@@ -1060,7 +1089,7 @@ end
 function _resolve_cached_invocation(resolution, invocation, facts, supplied)
     dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only,
         resolution.nested, resolution.follows, resolution.avoid_copies, resolution.no_repeat, Set{Symbol}(),
-        resolution.course)
+        resolution.course, Ref(false))
     # Discover every needed flag in one pass. Replay so writes that precede a
     # flag's discovery also maintain it. A copied field takes its flag from the
     # original, which can need another pass. No pass runs kernels; no
@@ -1078,29 +1107,36 @@ function _resolve_cached_invocation(resolution, invocation, facts, supplied)
 end
 
 # The schedule without run-time flags, or the read that it cannot place.
-function _resolve_static(resolution, invocation, facts)
+# `met` is a read that a schedule of this method has met already: this pass
+# then begins with its answer to that read, and does not make the schedule
+# that would meet it again.
+function _resolve_static(resolution, invocation, facts, met=nothing)
     while true
-        try
-            return _schedule_block(resolution, facts, invocation, "method", false)
-        catch err
-            err isa _PathDependentRead || rethrow()
-            n = err.quantity
-            # Try the ordinary exact schedule first. A remaining loop join can
-            # still materialize pure arithmetic on demand. Each dependency goes
-            # through the same validity check, preserving opaque call counts.
-            # That is 0.1.91's rule, and it marks the field for the whole
-            # method: every read that finds it current on some paths only then
-            # computes it, in a loop in every round. The rules that avoid copies
-            # leave more such reads than copies do, so the mark would cost more
-            # with them. It is kept for the pass with copies alone: a method
-            # that needs it is scheduled as 0.1.91 schedules it.
-            if err.supply
-                push!(resolution.joint_only, n)
-            elseif !resolution.avoid_copies && n ∉ resolution.recomputable && resolution.follows(n)
-                push!(resolution.recomputable, n)
-            else
-                return err
+        unplaced, met = met, nothing
+        if isnothing(unplaced)
+            try
+                return _schedule_block(resolution, facts, invocation, "method", false)
+            catch err
+                err isa _PathDependentRead || rethrow()
+                unplaced = err
             end
+        end
+        n = unplaced.quantity
+        # Try the ordinary exact schedule first. A remaining loop join can
+        # still materialize pure arithmetic on demand. Each dependency goes
+        # through the same validity check, preserving opaque call counts.
+        # That is 0.1.91's rule, and it marks the field for the whole
+        # method: every read that finds it current on some paths only then
+        # computes it, in a loop in every round. The rules that avoid copies
+        # leave more such reads than copies do, so the mark would cost more
+        # with them. It is kept for the pass with copies alone: a method
+        # that needs it is scheduled as 0.1.91 schedules it.
+        if unplaced.supply
+            push!(resolution.joint_only, n)
+        elseif !resolution.avoid_copies && n ∉ resolution.recomputable && resolution.follows(n)
+            push!(resolution.recomputable, n)
+        else
+            return unplaced
         end
     end
 end
@@ -1132,7 +1168,7 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
     end
     course = _Course(invocation, how.path_groups, how.blocks)
     pass(avoid) = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, avoid, how.no_repeat,
-        Set{Symbol}(), course)
+        Set{Symbol}(), course, Ref(false))
     resolution = pass(!how.copies_alone)
     found = _resolve_static(resolution, invocation, facts)
     if found isa _PathDependentRead && resolution.avoid_copies
@@ -1142,8 +1178,20 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
         # reaches leaves one too. Schedule with copies alone, and with the mark
         # of `_resolve_static`, before giving up: no method is refused that
         # 0.1.91 can schedule, and none evaluates more in a loop than there.
-        resolution = pass(false)
-        found = _resolve_static(resolution, invocation, facts)
+        #
+        # A first pass that has not parted from the pass with copies alone has
+        # made that pass's first schedule, to the read that ended it. Then the
+        # pass with copies alone does not make it again: it takes what the
+        # first pass learned and begins at that read, where it sets its mark
+        # and schedules anew, or ends as well. The program is the one that
+        # copies alone from the start give, for one schedule less.
+        tried, resolution = resolution, pass(false)
+        if tried.parted[]
+            found = _resolve_static(resolution, invocation, facts)
+        else
+            union!(resolution.joint_only, tried.joint_only)
+            found = _resolve_static(resolution, invocation, facts, found)
+        end
     end
     found isa _PathDependentRead || return found, (), resolution.repeated, !resolution.avoid_copies
     if cache_mode === :auto && !isnothing(graph.quantities[graph.index[found.quantity]].kernel)

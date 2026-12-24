@@ -38,7 +38,9 @@ counter-based draw at the stream's counter and advances the counter, so
 compiled Julia, the interpreter, JAX and C++ compute it from the same
 definition. Uniforms, coins and indices have the same bits on every target;
 normals and exponentials can differ in the last places where a target rounds
-differently. The draws are 64-bit.
+differently. The draws are 64-bit numbers. A vector of draws as long as a
+`Float32` vector is `Float32`: the same normal numbers rounded, and the same
+uniform numbers rounded toward zero.
 
 A draw that must not move when another draw is skipped names its place
 instead of using the counter: `random_uniform(random_fold(rng.key, purpose), position)`,
@@ -89,12 +91,35 @@ end
 const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms=counter_uniforms!,
     normal=counter_normal!, normals=counter_normals!, exponential=counter_exponential!, index=counter_index!)
 
+# A vector of draws as long as a `Float32` vector is the same draws in
+# `Float32`, so that it can stand where the vector stands. A normal number is
+# rounded to the nearest one. A uniform number is rounded toward zero, which
+# keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
+# Where rounding to the nearest went up, the number is the next `Float32`
+# below. A uniform number is at least 2^-53, and for a `Float32` above the
+# smallest normal one the next below is one product with `prevfloat(1f0)`,
+# written as a literal because the targets translate a product and not
+# `prevfloat`.
+@kernel counter_uniforms32!(rng, like) = begin
+    exact = random_uniforms(rng.key, rng.counter, length(like))
+    nearest = oftype.(like, exact)
+    drawn = ifelse.(nearest .> exact, nearest .* 0.99999994f0, nearest)
+    rng.counter += length(like)
+    return drawn
+end
+@kernel counter_normals32!(rng, like) = begin
+    drawn = oftype.(like, random_normals(rng.key, rng.counter, length(like)))
+    rng.counter += length(like)
+    return drawn
+end
+const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normals32!)
+
 # ---- The update a draw calls ---------------------------------------------
 
 _draw_kind(name::Symbol) = keys(_DRAW_METHODS)[findfirst(==(name), values(_DRAW_METHODS))]
 
-"""The update that the draw `name` calls on `generator`."""
-Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator))
+"""The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
+Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
     if generator isa Symbol
         # A stream that reaches the draw as one value is held as a record from here on.
         T = get(s.source.types, generator, Any)
@@ -103,7 +128,10 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
     generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
-    getfield(_COUNTER_DRAWS, _draw_kind(name))
+    kind = _draw_kind(name)
+    single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) &&
+        get(s.source.types, like, Any) <: AbstractArray{Float32}
+    getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
 
 # ---- The built-in samplers ----------------------------------------------
@@ -116,8 +144,6 @@ function _stream_variates(position::AbstractVector{T}, rng, name, value, uniform
         throw(ArgumentError("supply either a stream `rng` or $name and uniform"))
     rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} || throw(ArgumentError("`rng` is a stream made with " *
         "`random_stream(key)`; a Julia generator goes to `transition!(prepared, rng)`"))
-    T === Float64 || throw(ArgumentError("a stream draws 64-bit numbers and the position is $T; " *
-        "supply $name and uniform"))
     (; rng), _RandomInputs{(:rng,),false,()}()
 end
 

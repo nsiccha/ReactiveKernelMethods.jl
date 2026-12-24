@@ -1,6 +1,6 @@
 module ClaimsSamplers
 
-# Two claims about every shipped native sampler, checked on one preparation
+# Three claims about every shipped native sampler, checked on one preparation
 # of each.
 #
 # 1. Warm allocations of the prepared, buffer-writing form: the method
@@ -20,6 +20,15 @@ module ClaimsSamplers
 #    silently. `EMITTER_FALLBACKS` records the quantities each sampler computes
 #    that way today, and the test fails when a sampler adds one. An entry that
 #    no longer applies is printed, not failed.
+#
+# 3. `only_saves_work`. A text that states a guard claims that the guarded
+#    statements change no result where its condition is false. Compiled Julia
+#    tests the condition; emitted JAX and the kernel for C, C++ and
+#    WebAssembly run the statements always. Every program here is run on its
+#    entry values both ways (`check_only_saves_work`): the outputs must be the
+#    same bits, and a guard must have been false at least once. `GUARDED`
+#    holds the number of guards of each sampler that has any, so a sampler
+#    that gains a guard fails until it is listed, and is checked from then on.
 #
 # The first run of a new case fails and prints what it measured; the tables
 # below are filled from that print. The NUTS transition and its leaf advance
@@ -87,11 +96,11 @@ const KNOWN_UNPREPARED = Set{String}()
 # Why the warm-up's quantities that are new in 0.1.93 are passed on:
 # - `block_means`: the kernel of a chain's blocks has six results, and the
 #   Julia driver writes a kernel of one result (`_julia_call!`).
-# - `stopped`: it reads one entry of an array, `verdict[1]`. The driver writes
-#   an index into a tuple only.
-# - `log_density_rise`: it calls `length(position)`. Of a whole array the
-#   driver writes `+`, `-`, a product with a scalar and a quotient by one.
 # - `centering_gap`: it loops over the candidates and makes arrays of its own.
+# - `stopped` and `log_density_rise` are in the JAX lists alone. The Julia
+#   driver writes `verdict[1]` and `length(position)` as they stand. That
+#   rests on RK 0.2.267 writing each as a plain call, of `getindex` and of
+#   `length`.
 # - In JAX the emitter writes a kernel into the method's body when RK's source
 #   for it is one function of plain assignments. `row_returns`,
 #   `log_density_rise`, `block_means` and `centering_gap` call a `@traceable`
@@ -132,6 +141,10 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             Symbol("#velocity_of_93_result"), Symbol("#velocity_of_95_result"), :choice_key, :forward, :key,
             :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
+    # No join computes a velocity, so none of the kernel calls above is among these.
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => (;
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
@@ -140,24 +153,49 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:block_means, :inverse_mass, :log_densities, :log_density_rise, :sampling_depths, :stopped,
-            :variance_cond, :warmup_depths],
+        julia = [:block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
         jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
             :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
             :stopped, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
         julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
-            :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths, :stopped,
-            :transport_pending, :variance_cond, :warmup_depths],
+            :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond,
+            :warmup_depths],
         jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
             :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
             :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
             :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
 )
 
+# Guarded branches in each sampler's program; a sampler without an entry has none.
+# All are the two further turn tests of a NUTS join, at its three calls.
+const GUARDED = Dict{String,Int}(
+    "nuts, dynamichmc" => 3,
+    "nuts, stan" => 3,
+    "nuts, dynamichmc, dense" => 3,
+    "nuts advance, dynamichmc, lowrank" => 3,
+    "nuts segment of 4, dynamichmc, diagonal" => 3,
+    "nuts segment of 4, dynamichmc, lowrank" => 6,
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => 6,
+    "warmuphmc window" => 3,
+    "warmuphmc window, adaptive centring" => 3,
+)
+
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]
 const REPEATED = Pair{String,Any}[]
+
+# The guards of one program on its entry values (claim 3).
+function guard_claims(name, program, values)
+    found = RKM.check_only_saves_work(program, values...)
+    @test (name, found.guards) == (name, get(GUARDED, name, 0))
+    iszero(found.guards) && return nothing
+    @test (name, found.differ) == (name, Symbol[])
+    @test (name, found.skipped > 0) == (name, true)
+    # No shipped guard costs a call of the model, so a target that does not test guards runs each always.
+    @test (name, RKM._count_guards(RKM._run_guarded(program))) == (name, 0)
+    nothing
+end
 
 function claim(label, bytes)
     push!(MEASURED, label => bytes)
@@ -264,6 +302,8 @@ function standard_claims(name, case, d)
     prepares(label)
     (; p, julia, first_step) = prepared
     d == first(DIMENSIONS) && fallback_claims(name, julia, emit_jax)
+    d == first(DIMENSIONS) && guard_claims(name, case.sampler.program,
+        Tuple(case.sampler.inputs[n] for n in case.sampler.program.inputs))
     carried = case.carried
     interpreted = run!(case.sampler)
     @test keys(first_step) == keys(interpreted)
@@ -300,6 +340,7 @@ function program_claims(name, case, d)
     prepares(label)
     (; workspace, destinations, arguments, julia) = prepared
     d == first(DIMENSIONS) && fallback_claims(name, julia, emit_jax)
+    d == first(DIMENSIONS) && guard_claims(name, case.program, arguments)
     claim(label, program_bytes(workspace, destinations, case.oracle, arguments))
 end
 
@@ -454,6 +495,7 @@ function warmup_claims(name, case, d)
     end
     prepares(label)
     d == first(DIMENSIONS) && fallback_claims(name, prepared.julia, emit_jax)
+    d == first(DIMENSIONS) && guard_claims(name, first_round.program, first_round.values)
     measured = warmup_window(prepared.workspace, first_round, case)
     @test measured.rounds > 1
     @test (label, measured.warmed_rounds) == (label, measured.rounds)
@@ -474,6 +516,9 @@ function shipped()
     for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :lowrank)
         push!(cases, ("nuts segment of 4, $rule, $metric", program_claims, d -> segment_case(d; rule, metric)))
     end
+    # The form a caller of compiled Julia asks for (`keep_velocities`).
+    push!(cases, ("nuts segment of 4, dynamichmc, lowrank, kept velocities", program_claims,
+        d -> segment_case(d; rule=:dynamichmc, metric=:lowrank, keep_velocities=true)))
     push!(cases, ("warmuphmc window", warmup_claims, warmup_case))
     push!(cases, ("warmuphmc window, adaptive centring", warmup_claims, framed_warmup_case))
     cases
@@ -507,6 +552,20 @@ end
     end
     # Printed also when a case above failed.
     report()
+end
+
+# The NUTS transition and its leaf advance are not among the cases above
+# (`julia.jl` has their allocations). They are built from the same text, so
+# their guards are checked here: with the velocities computed for a join, with
+# Stan's rule, with the velocities kept (the dense metric), and in the leaf
+# advance.
+@testset "guards of the NUTS transition and of its leaf advance" begin
+    d = first(DIMENSIONS)
+    for (name, case) in ("nuts, dynamichmc" => nuts_case(d; rule=:dynamichmc), "nuts, stan" => nuts_case(d; rule=:stan),
+            "nuts, dynamichmc, dense" => nuts_case(d; rule=:dynamichmc, dense=true),
+            "nuts advance, dynamichmc, lowrank" => advance_case(d; rule=:dynamichmc, metric=:lowrank))
+        guard_claims(name, case.program, map(n -> case.prototypes[n], case.inputs))
+    end
 end
 
 end
