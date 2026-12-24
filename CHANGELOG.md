@@ -783,6 +783,10 @@ this file. An entry that breaks something a dependant relies on says
   stage shorter than `n_averaged` it is the average over that stage's few
   estimates. Give the third stage more steps than `n_averaged`, also where you
   sample with the length `sqrt(d)`.
+- **Corrected in the entry of 0.1.95 below:** it said that a test holds the
+  tuned step size's energy error variance per dimension "at its target". The
+  test holds it between a quarter of the target and four times it, which is
+  within 26% in the step size, after stages of 2000, 20,000 and 5000 steps.
 - Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
   counts the steps it did not take, for each stage", "a second stage of fewer
   than ten positions leaves the scale", "a step of the third stage that is not
@@ -1619,9 +1623,10 @@ row's kicks and drifts called one by one; the energy conserved to the order
 of the row with the refresh off, and a step that goes back the way it came; a
 correlated Gaussian's mean and covariance, with tolerances stated in standard
 errors; a variance bias that falls with the energy error target; the tuned
-step size's energy error variance per dimension at its target; the step size
-that one estimate of the rule proposes, at the exponent of order two and of
-order four; the step size carried into the scale's unit at the end of the
+step size's energy error variance per dimension between a quarter of its
+target and four times it, after stages of 2000, 20,000 and 5000 steps; the
+step size that one estimate of the rule proposes, at the exponent of order
+two and of order four; the step size carried into the scale's unit at the end of the
 second stage; the decoherence length of the third stage as 0.4 of the distance
 of the mean of `n / n_eff`, from that stage's own positions and step sizes and
 the package's estimator, with coordinates of unequal sizes and one that does

@@ -175,7 +175,8 @@ end
 # narrower.
 #
 # An energy error that is not finite, of a step that was not taken, counts as
-# the excess 2^q: it proposes half the step size. This is not in the papers.
+# the excess 2^q: an estimate that proposes half the step size, averaged with
+# the others. This is not in the papers.
 #
 # `rule` is `(; total, weight, target, order, n_averaged, trust)`: the two sums and
 # the rule's numbers. The update returns the step size for the next step, and
@@ -552,7 +553,7 @@ chains stepped side by side stay in step.
   either draws from the stream that the method was built with, so every such
   call draws the same numbers:** a loop of `transition!(prepared; position,
   direction)` turns the direction by the same two vectors at every step, and
-  its chain does not sample the target.
+  its chain is no MCLMC chain.
 - `scale` is a diagonal preconditioner, a standard deviation for each
   coordinate (not a variance): the step runs in the coordinates
   `position ./ scale`, and `step_size` and `decoherence_length` are lengths
@@ -753,8 +754,8 @@ scale, by about 40 times.
   so after a stage of one step the variance at the returned size can be many
   times the target, or a small part of it.
 - After `n_averaged` steps of the third stage the size is within about 4% of
-  the one at the target, and after many times as many within about 3%, where
-  the energy errors are close to normal.
+  the one at the target, and after many more within about 3%, where the
+  energy errors are close to normal.
 
 To sample with the length `sqrt(d)`, give the third stage its steps all the
 same and pass `decoherence_length = sqrt(d)` to the step in place of the one
@@ -847,7 +848,10 @@ exceptions, the weight of an estimate and the mean in the decoherence length:
   As in the code, a position counts with its step size and the rule begins
   again once the scale is set. Unlike the code, the step size is first carried
   into the new scale's unit and the stage has no further steps of its own, and
-  a failed step proposes half the step size (the code: 0.8 of it, as a cap).
+  a failed step counts as one estimate of a step size twice too large, among
+  those that the rule averages: the first of all halves the step size, and one
+  after many settled estimates lowers it by about 18%. The code caps the next
+  step size at 0.8 of the failed one.
 
 `test/mclmc.jl` holds the four forms to one another: the interpreter,
 compiled Julia, the JAX module (a chain alone and chains as lanes of one
