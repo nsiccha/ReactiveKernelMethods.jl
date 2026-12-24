@@ -11,6 +11,41 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.96
 
+### At a counted loop a quantity that every path reads first is computed before the loop and at the end of a round
+
+- A counted loop can leave a quantity current on some ways into a round only:
+  current on the way into the loop and stale after a round that wrote what it
+  is computed from, or the other way round. Where every round reads the
+  quantity before it writes, and what follows the loop reads it on every path,
+  `resolve_method` now computes it before the loop and at the end of a round,
+  at one place each, and the loop is one loop. Up to 0.1.95 the first round
+  stood apart from the later ones as a second copy of the round, and with
+  `cache_mode=:auto` a method that no copy could schedule kept a run-time
+  flag for the quantity.
+- On every path that returns, each kernel is called with the same arguments
+  and as often as `run!` calls it: the computation at the end of a round is
+  the one the method makes at the next read, which every path has. The
+  equation of a black box moves like any other. On a path that ends in an
+  error it can have been called where `run!` had not reached it: a count
+  below zero is refused where the loop is reached, and a quantity that was
+  not current on the way in has been computed before the loop by then.
+- Scheduled as before: a quantity computed from the loop's index, which the
+  next round writes first; and a round that on some path writes what the
+  quantity is computed from before it has read the quantity.
+- Of the package's own programs one changes, the NUTS segment without cached
+  values (`nuts_segment_inputs(method; cached=false)`, and
+  `nuts_segment_kernel` and the C++ source with `cached=false`). A transition
+  reads the log density and the gradient before it writes the position, and
+  the outputs read both after the loop. Both are computed once before the
+  loop of transitions, where 0.1.95 set the first transition apart. The
+  target is called as often as before on every path, also in a segment of no
+  transitions. The segment with cached values, the default, is unchanged, and
+  so is every stored program of `generated/samplers/programs`.
+- A program with `cache_mode=:auto` whose loop is now scheduled without a
+  flag has an empty `cache_flags` where it named the quantity.
+- `mclmc_tune!` no longer reads the log density and the gradient before its
+  first stage in its own text: the scheduler computes both there.
+
 ### Corrections to entries of 0.1.95
 
 - Two sentences of 0.1.95 are corrected in place, in "A copy of fields reads a

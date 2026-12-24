@@ -336,6 +336,44 @@ end
         differential(m, (x=1, y=0, z=0, n=n, i=0), (:x, :y, :z), log)
         @test count(==(:b), first.(log)) == 1 + n + (n > 0)
     end
+    # A round that reads `a` in one arm of a branch only and then writes what
+    # `a` is computed from, on both arms. A round on the other arm writes
+    # before it has read, so a computation at the end of a round would be one
+    # that the method does not make where no round reads: none stands there.
+    # The first round, which finds `a` current, stands apart from the later
+    # ones, which do not.
+    one_arm = Sequence(Choose(:c, Transition(:y, use, (:y, :a)), Sequence()), Transition(:x, shift, (:x,)))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, one_arm), Transition(:z, other, (:z, :a))))
+    for n in 0:3, c in (false, true)
+        differential(m, (x=1, y=0, z=0, c=c, n=n), (:x, :y, :z), log)
+        @test (n, c, count(==(:a), first.(log))) == (n, c, 1 + (c ? max(n - 1, 0) : 0) + (n > 0))
+    end
+    # The read and the write in the same arm: a round that writes has read
+    # first, and a round on the other arm does neither. `a` is computed at the
+    # end of the arm that writes, the loop is one loop, and the round's call
+    # stands at one place.
+    same_arm = Choose(:c, Sequence(Transition(:y, use, (:y, :a)), Transition(:x, shift, (:x,))), Sequence())
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, same_arm), Transition(:z, other, (:z, :a))))
+    for n in 0:3, c in (false, true)
+        program = differential(m, (x=1, y=0, z=0, c=c, n=n), (:x, :y, :z), log)
+        @test length(sites(program, :use)) == 1
+        @test (n, c, count(==(:a), first.(log))) == (n, c, 1 + (c ? n : 0))
+    end
+    # A count below zero is refused where the loop is reached, by `run!` and by
+    # the program. The program has computed `a` before the loop by then, where
+    # `a` was not current on the way in: on a path that ends in an error the
+    # equation of a black box has been called that `run!` had not reached.
+    m = MethodSpec(graph, Sequence(Repeat(:n, closing), Transition(:z, other, (:z, :a))))
+    entry, below_zero = (:x, :y, :z, :c, :n), (1, 0, 0, false, -1)
+    stopped = resolve_method(m; valid=entry, outputs=(:x, :y, :z))
+    empty!(log)
+    @test_throws ArgumentError run_resolved(stopped, below_zero...)
+    @test log == [(:a, (1,))]
+    state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+    assign!(state, entry, below_zero)
+    empty!(log)
+    @test_throws ArgumentError run!(state, m)
+    @test isempty(log)
 end
 
 @testset "a copy of fields sees which fields are current" begin

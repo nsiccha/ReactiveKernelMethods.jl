@@ -204,21 +204,48 @@ include("program_form_fixture.jl")
 
     @testset "what the scheduler makes of a method, with run-time cache flags" begin
         kernel = program_form_kernel
-        graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i), Quantity(:change),
+        computed = Ref(0)
+        graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i), Quantity(:change), Quantity(:read),
             Quantity(:a, (:x,), kernel(:a, x -> x + 1)),
-            Quantity(:b, (:a,), kernel(:b, a -> 2a))])
+            Quantity(:b, (:a,), kernel(:b, a -> (computed[] += 1; 2a)))])
         inputs = (:x, :n, :i, :change)
-        # Whether `b` is current at the head of a trip depends on `change`, so
-        # the scheduler keeps a flag for it.
-        method = MethodSpec(graph, Repeat(:n,
+        # A trip that reads `b` first and may then change `x`, with `b` read
+        # after the loop: whether `b` is current at the head of a trip depends
+        # on `change`. Up to 0.1.95 the scheduler kept a flag for it. Every
+        # path from the head reads `b` before `x` changes, so `b` is now
+        # computed before the loop and at the end of a trip that changed `x`:
+        # no flag, and `b` is computed as often as `run!` computes it.
+        early = MethodSpec(graph, Repeat(:n,
             Sequence(Materialize(:b), Choose(:change, SetValue(:x, 3.0), Sequence())); index=:i))
-        program = resolve_method(method; valid=inputs, outputs=(:b,), cache_mode=:auto)
+        unflagged = resolve_method(early; valid=inputs, outputs=(:b,), cache_mode=:auto)
+        @test isempty(unflagged.cache_flags)
+        @test check_program(unflagged; strict=true) === unflagged
+        for (n, change, value, evaluations) in ((2, true, 8.0, 3), (2, false, 4.0, 1), (0, true, 4.0, 1))
+            computed[] = 0
+            @test run_resolved(unflagged, 1.0, n, 0, change) == (value,)
+            @test (n, change, computed[]) == (n, change, evaluations)
+            state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+            assign!(state, inputs, (1.0, n, 0, change))
+            computed[] = 0
+            run!(state, early)
+            @test read!(state, :b) == value
+            @test (n, change, computed[]) == (n, change, evaluations)
+        end
+        # A trip that reads `b` in one arm of a branch only is left to a flag:
+        # a path from the head of a trip can change `x` before it has read
+        # `b`, so no place before the loop or at the end of a trip computes
+        # `b` without a computation that the method does not make.
+        asked = (inputs..., :read)
+        method = MethodSpec(graph, Repeat(:n, Sequence(Choose(:read, Materialize(:b), Sequence()),
+            Choose(:change, SetValue(:x, 3.0), Sequence())); index=:i))
+        program = resolve_method(method; valid=asked, outputs=(:b,), cache_mode=:auto)
         flags = Dict(quantity => flag for (flag, quantity) in R._program_flags(program))
         @test haskey(flags, :b)
         @test check_program(program) === program
         @test check_program(program; strict=true) === program
-        @test run_resolved(program, 1.0, 2, 0, true) == (8.0,)
-        @test run_resolved(program, 1.0, 2, 0, false) == (4.0,)
+        @test run_resolved(program, 1.0, 2, 0, true, true) == (8.0,)
+        @test run_resolved(program, 1.0, 2, 0, false, true) == (4.0,)
+        @test run_resolved(program, 1.0, 2, 0, true, false) == (8.0,)
         text = program_text(program)
         @test occursin("cache flags: ", text)
         for (quantity, flag) in flags
@@ -234,7 +261,7 @@ include("program_form_fixture.jl")
             program_form_without(program.body) do step, guards
                 :change in guards && step isa R.ResolvedConst && step.destination === flags[:b]
             end, program.cache_flags)
-        @test run_resolved(forgetful, 1.0, 2, 0, true) == (4.0,)
+        @test run_resolved(forgetful, 1.0, 2, 0, true, true) == (4.0,)
         found = problems(forgetful)
         @test any(q -> q.rule === :flag_without_value && q.quantity === :b, found)
         @test_throws ProgramCheckError check_program(forgetful)
@@ -246,7 +273,7 @@ include("program_form_fixture.jl")
             program_form_without(program.body) do step, guards
                 :n in guards && step isa R.ResolvedConst && step.destination === flags[:b] && step.value === true
             end, program.cache_flags)
-        @test run_resolved(unmarked, 1.0, 2, 0, false) == (4.0,)
+        @test run_resolved(unmarked, 1.0, 2, 0, false, true) == (4.0,)
         @test rules(unmarked) == [:merged_not_written]
         @test any(q -> q.rule === :computes_current && q.quantity === :b, problems(unmarked; strict=true))
         # A method that needs no flag, and the same fault without one.

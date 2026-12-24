@@ -1425,11 +1425,16 @@ On every path that returns, the program calls each black-box kernel with the
 arguments, and as often, as [`run!`](@ref) does on the method. The order of
 the calls can differ: a quantity that every path reads is computed before the
 branch or loop after which only some paths have it, or at the end of the paths
-that lack it. On a path that ends in an error, a kernel can therefore have been
-called that `run!` had not reached. Only the computation of a quantity from
-its equation moves. Statements are called in the order of the method, so a
-kernel whose effect depends on the order of calls belongs in a statement, and
-so does every kernel it must be ordered against.
+that lack it. At a counted loop whose rounds read the quantity before they
+write what it is computed from, that is before the loop and at the end of a
+round. On a path that ends in an error, a kernel can therefore have been
+called that `run!` had not reached. A count below zero is such a path: the
+loop refuses it where it is reached, and a quantity that was not current on
+the way in has been computed before the loop by then. Only the computation of
+a quantity from its equation moves, the equation of a black box like any
+other. Statements are called in the order of the method, so a kernel whose
+effect depends on the order of calls belongs in a statement, and so does every
+kernel it must be ordered against.
 
 Where there is no such place, a pure field is computed again at a read that
 not every path performs, if that read stands in no loop. After the branch
