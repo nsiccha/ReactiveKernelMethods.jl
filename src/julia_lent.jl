@@ -211,9 +211,11 @@ function _julia_lent_read!(s::_JuliaLent, @nospecialize(x), exits::Vector{Set{Sy
         _julia_lent_plain!(s, x.args[1])
         _julia_lent_loop!(s, x.args[2])
     elseif h === :for && length(x.args) == 2
-        # `for i in range`: the loop's own name is a number.
+        # `for i in a:b`: the loop's own name is a number. A loop over anything
+        # else could give its name an array, and is not read.
         head = x.args[1]
         Meta.isexpr(head, :(=), 2) && head.args[1] isa Symbol && !_julia_lent_in(head.args[1], s) &&
+            Meta.isexpr(head.args[2], :call) && head.args[2].args[1] === :(:) &&
             !_julia_lent_binds(head.args[2]) || (s.unread = true)
         _julia_lent_loop!(s, x.args[2])
     elseif h === :break

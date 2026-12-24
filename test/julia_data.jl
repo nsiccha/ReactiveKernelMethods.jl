@@ -511,8 +511,10 @@ compact(code) = R._julia_compact(code)
         other = _julia_store!(other_buffer, ws.kernels.make(n))
     end), false)
     # Code with a form that the pass does not read is left as it is: every store asks, as the
-    # emitter wrote it.
-    for unread in (:(i == 2 && continue), :(local late = 1), :(make = n -> n), :(n += 1), :((other[1], n) = (1, 2)))
+    # emitter wrote it. The last form is a loop over something else than a range of numbers. Its
+    # own name could be one of the lent arrays, and the copy before a call of it has to stay.
+    for unread in (:(i == 2 && continue), :(local late = 1), :(make = n -> n), :(n += 1), :((other[1], n) = (1, 2)),
+            :(for a in (rows, x); a = _julia_own!(a_buffer, a, input_leaves); end))
         code = quote
             other = _julia_keep!(other_buffer, ws.kernels.make(n), input_leaves, ())
             for i in 1:3
