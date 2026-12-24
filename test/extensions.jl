@@ -1221,6 +1221,12 @@ end
     # array and one that returns an array have none.
     @test R._joint_example(divrem, Any[5, 2]) === (0, 0)
     @test R._joint_example(frexp, Any[8.0]) === (0.0, 0)
+    # Under names, and of a named tuple of numbers, as the functions of dual averaging have them.
+    named = (; low=1.0, count=2)
+    @test R._joint_example(x -> (; low=x, count=1), Any[3.0]) === (; low=0.0, count=0)
+    @test R._joint_example((r, by) -> (; low=r.low + by, count=r.count + 1), Any[named, 1.0]) === (; low=0.0, count=0)
+    @test R._joint_example(r -> sum(r.low), Any[(; low=[1.0, 2.0])]) === R._unknown_layout
+    @test R._joint_example(r -> (; low=r.low, again=rand()), Any[named]) === R._unknown_layout
     @test all(x -> x === R._unknown_layout, (R._joint_example(x -> (x, rand()), Any[1.0]),
         R._joint_example(extrema, Any[[1.0, 2.0]]), R._joint_example(x -> (x, [x]), Any[1.0]), R._joint_example(sin, Any[1.0])))
     splits_five = compile_state_transition(splits_inside, :go!, (; k=5); outputs=(:folded,))
@@ -2205,8 +2211,10 @@ end
         NamedTuple{outputs}(run_resolved(program, map(name -> prototypes[name], program.inputs)...))
     end
 
-    # The builds of this set down to the two leaf steps, and the two chains below, know every shape in the first
-    # pass over their equations, so no equation is asked again (`asked_again`). The fixed-metric chain holds
+    # The builds of this set down to the two leaf steps know every shape in the first pass over their equations,
+    # so no equation is asked again (`_LAYOUTS_ASKED_AGAIN`). The two chains below hold `dual_averaging`. Its
+    # functions return their numbers under names, and such a result has its shape in the second pass alone. So
+    # each of these equations is asked once more there, and no other one. The fixed-metric chain holds also
     # `welford`, whose equation for a sum of outer products has no shape in that pass and needs none.
     asked = R._LAYOUTS_ASKED_AGAIN[]
     # A segment of three transitions. The observer starts again at every
@@ -2296,7 +2304,10 @@ end
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
     @test haskey(dense.method.graph.index, :visited)
-    @test R._LAYOUTS_ASKED_AGAIN[] == asked
+    # The results of `dual_averaging`'s functions that a chain takes apart: each has the field `log_step_bar`.
+    of_dual_averaging(chain) = count(q -> endswith(String(q.name), "_record_log_step_bar"), chain.method.graph.quantities)
+    @test of_dual_averaging(warm) > 0 && of_dual_averaging(dense) > 0
+    @test R._LAYOUTS_ASKED_AGAIN[] - asked == of_dual_averaging(warm) + of_dual_averaging(dense)
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.
     text = try

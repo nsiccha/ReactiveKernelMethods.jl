@@ -1764,6 +1764,40 @@ this file. An entry that breaks something a dependant relies on says
   broken where JAX does not take the state.
   `docs/src/samplers/warmup.md` says that no test has run it.
 
+### An update can write a named tuple in the argument of a call
+
+- `scale = gap_of((; low=low, high=high), scale)` in an update builds, for a
+  function of the module and for one given in `bindings`. Up to 0.1.95 the
+  definition of the kernel stopped with `syntax: invalid syntax ; low = low,
+  high = high`, whatever the function was. The way around it was a line of
+  its own, `ends = (; low, high)`, and `ends` in the call.
+- `(; low, high) = widened(ends, by)` builds too where `widened` is a
+  function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
+  build knew the shape of one number and of a plain tuple of numbers, and
+  only of numbers. Several numbers that a function returns together, plain or
+  under names, now have a shape also where it takes a named tuple of numbers.
+  As before, the function is not run for it and has to be pure.
+- One number that a function makes of a named tuple still has no shape of its
+  own. The build says so where the name is new, as in
+  `gap = gap_of((; low, high), scale)`: an earlier line starts the name,
+  `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
+- `a, b = widened(ends, by)`, which takes such a result by position, is not
+  built where `a` or `b` is a new name, as before. The build now says to take
+  the numbers by name. Where both names have a shape already, the text is
+  built as in 0.1.95.
+- An equation of a state can have such an argument too,
+  `width = gap_of((; low, high), scale)`. It needs such an example,
+  `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
+  gives it the shape of `scale`.
+- **Refused in words,** where the kernel's definition is read:
+  - `ends = (; low, high)` as an equation of a state, which was the same
+    syntax error up to 0.1.95. Declare the fields, and write the named tuple
+    where it is used.
+  - **Breaking:** `gap_of((low=low, high=high), scale)`, a named tuple without
+    a `;` in the argument of a function's call. The build took the names of
+    its fields for quantities of the method, so such a text could build where
+    the method has quantities of these names. Write `(; low=low, high=high)`.
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:

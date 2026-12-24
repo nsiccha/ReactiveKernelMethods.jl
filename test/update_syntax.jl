@@ -931,6 +931,47 @@ end
     end
 end
 
+# A named tuple written in the argument of a call is one value. The macro writes an equation for the argument too,
+# which a function of `bindings` takes, so a text that has a function of the module alone is read the same way.
+@traceable gap_of(ends, scale) = scale * (ends.high - ends.low)
+@traceable widened(ends, by) = (; low=ends.low - by, high=ends.high + by)
+@kernel record_calls(low, high, scale) = begin
+    gap!() = begin
+        scale = gap_of((; low=low, high=high), scale)
+    end
+    gap_short!() = begin
+        scale = gap_of((; low, high), scale)
+    end
+    # The function returns a named tuple of numbers, which has a shape as `divrem(k, 2)` has one.
+    widen!() = begin
+        (; low, high) = widened((; low=low, high=high), scale)
+    end
+    # By name: the left side has another order than the function's result.
+    widen_other_order!() = begin
+        (; high, low) = widened((; low=low, high=high), scale)
+    end
+    widen_by_place!() = begin
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
+    given_gap!() = begin
+        scale = given((; low=low, high=high), scale)
+    end
+    given_moved!() = begin
+        scale = given((; low=low - 1, high=2high), scale)
+    end
+end
+# The same in an equation of a state.
+@kernel record_equation(low, high, scale) = begin
+    width = gap_of((; low, high), scale)
+    take!() = begin
+        scale = width
+    end
+    take_more!() = begin
+        scale = width + 1
+    end
+end
+
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
 # one changes what it was computed from. The methods stand here once, for the state and for
@@ -4949,6 +4990,54 @@ end
     twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
+end
+
+@testset "a named tuple written in the argument of a call" begin
+    build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
+    bindings = (; given=UpdateSyntax.gap_of)
+    @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
+            (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
+            (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
+        s = build(name, keys(expected); kw...)
+        @test values(run!(s)) == values(expected)
+        @test values(transition!(prepare_julia(s))) == values(expected)
+    end
+    @test_throws "returns its numbers under the names low, high; take them by name, as in `(; low, high) = f(x)`" build(
+        :widen_by_place!, (:scale,))
+    # The build knows the shape of numbers that a function returns under names, and not of one number that it
+    # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
+    equation(name; kw...) = compile_state_transition(UpdateSyntax.record_equation, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
+    @test_throws "the build knows no shape for the result of `width = gap_of(" equation(:take_more!)
+    for (s, expected) in ((equation(:take!), 5.0), (equation(:take_more!; hints=(; width=0.0)), 6.0))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
+    end
+    # What is no equation of a state, and the form without a `;`.
+    refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
+    refused("`ends = (; low, high)`: a state cannot declare a named tuple as an equation; declare its fields, and write the named " *
+        "tuple where it is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
+            ends = (; low, high)
+            go!() = begin
+                low = ends.high
+            end
+        end))
+    refused("only a name takes `nothing` among the equations of a state, as in `part = nothing`", :(@kernel holder(r) = begin
+            r.weight = nothing
+            go!() = begin
+                r.weight = 1.0
+            end
+        end))
+    with_semicolon = "write a named tuple with a `;`, as in `(; low = low, high = high)`"
+    refused(with_semicolon, :(@kernel holder(low, high, scale) = begin
+            go!() = begin
+                scale = gap_of((low=low, high=high), scale)
+            end
+        end))
+    refused(with_semicolon, :(@kernel holder(low, high, scale) = begin
+            width = gap_of((low=low, high=high), scale)
+            go!() = begin
+                scale = width
+            end
+        end))
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin
