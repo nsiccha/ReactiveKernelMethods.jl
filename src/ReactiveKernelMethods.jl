@@ -60,6 +60,7 @@ include("state.jl")
 include("kernel_syntax.jl")
 include("kernel_bank.jl")
 include("kernel_methods.jl")
+include("kernel_static.jl")
 include("diagnostics.jl")
 include("psis.jl")
 include("centering.jl")
@@ -115,11 +116,20 @@ include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
+include("svi_sites.jl")
+include("svi_coupling.jl")
+include("svi_newton_copies.jl")
 include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
 function brm_centering_kernels end
+
+# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl).
+# The hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
+# into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
+# another package takes every compiled caller of that out of this package's image.
+__init__() = Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
 
 include("precompile.jl")
 

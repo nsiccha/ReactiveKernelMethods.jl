@@ -9,6 +9,518 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.94
+
+The text of an update takes more of ordinary Julia, a method is built for the
+example it is given and says so at entry, and three parts of the GPU SVI are
+generated from source of this package. A row of implicit solves no longer
+doubles the scheduler's work, and `check_program` follows a round of the
+warm-up and of the dense chain to its end. `resolve_method` works out which
+sources are a method's scratch, so a call no longer lists them. A warm-up
+round allocates less where it joins draws to a chain's blocks and where it
+adapts its centring. A method as ReactiveKernels' method form holds a source
+that is no input to the type of its example value. Each has a section below.
+
+### An update takes more of ordinary Julia
+
+All of this is for the text of a method of a state or of a free update
+(`name!(...) = begin ... end` under this package's `@kernel`). Each form runs
+on the reference interpreter and as compiled Julia; the JAX printer and the
+route to one kernel take the forms they held before, and
+`test/resolved_front_end.jl` holds each new one on the route to one kernel,
+with the two exceptions named under "A function given to a kernel" and "A sum
+over a generator".
+
+- **Read and write at a vector of indices.** `x[rows]`, `A[rows, :]`,
+  `A[:, columns]` and `record.field[rows]` with a vector of integers read
+  those entries, rows or columns. `x[rows] = v`, `x[rows] -= v`,
+  `A[rows, :] = V` and `A[:, columns] = V` write them one after another, so
+  the last of two writes to one place stands, as in Julia. Such a read or
+  write failed when it ran before. A write of rows or columns of a matrix
+  copies the array once for each statement and is not yet a write in place:
+  the copy is correct, and it allocates. A warm compiled call of
+  `A[rows, :] = V` or `A[:, columns] = V` with two indices allocates 8 bytes
+  for each entry of `A` and 208 more (2,400,208 bytes for 100,000 by 3). A
+  write to entries of a vector, `x[rows] = v` and `x[rows] -= v`, allocates
+  nothing.
+- **A slice where it is used.** A slice can stand inside an expression or
+  as an argument of a call (`total[k] = dot(gradient[:, k], mean[:, i])`,
+  `mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]`); in 0.1.91 it had to
+  be named first. A slice that a line reads and replaces is read as it was
+  before that line.
+- **Several results of one call.** A function of `bindings` that names its
+  results (a kernel bound with `want=(; value=:value, slope=:slope)`), and a
+  kernel of the module with several results, give a record. `r = f(x)` reads
+  `r.value`, `(; value, slope) = f(x)` reads by name, and `value, slope = f(x)`
+  by position, in the order the kernel returns them. No named tuple exists
+  when the method runs: each result is a quantity of its own.
+- **A function given to a kernel.** `y = g(x, f)` with `g` a kernel and `f` a
+  function of `bindings` builds the equations of `g` into the method, with
+  the call of `f` as the bound call. `g` is a kernel of the module or one
+  given in `bindings`, and it can hand `f` on to a second kernel. A function
+  of `bindings` without equations of its own that is given functions of
+  `bindings` (a derivative kernel of ReactiveKernels with the kernels it
+  differentiates) becomes a kernel of one equation.
+  - JAX and C++ read the code of the function that is called. A host
+    callable that the printers do not translate is refused when the text is
+    printed, with its name; mark it `@traceable` or write it as a kernel.
+  - A method cannot be cut inside the function that such a call names
+    (`Procedures.cut_at` stops at a call the method leaves open).
+  - At ReactiveKernels 0.2.267 the C++ text of the last form is not printed
+    where the function is given a kernel that names its results: the printer
+    refuses the bound kernel inside the called function ("has no C++
+    translation or captured source yet"). The form of such a method on the
+    route to one kernel, the form's interpreter and the kernel itself are
+    built and give the expected value.
+  - A value of the method that has the name of a function of `bindings` is
+    the value among the arguments of a call, as it was in 0.1.93: a name that
+    the text of a state assigns, and a quantity of that name in a builder's
+    own source (`compile_state_transition` refuses an input that is also
+    given in `bindings`, as before). So `energy = energy(q, p)` calls the
+    function, and `energy - before` after it reads the result. A name that
+    only `bindings` knows is the function.
+    - The names that the texts assign are one set for the method that is
+      built: where any of its states assigns a name, the name is the value
+      in every method, also where `bindings` has a function of it. To hand
+      that function to a kernel, give it another name in `bindings`.
+    - The call of an update is such a call, and here the result differs from
+      0.1.93's. `step!(rate)`, with `rate` a value that also has the name of
+      a function of `bindings`, gives the update the value of `rate` at the
+      call, as for every other argument. 0.1.93 kept no copy of it, so an
+      update that wrote `rate` before it read its argument read the new
+      value.
+- **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
+  axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
+  `[t.value for t in terms]` reads one result over all slices where a cell
+  gives one number, and `stack(t.slope for t in terms)` where it gives an
+  array. Only the results that are read are computed.
+- **A sum over a generator.** `total = sum(v[k] * k for k in eachindex(v);
+  init=0.5)` adds the terms to `init` and gives `init` over an empty range.
+  The generator can have a condition (`for k in eachindex(v) if k > 1`) and
+  several ranges (`for a in axes(A, 1), k in eachindex(v)`). Its variables are
+  its own: in the term and the condition they are no quantities of the method,
+  also where one has the name of an input. The form runs under JAX too.
+  - The term is evaluated for every element of the range, so it holds no step.
+    A method of the state, a draw or the field of an entry (`rows[k].weight`)
+    there is refused, with the loop to write instead.
+  - Where the sum makes a new value, the build has its type from the term at
+    one element of every range and from `init`. It knows the element of
+    `eachindex(x)` and `axes(x, d)` where the example of `x` is an `Array`, of
+    `a:b`, and of an array of numbers, and an `init` written as
+    `zero(eltype(x))`. For another range (the indices of a view or of an
+    adjoint), and for another reduction over a generator
+    (`maximum(... for ...)`), the new value takes its example from `hints`.
+  - Where the build knows the sum's type, an `init` of another type is refused
+    when the method is built: over an empty range the sum would be `init`
+    itself. Where it does not know the type, it does not make this refusal.
+  - A function of `bindings` is not called in the term; the build refuses it
+    with the sentence it has for such a call inside an anonymous function.
+  - The C++ text of such a method on the route to one kernel is not printed
+    yet, and that is ReactiveKernels' to change. The form hands the kernel of
+    the equation over whole, with the source of the sum in it. ReactiveKernels'
+    C++ printer prints an operation that Julia owns from that source in the
+    kernel it is printing. Where the operation stands inside a statement of
+    another kernel, as it does in the kernel of the form, the printer refuses
+    it before it reads the source ("has no generated body, and no recipe
+    source reached it"; ReactiveKernels 0.2.267). Its JAX printer has the
+    same shape there. The form on that route, the form's interpreter and the
+    kernel in native Julia are built and give the expected value.
+  - A comprehension over the values of an array, `w = [x^2 for x in v]`, is
+    read the same way: its variable is its own, and it is one equation of the
+    method. It gives its value on the interpreter, as compiled Julia and under
+    JAX where `w` has an example (an input, or `hints`). This is not the
+    comprehension over the slices of an axis, which runs a kernel at each.
+- **A branch that the build decides.** A condition is decided when the method
+  is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
+  of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of
+  `constants` (also a field of a table, `constants=(; bucket=(;
+  structured=true))`), and `&&`, `||` and `!` of these. Only the chosen arm is
+  built, so the other arm may read a part that is not there. A part that is
+  not there is `nothing`: an input, a name that an equation of the state gives
+  `nothing` (`centering = isnothing(prior) ? nothing : prior.shift`), or a
+  parameter with the default `nothing` that the call leaves out.
+  `values[family.scale]` reads the field that a `Symbol` of `constants` names.
+  - **The build takes no knowledge from an assignment.** A name that an update
+    assigns is a value of the run, also where it is assigned from a size or
+    from one of these conditions (`n = length(x)` and later `if n == 3`), and
+    so is a literal `true` or `false` given to a method. A branch on such a
+    name has both arms and is the run's, as in 0.1.93. A name can be written
+    again before the branch reads it, by another update, under a condition or
+    in a loop, and the build does not follow that yet.
+  - **What the build knows, no update writes.** An update that assigns a name
+    of `constants`, or a name that an equation of the state fixed, is refused
+    where the method is built.
+  - **One such write is still taken in this version.** A free update that is
+    given a state which another state holds can assign a field of it that
+    the build knows: a field that an equation of the held state fixed, as in
+    `centering = isnothing(prior) ? nothing : prior.shift` where `prior` is
+    `nothing`, or a field that stands for a name of `constants` which the
+    held state was given. With `recenter!(inner, v)` and `t.centering = v`
+    in its text, the write is taken, and the updates of `inner` keep the arm
+    that the build chose for `isnothing(centering)`, whatever was written.
+    The same write to the state itself, given whole as `__self__`, is
+    refused. No text of the package or of its tests has the form.
+  - **A field that a table of `constants` fixes holds for every call.** Where
+    the input has a field of that name, the two agree when the method is
+    built. The input's field is not read when the method runs, and a call
+    that gives another value there is not refused.
+- `continue` in `for i in a, j in b` goes to the next round of the last
+  range, as in Julia. `x &= y` and `x |= y` are `x = x & y` and `x = x | y`,
+  and `x .&= y` and `x .|= y` the same for each element.
+- `value, _ = f(x)` drops the result that `_` stands for. A line that keeps
+  none (`_ = f(x)`) is refused.
+- A state can have only methods that change nothing. Such a method returns
+  its value, can hold a loop, and is an entry of `compile_state_transition`.
+
+### What changes for a text that built before
+
+- **Breaking: a method is built for the sizes and types of its example.** A
+  comparison of sizes that stands in the condition itself (`if length(x) ==
+  0`, `size(x, 1) > 0 ? a : b`) was a test of the run and is decided when the
+  method is built. A size that is assigned to a name first (`n = length(x)`
+  and later `if n > 0`) stays a test of the run. The method then holds for the
+  sizes that decide it the same way and refuses the others at entry with a
+  `DimensionMismatch` ("built for size(x, 1) > 0, which decided a branch when
+  it was built (size(x, 1) was 2 at its example); build the method with an
+  example of the sizes it runs at"). The same holds for `isnothing(x)` and
+  `x isa T` of an input, refused with an `ArgumentError`. `program_text`
+  prints each as `holds at entry: ...`. Every way of running the method
+  tests them: `run!`, `transition!` of a prepared method, `run_resolved`,
+  each round of a quorum, the JAX modules of the method and of its resolved
+  program where they are traced, and the route to one kernel. On that route
+  a type is refused in ReactiveKernels' words, and as portable C++ a failed
+  test of a size sets the status 1 without a message. A branch on the size
+  of a value that no array among the inputs gives, as `length(zeros(n))`
+  for an input `n`, is refused where the method is built, because no test at
+  entry can hold a value on every target. **What to change:** build one
+  method for each case, or test a number that the method is given as an
+  input in place of the size.
+- **Breaking: a definition with methods is a state.** Under this package's
+  `@kernel`, a definition whose body has methods was a state only if one of
+  them was named with a final `!`; otherwise it was handed to ReactiveKernels'
+  `@kernel` and became its kernel object with inner methods. It is now a
+  state in both cases, also where a method has a return type. A method with a
+  return type or a `where` is refused where the state is defined, with the
+  reason. **What to change:** write a kernel object of ReactiveKernels with
+  `ReactiveKernels.@kernel`. Where a state is called as a function, given to
+  `PureKernel`, `invoke_kernel` or `bindings`, or named in the cell of a
+  comprehension, the error says this; a `MethodError` of another package's
+  function that is given a state, such as `ReactiveKernels.prepare`, says it
+  too. No kernel of PreWarmupHMC, WarmupHMC, BayesianRegressionModels or
+  ReactiveKernelsPPL goes through this package's macro with methods of which
+  none ends in `!`.
+- **Breaking: a comprehension in an update.** `name = [... for j in axes(A,
+  d)]` and `name = [... for j in eachindex(v)]` are the kernel at every slice
+  described above. Refused, each with the form to write: a cell that is not
+  one call of a kernel with its inputs by position, more than one axis, a
+  method of the state in the cell, the index outside a slice, a counted axis
+  that no input slices, a comprehension none of whose results is read, one
+  that is read as one value, and two with one name. **What to change:** give
+  the cell a kernel of its own, or write the loop.
+- **Breaking: results by position.** `a, b = f(x)` for a kernel with three
+  results is refused ("f returns the record (; a, b, c); give it a name of
+  its own"). Name every result, or read by name with `(; a, b) = f(x)`.
+- **Fixed, and a text can meet the refusal: `nothing` in an update.** 0.1.93
+  took `nothing` in an update for the name of a quantity: `x = nothing`, a
+  literal `nothing` given to a method and `nothing` as a field of a named
+  tuple were built as a copy from a quantity called `nothing`. Where `x` had
+  its layout from elsewhere (a field of the state, or another assignment of
+  `x`), the method was built, and `x` took an example value of that layout,
+  never `nothing`. Elsewhere the build failed ("cannot infer sampler layout
+  for nothing"). An update gives no name `nothing` now. The three are refused
+  where the method is built: "`x` takes nothing in an update, as a name, as
+  an argument of a call or as a field of a named tuple, and nothing is fixed
+  when the method is built: that is not taken yet". The words go on to say
+  where a name does hold `nothing`: where an equation of the state gives it,
+  or as a parameter with the default `nothing` that the call leaves out.
+- **Breaking: a name that an equation of the state gives `nothing` is no
+  value of the run.** In 0.1.93 an equation `x = nothing` of a state was an
+  equation like any other, with the value `nothing`: another equation could
+  read `x`, as an argument of a function that takes `nothing`, and
+  `isnothing(x)` was a test of the run with both arms built. Now the build
+  knows the name: `isnothing(x)` is decided when the method is built, only
+  the chosen arm is built, and no quantity stands for `x`. A read of `x` as
+  a value is refused ("a part that is `nothing` here is read as a value;
+  read it under `if !isnothing(...)`, which the build decides"). What a text
+  of 0.1.93 loses is a `nothing` that an equation hands on as a value.
+- An argument whose default is `nothing` and that the caller leaves out is
+  `nothing` in the method, in the same way. In 0.1.93 it had no value there,
+  and an equation that read it did not build.
+- **Fixed, and a text can meet the refusal: an update that assigns a name of
+  `constants`.** `constants=(; fast=true)` decides `if fast` when the method
+  is built. A text that also assigned `fast` was built with the arm that
+  `constants` chooses, whatever the text had assigned. That was so in 0.1.93
+  too, for an assignment and for an update of the state that assigns a
+  parameter which was handed the name. Such a text is now refused where the
+  method is built, at every place that writes the name: an assignment, a
+  result of a call, the index of a loop, `copy!`, a parameter that was handed
+  the name, and a field of the state that a free update is given whole. The
+  words say what to write: "`fast` takes a value of the run here, and
+  `constants` gives it as true, fixed when the method is built: the build
+  decides by that value, so no update assigns the name. Give the value of the
+  run another name". A free update that assigns its own parameter has a
+  quantity of its own for it and builds as before.
+- Not breaking, but the program differs: `if flag && u < v` with `flag` a
+  `Bool` of `constants` builds without the arm, or tests `u < v` alone; and a
+  call that passes a name of `bindings` to a kernel is built by this package
+  (it did not compile before).
+- New refusals for texts that did not run before: a function of `bindings`
+  given to something that is no kernel (`y = exp(x, f)`), such a call with a
+  keyword, a condition of `c ? a : b` that is an integer of `constants`,
+  `break` or `return` in a loop over several ranges (write the loops one
+  inside the other), and an assignment that keeps no result (`_ = f(x)`).
+
+### GPU SVI: three parts generated from source, and two repairs
+
+- The visit of a batch to its reader sites, the coupling update of a station
+  and the re-optimization of a batch's station copies are written once, as
+  states of this package over BRM's equations (`src/svi_sites.jl`,
+  `src/svi_coupling.jl`, `src/svi_newton_copies.jl`). `brm_svi_fit(...;
+  device=:gpu)` prints each as a JAX module for the shapes of the problem.
+  The three hand-written JAX functions are deleted from `python/rkm_svi.py`.
+  A fit agrees with the functions they replace within rounding, not bit for
+  bit: `test/brm_svi_iteration.jl` states the tolerance of each comparison.
+- `python/rkm_svi.py` calls every generated module by the names of its
+  inputs and results (`by_name`), so the order in which a module lists them
+  no longer matters. A name that is missing or that the module does not have
+  is refused with both lists.
+- **Repair: the slope of a station's term through a shared mean or scale.**
+  An authored Gaussian vector whose mean or scale is one number shares it
+  between its elements. The device centering read that number at each
+  element's index. JAX clamps such a read, so values were right, and drops
+  its derivative in reverse mode, so the slope in the globals lost what the
+  later elements contribute. The number is read at index 0. A fit of such a
+  model changes.
+- **Repair: on CPU JAX the device state no longer shares memory with the
+  host's.** `jax.device_put` keeps an aligned host buffer on the CPU, so a
+  device value changed when the host later wrote into its array, which it
+  does when it synchronizes a block. The arrays that the host keeps are
+  uploaded as copies. A GPU copies on transfer, so nothing changes there.
+- Five more texts of the same port are in `src/` and are not loaded:
+  `svi_centering.jl`, `svi_fields.jl`, `svi_iteration.jl`,
+  `svi_station_terms.jl` and `svi_sweep.jl`. They are the source of the rest
+  of the SVI iteration while it is being written, and they need forms of an
+  update that the package does not take yet (the end of `svi_iteration.jl`
+  lists them). Nothing includes or exports them. Their test files
+  (`test/svi_station_terms.jl`, `test/svi_field_source.jl`,
+  `test/svi_iteration_cases.jl`) are not in `test/runtests.jl` and have not
+  run as a whole. `design/svi-source.md` says how the texts are written.
+  Under the rule above on what the build knows, four of the five are refused
+  where an update gives a name `nothing`: `svi_fields.jl` in every build, and
+  `svi_iteration.jl`, `svi_station_terms.jl` and `svi_sweep.jl` in the builds
+  that take that arm. Some of their branches on a name that an update assigns
+  (`dense = isnothing(prior.log_scale)`) have an arm that reads a part which
+  is not there, so only the build could choose between the two. These texts
+  wait for the build to follow an assignment.
+
+### The scheduler: a row of implicit solves no longer doubles its work
+
+- `resolve_method` follows at most 16 groups of paths at a place where
+  branches meet. Past that it now first takes together the paths that agree
+  on every Boolean that what follows can still test, and joins their fields.
+  Before, it forgot at once which path had which value, and then scheduled
+  everything after a branch once for each arm. A method that calls the
+  implicit Riemannian step twice is scheduled in 14,007 blocks of
+  instructions where 0.1.93 takes 71,844, and one with four momentum solves
+  in a row in 10,998 where 0.1.93 takes 57,916. Each further solve adds 2,580
+  blocks where it doubled the count. The forgetting of 0.1.93 stays behind
+  the new step, for a place that more than 16 such groups reach.
+  What follows can still test a Boolean in three places: in the rest of the
+  blocks that are being scheduled, in every loop around the place, whose next
+  round tests it, and in what a block that is scheduled again reads.
+  On every case small enough to schedule with no limit, the program is the
+  program that no limit gives (`test/path_groups.jl`).
+- **Changed:** the scheduled program of a method that passes 16 groups can be
+  smaller than in 0.1.93, with the same values and the same calls. Of the
+  shipped samplers this is `riemannian_hmc`: 463 instructions where it had 470
+  (476 for 487 without a cached density) and 83 branches for 86, with the
+  same 11 loops and the same 9 black-box call sites (10 without the cache).
+  0.1.93 copied what follows three branches into both of their arms. The
+  stored program has 1,118 lines for 1,154, and its stored Julia and JAX
+  forms in `generated/samplers` follow. No other stored program changes. What
+  to change: nothing in a method; a test that pins the text or the size of a
+  Riemannian program takes the new one.
+
+### `check_program` follows a round of the warm-up and of the dense chain to its end
+
+- `check_program` follows as one the paths that differ only in what nothing
+  can observe any more: a fixed value of a Boolean that is written again
+  before a branch or a loop tests it, and whether a quantity is current where
+  a write or a computation settles that before an instruction asks. Before,
+  it kept paths apart by every Boolean they fix and every quantity that is
+  current, and stopped at its limit of 4,096 combinations on a round of
+  `warmuphmc_method`, with and without centring, and of `fixed_dense_method`.
+  It follows all three to the end now. The plain check passes each in a
+  second or less. The strict check finishes in four seconds or less and
+  raises a `ProgramCheckError` with what it reports, which the next two
+  entries count. The reports are those of the old rule wherever that
+  finishes: every fault it found is found, at the same instruction, and
+  nothing new is reported. `limit` and its message stay, for a program in
+  which more than that many groups can be told apart.
+- **Breaking:** a call of `check_program` that stopped at its `limit` can
+  finish now, and then it does not raise the `ArgumentError` of the limit.
+  On the three rounds `check_program(program)` returns the program, and
+  `check_program(program; strict=true)` raises a `ProgramCheckError` with 8,
+  9 and 10 faults. The same holds with any `limit`, also a small one given
+  on purpose: the limit counts the groups of paths that something can still
+  tell apart, and no longer every combination of flags and current values.
+  What to change: code that catches the `ArgumentError` to learn that a
+  program is too large to check gets the check's answer now, which under
+  `strict=true` can be a `ProgramCheckError`; a test that wants the stop
+  takes a program in which more groups of paths than its `limit` can be told
+  apart at one place.
+- **Breaking:** `program_notes` on such a round no longer gives the single
+  note `:not_followed`. It lists what the strict check reports, each as
+  `:reported_by_strict` with its place: 8 computations in a round of the
+  warm-up, 9 with adaptive centring, 10 in a round of the dense chain. All
+  are pure, and none is a call of the model. What to change: code that reads
+  `:not_followed` to learn that a round is unchecked reads the notes it now
+  gets; a test that pins the one note takes the list.
+- **Breaking:** `resolve_method` can return another program for a method
+  whose program both holds a computation made on purpose and stopped the
+  strict check. The scheduler takes such a computation back where the strict
+  check reports it; where the check stopped, it kept the program as it was.
+  The values and the calls of black boxes stay the same; the program holds a
+  copy where it computed a pure field again. No stored program is one of
+  these, and none of the three rounds, of the methods the test suite
+  schedules or of 2,500 random methods. What to change: a test that pins the
+  text of such a program takes the new one.
+
+### `resolve_method` works a method's scratch out itself
+
+- A source that has no entry value in `valid` is the method's scratch, and a
+  call no longer lists it. `resolve_method(method; valid, outputs)` resolves
+  where the method assigns each such source before every read, on every path,
+  and the program takes the values of `valid` and nothing else. Before, each
+  such source had to stand in `locals`.
+- `locals` is still accepted. Each name is checked as before to be a source
+  without an entry value, and a call that passes the list gets the program it
+  got: the list was never handed to the scheduler.
+- A source without an entry value that some path reads before that path has
+  assigned it is refused with an `ArgumentError` that names it and says what
+  to do: ``source scratch is read before it is assigned: it has no entry
+  value, and a path to this read does not assign it. Give it an entry value
+  in `valid`, or assign it on every path before the read``. Where the
+  scheduler refuses at the place where paths meet, the message begins with
+  `validity of scratch depends on the incoming path at`, as before, and goes
+  on to say the same. An output counts as read at the end of every path. A
+  loop whose number of rounds the scheduler does not know counts as one that
+  can make none, so a source that only such a loop assigns and that is read
+  after it needs an entry value.
+- **Breaking:** a resolve that leaves a source out of `valid` and of `locals`
+  no longer raises `missing source quantity`. That refusal came for every
+  such source, whether or not the method reads it. Now the resolve refuses
+  only where some path reads the source before assigning it, with the message
+  above; a source that the method writes first on every path, or does not
+  touch, is not asked for. The refusal `local x is read before assignment`
+  has the words above now. What to change: a test that expects one of the two
+  old messages from `resolve_method` expects the new one, or a program where
+  the method writes the source first. Nothing else: `MethodState` asks for
+  every source as before, and so does `resolve_method(method, state)`.
+- One kind of source still needs an entry value where the method writes it
+  first: an entry whose size or type decided a branch when the method was
+  built (see "What changes for a text that built before"). The program tests
+  that on the value it is given. For such an entry that is neither in `valid`
+  nor in `locals`, `resolve_method` raises `missing source quantity` as
+  before, and says why.
+- `nuts_step_size_search_locals` stays. A resolve of the search no longer
+  needs it.
+
+### The warm-up allocates less where it joins draws and where it adapts its centring
+
+- A warm-up round that joins draws to a chain's blocks allocates 592 bytes
+  where it allocated 15 kB with six draws. The update of the blocks
+  (`_stream_block_update`) is written over whole arrays, without a loop over
+  the blocks, so ReactiveKernels runs every statement on a buffer it keeps.
+  The 592 bytes are 12 small objects, all made by the six `permutedims` of a
+  held vector in that text: five make an array header and a small object for
+  its shape, and the one of a `BitVector` makes a `BitMatrix`. ReactiveKernels
+  is asked to keep them from one call to the next. In JAX the update is
+  straight-line text in place of a `jax.lax.fori_loop` over the blocks with a
+  `jax.lax.cond` in its body. The blocks' numbers can differ from before in
+  their last digits (at most 4e-14 relative in double precision in this
+  package's test shapes), because a block's sums are now one matrix product.
+- The leaf score of a warm-up that adapts its centring allocates 336 bytes
+  where it allocated 5,248 (2 cells, 11 candidates, the kernel prepared
+  alone). A prepared warm-up window of 7 rounds with adaptive centring
+  allocates 43,872 bytes where it allocated 274,736 at `d=2`, and 50,848 where
+  306,272 at `d=5` (`test/claims_samplers.jl`). The moments' matrix is set
+  side by side from its eight fields with `hcat`, where it was a copy of the
+  old matrix with eight columns written into it, and a point is seen from
+  every candidate's frame as a column of cells against a row of candidates,
+  where six `repeat`s made the long vectors. In native Julia the moments have
+  the same bits as before. The 336 bytes are the vector of unit weights
+  (`ones` with an element type, for which ReactiveKernels keeps no buffer) and
+  one `permutedims`. In JAX eight `.at[].set` writes become one
+  `jnp.concatenate`, and the six repeated vectors go; the JAX text agrees with
+  the native program within the tests' tolerances. A frame of cells still
+  makes the result arrays of its own maps at every call.
+- **Breaking:** `moment_update` and `moment_merge` return a matrix whose
+  element type is that of its fields and no longer that of `acc` (of `left`).
+  Every caller in this package passes one type and gets the matrix it got. A
+  caller who passes `acc` in single precision and the observations or
+  `new_group` in double got a `Matrix{Float32}` and now gets a
+  `Matrix{Float64}`, or a `Matrix{AbstractFloat}` when a row of zero weight
+  keeps its old numbers beside updated ones. What to change: pass every
+  argument in one element type.
+- The score of a chain's states over the grid of scales (`_cdar_scores`) sets
+  the states as a column against the candidates as a row, where four `repeat`s
+  made the long vectors. In native Julia it hands the moments the same bits
+  as before.
+
+### `resolved_procedure`: a source that is no input is held to the type of its example value
+
+- **Breaking:** `resolved_procedure`, `resolved_kernel`, `cpp_source` and
+  `cpp_header` refuse an example value of another type for a source that is
+  no input of the program. Such a source is one the program assigns before it
+  reads it (a name in `locals` when the method is resolved), and the form
+  computes it. Until now a source that a call or an assignment gives its
+  value had the type of that value whatever its example was, so its example
+  was not looked at. The example was already read in three places: for the
+  name of a literal, where its type is another than the literal's as written;
+  for a reserved slot that takes its layout from no other name; and where a
+  store converts what it stores. Now the example's type is declared for every
+  such source, and ReactiveKernels refuses the form where a step
+  assigns the name a value of another type: a `ProcedureError` that says the
+  name "is declared" the example's type, and which step assigns it which
+  other. An input was held to its example before and still is, in
+  ReactiveKernels' sentence "a name has one type".
+  What to change: give the example the type the method computes, or leave the
+  example out. A source that is no input needs none.
+  A caller meets this in two places:
+  - **A hint for a value that an update computes.** `compile_state_transition(...;
+    hints=(; name=example))` gives the example of a value whose layout the
+    build cannot work out, such as an array that a helper makes from numbers
+    alone. Emitting that transition (`resolved_procedure`, `resolved_kernel`,
+    `cpp_source`, `cpp_header`) now refuses a hint of another type than the
+    update computes.
+  - **A step-size search with a start rule of the caller's own.** The search
+    computes `adaptation`, and its example is the state of dual averaging
+    unless the caller gives one. With `step_size_start=` of another state,
+    pass `adaptation=` with a value of that state's type to
+    `nuts_step_size_search_kernel`, `nuts_step_size_search_cpp_source`,
+    `nuts_step_size_search_cpp_header` and
+    `nuts_step_size_search_prototypes`. Without it the emitted search is
+    refused: "`adaptation` is declared".
+- Not held to an example value: a quantity with a recipe, the index of a loop
+  (it has the type of its count), a source that no step assigns, and the
+  several results of a kernel under one name where the form keeps them as
+  their fields.
+- Why: a form takes the inputs of its program and no other. What a method
+  keeps as workspace outside its inputs was therefore not checked against the
+  caller's examples.
+
+### The Julia driver: a part of a tuple or record at a place that is an input
+
+- Fixed: where a kernel reads a part of a tuple or record at a place that is
+  one of its inputs, the Julia driver of a prepared method could write the
+  wrong part, without an error. For `pair[i]` it took the place from the
+  example the method was prepared with and wrote it for every call. For
+  `sides[left]`, where the record has a field with the name of the number
+  that gives the place, it wrote that field. This held up to 0.1.93. Such a
+  kernel is now handed to ReactiveKernels whole. No kernel of this package
+  has either text.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.
@@ -721,9 +1233,10 @@ refusals are new; they are the lines marked **Breaking** below.
   `ReactiveKernels.KernelSpec` of the procedure after
   `Procedures.update_in_place`. `cpp_source`, `cpp_header`, the NUTS kernels
   and the C++ and wasm sources follow. Arguments, ports, record fields and
-  results are unchanged. The package no longer prints a kernel text and
-  evaluates it, and ReactiveKernels decides which arrays are written in
-  place.
+  results are unchanged by position, and by name where the name is a plain
+  identifier; a **Breaking** entry below says what another name becomes. The
+  package no longer prints a kernel text and evaluates it, and
+  ReactiveKernels decides which arrays are written in place.
 - A kernel is prepared as a callee of the form once, at its first use, and
   keeps it (`PureKernel` has a field for it). Until ReactiveKernels takes a
   kernel that is prepared already, that is one preparation and one inference
@@ -755,7 +1268,8 @@ refusals are new; they are the lines marked **Breaking** below.
   runs it as a loop over the slices on every target. A mapped kernel that
   keeps several results as one tuple is lowered for native Julia only.
 - The emitted C++ names its locals as the method does, where they were
-  `value_<k>`. Record fields are unchanged.
+  `value_<k>`. Record fields are unchanged by position, and by name where
+  the name is a plain identifier.
 - **Breaking:** `resolved_kernel` refuses an input named `callee_<k>`; rename
   it. Inputs named `value_<k>`, `temporary_<k>` and `child_<k>` are accepted
   now. An input whose name is no plain identifier has the port name that

@@ -1,0 +1,212 @@
+# The test groups of test/groups.toml on GitHub's runners, on demand.
+#
+# - A push to a branch `ci/<name>` runs every group. A push to
+#   `ci/<name>/<group>+<group>` runs the named groups.
+# - "Run workflow" takes the groups and, if wanted, a commit.
+# - Nothing runs on a push to any other branch.
+#
+# `plan` turns the request into the list of groups and stops the run on a name
+# that is no group. Each group then runs as a job of its own (test/groups.jl)
+# and ends with its own result. Every job builds the same environment and
+# depends on no other job: Julia 1.10, the Python packages and the C++ compiler
+# the tests call, and the dependencies at the commits the [sources] tables name
+# (test/environment.jl). The built environment is cached under one key that all
+# groups share; a job that finds no cache builds everything itself.
+#
+# What a job's log says, one line per file and one at the end:
+#   === FILE END <file> pass=… fail=… error=… broken=… skipped=… secs=…
+#   === GROUP END <group> files=… pass=… fail=… error=… broken=… skipped=… secs=… result=passed|failed
+# A job without a GROUP END line did not reach its tests.
+name: Run tests
+
+on:
+  push:
+    branches: ['ci/**']
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: 'Groups of test/groups.toml, joined by "+"; "all" for every group'
+        default: all
+      commit:
+        description: 'Full SHA of the commit to test (empty: the head of the chosen branch)'
+        default: ''
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run of the older one.
+concurrency:
+  group: tests-${{ github.ref }}-${{ inputs.commit }}
+  cancel-in-progress: true
+
+# Both jobs run on Ubuntu 26.04. The jaxlib wheel of test/requirements-jax.txt
+# needs glibc 2.43, which that release has and Ubuntu 24.04 does not: there pip
+# installs the wheel and `import jax` fails.
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Refuse a commit that is not a full SHA
+        if: inputs.commit != ''
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
+            { echo "::error::\`commit\` takes a full 40-character SHA, got '$COMMIT'"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - name: Name the commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.10'
+      - name: List the groups to run
+        id: plan
+        env:
+          REQUEST: ${{ inputs.groups }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # ci/<name> is every group; ci/<name>/<groups> names them.
+            rest="${GITHUB_REF_NAME#ci/}"
+            if [[ "$rest" == */* ]]; then request="${rest#*/}"; else request=all; fi
+          else
+            request="${REQUEST:-all}"
+          fi
+          groups=$(julia --startup-file=no test/groups.jl --plan "$request")
+          echo "=== PLAN commit=$(git rev-parse HEAD) request=$request groups=$groups"
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test (${{ matrix.group }})
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    env:
+      # What the tests read. No job sets RKM_GPU_TESTS, RKM_ENZYME_PLUGIN or
+      # RKM_ISYSTEM: the parts behind them need a GPU or an Enzyme build for
+      # clang, and are skipped here as on a machine without those.
+      JAX_PLATFORMS: cpu
+      RKM_PYTHON_TESTS: '1'
+      JULIA_CONDAPKG_BACKEND: 'Null'
+      # Pkg clones the pinned repositories with the git program.
+      JULIA_PKG_USE_CLI_GIT: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v3
+        id: julia
+        with:
+          version: '1.10'
+      # The jaxlib wheel of test/requirements-jax.txt is built for CPython 3.14.
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: '3.14'
+
+      # The system's release, for the cache key: `runner.os` is `Linux` on every
+      # Ubuntu image, and the Python packages and Julia's compiled images depend
+      # on the system's libraries.
+      - name: Name the system
+        id: system
+        run: |
+          . /etc/os-release
+          echo "=== SYSTEM $ID-$VERSION_ID; $(ldd --version | head -n 1)"
+          echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+
+      # One entry for all groups: Julia's packages and their compiled images,
+      # the built environment and the Python packages. The key names what
+      # decides their content, so an entry is written once and then only read.
+      - name: Restore the built environment
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/clones
+            ~/.julia/compiled
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/scratchspaces
+            ~/.cache/rkm-test
+          key: environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-python${{ steps.python.outputs.python-version }}
+          restore-keys: |
+            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-
+            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-
+
+      # test/portable_c_host.jl compiles with clang++-21 and clang-21 when they
+      # are on PATH, as on the machines the tests are developed on. An image
+      # without them takes them from apt.llvm.org's archive for its release.
+      - name: Install clang 21
+        run: |
+          if ! command -v clang++-21 > /dev/null; then
+            release=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+              sudo gpg --dearmor -o /usr/share/keyrings/apt.llvm.org.gpg
+            echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$release/ llvm-toolchain-$release-21 main" |
+              sudo tee /etc/apt/sources.list.d/llvm-21.list
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends clang-21
+          fi
+          echo "=== TOOLS $(clang++-21 --version | head -n 1); node $(node --version)"
+
+      - name: Install the Python packages
+        run: |
+          venv="$HOME/.cache/rkm-test/python"
+          if ! cmp -s test/requirements-jax.txt "$venv/requirements-jax.txt" ||
+             ! "$venv/bin/python" -c 'import jax, blackjax, arviz_stats' 2> /dev/null; then
+            rm -rf "$venv"
+            python -m venv "$venv"
+            "$venv/bin/python" -m pip install --disable-pip-version-check -r test/requirements-jax.txt
+            cp test/requirements-jax.txt "$venv/requirements-jax.txt"
+          fi
+          "$venv/bin/python" -c '
+          import platform
+          from importlib.metadata import version
+          names = ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")
+          print("=== PYTHON", platform.python_version(), *(f"{name}={version(name)}" for name in names))
+          import jax, blackjax, arviz_stats
+          '
+          echo "RK_JAX_PYTHON=$venv/bin/python" >> "$GITHUB_ENV"
+          echo "JULIA_PYTHONCALL_EXE=$venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Build the test environment
+        run: julia --startup-file=no test/environment.jl "$HOME/.cache/rkm-test/environment"
+
+      # Before the tests, so that the entry does not depend on their outcome.
+      # Of several jobs that built the same entry, the first one stores it.
+      - name: Save the built environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/clones
+            ~/.julia/compiled
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/scratchspaces
+            ~/.cache/rkm-test
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Run the group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: julia --startup-file=no --project="$HOME/.cache/rkm-test/environment" test/groups.jl "$GROUP"
+
+      - name: Report files the tests changed
+        if: always()
+        run: git status --porcelain | sed 's/^/=== TREE CHANGED /'

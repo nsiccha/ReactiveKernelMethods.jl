@@ -1,0 +1,36 @@
+# The Python packages the tests call through RK_JAX_PYTHON and PythonCall, at
+# exact versions, for CPython 3.14 on x86_64 Linux with glibc 2.43 or later
+# (Ubuntu 26.04):
+#
+#   python -m pip install -r test/requirements-jax.txt
+#
+# JAX is one commit of the fork https://github.com/nsiccha/jax, and jaxlib that
+# fork's release wheel: it carries a repair of the zeta decomposition that
+# jax.scipy.special.polygamma and zeta rely on. The wheel's hash is checked.
+# The wheel needs glibc 2.43, whatever its file name says (manylinux_2_27): on
+# an older system pip installs it, and `import jax` then fails for a missing
+# version of libm.so.6.
+jax @ git+https://github.com/nsiccha/jax@d8e9d3cf8420675b93debd4d425b1028c0f96b7f
+jaxlib @ https://github.com/nsiccha/jax/releases/download/jaxlib-v0.12.1-nsiccha.zeta1/jaxlib-0.12.1%2Bnsiccha.zeta1-cp314-cp314-manylinux_2_27_x86_64.whl#sha256=62f9acfbe0d21889f8f41c9731d99719079b541661766552c23379333f6fd2c4
+ml_dtypes==0.7.0
+numpy==2.5.5
+opt_einsum==3.4.0
+scipy==1.18.1
+
+# test/blackjax_oracle.py refuses any other BlackJAX.
+blackjax==1.7.1
+optax==0.2.9
+absl-py==2.5.1
+typing_extensions==4.16.0
+
+# python/rkm_diagnostics.py and python/rkm_fits.py (python/requirements-fits.txt).
+arviz-stats[xarray]==1.3.3
+arviz-base==1.3.1
+xarray==2026.12.0
+xarray-einstats==0.11.0
+pandas==3.1.2
+lazy-loader==0.6
+packaging==26.4
+python-dateutil==4.0.0
+six==1.17.0
+tzdata==2026.6

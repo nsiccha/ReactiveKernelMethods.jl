@@ -2,6 +2,14 @@
 # Julia's inferred scalar result types, without evaluating an authored recipe.
 # A rule takes its operand exemplars as one `Vector{Any}`, and these functions
 # read exemplars as `@nospecialize`: one compiled copy serves every layout.
+#
+# For a new rule: an exemplar has no type that Julia knows where the rule is
+# compiled, so the rule asks `isa` first and calls nothing on the exemplar that
+# another package defines for its own types. The element type is asked of the
+# type (`_layout_eltype`, `eltype(typeof(x))`) and never of the value. A call
+# of `eltype`, `eachindex`, `axes` or `similar` on the exemplar is dropped from
+# the package image when such a package loads, and `test/image_invalidation.jl`
+# fails on it by the name of the rule.
 struct _LayoutRule
     inputs::Tuple
     outputs::Tuple
@@ -21,6 +29,20 @@ struct _SourcePorts
 end
 _port_types(types) = types
 _port_types(p::_SourcePorts) = NamedTuple{p.ports}(map(n -> p.types[n], p.names))
+
+# The ports of a kernel that runs at every slice of a last axis: a flagged port
+# takes one slice of its quantity.
+struct _SlicePorts
+    whole::_SourcePorts
+    mapped::Tuple{Vararg{Bool}}
+end
+_slice_type(@nospecialize(T)) = T
+_slice_type(::Type{<:AbstractVector{T}}) where {T} = T
+_slice_type(::Type{<:AbstractArray{T,N}}) where {T,N} = Array{T,N-1}
+_slice_ports(p::_SourcePorts, mapped) = _SlicePorts(p, mapped)
+_slice_ports(types::NamedTuple, mapped) =
+    NamedTuple{keys(types)}(map((T, m) -> m ? _slice_type(T) : T, Tuple(types), mapped))
+_port_types(p::_SlicePorts) = _slice_ports(_port_types(p.whole), p.mapped)
 
 struct _UnknownLayout end
 const _unknown_layout = _UnknownLayout()
@@ -104,6 +126,46 @@ function _resolve_layouts!(s)
     isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
     empty!(layouts.rules)
     nothing
+end
+
+# The layout of `name` as far as the equations written so far give it, or
+# `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
+# is one index or a vector of them (`_source_read`). Nothing is recorded.
+function _layout_so_far(s, name::Symbol)
+    found = _layout_found(s, name)
+    isnothing(found) ? nothing : something(found)
+end
+# The same in `Some`, since the example of a part that is not there is `nothing`.
+function _layout_found(s, name::Symbol)
+    layouts = s.layouts
+    isnothing(layouts) && return nothing
+    haskey(layouts.values, name) && return Some(layouts.values[name])
+    # The rules that `name` can follow from, then the layouts they give.
+    rules, pending, seen = _LayoutRule[], [name], Set{Symbol}()
+    while !isempty(pending)
+        n = pop!(pending)
+        (haskey(layouts.values, n) || n in seen) && continue
+        push!(seen, n)
+        for rule in layouts.rules
+            n in rule.outputs && !(rule in rules) || continue
+            push!(rules, rule)
+            append!(pending, rule.inputs)
+        end
+    end
+    found = copy(layouts.values)
+    while !haskey(found, name)
+        k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
+        isnothing(k) && return nothing
+        rule = popat!(rules, k)
+        result = rule.infer(Any[found[n] for n in rule.inputs])
+        result === _unknown_layout && continue
+        values = length(rule.outputs) == 1 ? (result,) : result
+        values isa Tuple && length(values) == length(rule.outputs) || continue
+        for (n, value) in zip(rule.outputs, values)
+            _layout_known(value) && get!(found, n, value)
+        end
+    end
+    Some(found[name])
 end
 
 """Return the fixed-shape exemplars of an input-based method source in graph order."""
@@ -273,6 +335,93 @@ function _layout_entry(@nospecialize(f::Expr), arrays::Vector{Any}, env, author)
     value isa Number ? value : _unknown_layout
 end
 
+# The three functions below ask nothing of a value whose type Julia does not
+# know where they are compiled. Each part of an expression gets a name and is
+# asked `isa` before it is used, the index of an `Array` is an `Int`, the
+# numbers of `a:b` have the promoted type of its ends, and the element type is
+# asked of the type, as everywhere in this file. Another package's method for
+# `eltype`, `eachindex` or `axes` then drops none of them from the image.
+
+# Whether `f` is Base's function of that name in the module of the text, and no
+# value of the equation has the name.
+_layout_names_base(f::Symbol, env::Dict{Symbol,Any}, author::Module) =
+    !haskey(env, f) && isdefined(author, f) && isdefined(Base, f) && getglobal(author, f) === getglobal(Base, f)
+
+# One element of what a generator runs over: an index of `eachindex(x)` or of
+# `axes(x, d)` for an `Array`, a number of `a:b`, or an entry of an array of
+# numbers.
+function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
+    if range isa Expr && range.head === :call && !isempty(range.args)
+        f = range.args[1]
+        if f isa Symbol && _layout_names_base(f, env, author)
+            operands = range.args[2:end]
+            values = Any[_layout_expr(a, env, author) for a in operands]
+            if f === :eachindex && length(values) == 1 && values[1] isa Array
+                return 0
+            elseif f === :axes && length(values) == 2 && values[1] isa Array && operands[2] isa Integer
+                return 0
+            elseif f === :(:) && length(values) in (2, 3) && all(v -> v isa Real, values)
+                T = promote_type(Any[typeof(v) for v in values]...)
+                return isconcretetype(T) && isbitstype(T) ? zero(T) : _unknown_layout
+            end
+        end
+    end
+    over = _layout_expr(range, env, author)
+    over isa AbstractArray || return _unknown_layout
+    T = _layout_eltype(over)
+    T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
+end
+
+# What a sum starts from. `zero(eltype(x))` and `one(eltype(x))` are numbers of
+# the type of the entries of `x`; the value of a call does not tell that, since
+# `eltype(x)` is no number.
+function _layout_start(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    value = _layout_expr(x, env, author)
+    value === _unknown_layout && x isa Expr && x.head === :call && length(x.args) == 2 || return value
+    f, inner = x.args[1], x.args[2]
+    f isa Symbol && (f === :zero || f === :one) && _layout_names_base(f, env, author) || return value
+    inner isa Expr && inner.head === :call && length(inner.args) == 2 && inner.args[1] === :eltype &&
+        _layout_names_base(:eltype, env, author) || return value
+    of = _layout_expr(inner.args[2], env, author)
+    of === _unknown_layout && return value
+    T = _layout_eltype(of)
+    T <: Number && isbitstype(T) ? zero(T) : value
+end
+
+# `sum(term for k in range; init=v)`: a number of the type that Julia's sum has
+# for the term at one element of every range, started from `v` where it is given.
+function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, author::Module)
+    generator, start = nothing, nothing
+    for a in operands, part in (Meta.isexpr(a, :parameters) ? a.args : Any[a])
+        if Meta.isexpr(part, :generator) && generator === nothing
+            generator = part
+        elseif Meta.isexpr(part, :kw, 2) && part.args[1] === :init && start === nothing
+            start = Some{Any}(_layout_start(part.args[2], env, author))
+        else
+            return _unknown_layout
+        end
+    end
+    generator isa Expr || return _unknown_layout
+    term, _, variables, ranges = _generator_parts(generator)
+    inner = copy(env)
+    for i in eachindex(variables)
+        variable, entry = variables[i], _layout_range_entry(ranges[i], env, author)
+        variable isa Symbol && entry isa Number || return _unknown_layout
+        inner[variable] = entry
+    end
+    value = _layout_expr(term, inner, author)
+    value isa Number && isbitstype(typeof(value)) || return _unknown_layout
+    from = start === nothing ? value : something(start)
+    from isa Number || return _unknown_layout
+    T = Base.promote_op(Base.add_sum, typeof(from), typeof(value))
+    isconcretetype(T) && isbitstype(T) && T <: Number || return _unknown_layout
+    # Over an empty range the sum is `init` itself.
+    start === nothing || typeof(from) === T || throw(ArgumentError(
+        "the sum over a generator starts from an `init` of type $(typeof(from)) and has the type $T where its range is not empty; " *
+        "give `init` that type, as in `init=zero($T)`"))
+    zero(T)
+end
+
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
     x isa QuoteNode && return x.value
@@ -287,10 +436,23 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         idx = x.args[2:end]
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
             return getfield(a, only(idx)::Int)
-        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a)) &&
-                all(i -> _layout_expr(i,env,author) isa Integer, idx)
+        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
             T = eltype(typeof(a))
-            return isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+            isbitstype(T) && T <: Number || return _unknown_layout
+            # One index drops its axis, a vector of indices brings its own,
+            # and a colon keeps the array's.
+            kept = Any[]
+            for (d, i) in enumerate(idx)
+                at = i === Symbol(":") ? Colon() : _layout_expr(i,env,author)
+                if at isa Colon
+                    push!(kept, length(idx) == 1 ? Base.OneTo(length(a)) : axes(a, d))
+                elseif at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+                    push!(kept, axes(at, 1))
+                elseif !(at isa Integer)
+                    return _unknown_layout
+                end
+            end
+            return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
         end
         return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode
@@ -338,6 +500,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
         T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
+    end
+    if !dotted && f === :sum && any(a -> Meta.isexpr(a, :generator), operands) &&
+            isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
+        return _layout_generator_sum(Any[operands...], env, author)
     end
     if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
         mapper, collection = operands

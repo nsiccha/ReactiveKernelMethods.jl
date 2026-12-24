@@ -1,0 +1,702 @@
+# What the build of a method decides.
+#
+# A branch whose condition is known when the method is built is decided then,
+# and only the chosen arm is built. The arms may therefore differ in shape, or
+# read a part that is not there. `if`, `c ? a : b` and `c && return ...` mean
+# the same, and after a `return` that the build takes the rest is not built.
+# Known at build are
+#
+#   1. a name or a path given in `constants`, with a `Bool`, an integer or a
+#      `Symbol` for its value. `constants=(; bucket=(; structured=true))` fixes
+#      `bucket.structured`, and the other fields of an input `bucket` stay
+#      values of the run. A `Symbol` names a field: `values[family.scale]`;
+#   2. `isnothing(x)` and `x isa T`: every quantity has one type, that of its example;
+#   3. a size compared with an integer or with another size: `size(x, d) > 0`,
+#      `length(x) == 0`, `length(rows) < length(gradient)`.
+#      What 2 and 3 decide holds for the example. The method tests at entry
+#      that what it is given decides the same way (`_entry_conditions`);
+#   4. a parameter that the call leaves out and whose default is `nothing`, and
+#      a name that an equation of the state gives `nothing`: `x = nothing`, or
+#      a choice that 2 decides, as in `isnothing(prior) ? nothing : prior.shift`;
+#   5. `!`, `&&` and `||` of these.
+#
+# Nothing else is. A `Bool` or an integer of a table that `constants` does not
+# name is a value of the run, and its branch has both arms. So is every name
+# that an update assigns, also from a size or from one of the conditions
+# above, and a literal `true` or `false` that a call hands to an update: the
+# build takes no knowledge from an assignment. What it knows, no text writes
+# while the method runs: an assignment to a name of `constants`, or to a name
+# that an equation of the state fixed, is refused (`_kernel_unfixed`,
+# `_kernel_target`). A parameter that is `nothing` by its default takes a
+# quantity where its update assigns it.
+#
+# `nothing` is a value of the build. A name or a field of a record holds it as
+# `_Built(nothing)`, and no quantity stands for it. An update gives no name
+# such a value (`_kernel_bind!`).
+
+const _BuiltValue = Union{Bool,Integer,Symbol,Nothing}
+
+_built_text(@nospecialize(x)) = x isa _Built ? "$(repr(x.value)), fixed when the method is built," : "a value of the run"
+
+# ---- What a name stands for --------------------------------------------------
+
+# The example of a value of the run that has no quantity of its own: the field
+# `fields` of the named tuple in the quantity `root`.
+struct _Example
+    value::Any
+    root::Symbol
+    fields::Tuple{Vararg{Symbol}}
+end
+
+# The example of the quantity `x`, as far as the equations written so far give it.
+function _known_example(s, x::Symbol)
+    ctx = s.source
+    isnothing(ctx.layouts) && return _not_built
+    found = _layout_found(ctx, x)
+    isnothing(found) ? _not_built : _Example(something(found), x, ())
+end
+
+# What `x.field` stands for. This declares nothing: a condition that the build
+# decides leaves no quantity behind.
+Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol)
+    if x isa NamedTuple
+        return isdefined(x, field) ? getfield(x, field) : _not_built
+    elseif x isa Symbol
+        x === :self && return field
+        slot = get(s.source.projections, x => field, nothing)
+        isnothing(slot) || return slot
+        x = _known_example(s, x)
+    end
+    x isa _Example && x.value isa NamedTuple && isdefined(x.value, field) &&
+        return _Example(getfield(x.value, field), x.root, (x.fields..., field))
+    _not_built
+end
+
+# What `constants` gives by name. A table of it is a record (`_bind_tables!`).
+function _constant_value(s, x::Symbol)
+    value = _record_get(s.constants, x, _not_built)
+    value isa Union{NamedTuple,Tuple} ? _not_built : value
+end
+
+"""The value that the build knows `x` to have, or `_not_built`."""
+Base.@nospecializeinfer function _kernel_static(s, @nospecialize(x))
+    x isa _Built && return x.value
+    x isa Symbol || return _not_built
+    facts = s.source.build
+    known = facts.frame.values
+    if haskey(known, x)
+        value, sizes = known[x]::Pair
+        append!(facts.reading, sizes)
+        return value
+    end
+    _constant_value(s, x)
+end
+
+_static_begin(s) = (empty!(s.source.build.reading); nothing)
+_static_not(@nospecialize(a)) = a isa Bool ? !a : _not_built
+function _static_and(@nospecialize(a), @nospecialize(b))
+    (a === false || b === false) && return false
+    a === true && b === true ? true : _not_built
+end
+function _static_or(@nospecialize(a), @nospecialize(b))
+    (a === true || b === true) && return true
+    a === false && b === false ? false : _not_built
+end
+
+# `x isa type` as it was at the example when the build asked, for the value
+# `fields` of the quantity `root`; `isnothing(x)` is `x isa Nothing`. Like a
+# comparison of sizes, it is kept where it decides a branch (`_keep_sizes!`),
+# for the method to test at entry.
+struct _TypeTest
+    root::Symbol
+    fields::Tuple{Vararg{Symbol}}
+    type::Type
+    holds::Bool
+end
+Base.@nospecializeinfer function _example_isa(s, x::_Example, @nospecialize(T))
+    holds = x.value isa T
+    push!(s.source.build.reading, _TypeTest(x.root, x.fields, T, holds))
+    holds
+end
+
+Base.@nospecializeinfer function _static_isnothing(s, @nospecialize(x))
+    x === () && return _not_built                          # a local, while collecting what an update can write
+    x isa Union{NamedTuple,Tuple} && return false          # a record is there
+    x isa _Built && return isnothing(x.value)
+    x isa _Example && return _example_isa(s, x, Nothing)
+    x isa Symbol || return _not_built
+    value = _kernel_static(s, x)
+    value === _not_built || return isnothing(value)
+    example = _known_example(s, x)
+    example isa _Example ? _example_isa(s, example, Nothing) : _not_built
+end
+
+Base.@nospecializeinfer function _static_isa(s, @nospecialize(x), @nospecialize(T))
+    T isa Type && x !== () || return _not_built
+    if x isa Union{NamedTuple,Tuple}
+        # A record: its names are known, the types of its fields are not asked for.
+        S = x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))} : NTuple{nfields(x),Any}
+        return S <: T ? true : typeintersect(S, T) === Union{} ? false : _not_built
+    end
+    x isa _Built && return x.value isa T
+    x isa _Example && return _example_isa(s, x, T)
+    x isa Symbol || return _not_built
+    value = _kernel_static(s, x)
+    value === _not_built || return _size_number(value) isa T
+    example = _known_example(s, x)
+    example isa _Example ? _example_isa(s, example, T) : _not_built
+end
+
+# `size(x, axis)`, and `length(x)` as axis 0, of an array of the run, at the
+# example: of the quantity `root`, or of the field `fields` of the named tuple
+# it holds. The number goes nowhere into the program: a name assigned from a
+# size reads it from the array when the method runs. The build only compares
+# it, and keeps each comparison that decided a branch as it held
+# (`_SizeTest`), for the method to test at entry.
+struct _BuiltSize
+    n::Int
+    root::Symbol
+    fields::Tuple{Vararg{Symbol}}
+    axis::Int
+end
+# `op(left, right)` held when the build decided by it. A side is an integer or a size.
+struct _SizeTest
+    op::Symbol
+    left::Union{Int,_BuiltSize}
+    right::Union{Int,_BuiltSize}
+end
+const _SIZE_OPPOSITES = Dict(:(==) => :(!=), :(!=) => :(==), :< => :(>=), :(>=) => :<, :> => :(<=), :(<=) => :>)
+_size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
+
+Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
+    x isa Symbol && (x = _known_example(s, x))
+    x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
+    _BuiltSize(axis == 0 ? length(x.value) : size(x.value, axis), x.root, x.fields, axis)
+end
+
+Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
+    (a === _not_built || b === _not_built) && return _not_built
+    if a isa _BuiltSize || b isa _BuiltSize
+        sized(x) = x isa _BuiltSize || (x isa Integer && !(x isa Bool))
+        sized(a) && sized(b) || return _not_built
+        holds = op(_size_number(a), _size_number(b))::Bool
+        side(x) = x isa _BuiltSize ? x : Int(x)
+        push!(s.source.build.reading, _SizeTest(holds ? nameof(op) : _SIZE_OPPOSITES[nameof(op)], side(a), side(b)))
+        return holds
+    end
+    a isa Integer && b isa Integer && return op(a, b)::Bool
+    (op === (==) || op === (!=)) && a isa _BuiltValue && b isa _BuiltValue && return op(a, b)::Bool
+    _not_built
+end
+
+_static_is_name(s, @nospecialize(x)) = _kernel_static(s, x) isa Symbol
+_kernel_symbol(s, @nospecialize(x)) = _kernel_static(s, x)::Symbol
+
+# The comparisons of sizes and the tests of a type that the condition just decided were made of.
+function _keep_sizes!(facts::_BuildFacts)
+    for test in facts.reading
+        test in facts.sizes || push!(facts.sizes, test)
+    end
+    empty!(facts.reading)
+    nothing
+end
+
+# ---- What holds at entry -------------------------------------------------------
+
+# For each quantity that an instruction gives a new value: what that value is
+# made from. A write of one slice keeps the shape of its array and is left out.
+Base.@nospecializeinfer function _shape_writes!(writes, @nospecialize(x))
+    from!(d, sources) = append!(get!(Vector{Symbol}, writes, d), sources)
+    if x isa Sequence
+        foreach(i -> _shape_writes!(writes, i), x.instructions)
+    elseif x isa Assign
+        from!(x.destination, (x.source,))
+    elseif x isa Transition
+        x.kernel isa _ReplaceSlice && x.outputs == (first(x.inputs),) || foreach(o -> from!(o, x.inputs), x.outputs)
+    elseif x isa Union{Publish,CopyFields}
+        foreach((d, n) -> from!(d, (n,)), x.destinations, x.sources)
+    elseif x isa Supply
+        from!(x.quantity, (x.second,))
+    elseif x isa SetValue
+        from!(x.destination, ())
+    elseif x isa Choose
+        _shape_writes!(writes, x.yes)
+        _shape_writes!(writes, x.no)
+    elseif x isa Repeat
+        isnothing(x.index) || from!(x.index, ())
+        _shape_writes!(writes, x.body)
+    elseif x isa While
+        isnothing(x.test) || _shape_writes!(writes, x.test)
+        _shape_writes!(writes, x.body)
+    end
+    writes
+end
+
+"""
+What the entries have to satisfy for the branches that the build of `s`
+decided by a size or by a type (`isnothing`, `isa`). `bodies` are the
+instructions of its methods.
+
+A size of an entry, or of a field of an entry that is a named tuple, is the
+same at every point of the method unless an instruction gives that array a new
+value (a write of one slice does not). Its comparison is tested at entry as it
+was written, so a method built at 2 for `size(x, 1) > 0` takes 3 and refuses 0.
+The type of such a value is tested in the same way: built with `nothing`, the
+method refuses a value there, and the other way round.
+
+Any other size or type is that of a value that the method computes. Its test
+cannot be made before the method runs, so every array of an entry that the
+value is made from has to have the size of the example, and for a type every
+value of an entry that it is made from the type of the example. That is right
+for a size that follows from the sizes of the entries, and for a type that
+follows from their types. A length that follows from their values, as that of
+a filtered array does, the build cannot tell apart, and no condition covers it.
+One such case it can tell: a size that no array of an entry gives, of a value
+made from a number of an entry, as `zeros(n)`. The build refuses a branch on it.
+"""
+function _entry_conditions(s, bodies)
+    out = _EntryCondition[]
+    tests = s.build.sizes
+    isempty(tests) && return out
+    renamed = s.build.renamed
+    writes = Dict{Symbol,Vector{Symbol}}()
+    foreach(body -> _shape_writes!(writes, body), bodies)
+    entries = Set{Symbol}(renamed(n) for n in s.entries)
+    quantity(n) = s.quantities[s.index[n]]
+    example(n) = s.layouts.values[n]
+    # A field of a record: its quantity => the record and the field.
+    parent = Dict{Symbol,Pair{Symbol,Symbol}}()
+    for ((x, field), name) in s.projections
+        x, name = renamed(x), renamed(name)
+        haskey(s.index, name) && quantity(name).dependencies == (x,) && (parent[name] = x => field)
+    end
+    function array(name, fields)
+        value, places = example(name), Int[]
+        for f in fields
+            push!(places, f isa Int ? f : findfirst(==(f), fieldnames(typeof(value)))::Int)
+            value = getfield(value, f)
+        end
+        _EntryPath(name, Tuple(fields), Tuple(places)), value
+    end
+    # The value `fields` of the quantity `root` as one of an entry, with its
+    # example, where no instruction gives a new value to it or to a record
+    # that holds it.
+    function place(root, fields)
+        q, fields = renamed(root), Any[fields...]
+        while !(q in entries)
+            (haskey(writes, q) || !haskey(parent, q)) && return nothing
+            q, field = parent[q]
+            pushfirst!(fields, field)
+        end
+        haskey(writes, q) ? nothing : array(q, fields)
+    end
+    function direct(side)
+        found = place(side.root, side.fields)
+        isnothing(found) && return nothing
+        a, value = found
+        value isa AbstractArray ? _EntrySize(a, side.axis, side.n) : nothing
+    end
+    # The arrays of a value of an entry, or with `every` each of its values that is no record.
+    function leaves!(found, name, fields, @nospecialize(value), every)
+        if value isa Union{NamedTuple,Tuple}
+            for i in 1:nfields(value)
+                leaves!(found, name, Any[fields..., value isa NamedTuple ? fieldname(typeof(value), i) : i],
+                    getfield(value, i), every)
+            end
+        elseif every || value isa AbstractArray
+            a = first(array(name, fields))
+            a in found || push!(found, a)
+        end
+        found
+    end
+    # Every array (with `every`, every value) of an entry that the value of `q` is made from.
+    function made_from!(found, q, seen, every)
+        (q in seen || !haskey(s.index, q)) && return found
+        push!(seen, q)
+        foreach(n -> made_from!(found, n, seen, every), get(writes, q, ()))
+        if q in entries
+            leaves!(found, q, Any[], example(q), every)
+        elseif haskey(parent, q)
+            # Of the record that holds it, this field alone.
+            fields = Any[]
+            while haskey(parent, q) && !(q in entries)
+                q, field = parent[q]
+                pushfirst!(fields, field)
+                foreach(n -> made_from!(found, n, seen, every), get(writes, q, ()))
+            end
+            q in entries ? leaves!(found, q, fields, foldl(getfield, fields; init=example(q)), every) :
+                made_from!(found, q, seen, every)
+        elseif !isnothing(quantity(q).kernel)
+            foreach(n -> made_from!(found, n, seen, every), quantity(q).dependencies)
+        end
+        found
+    end
+    keep!(c) = c in out || push!(out, c)
+    for test in tests
+        if test isa _TypeTest
+            found = place(test.root, test.fields)
+            if isnothing(found)
+                root = renamed(test.root)
+                for a in made_from!(_EntryPath[], root, Set{Symbol}(), true)
+                    keep!(_EntryKind(a, typeof(_entry_value(a, example)), root))
+                end
+            else
+                keep!(_EntryType(first(found), test.type, test.holds, typeof(last(found))))
+            end
+            continue
+        end
+        sides = (test.left, test.right)
+        entry = map(x -> x isa _BuiltSize ? direct(x) : x, sides)
+        if !any(isnothing, entry)
+            keep!(_EntryComparison(test.op, entry...))
+            continue
+        end
+        for side in sides
+            side isa _BuiltSize || continue
+            root = renamed(side.root)
+            arrays = made_from!(_EntryPath[], root, Set{Symbol}(), false)
+            if isempty(arrays)
+                # No array of an entry gives this size. Made from a number of
+                # an entry, as `zeros(n)` is, it follows from that number's
+                # value, which no test at entry can hold on every target: a
+                # trace knows the sizes of its inputs and not their values.
+                numbers = made_from!(_EntryPath[], root, Set{Symbol}(), true)
+                isempty(numbers) || throw(ArgumentError(
+                    "a size of `$(_local_name(root))` decided a branch when the method was built, and no array that the " *
+                    "method is given has that size: it follows from the value of $(join(map(_entry_text, numbers), ", ")), " *
+                    "which the method knows only when it runs. Test that value in place of the size, or give it in `constants`"))
+            end
+            for a in arrays
+                keep!(_EntryShape(a, size(_entry_value(a, example)), root))
+            end
+        end
+    end
+    out
+end
+
+# ---- The condition as written -------------------------------------------------
+
+const _STATIC_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥)
+_is_not_built(code) = code isa GlobalRef && code.name === :_not_built
+
+# What a name or a path stands for when the method is built.
+_kr_known(x, env) = x isa Symbol ? _kr_call(:_kernel_ref, env, QuoteNode(x)) :
+    _kr_call(:_kernel_known_field, env, _kr_known(x.args[1], env), x.args[2])
+
+"""
+The code that gives the value of `x` when the method is built, or `_not_built`
+there. A form that the build never knows gives the bare `_not_built`, which
+`_is_not_built` recognises while the update is still being rewritten.
+"""
+function _kr_static(x, env)
+    x = _kr_condition(x)
+    unknown = _src_ref(:_not_built)
+    x isa Union{Bool,Integer} && return x
+    x === :nothing && return :nothing
+    x isa QuoteNode && return x.value isa Symbol ? x : unknown
+    _is_dotted_name(x) && return _kr_call(:_kernel_static, env, _kr_known(x, env))
+    x isa Expr || return unknown
+    if x.head === :call
+        f, args = x.args[1], x.args[2:end]
+        if f === :! && length(args) == 1
+            inner = _kr_static(args[1], env)
+            return _is_not_built(inner) ? unknown : _kr_call(:_static_not, inner)
+        elseif f === :isnothing && length(args) == 1 && _is_dotted_name(args[1])
+            return _kr_call(:_static_isnothing, env, _kr_known(args[1], env))
+        elseif f === :isa && length(args) == 2 && _is_dotted_name(args[1])
+            return _kr_call(:_static_isa, env, _kr_known(args[1], env), args[2])
+        elseif f === :size && length(args) == 2 && args[2] isa Integer && _is_dotted_name(args[1])
+            return _kr_call(:_static_size, env, _kr_known(args[1], env), args[2])
+        elseif f === :length && length(args) == 1 && _is_dotted_name(args[1])
+            return _kr_call(:_static_size, env, _kr_known(args[1], env), 0)
+        elseif f in _STATIC_COMPARISONS && length(args) == 2
+            a, b = _kr_static(args[1], env), _kr_static(args[2], env)
+            (_is_not_built(a) || _is_not_built(b)) && return unknown
+            return _kr_call(:_static_compare, env, GlobalRef(Base, f), a, b)
+        end
+    elseif x.head in (:&&, :||)
+        a, b = _kr_static(x.args[1], env), _kr_static(x.args[2], env)
+        _is_not_built(a) && _is_not_built(b) && return unknown
+        return _kr_call(x.head === :&& ? :_static_and : :_static_or, a, b)
+    end
+    unknown
+end
+_kr_begin_static(env, code) = Expr(:block, _kr_call(:_static_begin, env), code)
+
+# The parts of `a && b && c` or `a || b || c`, when the build could know one.
+function _kr_leaves(c)
+    c = _kr_condition(c)
+    c isa Expr && c.head in (:&&, :||) || return nothing
+    leaves = Any[]
+    flatten(x) = (x = _kr_condition(x); Meta.isexpr(x, c.head) ? foreach(flatten, x.args) : push!(leaves, x))
+    flatten(c)
+    leaves
+end
+
+# ---- The branch ----------------------------------------------------------------
+
+"""
+`if`: the arm that the build chooses, or the branch of the run. `leaves` are
+the parts of a condition written with `&&` or `||`, each with what the build
+knows of it and with its own test: where the build knows all but one of them,
+the run tests that one alone.
+"""
+Base.@nospecializeinfer function _kernel_decide(s, @nospecialize(flag), derived, inverted, @nospecialize(test),
+        @nospecialize(yes), @nospecialize(no), @nospecialize(leaves=nothing))
+    facts = s.source.build
+    if flag isa Bool
+        _keep_sizes!(facts)
+        return flag ? yes() : no()
+    end
+    flag === _not_built || throw(ArgumentError("a kernel branch constant must be a Bool"))
+    derived && throw(ArgumentError("a conditional group of equations requires a Boolean construction constant"))
+    open = isnothing(leaves) ? Int[] : Int[i for i in 1:nfields(leaves) if getfield(leaves, i)[1] === _not_built]
+    if length(open) == 1
+        # What the build knows of the other parts decided that this one is the test.
+        _, inverted, test = getfield(leaves, only(open))
+        _keep_sizes!(facts)
+    else
+        empty!(facts.reading)
+    end
+    cond = test()
+    facts.depth += 1
+    choice = inverted ? Choose(cond, no(), yes()) : Choose(cond, yes(), no())
+    facts.depth -= 1
+    choice
+end
+
+# `x = c ? a : b`: with a `c` that the build knows, `x = a` or `x = b`; with
+# any other, the equation as written.
+Base.@nospecializeinfer function _kernel_choice(s, @nospecialize(flag), @nospecialize(yes), @nospecialize(no),
+        @nospecialize(written))
+    facts = s.source.build
+    if flag isa Bool
+        _keep_sizes!(facts)
+        return flag ? yes() : no()
+    end
+    empty!(facts.reading)
+    flag === _not_built || throw(ArgumentError(
+        "the condition of `c ? a : b` is $(repr(flag)), fixed when the method is built, and is no `Bool`"))
+    written()
+end
+
+# The body of a loop of the run.
+_kernel_enter(s) = (s.source.build.depth += 1; nothing)
+Base.@nospecializeinfer _kernel_looped(s, ::Nothing, @nospecialize(body)) = (s.source.build.depth -= 1; body)
+
+# ---- Names that hold a value of the build ------------------------------------
+
+"""
+`name = true` or `name = false`, where the syntax pass made `name` for a
+literal that a call hands to an update, as in `f(x; whole=true)`: the quantity
+is set for the run. The build takes no knowledge from it, nor from any other
+assignment, so nothing writes the table of the frame (`_BuildFrame`), and the
+update that is given the name has both arms of a branch on it.
+"""
+Base.@nospecializeinfer function _kernel_noted(s, name::Symbol, @nospecialize(value), @nospecialize(written))
+    value isa Bool || return written()
+    slot = _kernel_target(s, name)
+    slot isa Symbol ? _source_literal(s.source, slot, value) : written()
+end
+
+_built_refusal(name, value, what) = throw(ArgumentError(
+    "`$name` $what under a condition or in a loop that the run decides, and whether `$name` is $(repr(value)) is " *
+    "decided when the method is built; assign it before the condition or the loop, or give the two cases two names"))
+
+"""
+`name = nothing`, and a name that takes a value fixed at build from another,
+in the equations of a state: the name is the state's, for every method.
+
+An update gives no name such a value. The run would hold no quantity for it,
+so the build alone would know it, and another update, a condition or a loop of
+the run could leave the name with another value than the build decides by.
+"""
+Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(value), derived::Bool=false)
+    held = _kernel_ref(s, name)
+    new = _Built(value)
+    held === new && return Sequence()
+    derived || throw(ArgumentError(
+        "`$name` takes $(repr(value)) in an update, as a name, as an argument of a call or as a field of a named tuple, and " *
+        "$(repr(value)) is fixed when the method is built: that is not taken yet. A name holds such a value where an " *
+        "equation of the state gives it, or as a parameter with the default `nothing` that the call leaves out. " *
+        "Leave the argument or the field out, or ask where the value is read what decided it"))
+    s.source.build.depth > 0 && _built_refusal(name, value, "takes $(repr(value))")
+    s.records[name] = new
+    Sequence()
+end
+
+# A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that
+# update, until the update assigns it (`_kernel_target`).
+function _kernel_absent!(s, name::Symbol)
+    frame = s.source.build.frame
+    haskey(frame.homes, name) || (frame.homes[name] = get(s.arguments, name, nothing))
+    s.arguments[name] = _Built(nothing)
+    Sequence()
+end
+
+# What the build knows of a name, no text writes while the method runs. `held` is what `name` stands for
+# where it is written (`_kernel_ref`): the quantity that `_kernel_static` asks `constants` about, so a
+# parameter that was handed a name of `constants` is asked as that name is. A quantity with the name of
+# an equation that the state fixed is that equation's, reached by another name (`groups`, the state
+# given whole). The build's own literal for a name of `constants` does not come here (`_read_quantity`,
+# `_kernel_expand`).
+Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held))
+    held isa _Built && throw(ArgumentError(
+        "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
+        "give the value of the run another name"))
+    held isa Symbol || return held
+    fixed = get(s.records, held, nothing)
+    fixed isa _Built && _kernel_unfixed(s, name, fixed)
+    value = _constant_value(s, held)
+    value === _not_built && return held
+    throw(ArgumentError(
+        "`$name` takes a value of the run here, and `constants` gives " *
+        (held === name ? "it" : "`$held`, which it stands for here,") * " as $(repr(value)), fixed when the method is built: " *
+        "the build decides by that value, so no update assigns the name. Give the value of the run another name"))
+end
+
+# `t.field = value`: the record `base` whose field is written. Where the update was given the state whole
+# (`__self__`), `field` is a name of the state, and a field of a table of `constants` is that table's.
+Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Symbol)
+    base isa Symbol || return base
+    if base === :self
+        _kernel_unfixed(s, field, get(s.records, field, field))
+    else
+        table = get(s.records, base, nothing)
+        table isa NamedTuple && isdefined(table, field) && getfield(table, field) isa _Built && _kernel_slots(getfield(table, field))
+    end
+    base
+end
+
+# The quantity that an assignment to `name` writes. A name that held `nothing`
+# stands for a quantity again from here on.
+function _kernel_target(s, name::Symbol)
+    held = _kernel_ref(s, name)
+    facts = s.source.build
+    frame = facts.frame
+    push!(frame.set, name)
+    held isa _Built || return _kernel_slots(_kernel_unfixed(s, name, held))
+    isnothing(held.value) || throw(ArgumentError(
+        "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
+        "give the value of the run another name"))
+    haskey(s.arguments, name) || throw(ArgumentError(
+        "`$name` of the state is `nothing`, fixed when the method is built, and an update gives it a value; " *
+        "give the value of the update another name"))
+    facts.depth > frame.floor && _built_refusal(name, nothing, "takes a value of the run")
+    home = pop!(frame.homes, name, _not_built)
+    if home isa Symbol
+        s.arguments[name] = home
+    elseif isnothing(home)
+        # A field of the state, which held `nothing` in this update only.
+        delete!(s.arguments, name)
+    else
+        s.arguments[name] = _free_slot(s.source, Symbol("#", name, "_", length(s.source.index) + 1))
+    end
+    slots = _kernel_slots(_kernel_ref(s, name))
+    slots isa Symbol && push!(facts.rebound, slots)
+    slots
+end
+
+# The quantity that holds a number fixed at build where an equation reads it.
+# It is set once, before the first step.
+function _built_quantity(s, @nospecialize(value))
+    value isa Union{Bool,Integer} || throw(ArgumentError(isnothing(value) ?
+        "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`, which the build decides" :
+        "$(repr(value)) is fixed when the method is built and is no value of the run; " *
+        "it decides a branch, or names a field as in `values[family.scale]`"))
+    ctx = s.source
+    get!(ctx.build.literals, (typeof(value), value)) do
+        name = _free_slot(ctx, Symbol("#built_", value))
+        push!(s.prologue, _source_literal(ctx, name, value))
+        name
+    end
+end
+_kernel_slots(::_Built) = throw(ArgumentError(
+    "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
+    "give the value of the run another name"))
+
+# A quantity where an equation reads it.
+function _read_quantity(s, x::Symbol)
+    ctx = s.source
+    if isdefined(s.constants, x)
+        # A number given by name in `constants` that nothing has set is set before the first step.
+        value = getfield(s.constants, x)
+        value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x) &&
+            push!(s.prologue, _source_literal(ctx, x, value))
+    elseif x in ctx.build.rebound && !_declared(ctx, x)
+        throw(ArgumentError("`$(_local_name(x))` is read in the assignment that gives it its first value of the run; " *
+            "until then it is `nothing`, which is no value of the run"))
+    end
+    x
+end
+
+# ---- Tables of `constants` ------------------------------------------------------
+
+# `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
+# other fields of the input `bucket` stay values of the run. A table without an
+# input of its name holds only what the build fixes.
+function _bind_tables!(s)
+    ctx = s.source
+    for name in _julia_names(fieldnames(typeof(s.constants)))
+        table = getfield(s.constants, name)
+        table isa Union{NamedTuple,Tuple} || continue
+        s.records[name] = _built_record(ctx, name in ctx.entries ? name : nothing, table, String(name))
+    end
+end
+
+Base.@nospecializeinfer function _built_record(ctx, slot, @nospecialize(table), path::String)
+    if table isa Tuple
+        isnothing(slot) || throw(ArgumentError(
+            "`constants` gives $path as a list, and $path is an input too; a list of parts with fields of both kinds is not taken yet"))
+        return Tuple(Any[_built_field(ctx, nothing, getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
+    end
+    names, values = Symbol[], Any[]
+    if !isnothing(slot)
+        T = get(ctx.types, slot, Any)
+        T <: NamedTuple && isconcretetype(T) || throw(ArgumentError(
+            "`constants` fixes fields of $path, and the input $path is no named tuple"))
+        found = isnothing(ctx.layouts) ? nothing : _layout_found(ctx, slot)
+        example = isnothing(found) ? nothing : something(found)
+        for field in fieldnames(T)
+            push!(names, field)
+            if !isdefined(table, field)
+                push!(values, _project!(ctx, slot, field))
+                continue
+            end
+            fixed = getfield(table, field)
+            if fixed isa Union{NamedTuple,Tuple}
+                push!(values, _built_record(ctx, _project!(ctx, slot, field), fixed, "$path.$field"))
+            else
+                given = example isa NamedTuple ? getfield(example, field) : fixed
+                isequal(given, fixed) || throw(ArgumentError(
+                    "`constants` fixes $path.$field to $(repr(fixed)), and the input gives $(repr(given))"))
+                push!(values, _built_leaf(fixed, "$path.$field"))
+            end
+        end
+    end
+    for field in _julia_names(fieldnames(typeof(table)))
+        field in names && continue
+        push!(names, field)
+        push!(values, _built_field(ctx, nothing, getfield(table, field), "$path.$field"))
+    end
+    NamedTuple{Tuple(names)}(Tuple(values))
+end
+_built_field(ctx, slot, @nospecialize(value), path) = value isa Union{NamedTuple,Tuple} ?
+    _built_record(ctx, slot, value, path) : _built_leaf(value, path)
+_built_leaf(@nospecialize(value), path) = value isa _BuiltValue ? _Built(value) : throw(ArgumentError(
+    "`constants` fixes $path to $(repr(value)); a value fixed when the method is built is a `Bool`, an integer, a `Symbol` or `nothing`"))
+
+# Whether two records differ in what the build fixed: a field is fixed in one
+# and is a value of the run, or another fixed value, in the other.
+Base.@nospecializeinfer function _differs_built(@nospecialize(a), @nospecialize(b))
+    (a isa _Built || b isa _Built) && return a !== b
+    if a isa NamedTuple && b isa NamedTuple
+        return any(n -> isdefined(b, n) && _differs_built(getfield(a, n), getfield(b, n)), fieldnames(typeof(a)))
+    elseif a isa Tuple && b isa Tuple
+        return any(i -> _differs_built(getfield(a, i), getfield(b, i)), 1:min(nfields(a), nfields(b)))
+    end
+    false
+end
+
+# Whether a value of a state or a result of an update is a value of the run.
+_runs(@nospecialize(x)) = x isa Symbol || (x isa Union{NamedTuple,Tuple} && !isempty(_record_slots(x)))

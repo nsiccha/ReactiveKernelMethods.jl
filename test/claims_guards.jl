@@ -1,17 +1,19 @@
 module ClaimsGuards
 
-# Two guards read from the sources. Each starts from the exceptions recorded
-# on the day it was written and fails when that list grows. An entry that no
-# longer applies is printed, not failed, so a branch that removes exceptions
-# passes; delete the entry when you see the line. A third guard, on what the
-# emitters pass on whole, is in `claims_samplers.jl`, which prepares the
-# samplers anyway.
+# Three guards read from the sources. The first two each start from the
+# exceptions recorded on the day they were written and fail when that list
+# grows. An entry that no longer applies is printed, not failed, so a branch
+# that removes exceptions passes; delete the entry when you see the line. The
+# third has no exceptions. A further guard, on what the emitters pass on
+# whole, is in `claims_samplers.jl`, which prepares the samplers anyway.
 #
 # 1. `python/` holds host code. A module there that computes with JAX is
 #    either generated or on the recorded list.
 # 2. `src/` and `ext/` use ReactiveKernels through its exported and documented
 #    names, except for the recorded private names and field reads.
-using Test
+# 3. The package does not depend on a back-end package of ReactiveKernels, and
+#    only an extension that loads with such a package names it.
+using Test, TOML
 import ReactiveKernels
 import ReactiveKernelMethods as RKM
 include("claims_scan.jl")
@@ -70,11 +72,10 @@ const PYTHON_NUMERICS = Dict(
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
         names=["jax.custom_jvp", "jax.lax.cond", "jax.lax.fori_loop", "jax.lax.map", "jax.lax.scan",
-            "jax.lax.while_loop", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax",
-            "jnp.array", "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like",
-            "jnp.isfinite", "jnp.isnan", "jnp.ix_", "jnp.linalg.cholesky", "jnp.log", "jnp.maximum",
-            "jnp.moveaxis", "jnp.pad", "jnp.reshape", "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where",
-            "jnp.zeros", "jnp.zeros_like"]),
+            "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax", "jnp.array",
+            "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like", "jnp.isfinite",
+            "jnp.isnan", "jnp.log", "jnp.maximum", "jnp.moveaxis", "jnp.ndim", "jnp.pad", "jnp.reshape",
+            "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_svi_fields.py" => (computes="Vecchia field conditionals for SVI: correlation matrices from an emitted " *
             "kernel, one solve per active geometry, whitening, and the pullback to the length scales",
         names=["jax.jacfwd", "jax.lax.cond", "jax.lax.map", "jax.lax.scan", "jnp.all", "jnp.append",
@@ -145,6 +146,7 @@ const RK_FIELD_READS = Dict(
     # (captures, companion), _KernelSignatureCallable (target)
     "src/julia_math.jl" => [:ast => 1, :call => 1, :callables => 1, :captures => 1, :companion => 1, :target => 1],
     # KernelSpec
+    "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
 )
 
@@ -254,6 +256,71 @@ end
             @test (file, field, places) <= (file, field, get(recorded, field, 0))
         end
         shrinks("RK_FIELD_READS[\"$file\"]", [f => c for (f, c) in recorded if count(==(f), reads) < c])
+    end
+end
+
+# --- 3. ReactiveKernels' back-end packages --------------------------------------
+
+# ReactiveKernels' back ends as packages of their own, one for each language it
+# writes. They are split off so that a change to one of them leaves every other
+# compiled package as it is. For this package that holds as long as its module
+# loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
+# the code that needs one is in an extension that loads with it.
+#
+# Not caught here: a back end that another package in `[deps]` loads, which
+# `Project.toml` does not show, and a package loaded by a name that is put
+# together or held in a string (`Symbol("...")`, `Base.require` with a name).
+const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
+
+@testset "only an extension that loads with a back end of ReactiveKernels names it" begin
+    # The scan sees a name in code, quoted or not, and ignores strings and comments.
+    @test spelled_symbols(Meta.parseall("""
+        using Back
+        import Other: Back as B, Front
+        f(x) = Back.g(x) + Other.Back + getglobal(Main, :Back)  # Back in a comment
+        const HINT = "load Back with `using Back`"
+        """), (:Back, :Absent)) == [:Back, :Back, :Back, :Back, :Back]
+    @test literal_includes(Meta.parseall("""
+        include("part.jl")
+        include(joinpath(@__DIR__, "computed.jl"))
+        f() = include("inner/part.jl")
+        """)) == ["part.jl", "inner/part.jl"]
+    # A file is loaded with every extension that reaches it through includes.
+    @test loaded_with(Dict("A" => "ext/A.jl", "B" => "ext/B.jl"),
+        Dict("ext/A.jl" => ["ext/shared.jl", "ext/a.jl"], "ext/a.jl" => ["ext/deep.jl"],
+            "ext/B.jl" => ["ext/shared.jl"])) ==
+        Dict("ext/A.jl" => ["A"], "ext/a.jl" => ["A"], "ext/deep.jl" => ["A"], "ext/B.jl" => ["B"],
+            "ext/shared.jl" => ["A", "B"])
+    # The listing that this guard and the one on private names read descends.
+    mktempdir() do root
+        foreach(mkpath, joinpath.(root, ("src/deep/deeper", "ext/Named")))
+        foreach(touch, joinpath.(root, ("src/top.jl", "src/notes.md", "src/deep/deeper/low.jl", "ext/Named/Named.jl")))
+        @test julia_sources(root, ("src", "ext")) == ["ext/Named/Named.jl", "src/deep/deeper/low.jl", "src/top.jl"]
+    end
+
+    project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
+    @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == Symbol[]
+    for file in julia_sources(ROOT, ("src",))
+        @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) == (file, Symbol[])
+    end
+    # In `ext/` a file may name the back ends that every extension it is loaded
+    # with has among its triggers. A file no extension reaches may name none.
+    triggers = Dict(name => Symbol.(packages isa AbstractString ? [packages] : packages)
+        for (name, packages) in project["extensions"])
+    files = julia_sources(ROOT, ("ext",))
+    trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in files)
+    # Julia takes an extension's entry file from `ext/Name.jl`, else from `ext/Name/Name.jl`.
+    entry(name) = isfile(joinpath(ROOT, "ext", name * ".jl")) ? joinpath("ext", name * ".jl") :
+        joinpath("ext", name, name * ".jl")
+    owners = loaded_with(Dict(name => entry(name) for name in keys(triggers)),
+        Dict(file => [normpath(joinpath(dirname(file), path)) for path in literal_includes(trees[file])]
+            for file in files))
+    # The includes of today's `ext/` are literal, so the scan reaches every file.
+    @test setdiff(files, keys(owners)) == String[]
+    for file in files
+        reached = get(owners, file, String[])
+        allowed = isempty(reached) ? Symbol[] : intersect((triggers[name] for name in reached)...)
+        @test (file, setdiff(spelled_symbols(trees[file], RK_BACKENDS), allowed)) == (file, Symbol[])
     end
 end
 

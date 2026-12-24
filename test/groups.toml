@@ -1,0 +1,114 @@
+# The test files in groups that each run in one process (test/groups.jl), so
+# that a hosted runner takes one group per job; .github/workflows/test.yml
+# reads the names from here. A group holds files of similar total length and
+# depends on no other group.
+#
+# - A file that test/runtests.jl includes and no group names runs in the group
+#   `rest`, so a new test file is never left out.
+# - A file under [local] runs in no group: it needs something a hosted runner
+#   does not have. Each entry gives the reason.
+# - A group may also name a test file that stands outside test/runtests.jl; it
+#   runs after the group's files of the runner, in the order written here.
+# - [skipped] declares the `@test_skip`s of a file. A file that skips more
+#   fails its group: its test sets skip themselves when a tool they call is
+#   missing (the JAX Python, for one), and that must not read as a pass.
+#
+# The seconds are those of one process that ran every file in the order of
+# test/runtests.jl (23 December 2026, Julia 1.10.12, one thread, JAX parts on,
+# on a busy machine), so a file that starts a group pays here for compilation
+# that an earlier file paid for there. They were taken before
+# builder_specializations.jl went to the front of the runner and before
+# nuts_cpp.jl, nuts_segment.jl, diagnostics.jl and sampler_forms.jl went under
+# [local]: `nuts` and `claims` hold less than their seconds say, and the group
+# `rest` (seven files at 0.1.94) has no seconds yet.
+#
+# The Python checks under test/ (`*.py`) run in no group either. Most read what
+# a Julia script of [local] wrote, and they run on our hosts after it.
+
+[groups]
+
+# 562 s
+core = [
+    "state.jl", "program.jl", "julia.jl", "julia_data.jl", "wide_records.jl",
+    "builder_specializations.jl", "dense_arithmetic.jl", "resolved_program.jl",
+    "program_text.jl", "program_check.jl", "resolved_entry.jl", "resolve_method.jl",
+    "runtime_cache.jl", "resolver_methods.jl", "centering.jl", "quorum.jl",
+    "streaming.jl", "streaming_host_isolated.jl", "reader.jl", "fixed.jl",
+    "fixed_dense.jl", "resolved_jax.jl", "jax_names.jl", "mapped_kernel.jl",
+    "jax_checks.jl",
+]
+
+# 475 s
+warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl"]
+
+# 586 s
+authoring = [
+    "sampler_authoring.jl", "update_syntax.jl", "bound_call_arguments.jl",
+    "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl",
+]
+
+# 831 s
+samplers = [
+    "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl",
+    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
+]
+
+# 443 s
+programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
+
+# 889 s with nuts_cpp.jl
+nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl"]
+
+# 735 s with diagnostics.jl and sampler_forms.jl
+claims = ["wasm_sources.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
+
+# 978 s, in a process of its own. Outside test/runtests.jl.
+brm = ["brm_centering.jl"]
+
+# python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
+# other two stand outside it.
+brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
+
+# The SVI iteration against its JAX program, on the CPU: 1,580 s in a process
+# with other files before it (23 December, one thread). It reads no setting of
+# the card and skips nothing without one. In test/runtests.jl behind
+# RKM_PYTHON_TESTS.
+svi-iteration = ["brm_svi_iteration.jl"]
+
+# No file of a group may skip a test at this commit. The files whose test sets
+# stand behind RKM_ENZYME_PLUGIN (Enzyme built for clang), RKM_ISYSTEM (wasm32)
+# or RKM_GPU_TESTS are under [local] and run once, where those are.
+[skipped]
+
+[local]
+# The card.
+"brm_gpu_svi.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
+"brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
+
+# A switch that no hosted job sets. The file needs no card.
+"sampler_forms.jl" = "its SVI row runs only with RKM_GPU_TESTS set; without it the file skips that row"
+
+# Enzyme built for clang, and wasm32.
+"nuts_cpp.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"nuts_segment.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"diagnostics.jl" = "its wasm32 sets need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
+
+# Checks outside test/runtests.jl, each run by hand as its first lines say.
+"precompile_consumer/runtests.jl" = "a process of its own that builds the package image with the NUTS workload on"
+"dhmc_replay/candidate.jl" = "the replay of DynamicHMC's stored transitions, with test/dhmc_replay/replay.jl"
+"dhmc_replay/reference.jl" = "an environment of its own with DynamicHMC (test/dhmc_replay/Project.toml)"
+"dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
+"logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
+"fit_diagnostics.jl" = "run by hand beside the Python fit checks"
+"warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
+"fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"
+"warmuphmc_bundle.jl" = "writes the bundles that test/warmuphmc_lanes.py reads"
+"warmuphmc_ode_bundle.jl" = "writes the exports that test/warmuphmc_ode_bundle.py reads"
+"warmuphmc_pathfinder.jl" = "the comparison for test/warmuphmc_pathfinder.py, with its targets"
+"orchestration_export.jl" = "writes bundles for the public runner"
+
+# The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test
+# files have not run as a whole on any machine.
+"svi_field_source.jl" = "tests a text that the package does not load yet"
+"svi_iteration_cases.jl" = "tests a text that the package does not load yet"
+"svi_station_terms.jl" = "tests a text that the package does not load yet"
