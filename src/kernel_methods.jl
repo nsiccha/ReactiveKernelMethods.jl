@@ -2210,7 +2210,8 @@ function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecial
         "and write through a dot, as in `$instead`."))
 end
 
-# Arguments with a default are a name and the assignment that gives it.
+# Arguments with a default are a name and the assignment that gives it. The
+# defaults stand in the order in which Julia computes them (`_in_order`).
 function _kr_signature(args, what)
     positional, keywords, defaults = Symbol[], Symbol[], Pair{Symbol,Any}[]
     function name!(names, a)
@@ -2221,7 +2222,7 @@ function _kr_signature(args, what)
         a isa Symbol || throw(ArgumentError("expected a named $what, got `$a`"))
         push!(names,a)
     end
-    for a in args
+    for a in args[_in_order(args)]
         Meta.isexpr(a,:parameters) ? foreach(k -> name!(keywords,k),a.args) : name!(positional,a)
     end
     positional, keywords, defaults

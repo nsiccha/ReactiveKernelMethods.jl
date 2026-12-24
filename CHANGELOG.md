@@ -841,6 +841,29 @@ this file. An entry that breaks something a dependant relies on says
   update was given.
 - Tested in `test/update_syntax.jl`.
 
+### The arguments of a call are computed in Julia's order
+
+- **Breaking, and a wrong result in 0.1.95: a text with a draw in a positional
+  argument and one after the `;` of the same call gives other numbers for the
+  same key.** In `update!(z, randn(rng); scale=randn(rng))` the first draw went
+  to `scale`, and nothing said so. Julia computes the arguments from left to
+  right and those after a `;` last, so the first draw is the positional
+  argument's now. None of the 914 `@kernel` texts of this repository has the
+  form, by a count with Julia's parser, so no sampler of the package draws
+  other numbers.
+  - The same holds for every argument that is a step, as in
+    `update!(z, step!(a); scale=step!(a))`, and for the defaults of arguments
+    that a call leaves out: of `f!(z, u=randn(rng); v=randn(rng))` the default
+    of `u` draws first.
+  - An argument keeps the value that it read when an argument after the `;`
+    changes it. A call of a Julia function, `f(rng.counter; noise=randn(rng))`
+    or `f(n; k=step!(z))`, took the value from after the draw or the step.
+  - To keep the old numbers, take the draws in the old order first:
+    `scale = randn(rng); update!(z, randn(rng); scale)`.
+- A call of a Julia function with a draw or a step in a positional argument and
+  anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
+  Julia's "invalid syntax" where the text was defined.
+
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
 - **Fixed, and a result changes: the pieces of `:stan` give Stan's method.**
