@@ -1407,9 +1407,10 @@ end
     default!() = begin
         y += offered(rng)
     end
+    # It assigns no name: with its `!`, a name that it assigned would be a field of the state, and `pulled` would
+    # write that field through it.
     pull!(r) = begin
-        coin = rand(r)
-        return coin
+        return rand(r)
     end
     pulled(r) = begin
         coin = pull!(r)
