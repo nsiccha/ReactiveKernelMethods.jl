@@ -560,9 +560,11 @@ this file. An entry that breaks something a dependant relies on says
   `@kernel` state, `levels = max_depth + 1` and then
   `rows = Vector{typeof(x)}(undef, levels)`, or `undef, 2^levels`, was built
   as an array of one entry, without a word: the build knows the type of a
-  computed number and counts its value as 0. A write to a second entry was
-  an index error in Julia, and an emitted JAX module that runs under `jit`
-  without `checkify` dropped it. This holds for the text of a state that a
+  computed number and counts its value as 0. The index of a loop as the
+  length gave one entry too, and `levels = ifelse(c, a, b)` an array of `a`
+  entries, also where the run takes `b`. A write past the end was an index
+  error in Julia, and an emitted JAX module that runs under `jit` without
+  `checkify` dropped it. This holds for the text of a state that a
   caller transitions as well as for an observer's. The method is now refused
   where it is built, in words that show the declaration. What to write: a
   length that is an integer, an input, a copy of one of these, or a power of

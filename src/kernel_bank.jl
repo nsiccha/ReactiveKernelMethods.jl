@@ -33,7 +33,8 @@ end
 
 # The layouts keep the value of an input, of an integer and of a copy of one,
 # and of a number that an equation computes only its type, as a zero
-# (`_layout_call`). Taken for a length, that zero made a bank of one entry, and
+# (`_layout_call`). The number that `ifelse` takes and the index of a loop are
+# such numbers. Taken for a length, that zero made a bank of one entry, and
 # every later entry had no place. So a zero is a length only as an input's own.
 function _check_bank_length(ctx, name::Symbol, counted::Symbol, n::Integer, written::Expr)
     n > 0 || counted in ctx.entries || throw(ArgumentError(

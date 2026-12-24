@@ -257,6 +257,24 @@ end
         by_leaf[1] = z.energy
     end
 end
+# A length that the run chooses, and in a state alone one that a loop counts.
+@kernel chooses_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = ifelse(z.energy > 0, max_depth, 3)
+        by_choice = Vector{typeof(worst_level)}(undef, levels)
+        by_choice[1] = z.energy
+    end
+end
+@kernel counts_its_length(x, n) = begin
+    go!() = begin
+        for i in 1:n
+            rows = Vector{typeof(x)}(undef, i)
+            rows[i] = i * x
+            taken = rows[i]
+        end
+    end
+end
 # A length under a name that is a copy of an input: its value is the input's.
 @kernel copies_its_length(max_depth) = begin
     observe_initial!(; z) = begin
@@ -3533,7 +3551,8 @@ end
             end
         end))
     # The same length under a name that the text assigns first is refused when the method is built. The build
-    # knows the type of a computed number and not its value, and counted it as 0, which made one entry.
+    # knows the type of a computed number and not its value, and counted it as 0, which made one entry. A
+    # number that `ifelse` takes is one of these: the build took the first of the two for the length.
     unknown_length(observer) = message(() -> begin
         reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
         "a method was built"
@@ -3541,11 +3560,23 @@ end
     known_lengths = "The length is an integer, an input as `max_depth`, or a power of an input as `2^max_depth`."
     for (observer, declared) in (
             (names_its_length, "`by_level = Vector{typeof(worst_level)}(undef, levels)`"),
-            (names_its_power, "`by_leaf = Vector{typeof(worst_level)}(undef, 2 ^ levels)`"))
+            (names_its_power, "`by_leaf = Vector{typeof(worst_level)}(undef, 2 ^ levels)`"),
+            (chooses_its_length, "`by_choice = Vector{typeof(worst_level)}(undef, levels)`"))
         words = unknown_length(observer)
         @test occursin("$declared: the build has no number of entries for this array. `levels` counts as 0 there", words)
         @test occursin(known_lengths, words)
     end
+    # So is the index of a loop, which counted as 1.
+    counted = message(() -> begin
+        compile_state_transition(counts_its_length, :go!, (; x=2.0, n=3); outputs=(:taken,))
+        "a method was built"
+    end)
+    @test occursin("`rows = Vector{typeof(x)}(undef, i)`: the build has no number of entries for this array. " *
+        "`i` counts as 0 there", counted)
+    @test occursin(known_lengths, counted)
+    # Of a whole record that `ifelse` takes, each number has its type alone, and each array its size.
+    either = R._layout_call(@__MODULE__, :ifelse, Any[true, (; n=3, x=[1.0, 2.0]), (; n=5, x=[3.0, 4.0])], false)
+    @test either.n === 0 && size(either.x) == (2,)
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
     copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
     @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
