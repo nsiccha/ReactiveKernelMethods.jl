@@ -32,7 +32,10 @@ this file. An entry that breaks something a dependant relies on says
   functions and take the fields of what they return. The step-size rule of
   the NUTS segment and the start of its state call them too. Before, the
   arithmetic stood twice, in the state and in two functions of the segment,
-  and a test held the two equal; `fit_used!` had no function.
+  and a test held the two equal; `fit_used!` had no function. The state keeps
+  every quantity it kept: its fields, its settings, `step`, `average` and
+  `t`, the iteration as a float, which a method that holds the state as `da`
+  has as `da_t`.
   `test/fixed_dense.jl` holds the functions and the state's updates against
   the arithmetic written out, bit for bit, in `Float32` and `Float64`.
 - **Two differences from DynamicHMC at the edges,** for a package that calls
@@ -41,7 +44,9 @@ this file. An entry that breaks something a dependant relies on says
     outside 0 to 1, a NaN included, and a step size that is not positive. A
     package that wants such a check keeps it at its call.
   - **With a `Float32` step size the functions stay in `Float32`.**
-    DynamicHMC's root of the iteration is a `Float64` there.
+    DynamicHMC's root of the iteration is a `Float64` there. This sentence is
+    by reading DynamicHMC's source: DynamicHMC was not run with a `Float32`
+    step size.
 
   For `Float64` the operations and their order are those of
   `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.

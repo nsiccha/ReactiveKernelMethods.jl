@@ -34,6 +34,16 @@ include(_traceable_text, "dual_averaging.jl")
 # is that of `dual_averaging.jl`, which each update calls: the text is written
 # once, and a kernel over a record, which cannot hold a state, calls the same
 # functions (`nuts_segment.jl`).
+#
+# An update gives the function the fields as one record, written in the call
+# with each field's name, and takes the fields of what it returns. A record
+# under a name of its own would be one more value that the state keeps.
+#
+# `t` is the iteration as a float. The functions compute it for themselves;
+# the state keeps it under its name, as it did when the arithmetic stood here.
+# A name that a held state keeps is one that an extension cannot use for a
+# value of its own (`da_t` in a warm-up, kernel_extensions.jl), so a state does
+# not lose one because its arithmetic moved.
 @kernel dual_averaging(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
@@ -48,16 +58,20 @@ include(_traceable_text, "dual_averaging.jl")
     # WarmupHMC run it: the restart was iteration one, so the first update is
     # iteration two, and the average takes the step this update proposes.
     fit!(acceptance) = begin
-        before = (; mu, m, hbar, log_step, log_step_bar)
-        (; m, hbar, log_step, log_step_bar) = dual_averaging_update(before, acceptance, target, gamma, t0, kappa)
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
+        t = oftype(hbar, m)
     end
 
     # The same update as BlackJAX runs it. It differs in two places: the first
     # update is iteration one, and the average takes the step the transition
     # used, before this update moves it.
     fit_used!(acceptance) = begin
-        before = (; mu, m, hbar, log_step, log_step_bar)
-        (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(before, acceptance, target, gamma, t0, kappa)
+        t = oftype(hbar, m)
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
     end
 end
 # What a chain carries for it before the first restart, by its own names.
