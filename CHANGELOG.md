@@ -610,6 +610,65 @@ compiled Julia.
     references that keep neither a method nor its target alive, and a call
     after the first takes microseconds.
 
+### Another package adds code to a sampler
+
+A package that uses a sampler of this one adds code to it without copying its
+text. The manual page "Adding code to a sampler" shows each way with a text
+that `test/extensions.jl` builds. A method built without any of this is the
+program it was.
+
+- **New: observers.** Every builder of a NUTS method (`reactive_nuts_method`,
+  `nuts_advance_method`, `nuts_segment_method`, `warmuphmc_method`,
+  `fixed_dense_method`) takes `observers`: states that listen at the points
+  `observe_initial!(; z)` and `observe_leaf!(; z, energy_error, index)`. An
+  observer reads what the point passes, its own fields and the names in its
+  header, and writes its own fields only. What it may not read or write is
+  refused when the method is built. The draws with an observer are the draws
+  without.
+  - A second name for a record that the header names, as `mine = pair` gives
+    one, is no record of the observer's own: the observer reads through it,
+    and a write through it is refused as a write through `pair` is. A copy,
+    `mine = copy(pair)`, has values of the observer's own.
+  - Still open: a field of an observer under the name of a phase point that
+    no state of the method takes in its header is not refused. No builder of
+    the package has such a phase point, as far as `src/nuts.jl` was read.
+- **New: `inputs`.** The same builders take an example of every input that an
+  observer adds, as `inputs=(; limit=0.5)`. The example gives the input its
+  type, at the method's precision. A value of another kind is refused by the
+  Julia entries and by the emitted JAX entry, and a `2.0` is no integer. An
+  example under a name that the method has, and one that no text reads, is
+  refused.
+- **New: an observer holds an accumulator.** `welford`, `dual_averaging` and
+  `shifted_sums` keep their values in fields that the observer's own text
+  assigns. The three are not exported: `using ReactiveKernelMethods: welford`.
+  Their inputs, updates and values are documented behaviour from this version
+  on.
+  - An update of an accumulator writes the accumulator's own values and the
+    fields that the observer gave it where it is held. What the update is
+    told where it is called, it reads: an assignment to the name of an
+    argument changes the update's copy and not the caller's value.
+  - What an update is handed whole, a record or another accumulator, is no
+    copy. An assignment to a field of it is refused where the field is the
+    method's or one that another accumulator of the observer keeps as its
+    own. Where the field is the observer's own, the text is built and the
+    write arrives. A second name for a record, as `again = kept` gives one,
+    is the same record.
+- **New: what a chain keeps for an observer.** On `warmuphmc_method` and
+  `fixed_dense_method` an observer's fields are part of the chain's state:
+  zero in a new state, and kept from one transition and one round to the
+  next.
+- **New: `riemannian_hmc(...; bindings=(; generalized_leapfrog! = my_step!))`**
+  puts a routine in place of the implicit step, which it calls as `next`.
+- **New: `warmuphmc_method(...; step_size_rule)`** and
+  `warmuphmc_prototype(...; step_size_rule, step_size_start)` have another
+  step-size rule held in place of dual averaging. A rule may hold the
+  package's `dual_averaging` in its own text.
+- **New exports:** `NUTSRule`, `DynamicHMCRule`, `StanRule`, `BlackJAXRule`
+  and `nuts_pieces`. `rule` takes a value of such a type beside the Symbols,
+  and `merge(pieces, observer)` adds an observer to the texts of a rule.
+- **Not part of this:** replacing the test of a turn (`layers`, `replace`) is
+  in the package and is not documented or promised yet.
+
 ### MCLMC and its tuning, and the step of a splitting as a row of a table
 
 Three names are new: `mclmc_method`, `mclmc_tuning_method` and

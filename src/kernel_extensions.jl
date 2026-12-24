@@ -1,5 +1,10 @@
-# Extending a method that is built from states. A prototype: nothing here is
-# exported, and the spellings are open.
+# Extending a method that is built from states. Public from 0.1.95 on, and in
+# the manual ("Adding code to a sampler"): observers at the points of a NUTS
+# method, an example of every input that an observer adds, the package's
+# accumulators held by an observer, the rule types with `nuts_pieces` and
+# `merge(pieces, observer)`, and the two doors (the implicit step of
+# `riemannian_hmc`, the step-size rule of the warm-up). Layers and `replace`
+# are in the package and are not promised: their spellings are open.
 #
 # Points. The author of a method names its points: routines that the method's
 # text calls and that do nothing by themselves. A point passes its values by
@@ -24,7 +29,8 @@
 # what those hold. It may not assign a quantity of the method or of another
 # observer, by name or through a value the point passes. A name in its header
 # is an input and none of its own: it reads that and never assigns it, also not
-# through a state that it holds. The method therefore
+# through a state that it holds, and not through a second name for a record
+# that the header names (`_extension_own`). The method therefore
 # computes with an observer what it computes without it. What belongs to the
 # method is read from the method as it is built, not from a list.
 #
@@ -111,8 +117,11 @@
 # field at all: a target that does not test the guard makes those calls
 # always, and a count kept there would differ between targets
 # (`_check_guarded`). NUTS's test of a turn by DynamicHMC's rule and Stan's is
-# called so; BlackJAX's is not. A layer may listen at points too, and there
-# it assigns only its own, as an observer does.
+# called so; BlackJAX's is not. A value that a layer changes goes into the call
+# of `next` as an expression, as in `next(u, v, 2 .* rho)`. The expression may
+# call a kernel of the author's own, whose values on the way stay inside it
+# (`turns_on_emptied`, test/extensions.jl). A layer may listen at points too,
+# and there it assigns only its own, as an observer does.
 #
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what

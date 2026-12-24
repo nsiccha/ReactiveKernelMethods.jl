@@ -164,7 +164,8 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
 
 """
     nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                        step_size_rule=dual_averaging_rule(float_type), keep_velocities=false)
+                        step_size_rule=dual_averaging_rule(float_type), keep_velocities=false,
+                        observers=(), inputs=(;))
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`,
@@ -210,6 +211,8 @@ only the method's workspace has eight arrays more, the velocities at the two
 ends of the runs `path`, `pending`, `half` and `waiting`, which
 [`nuts_segment_prototypes`](@ref) makes. With a diagonal metric and under
 `:blackjax` the keyword is refused.
+
+`observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule::PureKernel=dual_averaging_rule(float_type),
