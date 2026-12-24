@@ -18,10 +18,10 @@
 # on a busy machine), so a file that starts a group pays here for compilation
 # that an earlier file paid for there. They were taken before
 # builder_specializations.jl went to the front of the runner and before
-# nuts_cpp.jl, nuts_segment.jl and the wasm32 sets of diagnostics.jl
-# (diagnostics_wasm.jl) went under [local] and sampler_forms.jl into a group of
-# its own: `nuts` and `claims` hold less than their seconds say, and the group
-# `rest` (seven files at 0.1.94) has no seconds yet.
+# nuts_segment.jl and the wasm32 sets of diagnostics.jl (diagnostics_wasm.jl)
+# went under [local] and sampler_forms.jl into a group of its own: `claims`
+# holds less than its seconds say, and the group `rest` (seven files at 0.1.94)
+# has no seconds yet.
 #
 # The Python checks under test/ (`*.py`) run in no group either. Most read what
 # a Julia script of [local] wrote, and they run on our hosts after it.
@@ -64,9 +64,11 @@ mclmc = ["splitting.jl", "mclmc.jl"]
 # 443 s
 programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
 
-# 889 s with nuts_cpp.jl and without extensions.jl, which has no seconds yet.
-# extensions.jl skips three tests without RK_JAX_PYTHON and none with it.
-nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl", "extensions.jl"]
+# 889 s with nuts_cpp.jl and without extensions.jl, which took 750 s on a hosted
+# runner. nuts_cpp.jl took 283 s on 24 December, 24 s of them for the two
+# variants that are now in nuts_cpp_enzyme.jl. extensions.jl skips three tests
+# without RK_JAX_PYTHON and none with it.
+nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl", "extensions.jl"]
 
 # 735 s with sampler_forms.jl
 claims = ["wasm_sources.jl", "diagnostics.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
@@ -100,7 +102,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 
 # Enzyme built for clang, and wasm32.
-"nuts_cpp.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"nuts_cpp_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
 "nuts_segment.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
 "diagnostics_wasm.jl" = "its modules need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
 

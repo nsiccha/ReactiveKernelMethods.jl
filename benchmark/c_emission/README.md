@@ -561,11 +561,11 @@ the low-rank segment and the control.
 1. Resolve an environment that develops this checkout with the RK revision
    in `test/Project.toml`'s `[sources]`.
 2. In one fresh process, run `test/resolved_kernel.jl`,
-   `benchmark/c_emission/nuts_cbe.jl` (which includes `test/nuts_cpp.jl`) and
-   `benchmark/c_emission/segment_cbe.jl` (which includes
-   `test/nuts_segment.jl`). `test/runtests.jl` includes the three test files;
-   only the two scripts need the LLVM/Enzyme/CBE toolchain, whose variables
-   `cbe_bundle.jl` documents. llvm-cbe needs the LLVM it was built against:
+   `benchmark/c_emission/nuts_cbe.jl` (which includes `test/nuts_cpp.jl` and
+   `test/nuts_cpp_enzyme.jl`) and `benchmark/c_emission/segment_cbe.jl` (which
+   includes `test/nuts_segment.jl`). `test/runtests.jl` includes the four test
+   files; only the two scripts need the LLVM/Enzyme/CBE toolchain, whose
+   variables `cbe_bundle.jl` documents. llvm-cbe needs the LLVM it was built against:
    the 6 December build used LLVM 22 on its build host.
 3. `benchmark/c_emission/segment_wasm.jl` (which includes
    `test/nuts_segment.jl`) builds the wasm32 entries and a browser module
