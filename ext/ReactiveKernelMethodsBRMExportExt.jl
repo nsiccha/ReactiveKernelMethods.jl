@@ -1,7 +1,13 @@
-# Shared model export for synthetic examples and external consumer models.
+module ReactiveKernelMethodsBRMExportExt
+
+# `export_brm_method`: the export of a model of BayesianRegressionModels with
+# one of the package's methods, for synthetic examples and for consumers'
+# models. The function is declared and documented in
+# src/extension_functions.jl. Everything else in this file is the extension's
+# own and no name of the package.
 # The model density and centering math are emitted by RK; only the black-box
 # target binding and method driver are authored in Python.
-using BayesianRegressionModels, ReactiveKernelsPPL, ReactiveKernels
+using BayesianRegressionModels, ReactiveKernelsPPL
 using ReactiveKernelMethods, WarmupHMC, LogDensityProblems, Random, Enzyme
 using DifferentiationInterface: AutoEnzyme
 using JSON
@@ -25,7 +31,7 @@ function brm_method_kind(kind)
         " kind = :warmuphmc (WarmupHMC's warm-up) or :fixed_dense (shared dense metric)")))
 end
 
-function prepare_brm_method(rk; streaming=false, kind=nothing,
+function prepare_brm_method(rk; kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
         warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
@@ -229,7 +235,7 @@ function brm_map_check(kernels, adaptive, problem, point, model_point, control, 
        jacobian_error=abs(jacobian - native_jacobian))
 end
 
-function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=nothing,
+function export_brm_method_body(dir, rk, start, emit, progress; kind=nothing,
         float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
         fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
         runtime_checks=:checkify) where {T<:AbstractFloat}
@@ -237,7 +243,7 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     settings = brm_checkpoint_settings(; checkpoint...)
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
-        prepare_brm_method(rk; streaming, kind, float_type=T, hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc)
+        prepare_brm_method(rk; kind, float_type=T, hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc)
     end
     (; method, prototype, kernels, rows) = prepared
     adaptive = kind === :warmuphmc
@@ -278,40 +284,10 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     (; prepared..., payload)
 end
 
-"""
-    export_brm_method(dir, rk; kind, streaming=false, float_type=Float64, values=(), runtime_checks=:checkify)
-
-Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
-to `dir`. The caller chooses `kind`; there is no default. `kind = :warmuphmc`
-exports WarmupHMC's warm-up (`warmuphmc_method`). Active `cdar` walks
-(`fields=true`) use BRM's level frame and starting controls unless
-`cdar_coordinates=:innovations` is requested. The method starts
-at fixed centring controls, for a model with or without centring cells; its
-`warmuphmc = (; n_draws, segment_length, ...)` settings go to
-`warmuphmc_prototype`, whose halo is online (no halo rows) unless the settings
-ask for `centering=:adapt` or `halo=:ring`. `kind = :fixed_dense` uses evaluation-stepped
-NUTS with per-chain window adaptation and a shared dense sampling metric. It
-samples the model's own coordinates, for a model with or without centring
-cells: the centring kernels enter only its native checkpoint, which for a
-model without cells checks the density and gradient in the model's own
-coordinates and records no `log_jacobian`. `float_type` sets the precision of the emitted model, kernels and
-method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
-`checkpoint=(; step=1e-5, atol=1e-4, rtol=1e-4)` sets the central-difference
-step and slope tolerances for the four directional gradient checks. Supply
-individual fields to override their defaults. The native and emitted JSON
-record the effective settings and the measured slopes under `check`. A failed
-check reports both slopes of every direction and, for each, the difference at
-steps from 1e-2 to 1e-7, which is what a step and tolerances are chosen from.
-`values` names model quantities the module's `constrain` also returns, for a
-consumer's predictions; they are listed in `export.json["values"]`.
-`runtime_checks = :checkify` writes the three modules for the fit drivers,
-which map them over chains (`python/rkm_checks.py`): a failed runtime check
-is then a `jax.experimental.checkify` check, and plain `jax.jit` of a
-function of the bundle is refused. Pass `runtime_checks = :raise` to compile
-the modules with your own `jax.jit`.
-"""
-function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
-        emit=true, progress=:state, streaming=false, kind=nothing,
+# The method of the package's function. Its docstring stands with the
+# declaration, where it is read before this extension is loaded.
+function ReactiveKernelMethods.export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
+        emit=true, progress=:state, kind=nothing,
         float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
         warmuphmc=(;), checkpoint=(;), runtime_checks=:checkify)
     brm_method_kind(kind)
@@ -320,10 +296,12 @@ function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median)
     try
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
-            export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values,
+            export_brm_method_body(dir, rk, start, emit, root; kind, float_type, values,
                 hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc, checkpoint, runtime_checks)
         end
     finally
         snapshot === nothing || close(snapshot)
     end
+end
+
 end

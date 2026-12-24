@@ -4,6 +4,7 @@ import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
 import MutatingFunctions
+import TOML
 import Treebars
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
@@ -22,6 +23,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES,
        CHAIN_SCORE_DEFAULTS, CHAIN_VERDICT_DEFAULTS
 export centering_kernels, brm_centering_kernels
+export export_brm_method
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
@@ -132,13 +134,18 @@ include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
-function brm_centering_kernels end
+include("extension_functions.jl")
 
-# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl).
-# The hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
+# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl),
+# and one of a function whose methods an extension holds says which packages to load
+# (extension_functions.jl).
+# Each hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
 # into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
 # another package takes every compiled caller of that out of this package's image.
-__init__() = Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
+function __init__()
+    Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
+    Base.invokelatest(Base.Experimental.register_error_hint, _extension_error_hint, MethodError)
+end
 
 include("precompile.jl")
 
