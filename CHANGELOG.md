@@ -125,9 +125,10 @@ this file. An entry that breaks something a dependant relies on says
   again from its start and never reported as complete, and `run_fits` on a
   sampled one failed for a missing manifest. The strings themselves are in the
   name now. Fits with equal strings share a batch, which they did not before,
-  and fits that differ in a string stay in two. The folders of all fits have
-  other names than before; the run's ledger records them, and finished outputs
-  are read as before.
+  and fits that differ in a string stay in two. A fit with a NaN among its
+  strings stays in a batch of its own. The folders of all fits have other names
+  than before; the run's ledger records them, and finished outputs are read as
+  before.
 - A resume that would look for a batch under another folder name than the run
   recorded is refused with an error that names the fits, before any batch
   starts.
