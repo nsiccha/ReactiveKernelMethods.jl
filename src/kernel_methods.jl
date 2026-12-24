@@ -619,8 +619,9 @@ Base.@nospecializeinfer function _check_one_held(s, name::Symbol, @nospecialize(
         any(f -> last(f).state === last(held).state, found) || push!(found, held)
     end
     length(found) > 1 || return
-    i = findfirst(f -> isdefined(getfield(last(f).state, :methods), name), found)
-    isnothing(i) && return
+    # The words say a call for each state that has the update: the text can mean any of them.
+    calls = ["`$name($n)`" for (n, m) in found if isdefined(getfield(m.state, :methods), name)]
+    isempty(calls) && return
     # The default of an argument is built before its update is among the active ones (`_kernel_expanded`). There the
     # last of them is the caller, which has no argument of the receiver's name, and the words name no update.
     f = isempty(s.active) ? nothing : last(s.active)
@@ -630,7 +631,7 @@ Base.@nospecializeinfer function _check_one_held(s, name::Symbol, @nospecialize(
     states = join(("`$n`, a state `$(getfield(m.state, :name))`" for (n, m) in found), "; ")
     throw(ArgumentError("$update calls `$name` on $handed, and the build cannot tell which of these it is: $states. " *
         "They were given the same values under the same input names and keep nothing of their own. Call the update in the " *
-        "text that holds the state, by the state's name there, as in `$name($(first(found[i])))`; or give one of " *
+        "text that holds the state, by the state's name there, as in $(join(calls, " or ")); or give one of " *
         "the definitions another input name or a field of its own."))
 end
 # What a receiver that is written with a dot stands for in a call: the record, where it is one. A field

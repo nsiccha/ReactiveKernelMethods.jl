@@ -3635,14 +3635,15 @@ end
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
     # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
-    # The words name a state that has the update. In a default they do not name the update that makes the call.
+    # The words name each state that has the update. In a default they do not name the update that makes the call.
+    either = "`step!(up)` or `step!(twice)`"
     @testset "$name" for (name, begins, instead) in (
-            (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", "step!(up)"),
-            (:hands_twice!, "`run_it!` calls `step!` on `p`, a state that it was handed", "step!(up)"),
-            (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed", "step!(up)"),
-            (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot", "step!(up)"),
-            (:hands_to_halve!, "`run_halve!` calls `halve!` on `p`, a state that it was handed", "halve!(twice)"),
-            (:hands_to_default!, "an update calls `step_and_tell!` on `p`, a state that it was handed", "step_and_tell!(up)"))
+            (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
+            (:hands_twice!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
+            (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed", either),
+            (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot", either),
+            (:hands_to_halve!, "`run_halve!` calls `halve!` on `p`, a state that it was handed", "`halve!(twice)`"),
+            (:hands_to_default!, "an update calls `step_and_tell!` on `p`, a state that it was handed", "`step_and_tell!(up)`"))
         text = try
             build(name)
             ""
@@ -3651,7 +3652,7 @@ end
         end
         @test startswith(text, "ArgumentError: $begins, and the build cannot tell which of these it is: " *
             "`up`, a state `adds_one`; `twice`, a state `doubles`.")
-        @test occursin("by the state's name there, as in `$instead`; or give one of the definitions another input name or a " *
+        @test occursin("by the state's name there, as in $instead; or give one of the definitions another input name or a " *
             "field of its own.", text)
     end
     # Built: each state is called by its own name; the input has another name, or was given another value; and the
