@@ -723,21 +723,26 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     kept = isnothing(reader.holder) ? nothing : _kept_by_another(s, reader.holder, mine, name)
     whose = isnothing(kept) ? "" :
         ": `$(first(kept))`, another state that the same text holds, keeps it as its own, as `$(last(kept))`"
+    # The words name the one way by which a write of the holder's arrives: the state was given the value
+    # where it is held. They say once what an assignment to the name of an argument does, and promise no
+    # write by it. A field of the holder's own that an update is told and assigns is built all the same,
+    # as it is since 0.1.93, and changes the update's copy (`tells_two`, test/extensions.jl): whether such
+    # a text is refused is a question of the base rule, which nobody has decided.
     rule = extends ?
-        "An update of a state that an extension holds writes the state's own values and the fields of the " *
-        "extension's own, those which the text of `$(holder.owner.name)` assigns $(holder.owner.fields), whether " *
-        "the state was given one where it is held or the update is told one. `$name` is neither$whose, and an update " *
-        "writes nothing else that it is told, also not by assigning to the name of an argument" :
+        "An update of a state that an extension holds writes the state's own values, and a field of the " *
+        "extension's own that the state was given where it is held: one of those which the text of " *
+        "`$(holder.owner.name)` assigns, $(holder.owner.fields). `$name` is neither$whose" :
         inner ?
-        "An update of a state that `$(holder.owner.name)` holds writes the state's own values and what " *
-        "`$(holder.owner.name)` keeps values in: its own values, and of what it was given itself that which " *
-        "its holder lets it write. `$name` is neither$whose, and an update writes nothing else that it is told, " *
-        "also not by assigning to the name of an argument" :
-        "An update of a held state writes that state's own values; it does not write what it is told, " *
-        "also not by assigning to the name of an argument"
+        "An update of a state that `$(holder.owner.name)` holds writes the state's own values, and what the " *
+        "state was given where it is held of that which `$(holder.owner.name)` keeps values in: the own values " *
+        "of `$(holder.owner.name)`, and of what `$(holder.owner.name)` was given itself that which its holder " *
+        "lets it write. `$name` is neither$whose" :
+        "An update of a held state writes that state's own values; it does not write what it is told"
     throw(ArgumentError(
         "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
-        rule * ". Keep the value in a field of the state's own, under another name: `mine = $name`, and assign `mine`"))
+        rule * ". An assignment to the name of an argument changes the update's copy of what it was told, and " *
+        "not the caller's value. Keep the value in a field of the state's own, under another name: " *
+        "`mine = $name`, and assign `mine`"))
 end
 
 # Two states that one text holds do not write the same slot of what the text

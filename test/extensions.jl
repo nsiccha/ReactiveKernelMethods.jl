@@ -3092,6 +3092,9 @@ end
     # overwrite it, and the update's assignment changes that copy. Were the two assignments to arrive in
     # the order of the calls, the field would be 1 after each leaf; the first alone would leave 0 and the
     # second alone three for each leaf.
+    # This holds the rule of 0.1.93 as it is found, for an argument of an update in any text: nobody
+    # decided it, and it was found by reading. Another outcome here says that the reading is wrong, and
+    # goes to the one who rules on the base language before anything is repaired.
     turning = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
     turned = reactive_nuts_state(turning; EXT_ARGS...)
     run!(turned, turning)
@@ -3225,6 +3228,12 @@ end
     text = refused(() -> build(observers=(sums_cleared_when_told,)))
     @test occursin("the state `clears_told`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
     @test occursin("keeps it as its own, as `sums.delta`", text)
+    # The words name the one way by which an update writes a field of the observer's own, and say what an
+    # assignment to the name of an argument does when the method runs. They promise no write by it.
+    @test occursin("and a field of the extension's own that the state was given where it is held: one of those which " *
+        "the text of `sums_cleared_when_told` assigns", text)
+    @test occursin("An assignment to the name of an argument changes the update's copy of what it was told, and not " *
+        "the caller's value. Keep the value in a field of the state's own", text)
     # The update is handed the state that keeps the value, and assigns a field of it.
     text = refused(() -> build(observers=(sums_cleared_when_handed,)))
     @test occursin("the state `clears_handed`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
