@@ -1703,6 +1703,57 @@ end
         absorb!(inner)
     end
 end
+# A field two dots deep. `m` holds `inner`, so `m.inner` is that state for the text that holds `m`: a read
+# of a field of it, a write of one and a call of its update are the inner state's, and a copy of the whole
+# of `m` copies the inner state's values with it.
+@kernel two_counts(n, total) = begin
+    add!(x) = begin
+        n += 1
+        total += x
+    end
+end
+@kernel holds_two_counts(x) = begin
+    inner = two_counts()
+    step!() = begin
+        add!(inner, x)
+    end
+end
+@kernel reaches_in(x, out) = begin
+    m = holds_two_counts(x)
+    other = holds_two_counts(x)
+    read!() = begin
+        step!(m)
+        out = m.inner.total
+    end
+    write!() = begin
+        m.inner.total = x
+        out = m.inner.total + 1
+    end
+    call!() = begin
+        add!(m.inner, x)
+        out = m.inner.n
+    end
+    copied!() = begin
+        step!(other)
+        copy!(m, other)
+        out = m.inner.total
+    end
+end
+# The write two dots deep is asked as the write one dot deep is: `centring` of `centre` is fixed by its
+# equation where `prior` is `nothing`.
+@kernel holds_centre(a, prior) = begin
+    centre = centred_part(; a, prior)
+    step!() = begin
+        add!(centre)
+    end
+end
+@kernel reaches_centre(a, prior) = begin
+    m = holds_centre(; a, prior)
+    go!() = begin
+        m.centre.centring = a
+        step!(m)
+    end
+end
 # A held state that fixed `mode` by its equation, and whose `level` is its holder's quantity `mode`: the
 # spelling of a quantity is no name of the state, so the write to `level` is not asked about `mode`.
 @kernel levelled(level, prior) = begin
@@ -2271,16 +2322,6 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # The receiver and the name alone give the same count.
         "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
-        # A copy between two held states that were given the same name of `constants`: built, as before.
-        "held_copy_same_constant" => (compile_state_transition(S.holds_twins, :go!, (; a=1.0, b=2.0); outputs=(:a,),
-            constants=(; fast=true)), (3.0,), 0),
-        # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
-        # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first gave
-        # (5.0, 2.0) and the second left `seen` at 5.0.
-        "holder_handed_to_held_read" => (owned(S.hands_itself, :go!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
-            (5.0, 6.0), 0),
-        "holder_handed_to_held_write" => (owned(S.hands_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
-            (1.0, 1.0), 0),
         # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
         # the write to `level` was refused up to 0.1.94.
         "held_given_a_quantity_spelt_as_its_fixed_name" => (owned(S.holds_levelled, :go!, (; mode=1.0, prior=nothing), (:mode,)),
@@ -2300,6 +2341,36 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test calls[] == n
         @test all(map(isapprox_record, values(transition!(native)), expected))
         @test calls[] == 2n
+    end
+    # A state that another state holds, in the texts of the repairs after 0.1.95. Each is built by itself, so
+    # that a text which is refused costs its own test and not the list above.
+    reaches(update) = owned(S.reaches_in, update,
+        (; x=3.0, out=0.0, m_inner_n=0.0, m_inner_total=1.0, other_inner_n=0.0, other_inner_total=10.0),
+        (:out, :m_inner_n, :m_inner_total))
+    @testset "$name" for (name, build, expected) in [
+            # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
+            # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first
+            # gave (5.0, 2.0) and the second left `seen` at 5.0.
+            ("holder_handed_to_held_read", () -> owned(S.hands_itself, :go!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
+                (5.0, 6.0)),
+            ("holder_handed_to_held_write", () -> owned(S.hands_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
+                (1.0, 1.0)),
+            # A copy between two held states that were given the same name of `constants`: built, as before.
+            ("held_copy_same_constant", () -> compile_state_transition(S.holds_twins, :go!, (; a=1.0, b=2.0); outputs=(:a,),
+                constants=(; fast=true)), (3.0,)),
+            # A field two dots deep is the inner state's: read, written, and its update called. Up to
+            # 0.1.95 the first two were a field of a quantity `m_inner` that nothing has, and the build
+            # asked for an example of it; the third found no update.
+            ("two_dots_read", () -> reaches(:read!), (4.0, 1.0, 4.0)),
+            ("two_dots_write", () -> reaches(:write!), (4.0, 0.0, 3.0)),
+            ("two_dots_call", () -> reaches(:call!), (1.0, 1.0, 4.0)),
+            # A copy of the whole of a state that holds a state copies the inner state's values with it.
+            ("two_dots_copy", () -> reaches(:copied!), (13.0, 1.0, 13.0)),
+        ]
+        s = build()
+        native = prepare_julia(s)
+        @test all(map(isapprox_record, values(run!(s)), expected))
+        @test all(map(isapprox_record, values(transition!(native)), expected))
     end
     # A state held inside a state is expanded before the method is scheduled,
     # so the scheduled program holds its updates as ordinary instructions and
@@ -2730,6 +2801,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         for update in (:go!, :named!, :handed!)
             @test_throws no_copy copies(update)
         end
+        # A write two dots deep is asked as the write one dot deep is, and names the field as the state
+        # that holds it does.
+        @test_throws "`centre.centring` is nothing, fixed when the method is built, and takes a value of the run here; " *
+            "give the value of the run another name" compile_state_transition(S.reaches_centre, :go!, (; a=1.0, prior=nothing);
+            outputs=(:a,))
         # The holder handed whole to an update of the state it holds has fields and is no value by itself.
         @test_throws "a state that was handed whole to an update of a state it holds stands where one value is read or " *
             "written; it has fields, as in `whole.field`, and is no value by itself. Name the field, or hand the value over" compile_state_transition(

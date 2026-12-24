@@ -87,6 +87,37 @@ this file. An entry that breaks something a dependant relies on says
 
   No text of the package had the form, and none of its tests. For the
   packages that use this one, the reading is the one above.
+- **Fixed, and one result changes: a field two dots deep is the inner
+  state's.** Where a state that is held as `m` holds a state `inner` in
+  turn, the text that holds `m` names that state as `m.inner`. The
+  docstring of a state inside a state says so of `name.field`, and it held
+  one dot deep only. In every version up to 0.1.95, `m.inner` was the bare
+  name `m_inner`: the stem of the inner state's quantities, such as
+  `m_inner_total`, and no quantity itself.
+  - **A read, `m.inner.total`,** was a field of a quantity `m_inner` that
+    the method does not have. The build asked for an example of
+    `m_inner`, and with one given it built a method that read the given
+    value and not the inner state's. It reads `m_inner_total` now.
+  - **A write, `m.inner.field = v`,** went the same way and was not asked
+    what the build knows. It writes the inner state's field now, and is
+    asked as the write one dot deep is, in the same words, with the field
+    named as the state that holds it does: "`centre.centring` is nothing,
+    fixed when the method is built, and takes a value of the run here;
+    give the value of the run another name".
+  - **A call, `add!(m.inner, x)`,** found no update. It calls the inner
+    state's update now. A text that is read as an extension's calls an
+    update on a state by the name under which that text holds it, as
+    before.
+  - **The result that changes: a copy of the whole of a state that holds a
+    state.** `copy!(m, other)` and `m = other` paired the two bare names,
+    which no quantity stands for, so the inner states' values were left out
+    of the copy without a word. They are copied now with the rest, and
+    asked as the copy in the point above is.
+
+  The package's texts hold no state inside a held state. Its tests had one,
+  `holder_of_holder`, which calls an update of the middle state and is
+  built as before. For the packages that use this one, the reading is the
+  one above.
 
 ## 0.1.95
 

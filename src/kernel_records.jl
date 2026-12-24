@@ -398,6 +398,12 @@ other input, and every field the state's equations and updates assign, is the
 instance's own and is held as `name_field`: carried by the enclosing state
 where that declares it, and otherwise an input's default or a local. Updates
 are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
+
+A state that the instance holds in turn, `inner = other()` in its text, is
+that state through the instance: `name.inner.field` reads and writes its
+field, held as `name_inner_field`, and `fit!(name.inner, x)` calls its
+update. In a text that is read as an extension's, an update is called on a
+state by the name under which that text holds it.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
@@ -452,7 +458,18 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         isempty(shared) || throw(ArgumentError("$name and $other would both hold a value as `$(first(shared))`; " *
             "give one of the two states another name"))
     end
-    s.members[name] = _KernelMember(scope, state, record, own)
+    # A state that this one holds in turn. Its record was set up under the bare `name_inner`, which is the
+    # stem of its slots and no quantity. For the text that holds this state, and for one that is handed
+    # this state's record, the name is the inner state's record, as it is in this state's own text
+    # (`_kernel_named`): `name.inner.total` is the inner state's `total`, a write `name.inner.field = v` is
+    # asked as a write one dot deep (`_kernel_whole`), `update!(name.inner)` finds the inner state
+    # (`_kernel_member`), and a copy of the whole of this state copies the inner state's values with it.
+    # Read by the bare name, `name.inner.total` was a field of a quantity `name_inner` that nothing has.
+    # The state's own scope keeps the record it was set up with: there the inner state is found first.
+    outward = isempty(scope.members) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
+        haskey(scope.members, n) && getfield(record, n) isa Symbol ? scope.members[n].record : getfield(record, n)
+        for n in names]))
+    s.members[name] = _KernelMember(scope, state, outward, own)
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
     push!(ctx.build.held_states, name => s.members[name])

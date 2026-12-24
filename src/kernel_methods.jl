@@ -575,9 +575,22 @@ function _kernel_member(s, name::Symbol)
     end
     nothing
 end
+# A state named through the state that holds it, as in `add!(m.inner)`: the receiver is the inner state's
+# record (`_kernel_receiver`), and the build keeps every held state of the method by its record
+# (`_kernel_held`). A record of another kind is no state. A text that is read as an extension's calls the
+# updates of the states it holds by their names, as before: what such a text writes through an update is
+# checked by the name under which it holds the state (`_check_update`).
+Base.@nospecializeinfer function _kernel_member(s, @nospecialize(record::NamedTuple))
+    isnothing(s.reader) || return nothing
+    held = _kernel_held(s, record)
+    isnothing(held) ? nothing : last(held)
+end
+# What a receiver that is written with a dot stands for in a call: the record, where it is one. A field
+# that holds one value is an argument like any other, and names no state.
+Base.@nospecializeinfer _kernel_receiver(@nospecialize(x)) = x isa NamedTuple ? x : nothing
 
 """The update that `name(receiver, ...)` calls. A state inside this one comes with its own updates."""
-Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer), receiver)
+Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer), @nospecialize(receiver))
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, whatever else
     # has the name. In every other text `next` is looked up as any other name (kernel_extensions.jl).
     if name === :next && !haskey(s.arguments, name)
@@ -591,7 +604,9 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     # An update of the enclosing state, or a free one, takes the state as an argument.
     (isdefined(s.methods, name) || haskey(s.arguments, name) || outer isa _KernelRoutine) &&
         return _kernel_callee(s, name, outer)
-    throw(ArgumentError("the state `$receiver` has no update `$name`; its updates are $(keys(methods))"))
+    # A state named through its holder is said by the name under which that holder holds it.
+    said = receiver isa Symbol ? receiver : first(_kernel_held(s, receiver))
+    throw(ArgumentError("the state `$said` has no update `$name`; its updates are $(keys(methods))"))
 end
 
 """The update that `name(...)` calls: a method of the state, one passed as an argument, or one in scope."""
@@ -1528,10 +1543,13 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     end
     receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
     receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
+    # The state that the call is made on: a name, or a state named through the one that holds it, as in
+    # `add!(m.inner)`, which is the record that the first argument stands for (`_kernel_receiver`).
+    on = receiver isa Symbol ? QuoteNode(receiver) :
+        receiver isa Expr && _kr_isfield(receiver) ? _kr_call(:_kernel_receiver,_kr_member(receiver,env; peek)) : nothing
     # A draw is the update its generator has for it (random_draws.jl).
     callee = name in values(_DRAW_METHODS) ? _kr_call(:_kernel_draw,env,QuoteNode(name),args...) :
-        _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),
-            QuoteNode(receiver isa Symbol ? receiver : nothing))
+        _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),on)
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
     isnothing(targets) ? _kr_call(:_kernel_invoke,env,actuals...) :
