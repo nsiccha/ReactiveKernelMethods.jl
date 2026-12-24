@@ -1002,7 +1002,8 @@ end
 
 # A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
 # nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
-# an error that is no refusal, which would be a fault. A probe becomes a test when its outcome is known.
+# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log names
+# the row it answers ("probe of row"), and after the round it becomes a test of what was seen, or goes.
 ext_probe(f) = try
     f()
 catch err
@@ -1026,7 +1027,7 @@ end
         resolve_method(method; valid=nuts_inputs(method), outputs=(nuts_outputs(method)..., :seen, :held_position))
         "an entry with the outputs `seen` and `held_position` is made"
     end
-    @info "probe: what a copy in an observer's text meets on a builder that a caller has" metric point named
+    @info "probe of row 0xdbw4l: what a copy in an observer's text meets on a builder that a caller has" metric point named
     @test all(outcome -> outcome isa String, (metric, point, named))
 end
 
@@ -1765,7 +1766,7 @@ end
         "built; the prototypes " * (haskey(prototypes, :unstarted) ? "have unstarted = $(prototypes.unstarted)" : "have no `unstarted`") *
             "; after one leaf unstarted = $(out.unstarted) with n_states = $(out.n_states)"
     end
-    @info "probe: an observer updates a field that it never starts" one_transition whole_segment one_leaf
+    @info "probe of row 0g7j1jc: an observer updates a field that it never starts" one_transition whole_segment one_leaf
     @test all(outcome -> outcome isa String, (one_transition, whole_segment, one_leaf))
 
     # The warm-up, whose own chain listens at the same points before any
