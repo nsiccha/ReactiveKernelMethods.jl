@@ -168,7 +168,7 @@ function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagona
 end
 
 """
-    nuts_advance_inputs(method)
+    nuts_advance_inputs(method; outputs=nuts_advance_outputs(method))
 
 The resolve entry of [`nuts_advance_method`](@ref): the values a call reads
 at entry, in the order of the method's sources, then the cached `logdensity`
@@ -184,9 +184,17 @@ reads it. It needs no entry value and no call lists it. The list is for
 `nuts_advance_outputs(method)` or any part of them. A caller that lists every
 source as `valid` instead, as this function did before, still gets the same
 program.
+
+`outputs` names what the resolve is for, where that is more than the
+method's own outputs: a field of an observer, as in
+`outputs = (nuts_advance_outputs(method)..., :visited)`. The list is then the
+entry for those outputs. A call makes one leaf, and an observer starts its
+fields only in the call that begins a transition, so the list has the field:
+the caller gives the first call its value from the prototypes and every
+later call what the call before returned for it, as it carries the tree.
 """
-nuts_advance_inputs(method::MethodSpec) =
-    (_advance_rule(method); _nuts_entry(method, nuts_advance_outputs(method), true))
+nuts_advance_inputs(method::MethodSpec; outputs=nuts_advance_outputs(method)) =
+    (_advance_rule(method); _nuts_entry(method, Tuple(outputs), true))
 
 """
     nuts_advance_outputs(method)

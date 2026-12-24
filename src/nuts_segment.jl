@@ -323,7 +323,7 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
 end
 
 """
-    nuts_segment_inputs(method; cached=true)
+    nuts_segment_inputs(method; cached=true, outputs=nuts_segment_outputs(method))
 
 Ordered arguments to resolve_method for a segment: the values the segment
 reads at entry, in the order of the method's sources, then the start's
@@ -342,8 +342,15 @@ outputs=nuts_segment_outputs(method))` resolves the segment. The list is for
 `nuts_segment_outputs(method)` or any part of them. A caller that lists every
 source as `valid` instead, as this function did before, still gets the same
 program.
+
+`outputs` names what the resolve is for, where that is more than the
+method's own outputs: a field of an observer, as in
+`outputs = (nuts_segment_outputs(method)..., :visited)`. The list is then the
+entry for those outputs, and has the field where the segment reads it as it
+was left.
 """
-nuts_segment_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_segment_outputs(method), cached)
+nuts_segment_inputs(method::MethodSpec; cached=true, outputs=nuts_segment_outputs(method)) =
+    _nuts_entry(method, Tuple(outputs), cached)
 
 """
     nuts_segment_outputs(method)

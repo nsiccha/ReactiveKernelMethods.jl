@@ -60,6 +60,21 @@ A setting is a keyword of the prototype's builder, `warmuphmc_prototype` or `fix
 
 An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`.
 
+A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method's own, with the keyword `outputs`: `nuts_inputs(method; outputs)`, `nuts_segment_inputs(method; outputs)` or `nuts_advance_inputs(method; outputs)`. The test resolves and runs a method with this helper:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*run_program\(method, prototypes, valid, outputs\) = begin$", to=r"^\s*end$")
+```
+
+On the leaf step it asks for the count of `leaf_count` beside the step's own outputs, twice:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*outputs = \(nuts_advance_outputs\(leaf\)\.\.\., :visited\)$",
+    to=r"^\s*second_leaf = run_program\(leaf, carried, nuts_advance_inputs\(leaf; outputs\), outputs\)$")
+```
+
+Without the keyword a list is for the method's own outputs, and a resolve for a field of an observer can be refused with the name of a source that the list lacks. The values for the list come from the prototypes (`reactive_nuts_prototypes`, `nuts_segment_prototypes`, `nuts_advance_prototypes`). The list has a field of an observer where a call reads the field as it was left. On the leaf step that is every field: one call makes one leaf, and `observe_initial!` runs only in the call that begins a transition. So the caller of the leaf step carries the field as it carries the tree: the first call takes the field's value from the prototypes, and every later call takes what the call before returned for it. A caller that gives the prototype's value at every call gets the count of one leaf from every call, and nothing refuses that. `nuts_advance_result` takes the values of `nuts_advance_outputs(method)` alone, so the field is read from the program's result beside them.
+
 ## An input of the observer's own
 
 A name in the header that the method does not have is an input that the observer adds:

@@ -397,7 +397,7 @@ function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached:
     end
 end
 """
-    nuts_inputs(method; cached=true)
+    nuts_inputs(method; cached=true, outputs=nuts_outputs(method))
 
 Ordered arguments to resolve_method for a NUTS transition: the values the
 transition reads at entry, in the order of the method's sources, then the
@@ -419,11 +419,18 @@ every value of the method. The list is for `nuts_outputs(method)` or any part
 of them; a resolve for another output that reads more at entry is refused with
 the name of the source it reads.
 
+`outputs` names what the resolve is for, where that is more than the
+method's own outputs: a field of an observer, as in
+`outputs = (nuts_outputs(method)..., :visited)`. The list is then the entry
+for those outputs, `resolve_method(method; valid=nuts_inputs(method; outputs), outputs)`
+resolves, and the list has the field where a call reads it as it was left.
+
 A caller that lists every source as `valid` instead, as this function did
 before, still gets the same program: an entry value the method does not read
 is checked against its example at each call and not used.
 """
-nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
+nuts_inputs(method::MethodSpec; cached=true, outputs=nuts_outputs(method)) =
+    _nuts_entry(method, Tuple(outputs), cached)
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 

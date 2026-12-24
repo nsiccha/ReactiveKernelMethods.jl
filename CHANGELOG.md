@@ -392,6 +392,15 @@ this file. An entry that breaks something a dependant relies on says
   manual also names as a limit of this version what is taken without a
   word: a size that happens to be 5, 7 or 128 is taken for the dimension,
   the depth or `2^depth`.
+- **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
+  `nuts_advance_inputs`.** The three lists were for the method's own
+  outputs, and no public function gave the entry for a resolve that also
+  returns a field of an observer. `nuts_inputs(method; outputs)` is that
+  entry, and so are the other two with the keyword:
+  `resolve_method(method; valid=nuts_advance_inputs(method; outputs), outputs)`
+  with `outputs = (nuts_advance_outputs(method)..., :visited)`. Without the
+  keyword each list is what it was. The manual has a paragraph on this
+  route, with what the caller of the leaf step carries from call to call.
 - **A rule type without its parentheses gets a word about them.**
   `rule=StanRule` is refused as before, by every builder with a `rule`, and
   the refusal now ends "a rule type is given as a value of it,
