@@ -1330,6 +1330,25 @@ this file. An entry that breaks something a dependant relies on says
   stood apart from the later ones as a second copy of the round, and with
   `cache_mode=:auto` a method that no copy could schedule kept a run-time
   flag for the quantity.
+- **Breaking: `resolved_kernel_sites` gives another list for such a method.**
+  In 0.1.95 it named each black box of the round at two places, under
+  `:first` and under `:body` of the loop's count. Where the loop is one loop
+  now, it names one place, under `:repeat`. The quantity that moved is listed
+  where it is computed now. A caller that finds a loop's rounds by the names
+  of their regions looks for `:repeat` too, and one that compares a number of
+  places takes the new number. `program_text` shows the same change. The
+  package's own programs, with a target that is a Julia function:
+  - The NUTS segment without cached values had four places of the target: two
+    under `:first`, one under `:body` and one under `:empty`. It has two: one
+    outside every loop and one under `:repeat`.
+  - A step of MCLMC built with `cached` had two, under `:body` and `:finish`
+    of its row. It has two, under `:first` and `:body`.
+  - A step of MCLMC built without `cached` had three: one outside every loop
+    and the same two. It has two: one outside every loop and one under
+    `:repeat`.
+  - The tuning of MCLMC had seven: one outside every loop, and in each stage
+    one under `:body` and one under `:finish` of the row. It has seven, those
+    of the row under `:first` and `:body`.
 - On every path that returns, each kernel is called with the same arguments
   and as often as `run!` calls it: the computation at the end of a round is
   the one the method makes at the next read, which every path has. The
@@ -1361,12 +1380,14 @@ this file. An entry that breaks something a dependant relies on says
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
     step's row of kicks and drifts. In 0.1.95 it was computed at the start of
-    each round after the first, and before the last kick. The target still
-    stands at two places: the first round is set apart as before, for the log
-    density, which is read after the row and in no round.
+    each round after the first, and before the last kick. Built with
+    `cached`, the step still has the first round of its row set apart, for
+    the log density, which is read after the row and in no round. Built
+    without it, the row is one loop: the log density is read off the target's
+    last result after the row.
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
-    hold such a step. The target stands at seven places as before, one of
-    them before the first stage.
+    hold a step with the first round of its row set apart. The target stands
+    at seven places as before, one of them before the first stage.
 - Unchanged are the NUTS segment with cached values, which is the default,
   every stored program of `generated/samplers/programs`, and the rounds of the
   two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a
