@@ -75,7 +75,10 @@ claims = ["wasm_sources.jl", "claims_guards.jl", "claims_samplers.jl", "direct_j
 brm = ["brm_centering.jl"]
 
 # python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
-# other two stand outside it.
+# other two stand outside it. brm_export.jl also fits two of its exports with
+# 4 chains of 4000 draws each and holds the draws in distribution
+# (test/brm_draws.jl). No seconds of the two fits yet: the commit that added
+# them ran neither.
 brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
 
 # The SVI iteration against its JAX program, on the CPU: 1,580 s in a process
