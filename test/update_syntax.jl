@@ -875,6 +875,7 @@ end
 
 # ---- calls with keywords, and anonymous functions ------------------------
 @traceable shifted(x; scale, by=0.0) = scale * x + by
+@traceable combined(x, y; more=0.0) = x + 10y + 100more
 @traceable weighted(u; scale, w) = scale * u * w
 @kernel keyword_calls(x, y, scale, by) = begin
     grown = shifted(x; scale)
@@ -935,16 +936,33 @@ const ORDER = quote
     weigh_read!(a=tick!(); k=2a) = begin
         x = a + 10k
     end
+    # A default before the `;` reads the `n` of the state, and not the argument after it.
+    weigh_outside!(a=2n; n=5.0) = begin
+        x = a + 10n
+    end
     update!() = weigh!(tick!(); k=tick!(), l=tick!())
     computed!() = weigh!(tick!(); k=3n)
     defaults!() = weigh_defaults!()
     default_reads!() = weigh_read!()
+    default_outside!() = weigh_outside!()
     read_first!() = begin
         x = shifted(1.0n; scale=tick!())
     end
-    # A name that stands alone before the `;` is read when the call is made.
+    # In a call with a keyword, a name that stands alone before the `;` is read when the call is made.
     read_by_call!() = begin
         x = shifted(n; scale=tick!())
+    end
+    read_by_comma!() = begin
+        x = shifted(n, scale=tick!())
+    end
+    read_two_commas!() = begin
+        x = shifted(1.0, by=n, scale=tick!())
+    end
+    read_beside!() = begin
+        x = combined(n, tick!(); more=1.0)
+    end
+    read_in_order!() = begin
+        x = combined(n, tick!())
     end
     read_keyword!() = begin
         x = shifted(1.0; by=n, scale=tick!())
@@ -953,17 +971,18 @@ end
 @eval @kernel argument_order(n, x) = $ORDER
 @eval function julia_order(method, n, x)
     $(ORDER.args...)
-    getfield((; update!, computed!, defaults!, default_reads!, read_first!, read_by_call!, read_keyword!), method)()
+    getfield((; update!, computed!, defaults!, default_reads!, default_outside!, read_first!, read_by_call!, read_by_comma!,
+        read_two_commas!, read_beside!, read_in_order!, read_keyword!), method)()
     (x, n)
 end
-# The same in the header of a state.
-const HEADER = :(header_order(n, twice=2n; six=3twice))
+# The same in the header of a state, where a default can take `nothing` from one before it.
+const HEADER = :(header_order(n, twice=2n, part=nothing; six=3twice, mine=part))
 @eval @kernel $HEADER = begin
     add!() = begin
-        n += six
+        n += isnothing(mine) ? six : 1.0
     end
 end
-@eval $(Expr(:call, :julia_header, HEADER.args[2:end]...)) = (n + six,)
+@eval $(Expr(:call, :julia_header, HEADER.args[2:end]...)) = (n + (isnothing(mine) ? six : 1.0),)
 
 # ---- what the build decides -----------------------------------------------
 # A branch whose condition is known when the method is built has only its
@@ -1211,7 +1230,7 @@ end
     choice!() = begin
         a += shifted(bucket.structured ? bucket.rounds : n; scale=counted!())
     end
-    add!(v=shifted(bucket.rounds; scale=counted!())) = begin
+    add!(v=shifted(a; by=bucket.rounds, scale=counted!())) = begin
         a += v
     end
     default!() = begin
@@ -2196,7 +2215,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_fixed_keyword" => (beside_step(:keyword!), (7.0,), 0),
         "build_fixed_operand" => (beside_step(:operand!), (10.0,), 0),
         "build_fixed_choice" => (beside_step(:choice!), (10.0,), 0),
-        "build_fixed_in_default" => (beside_step(:default!), (10.0,), 0),
+        "build_fixed_in_default" => (beside_step(:default!), (7.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
     ]
@@ -2338,7 +2357,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # `tick!` adds one to n and returns 2n.
         (string("order_", chop(string(method))) => (owned(S.argument_order, method, (; n, x=0.0), (:x, :n)), S.julia_order(method, n, 0.0), 0)
             for (method, n) in ((:update!, 0.0), (:computed!, 0.0), (:defaults!, 0.0), (:default_reads!, 0.0),
-                (:read_first!, 3.0), (:read_by_call!, 3.0), (:read_keyword!, 3.0)))...,
+                (:default_outside!, 3.0), (:read_first!, 3.0), (:read_by_call!, 3.0), (:read_by_comma!, 3.0),
+                (:read_two_commas!, 3.0), (:read_beside!, 3.0), (:read_in_order!, 3.0), (:read_keyword!, 3.0)))...,
         "order_in_a_header" => (owned(S.header_order, :add!, (; n=1.0), (:n,)), S.julia_header(1.0), 0),
         "passed_update" => (free(S.passed_step!, (; phase..., stepsize=h), (:q, :p); more=(; step_f=S.leapfrog!)), fwd, 2),
         "value_method" => (owned(S.returned, :value!, (; a=1.0, b=0.25), (:a,)), (0.5,), 0),

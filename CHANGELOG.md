@@ -797,23 +797,31 @@ this file. An entry that breaks something a dependant relies on says
     and is the positional argument's now.
   - `update!(z, step!(a); scale=2n)` computed `2n` before the step, and does so
     after it now. `update!(z, 2n; scale=step!(a))` is the other way round.
-  - In a call of a Julia function, `f(2n; k=step!(a))` and
+  - In a call of a Julia function, `f(2n; k=step!(a))`,
+    `f(m.inner.n; k=step!(a))`, `f.(z.n; k=step!(a))` and
     `f(x; by=n, k=step!(a))` read `n` after the step, and do so before it now.
+  - `f(n, k=step!(a))`, `f(n, step!(a), k=1)` and
+    `f(rng.counter, noise=randn(rng))`, with the keyword after a comma, gave `f`
+    the value from before the step, and give it the one from after it now. In a
+    call with a keyword, Julia (1.10 to 1.13) reads a name that stands alone, or
+    a field one dot deep, when it makes the call. With a `;`, as in
+    `f(n; k=step!(a))`, 0.1.95 did so already.
   - `f!(z, u=randn(rng); v=randn(rng))`, called without both: the default of
     `v` drew first, and that of `u` does now.
   - To keep the old numbers, write the old order out:
     `scale = randn(rng); update!(z, randn(rng); scale)`.
-- **Breaking: the default of an argument before the `;` cannot read an argument
-  after it.** In `f!(z, n=2k; k=3)` the default of `n` took the 3. As in Julia,
-  `k` is there what the name means outside the call. The other way round is
-  repaired: in `f!(z, n=2; k=2n)` the default of `k` took `n` from outside.
+- **Breaking: the default of an argument before the `;` does not read the
+  default of one after it.** In `f!(z, n=2k; k=3)`, called without both, the
+  default of `n` took the 3. As in Julia, `k` is there what the name means
+  outside the call. The other way round is repaired: in `f!(z, n=2; k=2n)` the
+  default of `k` took `n` from outside.
+  - Not repaired: where the call gives `k` and leaves `n` out, the default of
+    `n` reads the `k` that was given. Julia reads the one from outside there
+    too.
   - The defaults in the header of a state are declared in this order too. They
     are equations and draw nothing, so a number or an array is what it was. A
     default that names another one which is a named tuple or `nothing` has to
     come after it.
-- A name that stands alone before the `;` is read when the call is made, as in
-  0.1.95 and in Julia up to 1.13: `f(rng.counter; noise=randn(rng))` gives `f`
-  the counter after the draw.
 - **Not repaired: a name that stands alone is read after a step beside it, where
   Julia reads it before.** This holds in `update!(z, rng.counter, randn(rng))`,
   in `update!(z; before=rng.counter, noise=randn(rng))`, in a named tuple and in

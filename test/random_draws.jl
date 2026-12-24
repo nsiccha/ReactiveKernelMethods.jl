@@ -495,6 +495,15 @@ ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(
         @test [first(x.args) for x in statements if Meta.isexpr(x, :kr_call)] == [(:draw,), (:draw_2,)]
         @test last(statements) == call
     end
+    # A field one dot deep that stands alone is read when a call with a keyword is made, as Julia to 1.13 does.
+    # After the `;`, and two dots deep, it is read in its turn.
+    texts(call) = string.(filter(x -> x isa Expr, lowered(:(s.x = $call)).args)[[1, end]])
+    @test last(texts(:(weighed(rng.counter, k=randn(rng))))) == string(:(s.x = weighed(rng.counter, k=draw)))
+    @test last(texts(:(weighed(rng.counter; k=randn(rng))))) == string(:(s.x = weighed(rng.counter; k=draw)))
+    @test texts(:(weighed(0.0; l=rng.counter, k=randn(rng)))) ==
+        [string(:(value = rng.counter)), string(:(s.x = weighed(0.0; l=value, k=draw)))]
+    @test texts(:(weighed(extra.rng.counter; k=randn(extra.rng)))) ==
+        [string(:(value = extra.rng.counter)), string(:(s.x = weighed(value; k=draw)))]
     # This held before the arguments had Julia's order, and has to stay: a draw writes its generator alone, so
     # before a keyword that only draws nothing else is copied, such as a table of data.
     @test last(lowered(:(s.x = weighed(extra.a; l=extra.b, k=randn(rng)))).args) == :(s.x = weighed(extra.a; l=extra.b, k=draw))
