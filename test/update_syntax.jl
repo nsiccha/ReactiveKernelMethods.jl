@@ -857,11 +857,31 @@ end
     unseen!() = begin
         x = sum(picked(v))
     end
-    # The value decides here how `v` is read: by one index or by an array of them. By the alphabet the name of this
-    # method comes before `picked`, and in the text the value of `picked` comes first.
+    # The value decides here how `v` is read: by one index or by an array of them.
     at_picked!() = begin
         part = v[picked(v)]
         x = sum(part)
+    end
+    # The same with a name of its own for the value, under which a hint can give its example.
+    drawing(u) = begin
+        drawn = opaque(u)
+        return drawn
+    end
+    at_drawn!() = begin
+        part = v[drawing(v)]
+        x = sum(part)
+    end
+end
+# `at` is a value of this update, and the state has an input of that name. The last line says that it is an array.
+@kernel pick_late!(t, v) = begin
+    at = opaque(v)
+    part = v[at]
+    t.x = sum(part)
+    t.rows = at
+end
+@kernel late_rows(at, rows, v, x) = begin
+    go!() = begin
+        pick_late!(__self__, v)
     end
 end
 
@@ -3250,16 +3270,34 @@ end
     kernel = resolved_kernel(build(:both!))
     @test :v_result in kernel.have_names && :value in kernel.have_names && :result ∉ kernel.have_names
     # An input's example still gives a layout to a value of the lowering's that no equation gives one, as before.
-    # The input `value` has another layout, so that of the value first in the text is taken, and for all of them.
-    given = (; inputs..., result=[0.0, 0.0], value=1)
-    @test only(values(run!(build(:unseen!; given, bindings=(; opaque=u -> 2 .* u))))) == 6.0
+    alike = (; inputs..., result=[0.0, 0.0], value=[0.0, 0.0])
+    @test only(values(run!(build(:unseen!; given=alike, bindings=(; opaque=u -> 2 .* u))))) == 6.0
     # Without such an example the layout is not known.
     @test_throws "cannot infer sampler layout" compile_state_transition(UpdateSyntax.unnamed_picks, :unseen!, (; v=[1.0, 2.0], x=0.0);
         outputs=(:x,), bindings=(; opaque=u -> 2 .* u))
-    # A decision of the build and the layout at the end go by the same example: `result` says an array of indices,
-    # and `value` one index.
-    given = (; inputs..., result=[1, 1], value=1)
-    @test only(values(run!(build(:at_picked!; given, bindings=(; opaque=u -> [2, 2]))))) == 4.0
+    # The value has both names, one after the other. Where the examples differ, neither says what it is: by one of them
+    # `v` is read by an array of indices, and by the other by one index.
+    bindings = (; opaque=u -> [2, 2])
+    alike = (; inputs..., result=[1, 1], value=[1, 1])
+    @test only(values(run!(build(:at_picked!; given=alike, bindings)))) == 4.0
+    for (result, value) in (([1, 1], 1), (1, [1, 1]))
+        differ = (; inputs..., result, value)
+        said = try
+            build(:at_picked!; given=differ, bindings)
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test occursin(r"those of the inputs `(result|value)` and `(result|value)`, whose examples differ: ", said)
+        @test occursin("`result`", said) && occursin("`value`", said) && occursin("hints=(; drawn=...)", said)
+        # What the refusal says to do.
+        @test only(values(run!(build(:at_drawn!; given=differ, bindings, hints=(; drawn=[1, 1]))))) == 4.0
+    end
+    # An example that the build has read a line by is the layout at the end too, or the text is refused.
+    late(at) = compile_state_transition(UpdateSyntax.late_rows, :go!, (; at, rows=[1, 1], v=[1.0, 2.0], x=0.0);
+        outputs=(:x, :rows), bindings)
+    @test values(run!(late([1, 1]))) == (4.0, [2, 2])
+    @test_throws "a line of the text was read by the example of the input `at`, `Int64`" late(1)
 end
 
 @testset "Calls with keywords and anonymous functions" begin

@@ -20,12 +20,15 @@ _layout_tuple(args) = Tuple(args)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
-    # The example of an input or a hint whose name the lowering gave to a value of its own too, as `result` or `value`,
-    # under the quantity of that value (`_kernel_expanded`). The two have nothing to do with each other, so the example
-    # is asked only where no equation gives the value a layout: that of an opaque result, say.
-    spares::Dict{Symbol,Any}
+    # The example of an input whose name a value of a routine has too, as `result` or `value`, which the lowering gives:
+    # the input and its example, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
+    # each other, so the example is asked only where no equation gives the value a layout: that of an opaque result, say.
+    spares::Dict{Symbol,Pair{Symbol,Any}}
+    # The layouts that the build was told by such an example while the bodies were built (`_layout_found`), each with
+    # the input that the example is of. At the end the quantity must have that layout.
+    told::Dict{Symbol,Pair{Symbol,Any}}
 end
-_SourceLayouts(values, rules) = _SourceLayouts(values, rules, Dict{Symbol,Any}())
+_SourceLayouts(values, rules) = _SourceLayouts(values, rules, Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Pair{Symbol,Any}}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -91,10 +94,12 @@ function _record_layout!(s, name::Symbol, @nospecialize(value))
 end
 
 # The type of the quantity `x` as far as it is known while the bodies are built. For a quantity with a spare example it is
-# that of the layout which the equations written so far give, and else that of the example.
+# that of the layout which the equations written so far give, and where none gives one, that of the example.
 function _type_so_far(s, x::Symbol)
     haskey(s.types, x) && return s.types[x]
-    isnothing(s.layouts) || !haskey(s.layouts.spares, x) ? Any : typeof(something(_layout_found(s, x)))
+    isnothing(s.layouts) || !haskey(s.layouts.spares, x) && return Any
+    found = _layout_found(s, x)
+    isnothing(found) ? Any : typeof(something(found))
 end
 # `to` is a copy of `from`: it has its type where that is known, and else its spare example.
 function _same_type!(s, to::Symbol, from::Symbol)
@@ -105,19 +110,62 @@ function _same_type!(s, to::Symbol, from::Symbol)
     end
     nothing
 end
-# The next of the names `among` that takes its spare example, where no rule can go on: one that has no layout in `found`
-# and that none of the `waiting` rules gives, or else one without a layout; of several the first declared. What the build
-# decides by an example while the bodies are built (`_layout_found`) and what the value gets at the end
-# (`_resolve_layouts!`) are both chosen here, so they are the same example. A quantity is declared where the text first
-# assigns it, so one that a later line copies the value to does not come before it.
+# The next of the names `among` that takes its spare example, where no rule can go on. It has no layout in `found`, and
+# neither it nor another name of the same value is given by a rule that only waits for a layout (`waiting`): that rule
+# says what the value is, and what it waits for comes with a later equation or is refused. Both the build, which decides
+# by such an example while the bodies are built (`_layout_found`), and the end (`_resolve_layouts!`) choose here.
 function _next_spare(s, among, found::Dict{Symbol,Any}, waiting)
     spares = s.layouts.spares
     isempty(spares) && return nothing
     left = Symbol[n for n in keys(spares) if n in among && !haskey(found, n)]
     isempty(left) && return nothing
     sort!(left; by=n -> (get(s.index, n, typemax(Int)), n))
-    given = Set{Symbol}(n for rule in waiting for n in rule.outputs)
-    left[something(findfirst(n -> n ∉ given, left), 1)]
+    given = Set{Symbol}(n for rule in waiting if rule.infer !== only for n in rule.outputs)
+    for n in left
+        names = _names_of_value(s, n, found)
+        isdisjoint(names, given) || continue
+        _check_one_example(s, n, (m for m in left if m in names))
+        return n
+    end
+    nothing
+end
+# The names that the value of `name` has by the copies of the text (`_source_copy`), as far as they have no layout yet.
+function _names_of_value(s, name::Symbol, found::Dict{Symbol,Any})
+    names, pending = Set{Symbol}((name,)), [name]
+    while !isempty(pending)
+        at = pop!(pending)
+        for rule in s.layouts.rules
+            rule.infer === only || continue
+            ends = (only(rule.inputs), only(rule.outputs))
+            at in ends || continue
+            for n in ends
+                n in names || haskey(found, n) || (push!(names, n); push!(pending, n))
+            end
+        end
+    end
+    names
+end
+const _NAME_THE_VALUE = "Give the value a name that no input has, as in `drawn = f(x)`, also where a method returns it, " *
+    "and give its example by that name, `hints=(; drawn=...)`"
+# `others` are names of the value of `name`, each with the example of an input. Where these differ, none says what the
+# value is.
+function _check_one_example(s, name::Symbol, others)
+    input, example = s.layouts.spares[name]
+    for n in others
+        other, differs = s.layouts.spares[n]
+        _same_layout(example, differs) || throw(ArgumentError("the build finds no layout for a value of the text, as that " *
+            "of a call which it cannot look into, and the names of the value are those of the inputs `$input` and `$other`, " *
+            "whose examples differ: `$(summary(example))` and `$(summary(differs))`. $_NAME_THE_VALUE"))
+    end
+end
+# `value` is the layout that the equations give the quantity `name`. What the build was told of it before, by an example,
+# decided how a line is read, so it has to be the same.
+function _check_told(s, name::Symbol, @nospecialize(value))
+    haskey(s.layouts.told, name) || return
+    input, example = s.layouts.told[name]
+    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of the input `$input`, " *
+        "`$(summary(example))`, since a value that it reads has that name and no layout of its own there, and another line " *
+        "says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
 end
 
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
@@ -141,8 +189,10 @@ function _resolve_layouts!(s)
         end
         iszero(missing[i]) && push!(ready, i)
     end
+    foreach(n -> haskey(layouts.values,n) && _check_told(s,n,layouts.values[n]), keys(layouts.told))
     # A layout that is new wakes the rules that waited for it.
     function given!(n, @nospecialize(value))
+        _check_told(s,n,value)
         _record_layout!(s,n,value) || return
         for i in get(waiting,n,())
             missing[i] -= 1
@@ -154,7 +204,7 @@ function _resolve_layouts!(s)
             n = _next_spare(s, keys(s.index), layouts.values,
                 (rule for (i,rule) in enumerate(layouts.rules) if missing[i] > 0))
             isnothing(n) && break
-            given!(n,layouts.spares[n])
+            given!(n,last(layouts.spares[n]))
             continue
         end
         rule = layouts.rules[pop!(ready)]
@@ -171,12 +221,14 @@ function _resolve_layouts!(s)
     isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
     empty!(layouts.rules)
     empty!(layouts.spares)
+    empty!(layouts.told)
     nothing
 end
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
-# is one index or a vector of them (`_source_read`). Nothing is recorded.
+# is one index or a vector of them (`_source_read`). An answer by a spare example is kept in `told`; nothing else is
+# recorded.
 function _layout_so_far(s, name::Symbol)
     found = _layout_found(s, name)
     isnothing(found) ? nothing : something(found)
@@ -198,13 +250,13 @@ function _layout_found(s, name::Symbol)
             append!(pending, rule.inputs)
         end
     end
-    found = copy(layouts.values)
+    found, input = copy(layouts.values), nothing
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
         if isnothing(k)
             n = _next_spare(s, seen, found, rules)
             isnothing(n) && return nothing
-            found[n] = layouts.spares[n]
+            input, found[n] = layouts.spares[n]
             continue
         end
         rule = popat!(rules, k)
@@ -216,6 +268,7 @@ function _layout_found(s, name::Symbol)
             _layout_known(value) && get!(found, n, value)
         end
     end
+    isnothing(input) || get!(layouts.told, name, input => found[name])
     Some(found[name])
 end
 

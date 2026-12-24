@@ -371,6 +371,12 @@ written into) is cut here to what this rule adds.
   to parts of an expression, as `record` or `entry`, and for a name that a
   free update assigns itself: `part = x / 2` in `@kernel bump_half!(t, x)`,
   called by a state with an input `part`.
+  - Where no equation gives such a value a layout, as the array that a
+    function of `bindings` returns, the example of the input of that name
+    still stands for it. Two such inputs whose examples differ were refused
+    there as an "inconsistent sampler layout", and are refused now in words
+    that name both and say what to write: a name of its own for the value,
+    with its example in `hints`.
   - **In C++ an input named `result` has the field `rk_v_result`** in the
     record of inputs, in `cpp_source` and in every NUTS entry. The record of
     the results stays `rk_result`. A kernel of the method (`resolved_kernel`,

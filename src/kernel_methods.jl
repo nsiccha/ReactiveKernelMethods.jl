@@ -559,7 +559,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             if !(name in s.source.entries || name in s.source.build.assigned || _declared(s.source, name))
                 _record_layout!(s.source,slot,layouts.values[name])
             elseif name ∉ something(f.own, ()) || name ∉ s.source.entries
-                layouts.spares[slot] = layouts.values[name]
+                layouts.spares[slot] = name => layouts.values[name]
             end
         end
         if haskey(formals,name)
