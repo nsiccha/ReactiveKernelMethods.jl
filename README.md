@@ -814,7 +814,10 @@ of `WarmupHMCBundle`):
 status in `admitted_draws(...)["outcomes"]`; the draws of an `unfinished` chain
 are in the trace, which `rkm_trace.posterior_blocks(store, fit_manifest,
 include_excluded=True)` reads. `min_completed=chains` waits for every chain and
-selects none by its time, as the native `run!` does by default.
+selects none by its time, as the native `run!` does by default. It also asks
+more of a fit: a single chain that is left out for its divergences, its step
+size or its score then makes the fit `quorum_failed`, and `admitted_draws`
+raises. The outcomes and the draws are then in the batch's manifest and trace.
 
 Three details differ from WarmupHMC:
 
