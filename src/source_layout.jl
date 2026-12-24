@@ -91,12 +91,12 @@ function _same_layout(@nospecialize(a), @nospecialize(b))
 end
 
 # A name keeps a transposed vector as a matrix of one row, whether an equation or an example in `hints` gives
-# it, and `rows` has Julia's own row. An input keeps its example as it is, since a run starts from its entries.
+# it, and `rows` has Julia's own row. The matrix of an input has the entries too, since a run starts from them.
 function _record_layout!(s, name::Symbol, @nospecialize(value))
     layouts = s.layouts.values
     if _has_row(value)
         s.layouts.rows[name] = value
-        name in s.entries || (value = _kept_example(value))
+        value = _kept_example(value, name in s.entries)
     end
     if haskey(layouts, name)
         _same_layout(layouts[name], value) || throw(ArgumentError(
@@ -460,12 +460,14 @@ function _has_flat(@nospecialize(x))
     end
     false
 end
-function _kept_example(@nospecialize(x))
+function _kept_example(@nospecialize(x), entries::Bool=false)
     _has_row(x) || return x
-    x isa _Row && return _array_example(_layout_eltype(x), axes(x), ())
-    fields = Tuple(Any[_kept_example(getfield(x, i)) for i in 1:nfields(x)])
+    x isa _Row && return entries ? _row_matrix(x) : _array_example(_layout_eltype(x), axes(x), ())
+    fields = Tuple(Any[_kept_example(getfield(x, i), entries) for i in 1:nfields(x)])
     x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
 end
+
+_row_matrix(x::_Row{T}) where {T} = Matrix{T}(x)
 
 function _array_example(T, ax, args)
     for a in args

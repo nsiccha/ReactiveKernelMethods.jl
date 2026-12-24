@@ -57,6 +57,9 @@ this file. An entry that breaks something a dependant relies on says
     vector can be one, or a matrix of one row: both are read as the
     transposed vector that the function returns. A function whose type of
     result Julia does not know returns what its example is.
+- **An input that is a transposed vector is a matrix of one row on every
+  target**, with its entries, as a name in the text is. JAX gave it a third
+  axis, so `r .* 2` had the size `(1, 1, n)`, and C++ was refused.
 - **New: `x'` and a product of more than two factors have a shape**, as in
   `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
   `cannot infer sampler layout for`, unless another equation or an example in

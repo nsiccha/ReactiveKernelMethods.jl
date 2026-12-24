@@ -1453,9 +1453,11 @@ end
         @test refused(names_adjoint, (:inner,); hints=(; r)) == said("r", "inner = r * y")
     end
     @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=transpose(x))) == said("r", "inner = r * y")
-    # An input whose example is one. It keeps its entries, from which the run starts.
+    # An input whose example is one. The method keeps a matrix with its entries, from which the run starts.
     @test refused(takes_row, (:inner,); inputs=(; r=transpose(x), y)) == said("r", "inner = r * y")
-    @test only(values(run!(compile_state_transition(scales_row, :go!, (; r=transpose(x)); outputs=(:doubled,))))) == [2.0 4.0 6.0]
+    scales = compile_state_transition(scales_row, :go!, (; r=transpose(x)); outputs=(:doubled,))
+    @test scales.inputs.r isa Matrix{Float64} && scales.inputs.r == [1.0 2.0 3.0]
+    @test only(values(run!(scales))) == [2.0 4.0 6.0]
     # The product into a name that holds a number.
     @test refused(starts_number, (:inner,); inputs=(; x, y, c=1.5)) == said("r", "inner = r * y")
     # An equation whose shape the build does not know, also as a condition: nothing tells the two kinds apart. With

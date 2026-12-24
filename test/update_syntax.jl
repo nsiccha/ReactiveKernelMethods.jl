@@ -578,6 +578,12 @@ end
         total = scale * inner + through
     end
 end
+# An input that is a transposed vector.
+@kernel turns_given(r, A) = begin
+    turn!() = begin
+        turned = 2 .* (r * A)
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -2141,6 +2147,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # Twice x'y is 22, and x'Ay = 19 as above: 2 * 22 + 19.
         "product_by_named_row" => (owned(S.weighed_by_row, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], A=[1.0 0.0; 0.0 2.0],
             scale=2.0), (:total,)), (63.0,), 0),
+        # x'A is [1 4].
+        "input_transposed" => (owned(S.turns_given, :turn!, (; r=transpose([1.0, 2.0]), A=[1.0 0.0; 0.0 2.0]), (:turned,)),
+            ([2.0 8.0],), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),
