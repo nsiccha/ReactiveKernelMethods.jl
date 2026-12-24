@@ -61,7 +61,8 @@ println("TEXT\t", length(RKM.jax_nuts_source(RKM.reactive_nuts_method(; value_an
 """
 
 # A first transition after `FIRST_NUTS`, for two targets no image has seen: one handed
-# to `transition!` as the handle of `bind_julia_oracle`, then one as the function itself.
+# to `transition!` as the handle of `bind_julia_oracle`, then one as the function itself,
+# which `transition!` binds.
 const FIRST_TRANSITION = raw"""
 bound_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 direct_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
@@ -141,16 +142,19 @@ mktempdir() do dir
             # The workload ran its transition through a handle, and the handle is of one type
             # for every target. So a workspace of the workload's types compiles no transition
             # for a new target that is bound, whatever its sizes: 50 coordinates and a depth
-            # of 10 here. Handed the function itself, the transition is compiled for that
-            # function: the trace does name a transition compiled here.
+            # of 10 here. Handed the function itself, `transition!` binds it and runs the same
+            # transition: up to 0.1.95 the trace named a transition compiled for that function,
+            # and now no signature of `transition!` that Julia compiles here names it. (How
+            # many it compiles at all is printed above and not held: the workload makes this
+            # call too, so the image should hold its entry, which no run has shown yet.)
             @test !any(line -> occursin("_BoundJuliaOracle", line), entries)
-            @test any(line -> occursin("direct_target!", line), entries)
+            @test !any(line -> occursin("direct_target!", line), entries)
         end
 
         @testset "the shipped NUTS example compiles no transition where the image has the workload" begin
             # The file a user copies, run as it stands at the top level of a fresh process.
-            # It binds its target, and the workload makes its call, so the trace names no
-            # `transition!` at all: the image holds the one the example runs.
+            # It hands its target over as it is, and the workload makes that call, so the
+            # trace names no `transition!` at all: the image holds the one the example runs.
             trace = joinpath(dir, "example.trace")
             said = Dict{String,String}()
             for line in eachline(on(`$JULIA --trace-compile=$trace -e $SHIPPED_EXAMPLE $EXAMPLE`))

@@ -289,6 +289,93 @@ this file. An entry that breaks something a dependant relies on says
   the declared input under a name that is no entry input, or read the
   declared input itself.
 
+### A target handed to `transition!`: the type of its scalars, and a workspace that calls none
+
+- **Breaking, in a small way: a target handed to `transition!` as itself gets
+  each scalar argument in the type of its prototype.** A method can give a
+  scalar another type than its prototype has: the constant `2` for a quantity
+  prototyped as `0.`, or a binding that returns an `Int`. Up to 0.1.95 the
+  function was then called with the `Int`. It is now called with `2.0`, also
+  for a scalar inside a tuple control, as the C and C++ entries hand a target
+  one. The value is converted as `convert` converts it, so for a prototype of
+  a float it is rounded to that type: a `Float64` to the nearest `Float32`, a
+  large integer to the nearest float. A value that `convert` refuses, 0.5 for
+  a prototype of `Int`, is refused before the target is called, with the
+  quantity's name, the value and both types. **What to change:** nothing where the target takes a number
+  of either type. Where it tells them apart, give the prototype the type the
+  method makes, or write the constant in the prototype's type.
+- **Fixed: a bound target ran into a `TypeError` in such a method.** The
+  handle of `bind_julia_oracle` was refused, by a `TypeError` that named
+  neither the argument nor the quantity, where the same function handed over
+  as itself ran. Both forms now run and get the same value.
+- **Fixed, and a call can meet the refusal: a target handed to a workspace
+  that calls none.** `transition!` on a workspace prepared without
+  `gradient=`, handed a function, ran the kernel's own binding and returned
+  its values. The function was never called, and nothing said so. It is now
+  refused, in the words `bind_julia_oracle` always had: `no reachable gradient
+  call in this workspace`. `prepare_julia(program, prototypes; gradient=:name)`
+  refuses a name that no call of the method has, by the name. **What to
+  change:** name the kernel in `gradient=`, or pass `nothing`, which stays
+  the call for a workspace without a gradient call.
+- **Fixed: a handle bound a second time.**
+  `bind_julia_oracle(workspace, bind_julia_oracle(workspace, f))` returned a
+  handle around a handle, and the first transition failed with a `MethodError`
+  that named an internal type. The bind now returns the handle it is handed.
+
+### `transition!` binds a function that it is handed
+
+- **What a caller gets.** Hand the target over as it is:
+  `transition!(workspace, destinations, oracle!; inputs=args)`. Julia compiles
+  the transition once for a workspace's types, and for a new function only the
+  call of that function. Up to 0.1.95 that took the handle of
+  `bind_julia_oracle`, and a function handed over as itself had the whole
+  transition compiled for it: 1.12 to 1.22 s for NUTS at 0.1.94.
+- **A warm transition allocates nothing, whatever callable is handed over,**
+  where its array arguments are of the prepared types. After a change of
+  target it allocates once, where Julia holds the callable without a box: 16
+  bytes for a closure over one value, 32 for an immutable struct of two
+  numbers, nothing for a top-level function or a mutable struct. A stand-in in
+  plain Julia 1.10 measured it for six kinds of callable in both forms of the
+  call; `test/julia.jl` holds the 0 for a closure that captures an array and
+  for an immutable callable struct, and the 16 and 32 as upper bounds. The
+  package's own run of that test is still to come.
+- **The workspace keeps the function it was last handed alive,** with what
+  that function captures, until it is handed another. A caller who alternates
+  between targets keeps a handle of `bind_julia_oracle` for each; a handle is
+  taken as it is, and a change of target then allocates nothing. Two tasks
+  never share a workspace.
+- **What a function meets that it did not, handed over as itself.** The
+  values a caller gets are equal.
+  - An array argument of another type than the prepared one, a view for one,
+    reaches it as a dense copy, in storage that the workspace allocates at
+    the first such call. Every such call copies. A function that keeps its
+    argument, or compares it by identity, sees the copy.
+  - Julia does not inline it into the transition: one call for each gradient
+    is dispatched at run time, about 65 ns for each gradient of an
+    8-coordinate Gaussian as measured for 0.1.7.
+- **`specialize_julia_oracle(oracle!)`** (new, exported; the name may still
+  change) gives the form of before: a handle that carries the function's
+  type, for which Julia compiles the transition and can inline the target.
+  The function is then called with the arrays the method has.
+- **`prepare_julia(sampler; oracle! = f)` binds once, at preparation.** A
+  prepared sampler is of one type for every target.
+  `oracle! = specialize_julia_oracle(f)` gives the form of before.
+- **The image of an installed package** holds the call a user now makes: the
+  NUTS workload's first transition hands its function over as itself, and its
+  second goes through a handle that the caller keeps. That this adds the entry
+  for a function and drops none is read from the code and not measured.
+  `examples/samplers/nuts.jl` hands its target over as it is.
+- **Not covered: a sampler that has its target in the method**
+  (`hamiltonian_monte_carlo(f; ...)`, `metropolis_hastings`, a NUTS method run
+  without `gradient=`). Its workspace holds the function among its kernels, so
+  its transition is compiled for each target as before.
+- **Open, and not repaired here: what type a scalar has that a method makes in
+  another type than its prototype's.** The Julia driver holds it to the
+  prototype's type at the target's call alone and keeps it as made everywhere
+  else; the C and C++ entries hold it everywhere; the JAX entry holds it
+  within floats or within integers; the reference run keeps the value as
+  written.
+
 ### A build for a new target: Riemannian HMC, and a state with its own methods
 
 - **`riemannian_hmc` is built for a new target by the code Julia already
@@ -480,6 +567,16 @@ this file. An entry that breaks something a dependant relies on says
   pieces built on `BlackJAXRule()` are refused under it.
 - Tested in `test/extensions.jl`: both endings, and that neither names
   `nuts_family`.
+
+### Documents and tests of 0.1.95 corrected
+
+- The README's and the 0.1.95 entry's "the handle allocates nothing" now says
+  for which arguments, and the README's 65 ns says that it was measured for
+  0.1.7.
+- The three sentences of the 0.1.95 entry on `test/builder_new_target.jl` now
+  say that the file holds what it holds on Julia 1.10. On a later Julia its
+  sets, and the one of `test/image_invalidation.jl`, passed without a check;
+  they are now marked skipped there.
 
 ## 0.1.95
 
@@ -692,8 +789,9 @@ this file. An entry that breaks something a dependant relies on says
   again for each new target. The builders now take the target, and the
   bindings made of it, as values whose type Julia does not compile for
   (`@nospecialize`, the rule at the head of `src/bindings.jl`).
-  - **Measured** in one job on one CPU, this change against the commit it
-    stands on, the least and the median of 15 builds in one process of each.
+  - **Measured** in one job on one CPU under Julia 1.10, this change against
+    the commit it stands on, the least and the median of 15 builds in one
+    process of each.
     The HMC example for a new target: 33 and 44 ms, where it took 496 and
     566 ms. The Metropolis example: 32 and 36 ms, where it took 515 and
     547 ms. A further build for the same target: HMC 10 and 13 ms, where it
@@ -717,9 +815,9 @@ this file. An entry that breaks something a dependant relies on says
     Riemannian example for a new target took 0.40 and 0.48 s, where it took
     0.97 and 1.15 s (one build in each of two processes, not the least of
     15 as above).
-  - `test/builder_new_target.jl` holds it: after builds for targets of its
-    own, no signature Julia has made of the six builders holds a target's
-    type.
+  - `test/builder_new_target.jl` holds it on Julia 1.10: after builds for
+    targets of its own, no signature Julia has made of the six builders holds
+    a target's type. On a later Julia the set is skipped and holds nothing.
 - **What `bindings` takes is as before.** `compile_state_transition` with a
   phase point and an update takes a named tuple, and whatever else gives names
   and functions by `pairs`: a `Dict` with `Symbol` keys built before, though
@@ -770,9 +868,10 @@ this file. An entry that breaks something a dependant relies on says
 - **Nothing a builder returns changes.** Each place computes what it computed:
   with `getfield`, with a loop, or in a function that takes the value as
   `@nospecialize`.
-- `test/builder_new_target.jl` holds it: after a NUTS build under each
-  stopping rule, no signature Julia has made of the functions named there
-  holds the type of one kernel, of one routine, or of names of one count.
+- `test/builder_new_target.jl` holds it on Julia 1.10: after a NUTS build
+  under each stopping rule, no signature Julia has made of the functions named
+  there holds the type of one kernel, of one routine, or of names of one
+  count. On a later Julia the set is skipped and holds nothing.
 
 ### A NUTS method for a new target
 
@@ -802,9 +901,10 @@ this file. An entry that breaks something a dependant relies on says
 - **The method that is built is the same.** The bindings have the names, the
   order and the values they had, also where `randomness` names one of them.
   `kernel_method` with pieces takes what it took and hands it on.
-- `test/builder_new_target.jl` holds it: after NUTS builds for two targets of
-  its own, no signature Julia has made of the five builders named there
-  holds a target's type.
+- `test/builder_new_target.jl` holds it on Julia 1.10: after NUTS builds for
+  two targets of its own, no signature Julia has made of the five builders
+  named there holds a target's type. On a later Julia the set is skipped and
+  holds nothing.
 
 ### The image holds the NUTS transition of the shipped example
 
@@ -847,8 +947,10 @@ this file. An entry that breaks something a dependant relies on says
   is dispatched at run time: about 65 ns for each gradient of an 8-coordinate
   Gaussian (2,046 against 2,363 thousand gradients a second), and nothing
   that showed beside the host's spread for a 56-coordinate panel model
-  differentiated by Enzyme (51.2 against 49.5). The handle allocates nothing:
-  both forms allocated the same, none for the Gaussian. There the binding and
+  differentiated by Enzyme (51.2 against 49.5). The handle allocates nothing
+  for arguments of the prepared array types: both forms allocated the same,
+  none for the Gaussian. An array of another type, a view for one, is copied
+  on each call of a bound target, and the target is handed the copy. There the binding and
   a first transition for a new target took 7.6 ms together, and a first
   transition handed the function 703 ms.
 - **Its seconds with this package's own image are not measured yet.** The
