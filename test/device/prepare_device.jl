@@ -156,8 +156,10 @@ end
     @test_throws "the stream `rng`" keep!(keeping, :rng, random_stream(7, 4))
     # One counter for all is no such stream: the keys differ.
     keep!(keeping, :rng, (; key=[c.rng.key for c in drawing], counter=4))
-    @test all(iszero, transition!(keeping, results, (; position=stacked(drawing).position)))
-    @test [s for s in 1:3 if !isempty(differing(part(results, s), expected[s]))] == []
+    # New arrays: `results` holds the right numbers already.
+    fresh = arrays(first(drawing), (:position,), 3)
+    @test all(iszero, transition!(keeping, fresh, (; position=stacked(drawing).position)))
+    @test [s for s in 1:3 if !isempty(differing(part(fresh, s), expected[s]))] == []
 end
 
 @testset "a chain that fails says where, and leaves the others alone" begin
