@@ -42,13 +42,7 @@ end
 # the flag, after which the step size stays fixed.
 #
 # `averaged_step_size`, `adapting` and the settings are fields of the record
-# that the segment runs on. Dual averaging's own state has none of them. The
-# field follows the rule of `dual_averaging_averaged_step_size` for the state
-# beside it: the step size of the start until a transition has adapted
-# (`_dual_averaging_start`), and `exp(log_step_bar)` from the first update on.
-# Its start is `step_size` as it was given, where the function gives
-# `exp(log(step_size))`, so the kernel below writes the field and does not
-# call the function.
+# that the segment runs on. Dual averaging's own state has none of them.
 @kernel _dual_averaging(adaptation, step_size, acceptance_rate, transition, n_transitions) = begin
     adapting = adaptation.adapting
     before = (; mu=adaptation.mu, m=adaptation.m, hbar=adaptation.hbar, log_step=adaptation.log_step,
@@ -84,9 +78,8 @@ end
 # The state after a search found `step_size`, as `warmuphmc_method` starts and
 # restarts dual averaging, adapting. Native and emitted starts share this
 # definition. The averaged step size of a state that no transition has adapted
-# is `step_size`, the rule of `dual_averaging_averaged_step_size` with the
-# step size as it was given: dual averaging's own state has `log_step_bar` at
-# zero then.
+# is `step_size`: that is this record's choice, and no part of dual averaging's
+# own state, whose `log_step_bar` is zero then.
 @traceable function _dual_averaging_start(step_size, settings)
     restart = dual_averaging_restart(step_size)
     (; mu=restart.mu, m=restart.m, hbar=restart.hbar, log_step=restart.log_step,

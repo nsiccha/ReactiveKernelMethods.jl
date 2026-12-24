@@ -43,7 +43,7 @@ export nuts_variates_kernel
 export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes,
        nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state,
     dual_averaging_settings, dual_averaging_start, dual_averaging_restart, dual_averaging_update,
-    dual_averaging_update_used, dual_averaging_averaged_step_size, nuts_step_size_search_method,
+    dual_averaging_update_used, nuts_step_size_search_method,
     nuts_step_size_search_inputs, nuts_step_size_search_locals, nuts_step_size_search_outputs,
     nuts_step_size_search_prototypes, nuts_step_size_search_cpp_source, nuts_step_size_search_cpp_header,
     nuts_variates, nuts_variates_cpp_source, nuts_variates_cpp_header,

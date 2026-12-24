@@ -22,9 +22,8 @@ function _traceable_text(x)
     Expr(:macrocall, Symbol("@traceable"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), x)
 end
 
-# Dual averaging's arithmetic: `dual_averaging_restart`, `dual_averaging_update`,
-# `dual_averaging_update_used` and `dual_averaging_averaged_step_size`, over the
-# record of its state.
+# Dual averaging's arithmetic: `dual_averaging_restart`, `dual_averaging_update`
+# and `dual_averaging_update_used`, over the record of its state.
 include(_traceable_text, "dual_averaging.jl")
 
 # Dual averaging of the logarithm of a step size towards the acceptance rate
@@ -40,14 +39,6 @@ include(_traceable_text, "dual_averaging.jl")
 # with each field's name, and takes the fields of what it returns. A record
 # under a name of its own would be one more value that the state keeps.
 #
-# `average` is the step size to keep, by the text's own function. A state that
-# no update has moved since its restart gives the step size it was restarted
-# from, and not `exp(0)`: a chain that reads `average` before the first `fit!`
-# of an epoch goes on with the step size it had (`warmuphmc_method` with a
-# `stepsize_adaptation_limit` of 0 or 1). The rule is said in that function
-# alone, so every chain that holds this state has it, and so has a package
-# that calls the function on a record of its own.
-#
 # `t` is the iteration as a float. The functions compute it for themselves;
 # the state keeps it under its name, as it did when the arithmetic stood here.
 # A name that a held state keeps is one that an extension cannot use for a
@@ -56,8 +47,7 @@ include(_traceable_text, "dual_averaging.jl")
 @kernel dual_averaging(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
-    average = dual_averaging_averaged_step_size(
-        (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar))
+    average = exp(log_step_bar)
 
     # Start again from `step_size`: the iterates shrink to ten times it.
     restart!(step_size) = begin
