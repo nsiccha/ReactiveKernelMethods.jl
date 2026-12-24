@@ -630,8 +630,13 @@ program it was.
     and a write through it is refused as a write through `pair` is. A copy,
     `mine = copy(pair)`, has values of the observer's own.
   - Still open: a field of an observer under the name of a phase point that
-    no state of the method takes in its header is not refused. No builder of
-    the package has such a phase point, as far as `src/nuts.jl` was read.
+    no state of the method takes in its header is not refused. No method of
+    the five builders has such a phase point. Each gives its method one
+    phase point, `z`, and the three texts of every rule take `z` in their
+    headers (`nuts_trajectory`, `nuts` or `blackjax_nuts`, and
+    `euclidean_refresh`), so an observer's field `z` is refused there. The
+    point is open for a method built from pieces without those texts, which
+    no public name makes.
 - **New: `inputs`.** The same builders take an example of every input that an
   observer adds, as `inputs=(; limit=0.5)`. The example gives the input its
   type, at the method's precision. A value of another kind is refused by the
