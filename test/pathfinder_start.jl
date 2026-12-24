@@ -31,7 +31,7 @@ given_ways() = start_ways(GIVEN; init_radius=nothing)
     control = spherical(v, MODE)
     for (way, run) in enumerate(drawn_ways())
         out = run((; control, rng=random_stream(way)))
-        @test out.usable && out.batches == 1
+        @test out.usable && out.batches == 1 && out.refused == 0
         @test out.inverse_mass ≈ fill(v, N) rtol = 1e-10
         @test out.elbo ≈ N * log(2π * v) / 2 rtol = 1e-10
         @test out.rng.key == way
@@ -130,6 +130,8 @@ end
     end
 end
 
+nowhere(x, control) = NaN, -x
+
 @testset "a given point: at a maximum, near one, and outside of the support" begin
     # The point is `away` standard deviations from the maximum, and the scales are far apart.
     scales = [0.01, 1.0, 100.0, 1.0, 1.0]
@@ -156,11 +158,20 @@ end
         out = run((; position=START, control, rng=random_stream(way), max_iterations=0))
         @test out.usable && out.batches == 3 && out.evaluations == 3
         @test out.position == START && out.inverse_mass == ones(N) && out.elbo == -Inf
-        # A point without a finite density is no start, and the result says so.
+        # A point that is not finite is no start, and no path runs from it.
         out = run((; position=fill(NaN, N), control, rng=random_stream(way)))
-        @test !out.usable && out.batches == 1 && out.evaluations == 1
+        @test !out.usable && out.batches == 0 && out.evaluations == 0
         @test out.inverse_mass == ones(N) && out.elbo == -Inf
     end
+    # Nor is one without a finite density, and the result says so.
+    out = run!(chain_start(nowhere; position=START, init_radius=nothing, rng=random_stream(0)); rng=random_stream(1))
+    @test !out.usable && out.batches == 1 && out.evaluations == 1
+    @test out.position == START && out.inverse_mass == ones(N) && out.elbo == -Inf
+    # A target that does not read a coordinate has a finite density where that one is a NaN. That is no start either.
+    first_alone(x, control) = -x[1]^2 / 2, [-x[1], 0.0]
+    out = run!(chain_start(first_alone; position=[1.0, 0.0], init_radius=nothing, rng=random_stream(0));
+        rng=random_stream(1), position=[1.0, NaN])
+    @test !out.usable && isequal(out.position, [1.0, NaN]) && out.inverse_mass == ones(2)
 end
 
 # A core of the width `CORE` from which the density falls slowly: ℓ = -Σ log(1 + (x / CORE)²). The curvature at the
@@ -196,7 +207,6 @@ end
 # A standard normal density on the points whose coordinates after the first are less than 1e-3 from zero, and no
 # density anywhere else.
 needle(x, control) = maximum(abs, x[2:end]) < 1e-3 ? -sum(abs2, x) / 2 : -Inf, -x
-nowhere(x, control) = NaN, -x
 
 @testset "no finite draw is a result, and no start is one too" begin
     # The path runs along the first axis, and every draw of its Gaussian leaves the support: the iterate is the start.
@@ -227,7 +237,10 @@ end
             rng=random_stream(0))
         for key in 1:5
             out = run!(method; rng=random_stream(key))
-            @test out.usable && out.batches == 1 && isfinite(out.elbo)
+            @test out.usable && out.batches == 1 && out.refused == 4
+            # The second path's Gaussian is the target, so its ELBO is the log of the target's integral. Without the
+            # scale of the units, Σ log `unit`, it would be some 28 higher.
+            @test abs(out.elbo - log(2π * prod(scales))) < 10
             @test maximum(abs, (out.position .- mode) ./ scales) < 8
             @test all(ratio -> 0.2 < ratio < 5, sqrt.(out.inverse_mass) ./ scales)
         end

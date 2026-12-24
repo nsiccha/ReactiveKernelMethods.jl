@@ -374,6 +374,7 @@ end
                 accepted = all(isfinite.(variance)) & all(variance .> 0)
             end
             if trying
+                refused += 1
                 refused_point = best_point
                 refused_score = elbo
                 unit = best_unit
@@ -389,6 +390,7 @@ end
         start_elbo = oftype(first_step, -Inf)
         chosen = false
         batches = 0
+        refused = 0
         calls = 0
     end
 
@@ -411,11 +413,12 @@ end
 
     # A start from the point θ that was given. A path from a maximum has no iterate after its first point, so where θ
     # gives no start a path runs from θ + 0.05 z and then from θ + z, z ~ N(0, I). Where neither gives one the chain
-    # starts at θ itself with a unit metric and the ELBO -∞. Only a θ at which ℓ or g is not finite gives no start.
+    # starts at θ itself with a unit metric and the ELBO -∞. Only a θ that is not finite, or at which ℓ or g is not,
+    # gives no start.
     start_at_point!() = begin
         no_start!()
         origin = position
-        usable = true
+        usable = all(isfinite.(position))
         while usable & !chosen & (batches < 3)
             if batches > 0
                 jitter = oftype(first_step, ifelse(batches == 1, 0.05, 1.0))
@@ -674,12 +677,13 @@ of such a method.
 The results are
 
 - `position` and `inverse_mass`, the point and the variances of the metric, for a warm-up's state or a sampler;
-- `usable`, whether they are a start. It is false where all batches failed, and for a given `position` where the log
-  density or its gradient is not finite there. `position` is then the one of the call and `inverse_mass` is one in
-  every coordinate. **Nothing is raised for it:** ask for it before you use the start;
+- `usable`, whether they are a start. It is false where all batches failed, and for a given `position` that is not
+  finite, or where the log density or its gradient is not. `position` is then the one of the call and `inverse_mass`
+  is one in every coordinate. **Nothing is raised for it:** ask for it before you use the start;
 - `elbo` of the path that gave the start, `-Inf` where its ELBO was not finite and where a given `position` is
   itself the start;
 - `batches`, how many ran, and with a given `position` how many points a path ran from;
+- `refused`, how many paths gave a Gaussian that was refused, so that a second path ran;
 - `evaluations`, how often `value_and_gradient` was called in all;
 - `rng`, the stream after the draws.
 
@@ -724,7 +728,7 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
             span_length=Int(history_length) + 1, chain_start=true, random_start=drawn),
         hints=(; target=(zero(T), q)),
-        outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :evaluations, :rng))
+        outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :refused, :evaluations, :rng))
     draws_from(_checks_entry(chain, _check_settings; sized=(:position,), numbers=keys(numbers)), :rng)
 end
 

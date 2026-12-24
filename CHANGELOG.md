@@ -39,7 +39,11 @@ this file. An entry that breaks something a dependant relies on says
   after one. Of the pairs that a path dropped for their curvature, the check
   asks one: the one with the largest `yᵀdiag(α)y / sᵀy`. And the units of the
   second path come from the last seven iterates of the first one, where
-  WarmupHMC goes back to its sixth pair from the end that was not dropped.
+  WarmupHMC goes back to its sixth pair from the end that was not dropped. A
+  path ends where the norm of the gradient is at most `sqrt(eps)` times
+  `max(1, norm(position))`, or where a step raises the log density `l` by at
+  most `100eps * max(1, abs(l))`; WarmupHMC's path asks for a gradient whose
+  largest entry is at most 1e-8.
 
 ### The L-BFGS methods take no root and no logarithm of a negative number
 
