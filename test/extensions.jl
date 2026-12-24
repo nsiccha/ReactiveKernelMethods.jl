@@ -2795,6 +2795,25 @@ end
         sum_count += 1
     end
 end
+# `leaf_sums` with what the sums compute, read at every leaf after its count: the mean and the spread so far.
+@kernel leaf_spread() = begin
+    sums = shifted_sums(spread_from, spread_total, spread_squares; count=spread_count)
+    observe_initial!(; z) = begin
+        spread_count = 0
+        spread_from = zero(z.position)
+        spread_total = zero(z.position)
+        spread_squares = zero(z.position)
+        spread_mean = zero(z.position)
+        spread_sd = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        spread_count += 1
+        spread_mean = sums.mean
+        spread_sd = sums.sd
+    end
+end
 # `leaf_sums` with the sums held twice in the same three fields: every leaf would be added twice.
 @kernel sums_twice() = begin
     sums = shifted_sums(twin_from, twin_total, twin_squares; count=twin_count)
@@ -3190,6 +3209,16 @@ end
     @test read!(state, :sum_from) == EXT_ARGS.position
     @test read!(state, :sum_total) ≈ vec(sum(moved; dims=1))
     @test read!(state, :sum_squares) ≈ vec(sum(abs2, moved; dims=1))
+    @test read!(state, :sum_count) == n
+    # What the sums compute with that count: the mean and the corrected standard deviation of the leaves' positions.
+    spreading = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(leaf_spread,))
+    spread = reactive_nuts_state(spreading; EXT_ARGS...)
+    run!(spread, spreading)
+    leaves = read!(spread, :leaf_positions)[2:n + 1, :]
+    middle = vec(sum(leaves; dims=1)) ./ n
+    @test read!(spread, :spread_count) == read!(spread, :n_states) == n
+    @test read!(spread, :spread_mean) ≈ middle
+    @test read!(spread, :spread_sd) ≈ sqrt.(vec(sum(abs2, leaves .- middle'; dims=1)) ./ (n - 1))
     # Two states of one observer may be given the same field where one of them writes it and the other reads
     # it. Both sums are less the start that the first state set: with a start of its own, which a new state
     # has as zero, the second would be the sum of the positions themselves.
@@ -3199,6 +3228,7 @@ end
     @test read!(both, :pair_from) == EXT_ARGS.position
     @test read!(both, :pair_total) == read!(both, :more_total) == read!(both, :sum_total)
     @test any(!iszero, read!(both, :more_total))
+    @test read!(both, :sum_count) == read!(both, :pair_count) == n
     # A state may be given a value that another state of the same observer keeps as its own, where it only
     # reads it. It adds what the sums added, in the same order, so the two totals are equal to the last digit.
     watching = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_read_by_another,))
@@ -3207,12 +3237,13 @@ end
     @test read!(watched, :read_again) == read!(watched, :read_total)
     @test read!(watched, :read_total) ≈ read!(both, :sum_total)
     @test any(!iszero, read!(watched, :read_again))
+    @test read!(watched, :read_count) == n
     # The same value told where the update is called, `note!(other, sums.delta)`: the second state reads it at
     # every leaf, after the sums wrote it, and counts what it was told.
     telling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_told_to_another,))
     told = reactive_nuts_state(telling; EXT_ARGS...)
     run!(told, telling)
-    @test read!(told, :other_noted) == n
+    @test read!(told, :other_noted) == read!(told, :heard_count) == n
     @test read!(told, :heard_again) == read!(told, :heard_total)
     @test read!(told, :heard_total) ≈ read!(both, :sum_total)
     # Two states whose updates are both told one field of the observer's own, and both assign the name they
@@ -3383,8 +3414,8 @@ end
     text = refused(() -> build(observers=(leaf_sums_uncounted,)))
     @test occursin("sums has no value for its input count; pass it, or give it a default: the observer " *
         "`leaf_sums_uncounted` gives a state that it holds every value which the state keeps", text)
-    @test occursin("as the `count` of `shifted_sums` does, is a field of the holder's own too: the holder's text assigns " *
-        "it, 0 where it starts the sums and one more beside each `add!`", text)
+    @test occursin("changes while the state is used is a field of the holder's own. The `count` of `shifted_sums` is one: " *
+        "the holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`", text)
 end
 
 end # module KernelExtensions

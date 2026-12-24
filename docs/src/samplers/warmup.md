@@ -143,7 +143,7 @@ When a chain of `warmuphmc_method` changes its centring controls, the halo rows 
 code("src/centering.jl"; from=r"^function _centering_transport", to=r"^end$", limit=20)
 ```
 
-ReactiveKernels differentiates that number: natively with the backend named as `ad_backend`, such as `AutoEnzyme()` after `using Enzyme`, and with `jax.value_and_grad` in the emitted JAX. The target is evaluated once for a change, at the chain's current point.
+ReactiveKernels differentiates that number: natively with the backend named as `ad_backend`, such as `AutoEnzyme()` after `using DifferentiationInterface, Enzyme`, and with `jax.value_and_grad` in the emitted JAX. The target is evaluated once for a change, at the chain's current point.
 
 ## Running a round
 

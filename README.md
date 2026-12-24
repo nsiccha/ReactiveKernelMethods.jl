@@ -963,12 +963,12 @@ through their derivative: with `S` the map from the new frame back to the old
 one, the moved gradient is the gradient of `lj_new(x) - lj_old(S(x)) +
 dot(g_old, S(x))`. ReactiveKernels differentiates this number. `ad_backend`
 names the DifferentiationInterface backend for the native path, as in
-`ad_backend=AutoEnzyme()` after `using Enzyme`; emitted JAX uses
-`jax.value_and_grad`. The backend's package must be loaded when the method is
-built, also where only JAX is emitted. The target is evaluated once per
-change, for the chain's current point. Through 0.1.95 it was evaluated at
-every retained row as well, up to 1,000 times per change with the default
-`recording_target`.
+`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`;
+emitted JAX uses `jax.value_and_grad`. The backend's package must be loaded
+when the method is built, also where only JAX is emitted. The target is
+evaluated once per change, for the chain's current point. Through 0.1.95 it
+was evaluated at every retained row as well, up to 1,000 times per change with
+the default `recording_target`.
 
 An HSGP cell reads its spectral log scale as it is above -110 and floored
 smoothly at -150 below. A cell on that floor (spectral log scale at or below

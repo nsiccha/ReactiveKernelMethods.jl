@@ -1079,9 +1079,11 @@ _held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
     "That is a name of its own header or a field that its own text assigns, as in `$name = $(state.name)(; $n)`" :
     "That is a field which its own text assigns for a value " *
     "that the state's updates write, and an input in its header for one that the state only reads, as in " *
-    "`acc = welford(count, centre, scatter; eye)`. A value that the state only reads and that changes while the state " *
-    "is used, as the `count` of `shifted_sums` does, is a field of the holder's own too: the holder's text assigns " *
-    "it, 0 where it starts the sums and one more beside each `add!`")
+    "`acc = welford(count, centre, scatter; eye)`. $_CHANGING_INPUT")
+# What a state only reads and what changes while the state is used has one place, whoever holds the state.
+const _CHANGING_INPUT = "A value that the state only reads and that changes while the state is used is a field of the " *
+    "holder's own. The `count` of `shifted_sums` is one: the holder's text sets it to 0 where it starts the sums and " *
+    "adds one to it beside each `add!`"
 
 # The inputs that the caller added, behind the method's own in the source.
 function _add_inputs!(source, added::NamedTuple)

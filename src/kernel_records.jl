@@ -449,7 +449,8 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
         isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`" :
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`. A carried value " *
+                "that no update writes stays what it was at entry. $_CHANGING_INPUT" :
             _held_lacks(s, name, state, n)))
         getfield(state.defaults, n)(scope)
     end

@@ -1245,9 +1245,10 @@ ReactiveKernels (a `KernelSpec`, or a `PureKernel`) of the position in the
 model's own coordinates, with one result. The method maps a chain's position
 to these coordinates and adds the log Jacobian where there are centring cells,
 and `ad_backend` names the DifferentiationInterface backend that differentiates
-the whole, as in `ad_backend=AutoEnzyme()` after `using Enzyme`. Emitted JAX
-differentiates it with `jax.value_and_grad`. Every form of the method has the
-target inside, as with a `PureKernel`.
+the whole, as in `ad_backend=AutoEnzyme()` after
+`using DifferentiationInterface, Enzyme`. Emitted JAX differentiates it with
+`jax.value_and_grad`. Every form of the method has the target inside, as with a
+`PureKernel`.
 
 Where the prototype has `data`, the target reads them: the model is
 `logdensity(position, data)`, and a `value_and_gradient` of either kind is
@@ -1279,12 +1280,12 @@ use retained halo rows for slope and scale selection and whole-chain checks.
 
 A prototype that adapts its centring also names `ad_backend`, the
 DifferentiationInterface backend that differentiates the frame's two maps, as
-in `ad_backend=AutoEnzyme()` after `using Enzyme`. When a chain changes its
-controls, each retained halo row's gradient is taken into the new frame
-through that derivative, and the target is evaluated once, for the chain's
-current point. Emitted JAX differentiates the maps with `jax.value_and_grad`
-and does not use the backend, but the method is built with it. With fixed
-controls only `logdensity` reads `ad_backend`.
+in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
+When a chain changes its controls, each retained halo row's gradient is taken
+into the new frame through that derivative, and the target is evaluated once,
+for the chain's current point. Emitted JAX differentiates the maps with
+`jax.value_and_grad` and does not use the backend, but the method is built with
+it. With fixed controls only `logdensity` reads `ad_backend`.
 
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
@@ -1368,7 +1369,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
         "give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, " *
         (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
     isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
-        "name the backend that differentiates `logdensity`, as in `ad_backend=AutoEnzyme()` after `using Enzyme` " *
+        "name the backend that differentiates `logdensity`, as in `ad_backend=AutoEnzyme()` after " *
+        "`using DifferentiationInterface, Enzyme` " *
         "(a DifferentiationInterface backend)"))
     holds_data = haskey(prototype, :data)
     data_type = holds_data ? typeof(prototype.data) : nothing
@@ -1381,7 +1383,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
             throw(DimensionMismatch("level states need both c and phi"))
         isnothing(ad_backend) && throw(ArgumentError(
             "the prototype adapts its centring: name the backend that differentiates the frame's maps, " *
-            "as in `ad_backend=AutoEnzyme()` after `using Enzyme` (a DifferentiationInterface backend). " *
+            "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`. " *
             "It takes the retained gradients into a new frame when a chain changes its controls"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
