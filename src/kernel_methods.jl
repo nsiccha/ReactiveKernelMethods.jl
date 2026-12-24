@@ -158,8 +158,9 @@ mutable struct _BuildFrame
     homes::Dict{Symbol,Any}          # a name that holds a value of the build => what it stood for before
     floor::Int                       # the branches and loops of the run that were open where the update began
     own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
+    early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
 end
-_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}())
+_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(), Set{Symbol}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -1961,6 +1962,11 @@ function _kr_block(x, env, line, caller, derived)
         known = _kr_begin_static(env,_kr_static(last(assignment.args),env))
         return _kr_call(:_kernel_noted,env,QuoteNode(name),known,
             Expr(:->,Expr(:tuple),_kr_block(assignment,env,line,caller,derived)))
+    elseif x.head === :kr_early
+        # Statements, after the build is told the names of `_hold!` among them (`_BuildFrame`).
+        names, statements = x.args
+        code = _kr_block(statements,env,line,caller,derived)
+        return isempty(names) ? code : Expr(:block,_kr_call(:_kernel_early!,env,QuoteNode(names)),code)
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)
@@ -2418,7 +2424,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
-    body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    body, returns, added, early = _lower_method(caller,name,[pos;kw],body; methods,pure)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
@@ -2433,14 +2439,14 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     # A default is an assignment the update makes when its caller omits the
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
-    stated, defaults = defaults, Pair{Symbol,Any}[]
+    stated, defaults, held = defaults, Pair{Symbol,Any}[], Dict{Symbol,Any}()
     for (n,x) in stated
         # `rng = nothing`: the caller may leave the argument out, and it then has no value.
         if x === :nothing
             push!(defaults,n => nothing)
             continue
         end
-        block, _, fresh = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        block, _, fresh, held[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
         append!(reserved,fresh)
         append!(locals,fresh)
         push!(defaults,n => block)
@@ -2465,7 +2471,9 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
     built = _kr_mark_known(body,once,added,env)
     # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
-    built = _kr_block(built,env,line,caller,false)
+    built = _kr_block(Expr(:kr_early,early,built),env,line,caller,false)
+    # The names that hold a value in the text of a default, as in the body.
+    map!(((n,block),) -> n => isnothing(block) ? block : Expr(:kr_early,held[n],block),defaults,defaults)
     refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
     isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
     isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
