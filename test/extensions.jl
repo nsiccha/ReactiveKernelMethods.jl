@@ -988,7 +988,7 @@ end
 # values that the method computes, and the `inverse_mass` of a low-rank metric stands for one quantity,
 # the three parts of the metric in one value (`_metric_groups`). A point passes a record, the phase point.
 @kernel copies_metric(inverse_mass) = begin
-    kept = copy(inverse_mass)
+    metric_copy = copy(inverse_mass)
     observe_initial!() = begin
         asked = 1
     end
@@ -1004,17 +1004,19 @@ end
 # nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
 # an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
 # "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
+# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
+# the logger prints a longer value with its middle left out.
 ext_probe(f) = try
     f()
 catch err
-    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 600)
+    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
 end
 
 @testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin
     owned(method, stem) = join(sort!([String(n) for n in keys(method.graph.index) if startswith(String(n), stem)]), ", ")
     metric = ext_probe() do
         method = nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(copies_metric,))
-        "built, with the quantities under `kept`: (" * owned(method, "kept") * ")"
+        "built, with the quantities under `metric_copy`: (" * owned(method, "metric_copy") * ")"
     end
     copied = Ref{Any}(nothing)
     point = ext_probe() do
@@ -1022,9 +1024,13 @@ end
         "built, with the quantities under `held`: (" * owned(copied[], "held") * ")"
     end
     # An entry that is asked by name for a field of the copy of the phase point which the observer does not write.
+    # The observer writes at a leaf alone, so the entry is the one for these outputs (`entry_for`): the entry
+    # for the method's own outputs holds no value of `seen`, and would be refused for that and not for the copy.
     named = isnothing(copied[]) ? "not asked: the method was not built" : ext_probe() do
+        local method, outputs
         method = copied[]
-        resolve_method(method; valid=nuts_inputs(method), outputs=(nuts_outputs(method)..., :seen, :held_position))
+        outputs = (nuts_outputs(method)..., :seen, :held_position)
+        resolve_method(method; valid=entry_for(method, outputs), outputs)
         "an entry with the outputs `seen` and `held_position` is made"
     end
     @info "probe: an observer copies the low-rank metric" outcome = metric
@@ -1710,6 +1716,7 @@ end
     # A segment of three transitions. The observer starts again at every
     # transition, so it holds the leaves of the last one.
     segment(; kwargs...) = begin
+        local prototypes, outputs  # this set has the two names below, for the leaf step
         method = nuts_segment_method(; value_and_gradient=target, kwargs...)
         prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
         outputs = (nuts_segment_outputs(method)..., (haskey(method.graph.index, :visited) ? (:visited,) : ())...)
