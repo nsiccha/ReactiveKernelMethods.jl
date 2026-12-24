@@ -35,9 +35,11 @@ Preferences = "1"
 # down when a round has run an older one.
 PythonCall = "0.9.37"
 ReactiveKernels = "0.2.267"
-# 0.5.25 repairs a deadlock between its cache of bodies and Julia's compiler
-# lock, which two threads can meet. The names used here are in 0.5.13 already.
-RuntimeGeneratedFunctions = "0.5.25"
+# 0.5.27 holds two repairs that the Julia driver needs. Before its pull
+# request 157, bodies that differ only in leaves which print alike had one id
+# and ran one body. Before 158, a local named `id`, `argnames` or `cache_tag`
+# did not compile.
+RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2"
 Treebars = "0.1.14"
 julia = "1.10"
