@@ -33,6 +33,26 @@ end
 @kernel _nuts_lowrank_momentum(metric, z) = begin
     momentum = _lowrank_momentum(metric[1], metric[2], metric[3], z)
 end
+# The same for a matrix M⁻¹ = L L': L'⁻¹ z has the covariance (L L')⁻¹ = M.
+# The factor is a 64-bit one, and the momentum has the type of z.
+@kernel _dense_momentum(metric, z) = begin
+    lower = ReactiveKernels.rk_cholesky_lower(metric)
+    momentum = oftype.(z, transpose(lower) \ z)
+end
+
+# The momentum's draw from a stream (`_stream_momentum`) for these two metrics:
+# the same normal numbers, rounded to the chain's type and mapped as above.
+@kernel _stream_dense_momentum(key, position, inverse_mass) = begin
+    normals = oftype.(position, random_normals(random_fold(key, 0), 0, length(position)))
+    (; momentum) = _dense_momentum(inverse_mass, normals)
+    tree_key = key
+end
+@kernel _stream_lowrank_momentum(key, position, inverse_mass) = begin
+    normals = oftype.(position, random_normals(random_fold(key, 0), 0, length(position)))
+    (; momentum) = _nuts_lowrank_momentum(inverse_mass, normals)
+    tree_key = key
+end
+const _STREAM_MOMENTA = (; dense=_stream_dense_momentum, lowrank=_stream_lowrank_momentum)
 
 @kernel _nuts_error(initial, energy) = begin
     delta = initial - energy

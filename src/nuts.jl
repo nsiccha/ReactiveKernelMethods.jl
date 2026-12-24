@@ -423,6 +423,17 @@ end
     end
 end
 
+# One transition of a chain whose draws come from a stream. The state carries
+# the number of the transition, counted from 1, and moves it on, so that who
+# runs the chain folds no key and counts nothing.
+@kernel _nuts_chain_step(chain_key, transition) = begin
+    chain_step!() = begin
+        key = transition_key(chain_key, transition)
+        step!()
+        transition += 1
+    end
+end
+
 const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
@@ -574,6 +585,10 @@ the method does not have, by name, as in `inputs=(; limit=0.5)`. A floating-poin
 example's type: a real number for a floating-point input, an integer for an integer, a flag for a flag,
 an array of as many dimensions for an array. Any other value is refused, and a whole floating-point
 number such as `2.0` is no integer. `rule` is also a [`NUTSRule`](@ref).
+
+With `randomness=nuts_randomness(:stream)` the method draws its own random numbers. It then takes the chain's
+key, one integer, and the number of the transition, `chain_key` and `transition`, in place of `key`, and
+returns `transition` one higher. See [`nuts_randomness`](@ref).
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
@@ -597,9 +612,13 @@ Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and
     # stays an integer. `pieces` takes the texts with what `merge` added to them.
     # No example has a name that the method has (`_add_inputs!`, `_check_added`).
     added = _examples(T, inputs)
-    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
-    only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),
-        _nuts_bindings(T, family, metric, value_and_gradient, randomness);
+    # With a stream the transition runs under a driver of its own, which makes
+    # its key. The texts of every other method stay as they are.
+    stream = _draws_from_stream(randomness)
+    driver, entry, chain = stream ? ((_nuts_chain_step,), :chain_step!, _NUTS_CHAIN) : ((), :step!, (;))
+    pieces = _nuts_method_pieces(rule, metric, driver; pieces, layers, observers, added=keys(added))
+    only(_pieces_method(_nuts_source(T, metric, record_leaves; chain, added), pieces, (entry,),
+        _nuts_bindings(T, family, metric, value_and_gradient, _nuts_draws(randomness, T, metric));
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT)))
 end

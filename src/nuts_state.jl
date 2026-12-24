@@ -10,7 +10,8 @@
 const _NUTS_EXAMPLE = (; dimension=5, max_depth=7, directions=2, transitions=3)
 
 # Values that only the bound functions read: the key and what the randomness
-# makes of it, and the target's control. They have no layout of their own.
+# makes of it, and the target's control. They have no layout of their own. The
+# keys of a stream do: they are integers that the method itself computes.
 const _NUTS_OPAQUE = (:key, :tree_key, :subtree_key, :choice_key, :control)
 
 # The tape of a recording method: one row per state, the initial one first.
@@ -26,19 +27,34 @@ _nuts_tape(::Type{T}, rows, d) where {T} = (; leaf_positions=zeros(T, rows, d), 
 # `added` are the examples of the inputs that the builder's caller adds for an
 # extension. They join the source behind the method's own inputs, and none has
 # a name that the source has by then (`_add_inputs!`, kernel_extensions.jl).
-function _nuts_source(::Type{T}, metric, record; inputs=(;), added=(;), hints=(;)) where {T}
+# `chain` are the entry values that name the draws where they come from a
+# stream (`_NUTS_CHAIN`), and empty for any other randomness.
+function _nuts_source(::Type{T}, metric, record; chain=(;), inputs=(;), added=(;), hints=(;)) where {T}
     d, depth = _NUTS_EXAMPLE
     q = zeros(T, d)
+    key = isempty(chain) ? nothing : zero(Int64)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
     entry = (; step_size=one(T), max_depth=depth, divergence_threshold=one(T), tape...)
-    results = (; kinetic_velocity=q, drift_velocity=q, momentum0=q, tree_key=nothing, subtree_key=nothing,
-        choice_key=nothing, forward=false, take=false)
-    source = _phase_source(T, metric; before=(; key=nothing), inputs=merge(entry, inputs), hints=merge(results, hints))
+    results = (; kinetic_velocity=q, drift_velocity=q, momentum0=q, tree_key=key, subtree_key=key,
+        choice_key=key, forward=false, take=false)
+    source = _phase_source(T, metric; before=(; key, chain...), inputs=merge(entry, inputs),
+        hints=merge(results, hints))
     for name in _NUTS_OPAQUE
-        source.types[name] = Any
+        (isempty(chain) || name === :control) && (source.types[name] = Any)
     end
     _add_inputs!(source, added)
 end
+
+# Whether the draws of a NUTS method come from a stream, by the layout of a key
+# that the method makes: an integer with a stream, and nothing with any other
+# randomness. The name of an input would not tell, since an extension's input
+# may have it on another method.
+_nuts_from_stream(graph::MethodGraph) =
+    !isnothing(graph.layouts) && get(graph.layouts, :tree_key, nothing) isa Int64
+
+# What a transition with a stream takes in place of a key: the chain's key and
+# the number of the transition.
+const _NUTS_CHAIN = (; chain_key=zero(Int64), transition=1)
 
 # The source of a method on the Euclidean phase point of a metric: its entry
 # at the example and examples for what the target and the metric return. The
@@ -123,6 +139,8 @@ end
 # and the controls; the tape of a recording method is made inside.
 const _NUTS_ARGUMENTS = (:key, :position, :logdensity, :gradient, :step_size, :inverse_mass, :control,
     :max_depth, :divergence_threshold)
+const _NUTS_STREAM_ARGUMENTS = (keys(_NUTS_CHAIN)..., Base.tail(_NUTS_ARGUMENTS)...)
+_nuts_arguments(graph::MethodGraph) = _nuts_from_stream(graph) ? _NUTS_STREAM_ARGUMENTS : _NUTS_ARGUMENTS
 # An array of zeros. Each axis is `:dimension`, `:max_depth`, `:tape` (the
 # 2^max_depth rows of the tape) or a number.
 struct _Zeros
@@ -147,8 +165,8 @@ function _nuts_starts(graph::MethodGraph, inputs)
         x isa _ArrayLayout && return _Zeros(first(typeof(x).parameters), map(axis, x.dims))
         throw(ArgumentError("no entry value for a $(typeof(x)) of the NUTS workspace"))
     end
-    added = _nuts_added(graph, inputs)
-    Pair{Symbol,Any}[name => (name in _NUTS_ARGUMENTS || name in added ? name :
+    added, own = _nuts_added(graph, inputs), _nuts_arguments(graph)
+    Pair{Symbol,Any}[name => (name in own || name in added ? name :
             haskey(_NUTS_KEY_STARTS, name) ? _NUTS_KEY_STARTS[name] :
             name in _NUTS_TAPES ? _Zeros(T, name in (:leaf_positions, :leaf_gradients) ? (:tape, :dimension) : (:tape,)) :
             start(kept[name])) for name in inputs]
@@ -224,7 +242,7 @@ function _as_example(name::Symbol, T, @nospecialize(value))
 end
 _added_value(graph::MethodGraph, name::Symbol, @nospecialize(value)) = _as_example(name, _input_type(graph, name), value)
 _nuts_added(graph::MethodGraph, inputs) =
-    _added_inputs(graph, inputs, (_NUTS_ARGUMENTS..., keys(_NUTS_KEY_STARTS)..., _NUTS_TAPES...))
+    _added_inputs(graph, inputs, (_nuts_arguments(graph)..., keys(_NUTS_KEY_STARTS)..., _NUTS_TAPES...))
 
 # Every quantity's value, in the method's order, for a `prototypes` function
 # that has made `values` of its own. What is missing there is an input that an
@@ -397,9 +415,9 @@ end
 Ordered arguments to resolve_method for a NUTS transition: the values the
 transition reads at entry, in the order of the method's sources, then the
 target's `logdensity` and `gradient` at the start when `cached`. These are
-the chain state and the controls (`key`, `position`, `inverse_mass`,
-`control`, `step_size`, `max_depth`, `divergence_threshold`) and what the
-schedule cannot show to be written first: the arrays of the runs that wait,
+the chain state and the controls (`key`, or `chain_key` and `transition` with
+a stream, then `position`, `inverse_mass`, `control`, `step_size`,
+`max_depth`, `divergence_threshold`) and what the schedule cannot show to be written first: the arrays of the runs that wait,
 which the method fills one height at a time (`pending_...`), and the two sums
 of a half (`half_weight`, `half_accept`), which it writes in a loop and reads
 after it. The other names follow the sampler's text and can change with it.
@@ -422,17 +440,45 @@ nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
-"""Selected chain state, transition diagnostics, endpoints, and optional leaf tape."""
+"""
+Selected chain state, transition diagnostics, endpoints, and optional leaf tape. A method with a stream has
+`transition` last, the number of the chain's next transition.
+"""
 function nuts_outputs(method::MethodSpec)
     common = (:position, :logdensity, :gradient, :energy, :momentum0, :n_states, :depth,
         :num_doublings, :diverged, :turning, :acceptance_rate, _nuts_end(:left)..., _nuts_end(:right)...)
-    haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
+    recorded = haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
+    _nuts_from_stream(method.graph) ? (recorded..., :transition) : recorded
+end
+
+# A keyword that the caller left out, where every value is one that they may give.
+struct _NotGiven end
+# What names the draws of a transition, checked for the randomness of the
+# method: the caller's key, or with a stream the chain's key and the number of
+# the transition, and beside them the key that the method writes before it
+# reads it.
+function _nuts_chain(graph::MethodGraph, @nospecialize(key), @nospecialize(chain_key), @nospecialize(transition))
+    if !_nuts_from_stream(graph)
+        isnothing(chain_key) && isnothing(transition) || throw(ArgumentError(
+            "`chain_key` and `transition` name the draws of a method with a stream (`nuts_randomness(:stream)`), " *
+            "and this method takes the `key` of one transition"))
+        key isa _NotGiven && throw(UndefKeywordError(:key))
+        return (; key)
+    end
+    needs = "give the chain's key, one integer for each chain, and the number of the transition, as in " *
+        "`chain_key=17, transition=1`"
+    key isa _NotGiven || throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`) and " *
+        "makes the key of each transition itself, so it takes no `key`: $needs"))
+    isnothing(chain_key) && throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`): $needs"))
+    root = _stream_root(:chain_key, chain_key)
+    (; key=root, chain_key=root, transition=_stream_number(:transition, isnothing(transition) ? 1 : transition))
 end
 
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
         tree_key=..., subtree_key=..., choice_key=...)
+    reactive_nuts_prototypes(method; chain_key, transition=1, position, ...)
 
 Named entry values and shape exemplars for every intermediate, constructed without
 evaluating the target or drawing randomness. A diagonal inverse mass is a vector,
@@ -440,12 +486,21 @@ a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
 shape (max_depth, length(position)).
+
+A method with a stream (`nuts_randomness(:stream)`) takes `chain_key`, the
+integer that names the chain, and `transition`, the number of the transition
+that the call makes, in place of `key`. A chain counts its transitions from 1.
+The method returns the number one higher, so a state that runs again makes the
+chain's next transition.
 """
-function reactive_nuts_prototypes(method::MethodSpec; key, position, control, step_size,
-        inverse_mass, max_depth::Integer=10, divergence_threshold=1000,
+function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key=nothing, transition=nothing,
+        position, control, step_size, inverse_mass, max_depth::Integer=10, divergence_threshold=1000,
         logdensity=nothing, gradient=nothing, tree_key=key, subtree_key=nothing, choice_key=nothing,
         inputs::NamedTuple=(;))
     graph = method.graph
+    chain = _nuts_chain(graph, key, chain_key, transition)
+    key = chain.key
+    tree_key isa _NotGiven && (tree_key = key)
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
@@ -479,7 +534,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     sub = subtree_key === nothing ? (injected ? (key[3], 1) : key) : subtree_key
     choice = choice_key === nothing ? (injected ? zero(eltype(key[4])) : key) : choice_key
     haskey(graph.index, :leaf_weights) && merge!(values, pairs(_nuts_tape(T, 1 << depth, d)))
-    merge!(values, graph.implicit, pairs((; key, tree_key, subtree_key=sub, choice_key=choice,
+    merge!(values, graph.implicit, pairs((; chain..., tree_key, subtree_key=sub, choice_key=choice,
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
