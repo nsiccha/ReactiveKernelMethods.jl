@@ -155,9 +155,24 @@
     end
 end
 
+# The two results of `psis_log_weights`, each as a function of one result. A kernel that Julia compiles takes one
+# result from each call: ReactiveKernels 0.2.267 prepares no call that a kernel takes apart
+# (`prepare_nonallocating requires single-output recipes`), and prepares a function that takes one apart inside
+# itself. So the smoothing runs once for each of the two; one call with both results serves again when
+# ReactiveKernels prepares it.
+@traceable function _smoothed_log_weights(log_ratios, n)
+    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
+    log_weights
+end
+@traceable function _smoothed_pareto_shape(log_ratios, n)
+    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
+    pareto_shape
+end
+
 # Pareto-smoothed log weights of log ratios, their Pareto shape and the Kish effective size of the weights.
 @kernel _importance_weights(log_ratios) = begin
-    log_weights, pareto_shape = psis_log_weights(log_ratios, length(log_ratios))
+    log_weights = _smoothed_log_weights(log_ratios, length(log_ratios))
+    pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
     effective_size = kish_effective_size(log_weights, length(log_ratios))
     return log_weights, pareto_shape, effective_size
 end
