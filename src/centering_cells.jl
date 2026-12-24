@@ -286,8 +286,9 @@ end
 @traceable function _centering_block_gradient(x, gradient, control, log_scale, m,
         f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7) where {F1,F2,F3,F4,F5,F6,F7}
     # One vector of the position's length per scored leaf on the native path:
-    # 80 bytes at two coordinates, where the leaf score that reads it allocates
-    # several thousand (benchmark/centering/round_bytes.jl).
+    # 80 bytes at two coordinates. The leaf score that reads it allocates 336
+    # at two cells and 11 candidates, prepared alone (`KNOWN_ALLOCATIONS` in
+    # test/claims_samplers.jl).
     scored = copy(gradient)
     for p in eachindex(m.effect)
         base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
