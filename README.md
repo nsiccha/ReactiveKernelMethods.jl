@@ -1407,7 +1407,10 @@ queue, temperatures tuned but not yet sampled, the ladders being sampled, the
 quorum inputs and the reports, with the traces written so far. Commits are spaced
 as for other lane batches. A resume continues on the physical lane count the batch
 started with, and refuses a device that cannot fit it. On a CPU, the resumed batch
-writes the same trace blocks and outcomes as an uninterrupted one.
+writes the same trace blocks and outcomes as an uninterrupted one. The batch's first
+commit follows the sizing of its lanes. A batch that stops before it, as when the
+sizing finds no room on the card for one ladder, leaves no manifest: `resume=True`
+starts it again in the same folder and goes on to the batches after it.
 
 ## Development
 

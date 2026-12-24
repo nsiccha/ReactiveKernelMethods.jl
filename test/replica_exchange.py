@@ -291,6 +291,48 @@ def check_resume(gaussian, methods, output):
               "the resumed batch reproduced every trace block and outcome")
 
 
+def check_stop_before_checkpoint(gaussian, methods, output):
+    """Stop a replica batch while its lanes are sized, then resume the run.
+
+    Sizing the lanes comes before the batch's first lane checkpoint, and on a
+    card it compiles the stages and can raise `MemoryError`. The resume must
+    start that batch again in its own folder and run the batch after it, and
+    both must give what a run that never stopped gives.
+    """
+    fixture = output / "early-stop"
+    fixture.mkdir(parents=True)
+    for name in ("export.json", "method.py"):
+        shutil.copyfile(gaussian / name, fixture / name)
+    (fixture / "model.py").write_text(MODEL)
+    bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=2,
+        min_completed=1, init="start", steps=4, draws=16)
+    # Two fits with batch_size 1 are two batches: the stop is in the first.
+    jobs = [FitJob(f"fit{i}", {"separation": 1.}, seed=4200 + i) for i in range(2)]
+    options = dict(batch_size=1, segment_draws=bundle.segment_length)
+    reference = run_fits(bundle, jobs, output / "never-stopped", **options)
+    assert all(a["status"] == "complete" for a in reference["attempts"].values()), reference["attempts"]
+    run = output / "stopped-early"
+    with patch("rkm_replica.replica_lane_plan", side_effect=MemoryError("no room for one ladder")):
+        with np.testing.assert_raises_regex(MemoryError, "no room for one ladder"):
+            run_fits(bundle, jobs, run, **options)
+    stopped = fit_ledger(run)["attempts"]
+    assert stopped["fit0"]["status"] == "interrupted" and stopped["fit0"]["error_type"] == "MemoryError", stopped
+    assert stopped["fit1"]["status"] == "pending", stopped
+    ledger = run_fits(bundle, jobs, run, resume=True, **options)
+    assert ledger["attempts"] == reference["attempts"], ledger["attempts"]
+    for job in jobs:
+        group = ledger["attempts"][job.fit_id]["group"]
+        store = Store(run / group)
+        final = store.manifest()
+        # Nothing was committed to continue from: the batch ran from its start.
+        assert "resumed_at_rounds" not in final and "lane_state" not in final
+        assert not list(store.directory.glob("*.npz"))
+        expected = Store(output / "never-stopped" / group).manifest()
+        assert final["fits"] == expected["fits"] and final["rounds"] == expected["rounds"], job.fit_id
+    print("stopped while the first batch's lanes were sized: the resume ran that batch from its start and "
+          "the batch after it, each with the trace blocks and outcomes of a run that never stopped")
+
+
 def check_centering(export, methods, output):
     bundle = ReplicaExchangeBundle(export, methods=methods, temperatures=[0, .2, 1], chains=3,
         min_completed=3, init="start", steps=6, draws=512)
@@ -324,3 +366,4 @@ if __name__ == "__main__":
         check(*paths)
         check_failure(*paths)
         check_resume(*paths)
+        check_stop_before_checkpoint(*paths)
