@@ -592,6 +592,52 @@ end
         redouble!(rate)
     end
 end
+# A free update owns the names that it assigns. A call in it calls the function of that name all the same,
+# as in an update of a state: a function of `bindings`, or a kernel of the module.
+@kernel doubles_free!(state) = begin
+    double = double(state.a)
+    state.y = double + 1
+end
+# The call of the second round meets the value that the first round left.
+@kernel doubles_free_twice!(state) = begin
+    for _ in 1:2
+        double = double(state.a) + 1
+        state.a = double
+    end
+    state.y = state.a
+end
+# The name becomes the record of the kernel's two results.
+@kernel pair_free!(state) = begin
+    pair = pair(state.a, state.rate)
+    state.y = pair.value + pair.slope
+end
+@kernel tangent_free!(state) = begin
+    tangent_at = tangent_at(state.a, state.rate, curve)
+    state.y = tangent_at.line - tangent_at.height
+end
+# A function of the module, called where `bindings` has none of that name.
+trebled(x) = 3x
+@kernel trebles_free!(state) = begin
+    trebled = trebled(state.a)
+    state.y = trebled
+end
+@kernel calls_own_names(a, rate, y) = begin
+    once!() = begin
+        doubles_free!(__self__)
+    end
+    twice!() = begin
+        doubles_free_twice!(__self__)
+    end
+    pair!() = begin
+        pair_free!(__self__)
+    end
+    tangent!() = begin
+        tangent_free!(__self__)
+    end
+    trebles!() = begin
+        trebles_free!(__self__)
+    end
+end
 @kernel touched(x, rate, y) = begin
     t = tangent(x, rate, curve)
     r = curve(x, rate)
@@ -2363,6 +2409,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         s = compile_state_transition(S.named_as_function, :called!, (; a=1.0, y=0.0); bindings=(; double=doubling), outputs=(:y,))
         @test only(values(run!(s))) == 3.0
         @test only(values(transition!(prepare_julia(s)))) == 3.0
+    end
+    # The same in a free update, whose own the name is. `bindings` is asked before the module, so the last two
+    # cases call two functions: three times 1 by the module's, and twice 1 by the one that is given.
+    @testset "a free update that calls the function whose name it assigns, $name" for (name, bindings, expected) in (
+            (:once!, (; double=doubling), 3.0), (:twice!, (; double=doubling), 7.0), (:pair!, (;), 2.5 * exp(0.75)),
+            (:tangent!, (; curve), 0.75 * exp(0.75)), (:trebles!, (;), 3.0), (:trebles!, (; trebled=doubling), 2.0))
+        start = name in (:pair!, :tangent!) ? 0.5 : 1.0
+        s = compile_state_transition(S.calls_own_names, name, (; a=start, rate=1.5, y=0.0); bindings, outputs=(:y,))
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
     end
     # A name that the state's text assigns is the value also where it is read before the statement that
     # assigns it, and the build has no quantity of that name yet: the equation is built, as in 0.1.93.

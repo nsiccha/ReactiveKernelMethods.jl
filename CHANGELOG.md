@@ -851,6 +851,25 @@ this file. An entry that breaks something a dependant relies on says
   is near.
 - Tested in `test/states_together.jl`.
 
+### An update can call the function whose name it assigns
+
+- A free update such as
+
+  ```julia
+  doubled!(state) = begin
+      double = double(state.a)
+      state.y = double + 1
+  end
+  ```
+
+  calls the function that `bindings` gives as `double`, or the kernel of the
+  module with that name, and `double` is the result after the call, as in an
+  update of a state. Up to 0.1.95 the call in a free update was looked up
+  under the update's own name for its result, and the function was not found.
+- An argument of the update is no such name. A call of it calls what the
+  update was given.
+- Tested in `test/update_syntax.jl`.
+
 ### An argument that an update assigns and does not read again is refused
 
 - **Breaking: such an update is no longer built.** What an update is told is
