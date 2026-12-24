@@ -376,11 +376,11 @@ end
     # the mean of the sizes, gives another length, the shorter one.
     printed = 0.4 * (elapsed / n) * n / (sum(ess[moved]) / count(moved))
     @test expected > printed * (1 + 1e-6)
-    # The coordinate that did not move has a size all the same, the smallest there is: its
-    # sixty copies of 0.3 have a mean that rounds, and with it a variance. The method goes by
-    # the positions and leaves the coordinate out; counted, it would lengthen the result.
-    @test isfinite(ess[still])
-    @test 0.4 * (elapsed / n) * sum(n ./ ess) / D > expected * (1 + 1e-6)
+    # The coordinate that did not move has no size, though its sixty copies of 0.3 have a mean
+    # that rounds, and with it a variance: the estimator asks whether its values change, as the
+    # method asks it of the positions, and the coordinate is left out.
+    @test isnan(ess[still])
+    @test foldl(+, positions[still, :]) / n != START[still]
     # The mean itself, on these positions and where no coordinate moved: there it has no value,
     # and the stage leaves the length as it is.
     @test RKM.mean_inverse_effective_sample_size(positions, n) ≈ steps_for_a_draw / n rtol = 1e-12

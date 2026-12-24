@@ -44,26 +44,58 @@ end
 @testset "dual averaging is written once" begin
     for T in (Float32, Float64)
         settings = (; target=T(0.8), gamma=T(0.05), t0=10, kappa=T(0.75))
-        state = (:da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar)
-        start = NamedTuple{state}(RKM._dual_averaging_restart(T(0.3)))
+        fields = (:mu, :m, :hbar, :log_step, :log_step_bar)
+        state = map(n -> Symbol(:da_, n), fields)
+        held(record) = NamedTuple{state}(values(record))
+        # The text is the four functions of `src/dual_averaging.jl` over the record of the state. The
+        # state's updates call the first three and take the fields of what they return, and so does the
+        # rule of the NUTS segment; the state's `average` is the fourth. The arithmetic is written out
+        # here once more, as the updates had it before the functions were their text, so the numbers of
+        # a warm-up are held and not only the two routes.
+        start = dual_averaging_restart(T(0.3))
+        @test keys(start) == fields
+        @test values(start) === (log(T(10)) + log(T(0.3)), 1, zero(T), log(T(0.3)), zero(T))
+        # The step size to keep is that of the restart until an update has run, and from then on the
+        # exponential of the average.
+        @test dual_averaging_averaged_step_size(start) === exp(log(T(0.3)))
         build(update) = compile_state_transition(DenseWindowPieces.step_size_rule, update,
-            (; acceptance=T(0.5), settings..., start...); outputs=(state..., :step_size))
+            (; acceptance=T(0.5), settings..., held(start)...); outputs=(state..., :step_size))
         again, adapt, adapt_used = build(:again!), build(:adapt!), build(:adapt_used!)
-        # `restart!` and `fit!` are the two functions of the NUTS segment's rule.
-        restarted = run!(again; start..., da_log_step_bar=log(T(0.7)))
-        @test values(restarted)[1:5] === RKM._dual_averaging_restart(exp(log(T(0.7))))
-        ours, theirs = start, values(start)
+        # `again!` restarts the state from the step size it keeps. Once an update has run, at iteration
+        # two or later, that is the exponential of the average, whatever the step of the next transition.
+        restarted = run!(again; held(start)..., da_m=2, da_log_step_bar=log(T(0.7)))
+        @test values(restarted)[1:5] === values(dual_averaging_restart(exp(log(T(0.7)))))
+        # A state at the iteration of its restart has averaged no step: its `log_step_bar` is the zero
+        # of the restart. It keeps the step size it was restarted from, and not `exp(0) = 1`.
+        unmoved = run!(again; held(start)...)
+        @test values(unmoved)[1:5] === values(dual_averaging_restart(exp(log(T(0.3)))))
+        # Compiled Julia takes `average` as a call of the same function. The prepared method is held to
+        # the two records the interpreter gave, at the iteration of the restart and after it.
+        prepared = prepare_julia(again)
+        @test values(transition!(prepared; held(start)...))[1:5] === values(unmoved)[1:5]
+        @test values(transition!(prepared; held(start)..., da_m=2, da_log_step_bar=log(T(0.7))))[1:5] ===
+            values(restarted)[1:5]
+        # Stan's update as DynamicHMC and WarmupHMC run it: the first one is iteration two, and the
+        # average takes the step this update proposes.
+        ours, theirs = held(start), start
+        mu, m, hbar, log_step, log_step_bar = values(start)
         for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
-            mu, m, hbar, _, log_step_bar = theirs
-            theirs = (mu, RKM._dual_averaging_update(mu, m, hbar, log_step_bar, acceptance, values(settings)...)...)
+            m += 1
+            t = T(m)
+            hbar += (settings.target - acceptance - hbar) / (t + 10)
+            log_step = mu - sqrt(t) / T(0.05) * hbar
+            log_step_bar += t^T(-0.75) * (log_step - log_step_bar)
+            theirs = dual_averaging_update(theirs, acceptance, values(settings)...)
+            @test values(theirs) === (mu, m, hbar, log_step, log_step_bar)
+            @test dual_averaging_averaged_step_size(theirs) === exp(log_step_bar)
             result = run!(adapt; ours..., acceptance)
             ours = NamedTuple{state}(values(result)[1:5])
-            @test values(ours) === theirs
-            @test result.step_size === exp(theirs[4])
+            @test values(ours) === values(theirs)
+            @test result.step_size === exp(theirs.log_step)
         end
         # BlackJAX's update: the first one is iteration one, and the average
         # takes the step the transition used.
-        ours = start
+        ours, theirs = held(start), start
         mu, m, hbar, log_step, log_step_bar = values(start)
         for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
             t = T(m)
@@ -71,8 +103,11 @@ end
             log_step_bar += t^T(-0.75) * (log_step - log_step_bar)
             log_step = mu - sqrt(t) / T(0.05) * hbar
             m += 1
+            theirs = dual_averaging_update_used(theirs, acceptance, values(settings)...)
+            @test values(theirs) === (mu, m, hbar, log_step, log_step_bar)
+            @test dual_averaging_averaged_step_size(theirs) === exp(log_step_bar)
             ours = NamedTuple{state}(values(run!(adapt_used; ours..., acceptance))[1:5])
-            @test values(ours) === (mu, m, hbar, log_step, log_step_bar)
+            @test values(ours) === values(theirs)
         end
     end
 end

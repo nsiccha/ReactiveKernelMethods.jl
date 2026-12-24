@@ -149,11 +149,16 @@ acceptance probability. See Girolami & Calderhead (2011), generalized leapfrog.
 step it replaces as `next`. It reads its arguments and what they hold, and writes of the phase point
 what the standard step writes.
 """
-function riemannian_hmc(value_and_gradient, metric_and_jacobian;
+Base.@nospecializeinfer function riemannian_hmc(@nospecialize(value_and_gradient), @nospecialize(metric_and_jacobian);
         position::AbstractVector{T}, noise=nothing, uniform=nothing, step_size, n_steps::Integer,
-        control=(), metric_only=nothing, max_iterations::Integer=50, tolerance=32eps(eltype(position)),
+        control=(), @nospecialize(metric_only=nothing), max_iterations::Integer=50, tolerance=32eps(eltype(position)),
         reverse_tolerance=16 * tolerance, cached=nothing,
         bindings::NamedTuple=(;)) where {T<:Union{Float32,Float64}}
+    # The two functions and `metric_only` are of a type of their own for every
+    # target, so the builder takes them as `@nospecialize` and Julia compiles
+    # its text once (the rule at the head of `src/bindings.jl`,
+    # `test/builder_new_target.jl`). `metric_only` comes by keyword, so the
+    # method that sorts the keywords of a call is still made for its type.
     # `bindings` replaces routines of `_RIEMANNIAN_OPEN`.
     replaced = _riemannian_replaced(bindings)
     q = Vector{T}(position)
@@ -173,15 +178,28 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         factor=matrix, precision=matrix, log_volume=zero(T), dH_dq=v)
     V, M = Vector{T}, Matrix{T}
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
-    bindings = (; value_and_gradient=target,
-        metric_and_jacobian=_sampler_binding(:metric_and_jacobian, metric_and_jacobian),
-        factorize=PureKernel(_riemannian_metric_terms; have=(:metric,),
+    # The kernels under their names, in this order: the four of the method, then
+    # `metric_only` where it is given, then the routines that replace one of the
+    # method's. They are gathered as two lists and made into one named tuple,
+    # since `(; bindings..., name=kernel)` is a `merge` that Julia compiles for
+    # the type of each new target. No name of `replaced` is one of the others.
+    names = Symbol[:value_and_gradient, :metric_and_jacobian, :factorize, :position_derivative]
+    kernels = Any[target,
+        _sampler_binding(:metric_and_jacobian, metric_and_jacobian),
+        PureKernel(_riemannian_metric_terms; have=(:metric,),
             want=(:factor,:precision,:log_volume), types=(metric=M,)),
-        position_derivative=PureKernel(_riemannian_position_derivative;
+        PureKernel(_riemannian_position_derivative;
             have=(:gradient,:precision,:velocity,:metric_jacobian), want=:derivative,
-            types=(gradient=V,precision=M,velocity=V,metric_jacobian=Array{T,3})))
-    isnothing(metric_only) || (bindings = (; bindings..., metric_only=_sampler_binding(:metric_only, metric_only)))
-    isempty(replaced) || (bindings = (; bindings..., replaced...))
+            types=(gradient=V,precision=M,velocity=V,metric_jacobian=Array{T,3}))]
+    if !isnothing(metric_only)
+        push!(names, :metric_only)
+        push!(kernels, _sampler_binding(:metric_only, metric_only))
+    end
+    for name in keys(replaced)
+        push!(names, name)
+        push!(kernels, replaced[name])
+    end
+    bindings = NamedTuple{(names...,)}((kernels...,))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
     _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs, bindings, target; hints, random_inputs)
