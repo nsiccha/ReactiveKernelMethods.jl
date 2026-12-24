@@ -3855,6 +3855,32 @@ end
         weighed = sum(weights .* z.position)
     end
 end
+# A table with a column for each coordinate, and an array with an entry for each level of the tree.
+@kernel reads_table(table, levels) = begin
+    observe_initial!() = begin
+        by_level = zero(levels)
+    end
+    observe_leaf!(; z) = begin
+        scores = table * z.position
+    end
+end
+# A text that combines the own axis of a table with that of another array.
+@kernel keeps_misfit(table, observed) = begin
+    observe_leaf!(; z) = begin
+        misfit = observed .- table * z.position
+    end
+end
+# Two arrays whose sizes agree other than by one number: for a number, and for a field.
+@kernel adds_tables(table, offsets) = begin
+    observe_leaf!(; energy_error) = begin
+        shifted = sum(vec(table) .+ offsets) * energy_error
+    end
+end
+@kernel joins_tables(table, offsets) = begin
+    observe_leaf!() = begin
+        joined = vec(table) .+ offsets
+    end
+end
 # A field of the squared dimension, and one of as many entries as a given number says.
 @kernel keeps_products() = begin
     observe_leaf!(; z) = begin
@@ -4273,10 +4299,11 @@ end
         reactive_nuts_method(; value_and_gradient=target, observers=(weighs_position,), inputs=(; weights=ones(5)))
         "a method was built"
     end)
-    @test occursin("a text of an extension fits the sizes of the example this NUTS method was built at, and no other: ", alone)
-    @test occursin("An array given in `inputs` has a size of its own, which a state takes from the value that is given " *
-        "there. The text cannot combine it, entry by entry, with an array that has the size of the position or of the " *
-        "depth", alone)
+    # The refusal shows the equation and the size that the caller gave, and says how the array follows the position.
+    @test occursin("weighed = sum(weights .* ", alone)
+    @test occursin(" fits the sizes of the example this NUTS method was built at, and no other. It has 5 coordinates and a " *
+        "depth of 7, and `weights` has 5 entries in `inputs`.", alone)
+    @test occursin("say so when the method is built, as `axes=(; weights=(:dimension,))`", alone)
     # A length is a name, an integer or a power such as `2^max_depth`. Another expression is refused when
     # the text is read, before there is a method.
     @test_throws "expected a reactive field or method argument, got max_depth + 1" macroexpand(@__MODULE__,
@@ -4388,36 +4415,46 @@ end
         (; seen_n=n, seen_centre=centre, seen_scatter=spread' * spread, over=[Float64(count(>(e), errors)) for e in edges],
             margin=errors[end] .- edges)
     end
-    program = resolve_method(method; valid=nuts_inputs(method; outputs), outputs)
-    for (d, depth, edges) in ((3, 6, [1e-3, 1e-2]), (8, 4, [1e-4, 1e-3, 1e-2]))
+    # The second method is told what the axes of its arrays follow, and the sizes of its examples say nothing.
+    told = build(observers=(leaf_moments, over_edges, reads_table), axes=(; eye=(:dimension, :dimension),
+            table=(:own, :dimension), levels=(:max_depth,)),
+        inputs=(; eye=ones(1, 1), edges=zeros(6), table=ones(1, 1), levels=ones(1)))
+    for (method, fields) in ((method, ()), (told, (:scores, :by_level))),
+            (d, depth, edges) in ((3, 6, [1e-3, 1e-2]), (8, 4, [1e-4, 1e-3, 1e-2]))
+        wanted = (outputs..., fields...)
+        program = resolve_method(method; valid=nuts_inputs(method; outputs=wanted), outputs=wanted)
         args, own = arguments(d, depth, edges)
+        table = [i / 10 - j for i in 1:4, j in 1:d]
+        isempty(fields) || (own = merge(own, (; table, levels=zeros(depth))))
         state = reactive_nuts_state(method; args..., inputs=own)
         # A new state holds the fields at the sizes of what it was given.
         @test size(read!(state, :over)) == size(edges) && size(read!(state, :seen_scatter)) == (d, d)
         run!(state, method)
-        expected = NamedTuple{outputs}(map(name -> read!(state, name), outputs))
+        expected = NamedTuple{wanted}(map(name -> read!(state, name), wanted))
         @test expected.n_states > 2
         for (name, value) in pairs(from_tape(name -> expected[name], edges))
             @test size(expected[name]) == size(value) && expected[name] ≈ value
         end
-        same(got) = all(name -> isequal(got[name], expected[name]), outputs)
+        isempty(fields) || @test expected.scores ≈ table * expected.leaf_positions[expected.n_states + 1, :]
+        isempty(fields) || @test expected.by_level == zeros(depth)
+        same(got) = all(name -> isequal(got[name], expected[name]), wanted)
         values = reactive_nuts_prototypes(method; args..., inputs=own)
-        taken = Tuple(map(name -> values[name], nuts_inputs(method; outputs)))
-        @test same(NamedTuple{outputs}(run_resolved(program, taken...)))
+        taken = Tuple(map(name -> values[name], nuts_inputs(method; outputs=wanted)))
+        @test same(NamedTuple{wanted}(run_resolved(program, taken...)))
         workspace = prepare_julia(check_program(program), values)
-        @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
+        @test same(NamedTuple{wanted}(transition!(workspace, map(name -> destination(values[name]), wanted), nothing;
             inputs=taken)))
         # The entry that makes its workspace itself sizes the start of `margin` by the argument.
-        portable = nuts_transition_kernel(method; outputs, args..., inputs=own)
+        portable = nuts_transition_kernel(method; outputs=wanted, args..., inputs=own)
         given = merge(args, own)
         @test same(invoke_kernel(portable, map(name -> given[name], portable.have)...))
         d == 3 || continue
         # C++, from a caller whose buffers have the sizes that the state has.
-        source = nuts_cpp_source(method; outputs, args..., inputs=own)
-        header = nuts_cpp_header(method; outputs, args..., inputs=own)
+        source = nuts_cpp_source(method; outputs=wanted, args..., inputs=own)
+        header = nuts_cpp_header(method; outputs=wanted, args..., inputs=own)
         lines = output_lines(compile_and_run(source, header, one_call(:nuts_transition, portable.have, given, expected)))
         @test lines[("case", "1")] == "status 0"
-        foreach(name -> @test(parity(lines, 1, "$name", expected[name])), outputs)
+        foreach(name -> @test(parity(lines, 1, "$name", expected[name])), wanted)
     end
 
     # A field that has the size of two arrays asks them to agree. Two arrays that no field follows need not.
@@ -4427,7 +4464,9 @@ end
     apart, together = (; edges=zeros(2), weights=ones(3)), (; edges=[0.1, 0.2], weights=[2.0, 3.0])
     said = "a value that this NUTS method keeps has the size of axis 1 of `edges` and axis 1 of `weights`: the examples " *
         "that its builder was given have one number of entries there. The values given here have "
-    @test occursin(said * "2 and 3. Give them one size", refused(() -> reactive_nuts_state(pair; args..., inputs=apart)))
+    @test occursin(said * "2 and 3. Give them one size. If no text combines them, give each a size of its own when the " *
+        "method is built, as `axes=(; edges=(:own,), weights=(:own,))`",
+        refused(() -> reactive_nuts_state(pair; args..., inputs=apart)))
     whole = reactive_nuts_state(pair; args..., inputs=together)
     run!(whole, pair)
     portable = nuts_transition_kernel(pair; outputs=fields, args..., inputs=together)
@@ -4439,6 +4478,29 @@ end
     run!(free, tables)
     @test read!(free, :summed) != 0
 
+    # An array that `axes` names is refused by name at another size, by a state and by the entry.
+    args, own = arguments(3, 5, zeros(2))
+    whole = merge(own, (; table=ones(2, 3), levels=zeros(5)))
+    portable = nuts_transition_kernel(told; outputs=(nuts_outputs(told)..., :seen_scatter, :scores, :by_level), args...,
+        inputs=whole)
+    call_told(given) = invoke_kernel(portable, map(name -> merge(args, given)[name], portable.have)...)
+    @test size(call_told(whole).by_level) == (5,)
+    for (bad, words, there) in (((; eye=ones(3, 4)), "axis 2 of the input `eye` has as many entries as the position", "4 there and not 3"),
+            ((; table=ones(2, 2)), "axis 2 of the input `table` has as many entries as the position", "2 there and not 3"),
+            ((; levels=zeros(4)), "axis 1 of the input `levels` has as many entries as `max_depth` says", "4 there and not 5"))
+        words *= ", as `axes` told the builder of this method. The value given here has "
+        @test occursin(words * there, refused(() -> reactive_nuts_state(told; args..., inputs=merge(whole, bad))))
+        @test occursin(words * "another number there", refused(() -> call_told(merge(whole, bad))))
+    end
+    # So is one that has more entries than the field that kept the one entry of its example.
+    narrow = build(observers=(over_edges,), inputs=(; edges=zeros(1)))
+    portable_narrow = nuts_transition_kernel(narrow; outputs=(nuts_outputs(narrow)..., :margin), args..., inputs=(; edges=zeros(1)))
+    call_narrow(edges) = invoke_kernel(portable_narrow, map(name -> merge(args, (; edges))[name], portable_narrow.have)...)
+    @test size(call_narrow([0.1]).margin) == (1,)
+    @test occursin("the field `margin` of this NUTS method keeps the size that it had at the examples given to its builder, " *
+        "where axis 1 of the input `edges` had 1 entry. The value given here has another number there.",
+        refused(() -> call_narrow([0.1, 0.2])))
+
     # JAX draws for itself and takes the target of the other sets.
     python = get(ENV, "RK_JAX_PYTHON", "")
     drawn = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
@@ -4447,6 +4509,9 @@ end
     single = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32,
         observers=(weighs_edges,), inputs=(; edges=zeros(4), weights=zeros(4)))
     agree = jax_nuts_source(single; outputs=(nuts_outputs(single)..., :weighted))
+    single_told = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32,
+        observers=(weighs_position, over_edges), inputs=(; weights=ones(1), edges=zeros(1)), axes=(; weights=(:dimension,)))
+    fits = jax_nuts_source(single_told; outputs=(nuts_outputs(single_told)..., :weighed, :margin))
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a field of an added array's size"
     else
@@ -4460,7 +4525,76 @@ end
             "dict(edges=jnp.zeros(3), weights=jnp.zeros(3))"); given="edges=jnp.zeros(2), weights=jnp.zeros(2)")
         @test length(replies) == 2
         @test startswith(replies[1], "refused: " * said * "different numbers") && replies[2] == "taken"
+        replies = packed_jax(python, fits, (;), ("dict(weights=jnp.ones(3), edges=jnp.zeros(1))",
+            "dict(weights=jnp.ones(2), edges=jnp.zeros(3))", "dict(weights=jnp.ones(2), edges=jnp.zeros(1))");
+            given="weights=jnp.ones(2), edges=jnp.zeros(1)")
+        @test length(replies) == 3 && replies[3] == "taken"
+        @test startswith(replies[1], "refused: axis 1 of the input `weights` has as many entries as the position")
+        @test startswith(replies[2], "refused: the field `margin` of this NUTS method keeps the size")
     end
+end
+
+@testset "`axes` says what an added array follows, and a field that keeps the size of an example is refused at another" begin
+    message(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    built(observer, inputs; axes=(;)) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(observer,), inputs, axes)
+    # The state after one transition of two coordinates, and the last leaf of its tape.
+    function ran(method, inputs)
+        state = reactive_nuts_state(method; EXT_ARGS..., inputs)
+        run!(state, method)
+        last_leaf = read!(state, :n_states) + 1
+        state, read!(state, :leaf_positions)[last_leaf, :], read!(state, :energy_errors)[last_leaf]
+    end
+    # An array of the position's size, whatever the size of its example.
+    for example in (ones(1), ones(5), ones(9))
+        state, leaf, _ = ran(built(weighs_position, (; weights=example); axes=(; weights=(:dimension,))), (; weights=[2.0, 3.0]))
+        @test read!(state, :weighed) ≈ dot([2.0, 3.0], leaf)
+    end
+    # Two axes that a text combines have one size, where the examples have one number there.
+    misfit = built(keeps_misfit, (; table=zeros(4, 9), observed=zeros(4)); axes=(; table=(:own, :dimension)))
+    table = [1.0 2.0; 3.0 4.0; 5.0 6.0]
+    state, leaf, _ = ran(misfit, (; table, observed=[1.0, 2.0, 3.0]))
+    @test read!(state, :misfit) ≈ [1.0, 2.0, 3.0] .- table * leaf
+    @test occursin("has the size of axis 1 of `table` and axis 1 of `observed`",
+        message(() -> ran(misfit, (; table, observed=zeros(4)))))
+    # An example of one entry: the field has one entry in every state, and `axes` gives it the array's size.
+    kept = "of this NUTS method keeps the size that it had at the examples given to its builder, where axis 1 of the input "
+    narrow = built(over_edges, (; edges=zeros(1)))
+    @test size(read!(first(ran(narrow, (; edges=[0.1]))), :over)) == (1,)
+    said = message(() -> ran(narrow, (; edges=[0.1, 0.2, 0.3])))
+    @test occursin(kept * "`edges` had 1 entry. The value given here has 3 there. Build the method with " *
+        "`axes=(; edges=(:own,))`, or with an example that has more entries there", said)
+    wide = built(over_edges, (; edges=zeros(1)); axes=(; edges=(:own,)))
+    @test size(read!(first(ran(wide, (; edges=[0.1, 0.2, 0.3]))), :over)) == (3,)
+    # No field has the size of these two, so nothing is refused.
+    state, _, _ = ran(built(sums_tables, (; edges=zeros(1), weights=zeros(1))), (; edges=ones(2), weights=ones(3)))
+    @test isfinite(read!(state, :summed))
+    # Sizes that agree other than by one number. A number is right for every size, and a field for the example's.
+    given = (; table=[1.0 2.0; 3.0 4.0], offsets=[0.1, 0.2, 0.3, 0.4])
+    state, _, off = ran(built(adds_tables, (; table=zeros(2, 3), offsets=zeros(6))), given)
+    @test read!(state, :shifted) ≈ sum(vec(given.table) .+ given.offsets) * off
+    joins = built(joins_tables, (; table=zeros(2, 3), offsets=zeros(6)))
+    @test read!(first(ran(joins, (; table=ones(2, 3), offsets=ones(6)))), :joined) == fill(2.0, 6)
+    said = message(() -> ran(joins, given))
+    @test occursin("the field `joined` " * kept, said)
+    @test occursin("Build the method with examples of the sizes that are given here", said)
+    # What `axes` itself may say.
+    takes = "It takes a tuple with one word for each axis: `:dimension` for the length of the position, `:max_depth` for the " *
+        "depth limit, or `:own` for a size of the array's own"
+    refusal(inputs, axes) = message(() -> built(weighs_position, inputs; axes))
+    for words in (:dimension, (:dimension, :own), (:rows,), (5,))
+        said = refusal((; weights=ones(2)), (; weights=words))
+        @test occursin("`axes` gives `$(repr(words))` for `weights`, whose example in `inputs` has 1 axis. " * takes, said)
+    end
+    @test occursin("`axes` names `wieghts`, and `inputs` gives no example of it", refusal((; weights=ones(2)), (; wieghts=(:own,))))
+    @test occursin("`axes` names `weights`, whose example in `inputs` is a `Float64` and no array",
+        refusal((; weights=1.0), (; weights=(:dimension,))))
+    @test occursin("it is a `Tuple{Symbol}`", refusal((; weights=ones(2)), (:weights,)))
 end
 
 # What `reactive_nuts_method` builds from for these observers and inputs.
@@ -4528,6 +4662,15 @@ json_rows(x) = x
     given = merge(a, own)
     result = invoke_kernel(portable, map(name -> given[name], portable.have)...)
     @test same(result)
+    # The builders of a segment and of a single leaf take `axes`, and their prototypes refuse another size.
+    names = (:variates, :position, :logdensity, :gradient, :step_size, :inverse_mass, :control, :max_depth, :divergence_threshold)
+    for (builder, prototypes) in ((nuts_segment_method, (m, inputs) -> nuts_segment_prototypes(m; a..., inputs)),
+            (nuts_advance_method, (m, inputs) -> nuts_advance_prototypes(m; a[names]..., inputs)))
+        told = builder(; value_and_gradient=TARGET, observers=(weighs_position,), inputs=(; weights=ones(1)),
+            axes=(; weights=(:dimension,)))
+        @test prototypes(told, (; weights=ones(3))).weights == ones(3)
+        @test_throws "axis 1 of the input `weights` has as many entries as the position" prototypes(told, (; weights=ones(2)))
+    end
     source = nuts_segment_cpp_source(method; outputs, a..., inputs=own)
     header = nuts_segment_cpp_header(method; outputs, a..., inputs=own)
     lines = output_lines(compile_and_run(source, header, one_call(:nuts_segment, portable.have, given, expected)))
