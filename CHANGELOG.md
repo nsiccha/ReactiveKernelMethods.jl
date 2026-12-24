@@ -34,6 +34,31 @@ this file. An entry that breaks something a dependant relies on says
   The other point that 0.1.94 leaves open is still open: a field that a
   table of `constants` fixes holds for every call, and a call that gives
   another value there is not refused.
+- **Not a change, and stated here for the first time: an equation of a state
+  under a name that `constants` gives too.** The entry of 0.1.94 says what an
+  update meets that assigns a name of `constants`. It does not say what an
+  equation of a state meets. This is what 0.1.94 does, and this version does
+  the same.
+  - **A value of the run on its right: refused.** `fast = a > 0` among the
+    equations of a state that is built with `constants=(; fast=true)` is
+    refused where the method is built, in the words for an update: "`fast`
+    takes a value of the run here, and `constants` gives it as true, fixed
+    when the method is built: the build decides by that value, so no update
+    assigns the name. Give the value of the run another name".
+  - **A value that the build fixes on its right: built, and the equation
+    holds.** `fast = nothing`, and `fast = other` where the build fixed
+    `other`, are built, and the build says nothing of `constants`. From that
+    equation on the name is what the equation says: in the equations after
+    it, and in every update of the state and of the states that are built
+    with it into one method. With `fast = nothing`, `isnothing(fast)` is
+    decided as true, and `if fast` is refused, since `nothing` is no `Bool`.
+    The value that `constants` gives for the name decides only a branch of
+    an equation that stands before this one.
+  - 0.1.93 refused neither. It read the equation as any other, with a
+    quantity for the name, and a branch on the name was decided by
+    `constants`, so the name had two meanings in one text.
+
+  No text of the package or of its tests has either form.
 - **Fixed: a field named through the receiver is what the name alone is.**
   `self.field` in a method of a state, and `t.field` in a free update that
   is given the state whole (`__self__`), name the state's own value of
