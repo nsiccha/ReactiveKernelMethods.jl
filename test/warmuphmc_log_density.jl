@@ -311,7 +311,8 @@ function in_jax(write_files)
     end
 end
 # One emitted module goes, with the data of each case, from the interpreter's values `start` to its values `stop`: by a
-# move into a new frame where `move` says so, and by `rounds` rounds.
+# move into a new frame where `move` says so, and by `rounds` rounds. A case with `thresholds` is a fit, with a value of
+# each for every chain, and goes to the end of its quorum.
 rounds_in_jax(method, cases...) = in_jax() do directory
     write(joinpath(directory, "interpreted.py"), emitted(method))
     write(joinpath(directory, "interpreted.json"), JSON.json(collect(cases)))
@@ -320,7 +321,8 @@ emitted(method) = jax_source(method, warmuphmc_carried(method))
 # A matrix as Python reads it, by its rows.
 in_rows(data) = (; x=[collect(row) for row in eachrow(data.x)], data.y)
 
-@testset "rounds of the dense warm-up in JAX with the data of two fits" begin
+# A fit in JAX runs the step that gives its chains one metric and one step size, which a chain's own rounds do not.
+@testset "the dense warm-up in JAX: rounds with the data of two fits, and a whole fit" begin
     (; method, fresh) = dense(; data=observations(6), logdensity=regression, ad_backend=AD)
     cases = map((observations(6), observations(9))) do data
         state = fresh(; data)
@@ -330,7 +332,15 @@ in_rows(data) = (; x=[collect(row) for row in eachrow(data.x)], data.y)
         (; data=in_rows(data), start, stop=snapshot(state, method), rounds=3, move=false)
     end
     @test first(cases).stop.position != last(cases).stop.position
-    rounds_in_jax(method, cases...)
+    data = observations(9)
+    states = [fresh(; data), fresh(; data, key=18)]
+    starts = map(state -> snapshot(state, method), states)
+    quorum = advance!(quorum_state(states, method))
+    stops = map(state -> snapshot(state, method), states)
+    @test all(state -> read!(state, :draw_index) == 8, states)
+    @test first(starts).inverse_mass != first(stops).inverse_mass == last(stops).inverse_mass
+    rounds_in_jax(method, cases...,
+        (; data=in_rows(data), start=starts, stop=stops, quorum.min_completed, quorum.thresholds))
 end
 
 # The one-cell funnel in the model's coordinates, with its observation as the data. `_one_cell_sampler` is the same

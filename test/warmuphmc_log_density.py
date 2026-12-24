@@ -7,7 +7,7 @@ The files of the directory say what is checked:
 - ``density.py`` against ``black_box.py``, its twin with a bound target. For each of two datasets of different length
   both start from the state that ``rkm_warmuphmc.warmuphmc_state`` builds and run three rounds.
 - ``interpreted.py`` against the values of Julia's interpreter, for each dataset in turn: a density in a centring frame,
-  or the dense warm-up.
+  or the dense warm-up, by its rounds and by a whole fit.
 - ``counts.py``, which refuses data of another kind than its own.
 - ``running.py``, whose ``prepare_data`` computes integers from the data.
 - ``grouped.py``, a quorum method that was built without an example of its data, which two of its programs read.
@@ -79,16 +79,27 @@ def interpreted(directory):
     module = load_module(directory / "interpreted.py")
     assert module.TARGET_BINDING is None
     for case in json.loads((directory / "interpreted.json").read_text()):
-        interpreted_case(module, case)
+        (interpreted_fit if "thresholds" in case else interpreted_rounds)(module, case)
 
 
-def interpreted_case(module, case):
-    def written(chain):
-        return warmuphmc_state(module, chain["spec"], key=None, position=chain["position"],
-                               inverse_mass=chain["inverse_mass"], dtype=jnp.float64)
+def written(module, chain):
+    return warmuphmc_state(module, chain["spec"], key=None, position=chain["position"],
+                           inverse_mass=chain["inverse_mass"], dtype=jnp.float64)
+
+
+def interpreted_fit(module, case):
+    def batch(chains):
+        return jax.tree.map(lambda *values: jnp.stack(values), *[written(module, chain) for chain in chains])
 
     fit = module.bind(data=module.prepare_data(case["data"]))
-    state = written(case["start"])
+    states = jax.jit(fit.run_quorum)(batch(case["start"]), case["min_completed"], np.asarray(case["thresholds"]))
+    compare(module.QUANTITIES[:-1], states[0], batch(case["stop"])[0])
+    print(f"a fit of {len(case['start'])} chains ends at the interpreter's values")
+
+
+def interpreted_rounds(module, case):
+    fit = module.bind(data=module.prepare_data(case["data"]))
+    state = written(module, case["start"])
     if case["move"]:
         carried = module.QUANTITIES[:-1]
         assert bool(state[0][module.BETWEEN_WHEN]), "the chain has chosen no new frame"
@@ -99,7 +110,7 @@ def interpreted_case(module, case):
     run = jax.jit(fit.run)
     for _ in range(case["rounds"]):
         state = run(state)
-    compare(module.QUANTITIES[:-1], state[0], written(case["stop"])[0])
+    compare(module.QUANTITIES[:-1], state[0], written(module, case["stop"])[0])
     print(f"{len(state[0])} carried values are the interpreter's after {case['rounds']} rounds")
 
 
