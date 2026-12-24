@@ -1791,13 +1791,16 @@ this file. An entry that breaks something a dependant relies on says
   `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
   gives it the shape of `scale`.
 - **Refused in words,** where the kernel's definition is read:
-  - `ends = (; low, high)` as an equation of a state, which was the same
-    syntax error up to 0.1.95. Declare the fields, and write the named tuple
-    where it is used.
-  - **Breaking:** `gap_of((low=low, high=high), scale)`, a named tuple without
-    a `;` in the argument of a function's call. The build took the names of
-    its fields for quantities of the method, so such a text could build where
-    the method has quantities of these names. Write `(; low=low, high=high)`.
+  `ends = (; low, high)` as an equation of a state, which was the same syntax
+  error up to 0.1.95. Declare the fields, and write the named tuple where it
+  is used.
+- **Fixed: a named tuple without a `;` assigns nothing.**
+  `gap_of((low=low, high=high), scale)` is read as
+  `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
+  wherever it stands in a definition. Up to 0.1.95 the front end took `low`
+  and `high` for names that the text assigns. A state counted them among its
+  fields, and a free update that is given a record named `low` was refused in
+  words about `low = ...`.
 
 ### `transition!` binds a function that it is handed
 
