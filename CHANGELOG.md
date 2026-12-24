@@ -109,6 +109,15 @@ this file. An entry that breaks something a dependant relies on says
   (`_environment()` in `python/rkm_fits.py`). There are twelve. Up to 0.1.95
   they were eleven: every compiled program of a fit is built through
   `python/rkm_checks.py`, and its digest is new in this version.
+  - For a model that solves an ODE the identity also holds the versions of
+    diffrax, equinox, lineax and optimistix and the choice of solver
+    (`RK_JAX_ODE_KERNEL`): such a fit is refused on resume after one of them
+    changed. A fit without an ODE is not refused for the choice of solver. If
+    its model imports equinox for its loops, the version of equinox is held as
+    well.
+  - The identity's entry `prepared` follows the values that `prepare_data`
+    returned. Up to 0.1.95 it followed only their names. A change of the data
+    was refused all the same, because the raw inputs are in the identity too.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
   `initial_control` for a model with walk states alone. A model with centring

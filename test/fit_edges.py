@@ -9,8 +9,10 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from threading import Event
+from types import MappingProxyType
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,9 +22,10 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import treebars as tb
-from changed_runner import RUNNER_FILES, check_changed_files
+from changed_runner import RUNNER_FILES, check_changed_files, not_installed, other_version
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint
+from rkm_fits import (_environment, admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key,
+                      fit_ledger, fingerprint, prepared_fingerprint)
 from rkm_storage import Store, output_lock
 from rkm_lanes import LaneExecutables
 from rkm_trace import TraceIndex
@@ -151,6 +154,17 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert Store(path).manifest() == result
     tb.update_progress(progress, "Batches share one compilation and match an independent one exactly")
 
+    # The identity holds the numbers that each fit's data were prepared to: the
+    # four fits differ in `shift` alone. Prepared data can also hold what is
+    # refused in inputs: records, strings and rows packed in a class.
+    assert len({job["prepared"] for job in result["identity"]["jobs"]}) == len(four)
+    def held(number, label):
+        values = np.array([1.0, number])
+        return prepared_fingerprint(dict(records=[dict(x=values)], rows=jax.tree_util.Partial(max, values),
+                                         labels=np.array([label, "v"], dtype=object)))
+    assert fingerprint(MappingProxyType(inputs)) == fingerprint(inputs)
+    assert held(2.0, "u") == held(2.0, "u") and len({held(2.0, "u"), held(3.0, "u"), held(2.0, "w")}) == 3
+
     # A resume goes on only with the runner files the run began with. The
     # identity is compared before any fit's status is read, so a finished run
     # shows it without a fit. A refusal writes an `error-*.json` beside the
@@ -159,7 +173,21 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert check_changed_files(lambda: run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True),
                                RUNNER_FILES) == result
     assert Store(path).manifest() == result
-    tb.update_progress(progress, "A resume is refused for a changed runner file")
+    # This model solves no ODE. What an ODE is solved with is not in its identity,
+    # and a change of it refuses nothing (test/warmuphmc_ode_bundle.py has the refusals).
+    assert not {"model_packages", "ode_kernel"} & set(result["identity"]["environment"])
+    with other_version("diffrax"), other_version("equinox"), patch.dict(os.environ, RK_JAX_ODE_KERNEL="off"):
+        assert run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True) == result
+    # A model without an ODE can import equinox for its loops, inside a function
+    # that no fit calls. It has no solver to choose, and equinox may be missing.
+    loops = args.output / "loops"
+    shutil.copytree(shared.directory, loops)
+    with (loops / "model.py").open("a") as source:
+        source.write("\n\ndef _loop():\n    from equinox.internal import while_loop\n    return while_loop\n")
+    with not_installed("equinox"):
+        environment = _environment(ExportBundle(loops, kind="fixed_dense", chains=2))
+    assert environment["model_packages"] == {"equinox": None} and "ode_kernel" not in environment
+    tb.update_progress(progress, "A resume is refused for a changed runner file, not for a solver the model lacks")
 
     staged = args.output / "staged"
     with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("sampling computed diagnostics")):
