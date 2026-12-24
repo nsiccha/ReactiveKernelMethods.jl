@@ -353,9 +353,10 @@ function package_sources()
     sources
 end
 
-# Nonfinite numbers become the strings brm_export.jl writes. The text is complete before
-# the previous file is replaced.
+# Nonfinite numbers become the strings `export_brm_method` writes: `json_rows` is its
+# extension's own function. The text is complete before the previous file is replaced.
 function write_receipt(path, receipt)
+    json_rows = Base.get_extension(RKM, :ReactiveKernelMethodsBRMExportExt).json_rows
     text = sprint(io -> JSON.print(io, json_rows(receipt), 1))
     write(path * ".tmp", text)
     mv(path * ".tmp", path; force=true)

@@ -162,8 +162,7 @@ this file. An entry that breaks something a dependant relies on says
   the eleven files whose digests the identity holds (`_environment()` in
   `python/rkm_fits.py`).
 - **Fixed: an export of a model with centring cells and no walk states
-  records its controls, and its bundle starts there.** `export_brm_method`
-  of `examples/brm_export.jl` wrote `initial_control` for a model with walk
+  records its controls, and its bundle starts there.** `export_brm_method` wrote `initial_control` for a model with walk
   states alone. A model with centring cells and none of those could be
   exported with a control (`warmuphmc = (; control)`): its native checkpoint
   ran at that control, and `WarmupHMCBundle` started every chain at control
@@ -489,6 +488,44 @@ this file. An entry that breaks something a dependant relies on says
     lane's own arrays alone.
   - A changed runner file stops a resume of outputs that an older release
     wrote; see "Fits from Python" above.
+
+### `export_brm_method` is a function of the package
+
+- **New: `export_brm_method` is exported.** Up to 0.1.95 a caller got it by
+  `include("examples/brm_export.jl")`, which defined sixteen functions and a
+  constant in the caller's module. `using ReactiveKernelMethods` gives it
+  now, with its docstring. Its methods are in an extension that Julia loads
+  once BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
+  LogDensityProblems are loaded. A session that holds an `RKBRMI` model has
+  three of them loaded and adds `using WarmupHMC, Enzyme`.
+- **New: a call before the extension is loaded says which packages to
+  load.** Julia's `MethodError` then ends with one sentence: the packages the
+  function is defined with, which of them are not loaded, and the `using`
+  line to add. `brm_centering_kernels` says the same while
+  BayesianRegressionModels is not loaded.
+- **Breaking: the keyword `streaming` of `export_brm_method` is gone.** It
+  was accepted and never read. A call that passes it is refused with a
+  `MethodError`: delete the keyword. `export.json` keeps its field
+  `streaming`.
+- **Breaking: the include no longer defines the other functions.**
+  `json_rows`, `prepare_brm_method`, thirteen more functions and the constant
+  `BRM_CHECKPOINT_REPORT_STEPS` are the extension's own and no names of the
+  package. A script that called one of them has no public replacement.
+- **`examples/brm_export.jl` stays for now and defines nothing.** It loads
+  the packages that its `using` lines named, so a script that includes it and
+  calls `export_brm_method` runs unchanged. A later version removes the
+  file. Replace the include by `using` lines for the packages the script
+  calls.
+- **Dependencies.** JSON, DifferentiationInterface and the standard library
+  TOML become dependencies. All three are loaded with the package already,
+  through Treebars, ReactiveKernels and Preferences, so no environment gains
+  a package. Enzyme, LogDensityProblems, ReactiveKernelsPPL and WarmupHMC
+  become weak dependencies. Their bounds are JSON 1, DifferentiationInterface
+  0.7, LogDensityProblems 2, Enzyme 0.13, ReactiveKernelsPPL 0.2 and WarmupHMC
+  0.3.1: each is the lowest version that reading showed to have what the
+  extension calls, and none of these versions ran. An environment reaches
+  fewer of them, because BayesianRegressionModels 0.3.151 asks Enzyme
+  0.13.222, ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
 
 ### `transition!` binds a function that it is handed
 

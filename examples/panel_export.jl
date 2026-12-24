@@ -2,7 +2,14 @@
 # landed as 82ee820c (candidate 9fc34fb9). Original script SHA256:
 # 49c1384893ecb2d749da49505cb7fcf8cc3c8c3a2183988b01888b38775317ca.
 # julia --project=test examples/panel_export.jl [--native-only] <new-output-dir>
-include(joinpath(@__DIR__, "brm_export.jl"))
+# `export_brm_method` is the package's function. Its methods are there once
+# BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
+# LogDensityProblems are loaded.
+using BayesianRegressionModels, ReactiveKernelsPPL, ReactiveKernels
+using ReactiveKernelMethods, WarmupHMC, LogDensityProblems, Random, Enzyme
+using DifferentiationInterface: AutoEnzyme
+using JSON
+using Treebars: with_progress, snapshot_progress
 using CategoricalArrays, Distributions, SHA
 const PANEL_DEFINITION_SHA256 = bytes2hex(open(sha256, @__FILE__))
 
