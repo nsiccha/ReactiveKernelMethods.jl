@@ -741,9 +741,9 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
         ": `$(first(kept))`, another state that the same text holds, keeps it as its own, as `$(last(kept))`"
     # The words name the one way by which a write of the holder's arrives: the state was given the value
     # where it is held. They say once what an assignment to the name of an argument does, and promise no
-    # write by it. A field of the holder's own that an update is told and assigns is built all the same,
-    # as it is since 0.1.93, and changes the update's copy (`tells_two`, test/extensions.jl): whether such
-    # a text is refused is a question of the base rule, which nobody has decided.
+    # write by it. A field of the holder's own that an update is told and assigns is not met here. The
+    # update is refused where its body is built, unless it reads or returns the name afterwards
+    # (`_kernel_unread`; `tells_two`, test/extensions.jl).
     rule = extends ?
         "An update of a state that an extension holds writes the state's own values, and a field of the " *
         "extension's own that the state was given where it is held: one of those which the text of " *
@@ -781,13 +781,13 @@ end
 # `keeps` of no second state, and the check of the update refuses the write as
 # not the state's own (`_check_update`).
 #
-# Not met either, and built: two states whose updates are both told one field
-# of their holder at the call, and both assign the name they are told. Nothing
-# was given where the states are held, so no state keeps its values where the
-# other does, and each assignment is to the copy in which the value is held
-# across its call (`_kernel_expand`): the field keeps what the holder's own
-# text gave it (`tells_two`, test/extensions.jl). A rule and an observer are
-# the same in this.
+# Not met either: two states whose updates are both told one field of their
+# holder at the call, and both assign the name they are told. Nothing was given
+# where the states are held, so no state keeps its values where the other does,
+# and each assignment is to the copy in which the value is held across its call
+# (`_kernel_expand`). An update that does not read or return the name
+# afterwards is refused for that, in any text (`_kernel_unread`; `tells_two`,
+# test/extensions.jl). A rule and an observer are the same in this.
 function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
     holder = reader.holder
     isnothing(holder) && return

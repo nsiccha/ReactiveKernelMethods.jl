@@ -660,6 +660,72 @@ this file. An entry that breaks something a dependant relies on says
   nothing said so. What to change: export the method again with a
   `BlackBoxKernel` as `value_and_gradient`.
 
+### A call of a name that nothing defines is refused where the method is built
+
+- **Breaking: a method that calls a name nothing defines is no longer
+  built.** Up to 0.1.95 `at = place(rank - 1)` was built where nothing
+  defined `place`: the call was left to an equation with the name as
+  written, and the first run threw `UndefVarError`, or a layout was refused
+  in words that named neither the call nor the update. The build now refuses
+  it. The first line names the update, the called name and the statement;
+  below it stand the file and the line, and what to do. This holds in an
+  update, among the equations of a state, and for a call inside an
+  expression, a dotted call and the condition of a branch.
+- What to change. Three kinds of text were taken and are refused: a method
+  that was built and never ran the call; a method of a state with such a call
+  in an equation that the method does not read, since every equation of a
+  state is built; and one whose function was defined after the method was
+  built and before its first run. Define the function or the kernel in the
+  module before the method is built, or give it in `bindings`.
+- What is built as before: a function that the module defines below the text
+  and before the build, a function of the block around the text, a function
+  of `bindings`, and a call in an arm that the build cuts. Only a statement
+  that is built is asked.
+- The refusal knows two cases by name. A function without `!` that the text
+  of another state defines is a name of that text alone: make it a function
+  of the module. A call that hands such a function the state that holds it,
+  as in `field_values(sweep)`, is not built in this version, and the refusal
+  says what to write. Otherwise it names the nearest name in reach, if one
+  is near.
+- Tested in `test/states_together.jl`.
+
+### An argument that an update assigns and does not read again is refused
+
+- **Breaking: such an update is no longer built.** What an update is told is
+  held in a copy where its text assigns the name, so
+
+  ```julia
+  add!(total, xs) = begin
+      for i in eachindex(xs)
+          total += xs[i]
+      end
+  end
+  ```
+
+  was built up to 0.1.95, and left the caller's `total` as it was. The build
+  now refuses an update that assigns the name of an argument and reads it
+  nowhere after that. A read that only gives the name its next value, as
+  here, does not count. The refusal names the update, the argument and the
+  statement, with the file and the line below. It holds for a method of a
+  state, for a free update, and for the rules and the observers of another
+  package.
+- **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
+  argument that the call gives as a plain value, and nothing in the update
+  reads `x` afterwards. The copy took the write, and the caller's array
+  stayed as it was. A record or a state that is handed whole takes the
+  write, as in `copy!(z, z0)` for a phase point `z`, so one text can be built
+  for one call and refused for another.
+- What to change. Return the value and let the caller take it, as in
+  `total = add!(total, xs)`; or assign a field of the state's own, under
+  another name than the argument's; or hand the update the state and write
+  through a dot, as in `s.total += xs[i]` and `s.x[i] = v`.
+- What is built as before: an update that reads the name after the
+  assignment, wherever its text can come to the read, also in the next round
+  of a loop and in an arm that a build cuts; one that returns the name; and
+  every write through a state or a record that is handed whole.
+- Tested in `test/update_syntax.jl` and, for a rule and an observer, in
+  `test/extensions.jl`.
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:
