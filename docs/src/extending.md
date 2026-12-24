@@ -181,6 +181,8 @@ Another package describes its own method with a type and one method of `nuts_pie
 code("test/extensions.jl"; from=r"^struct CountedRule", to=r"^R\.nuts_pieces\(::CountedRule")
 ```
 
+In the test file `R` is the package, `const R = ReactiveKernelMethods`. After `using ReactiveKernelMethods` a package writes the five exported names alone, and adds its method as `ReactiveKernelMethods.nuts_pieces(::CountedRule, metric::Val) = ...`.
+
 `reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that `observers=(leaf_count,)` gives, and observers that its caller adds run behind the rule's own. The method can choose by the metric as well, as in `nuts_pieces(::CountedRule, ::Val{:dense})`.
 
 ```@eval kernels
