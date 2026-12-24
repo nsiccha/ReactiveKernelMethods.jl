@@ -411,6 +411,18 @@ end
 
 # ---- The checks: an observer cannot change what the method computes --------
 
+# An observer with a helper of its own beside its points.
+@kernel helps_itself() = begin
+    observe_initial!() = begin
+        bumps = 0
+    end
+    bump!() = begin
+        bumps = bumps + 1
+    end
+    observe_leaf!() = begin
+        bump!()
+    end
+end
 @kernel off_point() = begin
     observe_leaf!() = begin
         seen = true
@@ -473,6 +485,11 @@ end
     text = message(() -> build(off_point))
     @test occursin("`off_point` defines `observe_branch!`, which is no point of this method", text)
     @test occursin("(:observe_initial!, :observe_leaf!)", text)
+    # A helper of the observer's own meets the same refusal, which says where a helper goes.
+    text = message(() -> build(helps_itself))
+    @test occursin("the observer `helps_itself` defines `bump!`, which is no point of this method", text)
+    @test occursin("A helper is a routine of the module, written as `@kernel bump!(...) = begin ... end`, or an update " *
+        "of a state that the extension holds", text)
 
     text = message(() -> build(overwrites_field))
     @test occursin("`overwrites_field` assigns `log_accept`, which belongs to `nuts_trajectory`", text)

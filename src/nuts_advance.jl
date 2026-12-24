@@ -209,14 +209,16 @@ nuts_advance_outputs(method::MethodSpec) = (_ADVANCE_OUTPUTS..., _advance_slots(
 """
     nuts_advance_prototypes(method; variates, position, logdensity, gradient, step_size,
         inverse_mass, control, max_depth=10, divergence_threshold=1000,
-        metric_directions=nothing, metric_variances=nothing)
+        metric_directions=nothing, metric_variances=nothing, inputs=(;))
 
 Values for every source of [`nuts_advance_method`](@ref), constructed
 without evaluating the target. Use them for `prepare_julia`, and as the
 inputs of each call with the moving values replaced. The tree fields hold a
 fresh tree and `transition` is 1. The depth limit must be positive. A
 `:lowrank` method takes `metric_directions` (d × k) and
-`metric_variances` (length k); another takes neither.
+`metric_variances` (length k); another takes neither. `inputs` gives a value
+for every input that an extension added to the method, by name, as in
+`inputs=(; limit=0.5)`.
 """
 function nuts_advance_prototypes(method::MethodSpec; variates, position, logdensity, gradient, step_size,
         inverse_mass, control, max_depth::Integer=10, divergence_threshold=1000,

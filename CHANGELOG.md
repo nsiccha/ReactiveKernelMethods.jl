@@ -401,6 +401,29 @@ this file. An entry that breaks something a dependant relies on says
   with `outputs = (nuts_advance_outputs(method)..., :visited)`. Without the
   keyword each list is what it was. The manual has a paragraph on this
   route, with what the caller of the leaf step carries from call to call.
+- **`outputs=` is public on the six emitted entries of NUTS.**
+  `jax_nuts_source`, `nuts_transition_kernel`, `nuts_cpp_source`,
+  `nuts_cpp_header`, `nuts_segment_kernel` and `nuts_segment_cpp_source`
+  (with `nuts_segment_cpp_header`) take `outputs`, which names what the
+  result carries: the method's own outputs, or those and fields of its
+  observers, as in `outputs=(nuts_outputs(method)..., :worst)`. The manual
+  said so for `jax_nuts_source`; the docstrings now say it for each, with
+  where an input that an extension added goes: a further argument behind
+  the entry's own, a field `rk_<name>` of the C record, and
+  `inputs=(; name=value)` among the prototypes, which the signatures of
+  `reactive_nuts_prototypes`, `nuts_advance_prototypes` and
+  `nuts_segment_prototypes` now show. No entry's behaviour changes.
+- **The manual on `energy_error`, by rule.** It said `-Inf` "for a state
+  that the target cannot evaluate". That is so under `:dynamichmc` and
+  `:stan`, for every log density that is not finite. Under `:blackjax`, and
+  so on `fixed_dense_method`, an observer gets `-Inf` where the difference
+  of the energies is NaN and `+Inf` for a state whose log density is `+Inf`.
+  The package computes what it computed.
+- **Where a helper of an observer goes.** An observer defines routines
+  under the names of points alone. A routine under another name was refused
+  as "no point of this method", which are the words for a misspelt point.
+  The refusal now adds that a helper is a routine of the module or an
+  update of a state that the extension holds, and the manual says the same.
 - **A rule type without its parentheses gets a word about them.**
   `rule=StanRule` is refused as before, by every builder with a `rule`, and
   the refusal now ends "a rule type is given as a value of it,

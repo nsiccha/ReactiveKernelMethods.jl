@@ -444,14 +444,17 @@ end
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
-        tree_key=..., subtree_key=..., choice_key=...)
+        tree_key=..., subtree_key=..., choice_key=..., inputs=(;))
 
 Named entry values and shape exemplars for every intermediate, constructed without
 evaluating the target or drawing randomness. A diagonal inverse mass is a vector,
 a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
-shape (max_depth, length(position)).
+shape (max_depth, length(position)). `inputs` gives a value for every input
+that an extension added to the method, by name, as in `inputs=(; limit=0.5)`:
+it is taken at the type of the builder's example, and a value of another kind
+is refused.
 """
 function reactive_nuts_prototypes(method::MethodSpec; key, position, control, step_size,
         inverse_mass, max_depth::Integer=10, divergence_threshold=1000,

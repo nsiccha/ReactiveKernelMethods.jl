@@ -357,7 +357,9 @@ function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states:
             if !haskey(replaced, name)
                 haskey(points, name) || throw(ArgumentError(
                     "the $(_extension_kind(state)) `$(state.name)` defines `$name`, which is no point of this method; " *
-                    "its points are $(pieces.points)"))
+                    "its points are $(pieces.points). An extension defines routines under the names of points " *
+                    "alone. A helper is a routine of the module, written as `@kernel $name(...) = begin ... end`, " *
+                    "or an update of a state that the extension holds"))
                 push!(points[name].listeners, _KernelListener(getfield(routines, name), reader))
                 continue
             end

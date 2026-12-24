@@ -25,10 +25,10 @@ A NUTS transition names two points. A point is a routine that the method calls a
 | `observe_leaf!` | at every state that a leapfrog step adds, after the state is weighed | `z`, `energy_error`, `index` |
 
 - `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
-- `energy_error` is the energy of the transition's first state less the energy of this one, and `-Inf` for a state that the target cannot evaluate. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states.
+- `energy_error` is the energy of the transition's first state less the energy of this one. Under `:dynamichmc` and `:stan` it is `-Inf` for every state whose log density is not finite. Under `:blackjax`, which is also the rule of `fixed_dense_method`, it is `-Inf` where that difference is NaN, and `+Inf` for a state whose log density is `+Inf`. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states, so under `:blackjax` such a state counts there as accepted.
 - `index` is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.
 
-An observer is a state that defines a routine under the name of a point. The routine takes those of the point's values that it names:
+An observer is a state that defines a routine under the name of a point, and no routine under another name: a helper is a routine of the module, as the test's `call_through!`, or an update of a state that the observer holds, as `call!` of the test's `counts_calls`. The routine at a point takes those of the point's values that it names:
 
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel energy_watch", to=r"^end$", limit=12)

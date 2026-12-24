@@ -365,12 +365,14 @@ nuts_segment_outputs(::MethodSpec) = (_SEGMENT_TRACE..., _SEGMENT_STATE...)
 """
     nuts_segment_prototypes(method; variates, position, control, step_size, inverse_mass,
         adaptation, n_transitions, max_depth=10, divergence_threshold=1000,
-        logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing)
+        logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing,
+        inputs=(;))
 
 Values for every source of a segment, constructed without evaluating the
 target. Shapes are checked as the emitted entry checks them. A `:lowrank`
 segment takes `metric_directions` (d × k) and `metric_variances` (length k,
-positive); another takes neither.
+positive); another takes neither. `inputs` gives a value for every input that
+an extension added to the method, by name, as in `inputs=(; limit=0.5)`.
 """
 function nuts_segment_prototypes(method::MethodSpec; variates, position, control, step_size,
         inverse_mass, adaptation, n_transitions::Integer, max_depth::Integer=10, divergence_threshold=1000,
@@ -439,9 +441,10 @@ end
 # The portable entry: every workspace and the trace's buffers are created
 # inside the call, sized by the runtime dimension, depth limit and count.
 #
-# Not public yet (kernel_extensions.jl): `outputs` names what the result
-# carries, and an input that an extension added is a further argument, behind
-# the entry's own, as for one transition (`_nuts_cpp_spec`).
+# `outputs` names what the result carries, and an input that an extension
+# added (kernel_extensions.jl) is a further argument, behind the entry's own,
+# as for one transition (`_nuts_cpp_spec`). Both are public on the three
+# entries below, and their docstrings say so.
 function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
         outputs=nuts_segment_outputs(method), prototypes...)
     graph = method.graph
@@ -505,7 +508,7 @@ function _replay_checks(graph, d, n, cached)
 end
 
 """
-    nuts_segment_kernel(method; cached=true, bindings=(;), prototypes...)
+    nuts_segment_kernel(method; cached=true, bindings=(;), outputs=nuts_segment_outputs(method), prototypes...)
 
 The portable entry [`nuts_segment_cpp_source`](@ref) emits, as a
 `PureKernel` that another closed method binds. Its arguments are the entry's,
@@ -513,13 +516,20 @@ in its order: `variates`, `position`, then `logdensity` and `gradient` when
 `cached`, `step_size`, `inverse_mass` (then `metric_directions` and
 `metric_variances` for `metric = :lowrank`), `adaptation`, `control`,
 `n_transitions`, `max_depth` and `divergence_threshold`. Its one result,
-`result`, is a named tuple of [`nuts_segment_outputs`](@ref) in that order.
+`result`, is a named tuple of `outputs` in that order.
 Every workspace and the trace's buffers are created inside the call, sized by
 the arguments. Shape errors throw natively and are status 1 when emitted.
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords; they fix types
 only. The segment resolved with `valid=nuts_segment_inputs(method)` is not
 this kernel: its inputs include the arrays of the trace and of the tree,
 which this kernel makes inside the call.
+
+`outputs` names what the result carries: [`nuts_segment_outputs`](@ref), or
+those and fields of the method's observers, as in
+`outputs = (nuts_segment_outputs(method)..., :visited)`. An input that an
+extension added (`inputs=` of the method's builder) is a further argument,
+behind the entry's own and in the method's order. Its example is given among
+the prototypes, as `inputs=(; name=value)`.
 
 An update of [`compile_state_transition`](@ref) calls it by its binding name,
 `seg = segment(variates, position, ...)`, and reads the result by position
@@ -532,7 +542,8 @@ method's entry, for any dimension, depth limit and count.
 nuts_segment_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_segment_cpp_spec(method; kwargs...))
 
 """
-    nuts_segment_cpp_source(method; cached=true, name=:nuts_segment, bindings=(;), prototypes...)
+    nuts_segment_cpp_source(method; cached=true, name=:nuts_segment, bindings=(;),
+                            outputs=nuts_segment_outputs(method), prototypes...)
 
 Emit [`nuts_segment_method`](@ref) through RK's portable C++ record ABI:
 `int name(const name_inputs*, name_outputs*)`. The inputs are `variates`,
@@ -540,8 +551,15 @@ Emit [`nuts_segment_method`](@ref) through RK's portable C++ record ABI:
 `inverse_mass` (then `metric_directions` and `metric_variances` for `metric =
 :lowrank`), `adaptation`, `control`, `n_transitions`, `max_depth` and
 `divergence_threshold`. The result record `rk_result` carries
-[`nuts_segment_outputs`](@ref) by name. Every workspace is created inside the
+`outputs` by name. Every workspace is created inside the
 call; shape errors return status 1.
+
+`outputs` names what the result carries: [`nuts_segment_outputs`](@ref), or
+those and fields of the method's observers. An input that an extension added
+(`inputs=` of the method's builder) is a further field of the record of
+inputs, `rk_<name>`, behind the entry's own, with its example among the
+prototypes as `inputs=(; name=value)`. A field left unset in a zeroed record
+is 0, and the call runs with 0.
 
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords. They fix types
 only: the emitted bytes do not depend on their values or dimensions.
@@ -552,9 +570,11 @@ function nuts_segment_cpp_source(method::MethodSpec; name=:nuts_segment, kwargs.
 end
 
 """
-    nuts_segment_cpp_header(method; cached=true, name=:nuts_segment, bindings=(;), prototypes...)
+    nuts_segment_cpp_header(method; cached=true, name=:nuts_segment, bindings=(;),
+                            outputs=nuts_segment_outputs(method), prototypes...)
 
-The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments.
+The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments. A
+comment at the record of inputs names the fields that an extension added.
 """
 function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs...)
     spec = _nuts_segment_cpp_spec(method; kwargs...)
