@@ -158,8 +158,8 @@ end
     @test long.direction ≈ e atol = 1e-12
     @test long.kinetic ≈ (D - 1) * (1e6 * norm(force) / (D - 1) + log((1 + c) / 2)) rtol = 1e-12
     # Straight against the gradient the sum cosh δ + c sinh δ is exp(-δ), and with every term over exp(δ) it is zero
-    # for a long kick. The direction is a unit vector to rounding alone, so the sum can fall below zero, where the
-    # logarithm of Julia throws. Here the direction is longer than one by 1e-12, which no rounding hides.
+    # for a long kick. The direction is a unit vector to rounding alone, so the sum can fall below zero, where no
+    # form takes the logarithm. Here the direction is longer than one by 1e-12, which no rounding hides.
     up = normalize(START)
     against = run!(KICK; position=up, direction=(1 + 1e-12) .* up, control=Matrix(1.0I, D, D), step_size=1e3)
     @test against.kinetic == -Inf

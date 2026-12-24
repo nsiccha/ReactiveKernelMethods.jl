@@ -664,9 +664,9 @@ this file. An entry that breaks something a dependant relies on says
     least five, runs at the new scale with the rule going on. No call of the
     target is added, and the scale comes from the first four fifths.
   - The returned size was so tried at the returned scale. In 98 of 100 runs on
-    four Gaussians it was between 0.55 and 1.4 times the size that the rule
+    four Gaussians it was between 0.5 and 1.4 times the size that the rule
     settles at, after a second stage of 100 or 300 steps and no third one, and
-    up to 1.8 times it after one of 15 to 30 steps.
+    between 0.5 and 1.8 times it after one of 15 to 30 steps.
   - Every tuning whose second stage sets a scale returns other digits. The
     inputs, the outputs and what a call refuses are the same.
   - To sample with the length `sqrt(d)`, pass `n_length = 0`: the returned
@@ -679,11 +679,12 @@ this file. An entry that breaks something a dependant relies on says
   hardly moved again. A step that was not taken gives no position. The
   docstring says how long the stage should be; fifteen is where it begins to
   estimate.
-- **Fixed: a kick straight against the direction can no longer throw.** Where
-  a step of about `8 sqrt(d - 1)` or longer in the unit of the scale started
-  exactly at the mode of a round target, rounding could put the argument of a
-  `log1p` below -1, which is a `DomainError` in Julia. Such a step is now not
-  taken, as in JAX and C++.
+- **Fixed: a kick straight against the direction can no longer end the call.**
+  Where a step of about `8 sqrt(d - 1)` or longer in the unit of the scale
+  started exactly at the mode of a round target, rounding could put the
+  argument of a `log1p` below -1. That was a `DomainError` in Julia, a failed
+  runtime check in JAX, which ends the call for every chain of a batch, and an
+  error status in C++. Such a step is now not taken, in every form.
 - **Corrected in the entry of 0.1.95 below:** it said that a test holds the
   tuned step size's energy error variance per dimension "at its target". The
   test holds it between a quarter of the target and four times it, which is

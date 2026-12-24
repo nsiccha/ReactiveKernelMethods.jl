@@ -51,9 +51,10 @@ end
 # the direction stays.
 #
 # For a large δ straight against the direction the sum is zero, and rounding can
-# put it a last place below. Julia's `log1p` throws there and that of JAX and C++
-# is NaN, so the argument stops at -1: the kinetic energy is then -Inf, and the
-# step is not taken.
+# put it a last place below. There `log1p` is a `DomainError` in Julia, a failed
+# runtime check in JAX and an error status in C++, each of which ends the call.
+# So the argument stops at -1: the kinetic energy is then -Inf, and the step is
+# not taken.
 @kernel microcanonical_kick!(z; step_size) = begin
     force = z.scale .* z.gradient
     strength = sqrt(dot(force, force))
@@ -790,9 +791,9 @@ with the same estimates.
 - With `n_length=0` the returned size is the one that the second stage ends
   with, and the returned length is `sqrt(d)`: a caller who samples with that
   length needs no third stage. On four Gaussians of 5 and 50 coordinates the
-  size was between 0.55 and 1.4 times the one that the rule settles at with
+  size was between 0.5 and 1.4 times the one that the rule settles at with
   that scale, in 98 of 100 runs with a second stage of 100 or 300 steps, and
-  up to 1.8 times it with one of 15 to 30 steps.
+  between 0.5 and 1.8 times it with one of 15 to 30 steps.
 - Once settled, the size varies from run to run by 5% to 11%, as one standard
   deviation, on Gaussians of 5 to 300 coordinates. `n_averaged` sets that
   spread, and longer stages do not lower it further.
