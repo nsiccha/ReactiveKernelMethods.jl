@@ -72,7 +72,19 @@ end
         @test !short.converged
         @test short.evaluations == 1 + 3
         @test short.direction == short.gradient == -axis
+        # A position of another length than the method was built with is refused at the entry, by name. The
+        # interpreter would otherwise run on the pairs of the build. The method runs as before afterwards.
+        @test_throws DimensionMismatch("`position` has the axes (Base.OneTo($(N + 1)),), and the method is built " *
+            "for the axes (Base.OneTo($N),); build a method for each size") run((; position=zeros(N + 1), control))
+        @test_throws "`position` has the axes (Base.OneTo($(N - 1)),)" run((; position=zeros(N - 1), control))
+        @test run((; position=axis, control, max_iterations=1, first_step=8.0)).position == 0 .* axis
+        # The number of pairs is fixed where the method is built, and a call that names it is refused by name.
+        # Until 0.1.95 the call was taken, and a path with more pairs than the build's rows indexed past them.
+        @test_throws ArgumentError("no input of this method: `history_length`. Its inputs are " *
+            join(("`$name`" for name in keys(ascent.inputs)), ", ") * "; what is not among them is fixed where " *
+            "the method is built, or is no name of it") run((; position=axis, control, history_length=20))
     end
+    @test :history_length ∉ keys(ascent.inputs)
 end
 
 @testset "a poor first trial still brackets a Gaussian with a large offset" begin
@@ -167,6 +179,30 @@ end
     end
 end
 
+@testset "a control declared as data runs at another length" begin
+    # ℓ(θ) = -Σᵢ |θ - yᵢ|² / 2 over the rows yᵢ of the control, whose maximum is the mean of the rows. The method
+    # only hands its control to the target, so a call is not held to the rows of the build: the interpreter takes
+    # any, and compiled Julia takes any where the control is declared as data.
+    function around_rows(x, control)
+        gradient = zero(x)
+        value = zero(eltype(x))
+        for i in axes(control, 1)
+            residual = x .- view(control, i, :)
+            gradient .-= residual
+            value -= dot(residual, residual) / 2
+        end
+        value, gradient
+    end
+    three = [1.0 2.0; 3.0 4.0; 5.0 9.0]
+    five = [three; 0.0 1.0; 1.0 -6.0]
+    ascent = lbfgs(around_rows; position=zeros(2), control=three)
+    for run in ways(ascent, prepare_julia(ascent; data=(:control,))), rows in (three, five, three)
+        out = run((; control=rows))
+        @test out.converged
+        @test out.position ≈ vec(sum(rows; dims=1)) ./ size(rows, 1) rtol = 1e-7
+    end
+end
+
 @testset "what the constructors refuse" begin
     @test_throws "history_length must be at least one pair" lbfgs(gaussian; position=zeros(N), history_length=0)
     @test_throws "0 < sufficient_increase < curvature < 1" lbfgs(gaussian; position=zeros(N), curvature=1e-5)
@@ -228,7 +264,9 @@ end
 @testset "a path from a start that is drawn" begin
     control = spherical(4.0, MODE)
     ascent = lbfgs(gaussian; position=zeros(N), control, rng=random_stream(0), init_radius=2)
-    for run in ways(ascent), seed in (3, 4)
+    prepared = prepare_julia(ascent)
+    both = ways(ascent, prepared)
+    for run in both, seed in (3, 4)
         out = run((; rng=random_stream(seed)))
         @test out.finite && out.tries == 1 && out.rng == (; key=seed, counter=N)
         @test out.converged
@@ -239,6 +277,32 @@ end
     given = run!(ascent, generator)
     @test given.rng == random_stream(rand(reference, Int64), N) && given.converged
     @test generator == reference
+    # A call refuses what the constructor refuses, in the same words, on the interpreter and in compiled Julia:
+    # each setting of the path and of the start that a call can change.
+    refused = (("max_trials must be at least one", (; max_trials=0)),
+        ("first_step must be finite and positive", (; first_step=0.0)),
+        ("0 < sufficient_increase < curvature < 1", (; curvature=1.5)),
+        ("a tolerance must be nonnegative", (; gradient_tolerance=-1.0)),
+        ("a tolerance must be nonnegative", (; relative_tolerance=-1.0)),
+        ("max_iterations must be nonnegative", (; max_iterations=-1)),
+        ("init_radius must be finite and positive", (; init_radius=0.0)),
+        ("max_tries must be at least one", (; max_tries=0)))
+    for run in both, (words, setting) in refused
+        @test_throws words run((; rng=random_stream(3), setting...))
+    end
+    # A refused call takes no key from a generator and leaves the method as it was.
+    @test_throws "max_trials must be at least one" run!(ascent, generator; max_trials=0)
+    @test generator == reference
+    # A generator and a stream in one call: the generator's key would replace the stream, and until 0.1.95 it
+    # did, without a word. Both ways refuse the call and take no key.
+    together = ArgumentError("a Julia generator and `rng = random_stream(key)` were both given, and the " *
+        "generator's key would replace the stream; give one of the two")
+    @test_throws together run!(ascent, generator; rng=random_stream(7))
+    @test_throws together transition!(prepared, generator; rng=random_stream(7))
+    @test generator == reference
+    for run in both
+        @test run((; rng=random_stream(3))).converged
+    end
 end
 
 @testset "the forms of the two methods, and a compiled iteration that allocates nothing" begin
@@ -254,6 +318,14 @@ end
     start = finite_start(quadratic; position=ones(3), control=P, rng=random_stream(0))
     holds_forms(:lbfgs, ascent)
     holds_forms(:finite_start, start)
+    # The JAX module and the C++ entry take the inputs of the program, and the number of pairs is none of them.
+    @test :history_length ∉ ascent.program.inputs
+    # A path from a given start draws nothing. A generator at its call is refused in words that say what the
+    # method lacks, on the interpreter and in compiled Julia, and no key is taken.
+    generator, reference = Xoshiro(5), Xoshiro(5)
+    @test_throws "built without `init_radius`, so it draws no start" run!(ascent, generator)
+    @test_throws "built without `init_radius`, so it draws no start" transition!(prepared, generator)
+    @test generator == reference
     # One iteration of the compiled path: the first point, a search, a pair and the two loops over it. A target
     # that is a Julia function allocates what that function allocates.
     allocated(prepared) = @allocated transition!(prepared; max_iterations=1)

@@ -322,6 +322,141 @@ this file. An entry that breaks something a dependant relies on says
   handle around a handle, and the first transition failed with a `MethodError`
   that named an internal type. The bind now returns the handle it is handed.
 
+### `importance_resampling_method` and `pathfinder_method` refuse log ratios of which no weights can be made
+
+- **Breaking: a call with a `NaN` or `+Inf` among `log_ratios`, or with ratios
+  that are all `-Inf`, is refused.** In 0.1.95 it returned `log_weights` that
+  were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
+  ones, and nothing said so. It is now an `ArgumentError` that names
+  `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
+  the same words as its runtime checks do (`runtime_checks`), and the C++ source
+  throws `std::invalid_argument`. A caller whose ratios can be such tests them
+  before the call, `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or
+  catches the refusal.
+- **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
+  is never taken.
+- **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
+  no draw of the kept Gaussian has a finite log density: with a single draw
+  outside the support, or from a start at which the gradient is not finite.
+  That call is refused after the path and the draws, with the `ArgumentError`
+  "no draw of the kept Gaussian has a finite log density". With few draws,
+  give more; or catch the refusal and take another start. In the JAX module
+  with the default `runtime_checks = :raise`, a raise in one lane of
+  `jax.vmap` ends the call for every lane.
+- `psis_log_weights` checks nothing, as before. Its docstring now says that it
+  returns weights that are all `NaN` for such ratios.
+- Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
+### A call of `lbfgs_method`, `finite_start_method` and `pathfinder_method` refuses the settings that the constructor refuses
+
+- **Breaking: a setting that the constructor refuses is refused at a call
+  too,** by `run!` and by `transition!`, in the same words. In 0.1.95 a call
+  took it: `n_draws_elbo = 0` made every ELBO exactly 0 and kept the Gaussian of
+  the first iterate, `max_trials = 0` returned the start with
+  `converged = false`, and `first_step = 0.0`, a `curvature` above 1, a negative
+  tolerance, `init_radius = 0.0` and a negative `max_iterations` all passed.
+  Give a value that the constructor takes.
+- The conditions stand in one function, which the three constructors call on
+  their keywords and every call on its entry. The check of a call runs before a
+  key is taken from a Julia generator, so a refused call leaves the generator
+  as it was.
+- The JAX module and the C++ source take the numbers they are given, as before:
+  their caller holds the settings to these conditions.
+- `SamplerTransition` has a seventh type parameter, the type of that check, and
+  a field for it. Code that writes `SamplerTransition{Names}` or reads the
+  documented fields is not affected.
+- Tests: `test/lbfgs_method.jl`, "a path from a start that is drawn", and
+  `test/pathfinder_method.jl`, "a start that is drawn, and what the constructor
+  refuses".
+
+### `run!` refuses an array of another length than `lbfgs_method`, `finite_start_method`, `pathfinder_method` or `importance_resampling_method` was built with
+
+- **Breaking, and a wrong result in 0.1.95: the interpreter took an array of
+  another length.** `run!` of an `importance_resampling_method` built for four
+  draws, with `log_ratios = zeros(2)`, returned `resampled == [1, 2, 0, 0]`
+  beside two `log_weights`: it ran over the ratios given and wrote into the
+  `resampled` of the build. `run!` of `lbfgs_method` with a `position` of
+  another length threw `DimensionMismatch("replacement slice axes")` when it
+  stored its first pair, or returned where the path ended before one. This is
+  by reading the source of 0.1.95; no run of 0.1.95 confirmed it.
+- **Now** `run!` and `transition!` of the four methods refuse, at the entry of
+  the call, an array that the method sizes its results by and whose axes are
+  not those of the build: `position`, for `pathfinder_method` also `draws`,
+  `log_ratios` and `resampled`, and for `importance_resampling_method`
+  `log_ratios` and `resampled`. The refusal is a `DimensionMismatch` that
+  names the input and both axes:
+  "`log_ratios` has the axes (Base.OneTo(2),), and the method is built for the
+  axes (Base.OneTo(4),); build a method for each size". Build one method for
+  each number of draws and each number of coordinates.
+- **`control` is not held to the build.** The method only hands it to
+  `value_and_gradient`: the interpreter takes a control of any size, and
+  `prepare_julia(method; data = (:control,))` lets each compiled call give one
+  of another length, as before.
+- **Compiled Julia refused such a call before,** with
+  `DimensionMismatch("Julia transition array axes")`. For these four methods
+  the words are now the ones above; the type of the error is the same.
+- The docstring of `importance_resampling_method` says that the number of draws
+  is fixed when the method is built, and those of the three others say it of
+  the number of coordinates.
+- The interpreter of the other methods of the package is unchanged.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights" and "a start that is drawn, and what the
+  constructor refuses"; `test/lbfgs_method.jl`, "the search doubles and bisects
+  to a step that meets both conditions" and "a control declared as data runs
+  at another length".
+
+### `history_length` is fixed where `lbfgs_method` and `pathfinder_method` are built, and is no input of a call
+
+- **Breaking: `history_length` is no input of `run!` and `transition!`, of the
+  JAX module or of the C++ entry.** The documents of 0.1.95 said that it is
+  fixed when the method is built, and the method took it at a call all the
+  same. Build the method with the number of pairs you want:
+  `lbfgs_method(; history_length = 20, ...)`.
+- **What a caller sees who still passes it:**
+  - `run!` and `transition!` refuse the call with an `ArgumentError` that
+    names it: "no input of this method: `history_length`. Its inputs are ...".
+  - The JAX module's `INPUTS` no longer holds the name, and `transition` takes
+    its inputs by position in the order of `INPUTS`. A caller who builds the
+    arguments from `INPUTS` is not affected. A caller who wrote the positions
+    out passes one argument too many, which Python refuses with a `TypeError`.
+  - The C++ entry has one parameter less.
+- **A smaller value at a call worked in 0.1.95,** by reading: the path then
+  kept that many pairs. Build the method with the smaller number instead.
+- **Why: the pairs are stored in arrays that have the rows of the build.** In
+  0.1.95 a larger `history_length` at a call was taken, and a path that stored
+  more pairs than were built ended in a `BoundsError` in the middle, on the
+  interpreter and in compiled Julia. In the JAX module under plain `jax.jit`
+  the same call goes on, by reading the emitter: the write of a pair past the
+  rows is dropped and its read is clamped to the last row, so the path uses
+  wrong pairs and says nothing. No run has settled that.
+- The method takes the number as a value of its build (`constants`), so the
+  texts of the JAX module and of the C++ source hold it as a number.
+- **The refusal of a name that is no input names it, for every method.**
+  `resolved_inputs` said "unknown resolved input override"; it now says which
+  name, and which names the method takes. It is an `ArgumentError` as before.
+- Tests: `test/lbfgs_method.jl`, "the search doubles and bisects to a step
+  that meets both conditions" and "the forms of the two methods, and a
+  compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
+  start that is drawn, and what the constructor refuses".
+
+### A call with a Julia generator and the stream it would replace is refused
+
+- **Breaking: `transition!(prepared, generator; rng = random_stream(key))` and
+  the same call of `run!` are refused** for every transition of `draws_from`:
+  `lbfgs_method` and `pathfinder_method` with a start that is drawn,
+  `finite_start_method`, `importance_resampling_method`, `mclmc_method`,
+  `mclmc_tuning_method`, and a transition that a caller gave to `draws_from`.
+  Until now the call ran on a key from the generator and dropped the stream of
+  the keyword without a word. Give one of the two.
+- The refusal is an `ArgumentError` that names the input: "a Julia generator
+  and `rng = random_stream(key)` were both given, and the generator's key
+  would replace the stream; give one of the two". It comes before a key is
+  taken, so the generator is as it was.
+- The built-in samplers that draw from variates or from a stream refused the
+  pair already, with "supply either an RNG or its random variates".
+- Test: `test/lbfgs_method.jl`, "a path from a start that is drawn".
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:
@@ -567,6 +702,46 @@ this file. An entry that breaks something a dependant relies on says
   pieces built on `BlackJAXRule()` are refused under it.
 - Tested in `test/extensions.jl`: both endings, and that neither names
   `nuts_family`.
+
+### A draw whose log ratio is `-Inf` has the weight zero also where the smoothed tail would reach it
+
+- **Fixed: `psis_log_weights` gave a draw with the ratio `-Inf` a weight above
+  zero** where fewer ratios were finite than the smoothed tail is long
+  (`psis_tail_length(n)`, a fifth of the draws up to 225). The tail then held
+  such draws, and the smoothing gave each of them a quantile of the fit. Of 30
+  ratios with 5 finite, one draw with `-Inf` got a weight; of 100 with 16
+  finite, four did. `importance_resampling_method` and `pathfinder_method`
+  could so resample a draw outside the support of the target, which
+  Pathfinder meets where fewer of its draws fall in the support than the tail
+  is long.
+- **Now a tail that holds a ratio of `-Inf` is not smoothed.** The weights are
+  the finite ratios normalized, and the Pareto shape is `Inf`, as where the
+  tail has fewer than 5 draws. A tail of finite ratios is smoothed as before,
+  with the same numbers.
+- **This is the one place where the weights are not arviz-stats'.**
+  arviz-stats 1.3.3 smooths such a tail and gives the draw a weight
+  (`_ps_tail` in `arviz_stats/base/diagnostics.py` replaces every entry of
+  the tail).
+- **What changes for a caller:** for such a sample `pareto_shape` is `Inf`
+  where it was a number, and no entry of `resampled` is a draw with the ratio
+  `-Inf`.
+- Tests: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
+### A generator given to a method that draws nothing is refused in words that say so
+
+- `transition!(prepare_julia(lbfgs_method(; value_and_gradient, position)), generator)`
+  and the same `run!` were refused with "supply random variates explicitly for
+  this sampler", and the method has no variates. The refusal now says that
+  the method was built without `init_radius`, so it draws no start and takes
+  no generator, and that `init_radius` with `rng = random_stream(key)` builds
+  one that does. It is an `ArgumentError` as before, and takes no key.
+- Every other transition with no random inputs and no draw says "a Julia
+  generator was given to a method that draws nothing; call it without one",
+  and names `draws_from` for a method of `compile_state_transition` whose
+  update draws from a stream.
+- Test: `test/lbfgs_method.jl`, "the forms of the two methods, and a compiled
+  iteration that allocates nothing".
 
 ### Documents and tests of 0.1.95 corrected
 
