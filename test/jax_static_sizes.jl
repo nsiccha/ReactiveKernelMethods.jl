@@ -180,6 +180,17 @@ end
     return total
 end
 
+# Integers of the data on three ways: `shift` is handed to the transition, `prepare_data` computes with `step`, and
+# `moves.by` is handed over in its record.
+@traceable by_record(x, moves) = x + moves.by
+@kernel shifted!(s, shift, step, moves, scale) = begin
+    moved = scale + shift
+    doubled = 2.0 * step
+    stepped = doubled * scale
+    recorded = by_record(scale, moves)
+    return moved, stepped, recorded
+end
+
 # A size written again by the same recipe from the same array is still known
 # while JAX traces: the writes agree, since an array keeps its layout.
 # A state input copied into a local (`kk = s.k`) is the declared input itself.
@@ -344,6 +355,13 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
         "(\"weights\", (\"numbers\", \"float64\", 1)),)), strict=False)", counted_source)
     # An integer scalar becomes a static one, as `int(1.5)` is 1. A module without data has no word of them.
     @test occursin("_check_data(\"k\", k, (\"numbers\", \"int64\", 0), strict=False)", data_source)
+    shifted = compile_state_transition(S.phase, S.shifted!, (; X0, shift=1, step=2, moves=(; by=3), scale);
+        hints=(; recorded=0.0), outputs=(:moved, :stepped, :recorded))
+    @test run!(shifted) == (; moved=2.5, stepped=6.0, recorded=4.5)
+    shifted_source = jax_source(shifted; data=(:shift, :step, :moves))
+    for name in ("shift", "step")
+        @test occursin("_check_data(\"$name\", $name, (\"numbers\", \"int64\", 0), strict=False)", shifted_source)
+    end
     @test !occursin("_check_data", source)
 
     X1 = reshape(collect(1.0:12.0), 3, 4)
@@ -394,6 +412,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "bundled_branch_sizes.py"), bundled_source)
             write(joinpath(dir, "counted_data.py"), counted_source)
             write(joinpath(dir, "counted_single.py"), counted_single)
+            write(joinpath(dir, "shifted_data.py"), shifted_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)

@@ -136,6 +136,19 @@ refused("`cfg.modes` holds 2.5, which int64 does not hold", lambda cfg: fixed.pr
         {"n": 3, "modes": [2.5, 3]})
 (O,) = data.transition(np.zeros((3, 4)), **data.prepare_data(2.0))
 np.testing.assert_array_equal(O, np.zeros(5))
+# 1.5 is refused for every integer scalar, because this package cannot tell the ways apart. 0.1.95 made 1 of it in
+# `k` above, which sets a size, and in `shift`, which the transition is handed. It read 1.5 in `step`, with which
+# `prepare_data` computes, and in `moves.by`, an entry of a record: a later rule that takes those two starts here.
+shifted = importlib.import_module("shifted_data")
+assert shifted.DATA == ("shift", "step", "moves"), shifted.DATA
+right = {"shift": 1, "step": 2, "moves": {"by": 3}}
+for same in (right, {"shift": 1.0, "step": np.float64(2.0), "moves": {"by": 3.0}}):
+    values = {"X0": np.zeros((3, 4)), "scale": np.float64(1.5)}
+    results = jax.jit(shifted.transition)(*(values[name] for name in shifted.INPUTS), **shifted.prepare_data(**same))
+    assert tuple(map(float, results)) == (2.5, 6.0, 4.5), (same, results)
+instead = " holds 1.5, which int64 does not hold. Give integers there, or declare the entry with floating-point numbers"
+for name, entry, value in (("shift", "`shift`", 1.5), ("step", "`step`", 1.5), ("moves", "`moves.by`", {"by": 1.5})):
+    refused(entry + instead, lambda other: shifted.prepare_data(**{**right, **other}), {name: value})
 # By their places, the two entries would be taken for one another.
 refused("`table` has the fields (weights, counts), and (counts, weights)", counted.prepare_data,
         namedtuple("Table", "weights counts")(table["weights"], table["counts"]))
