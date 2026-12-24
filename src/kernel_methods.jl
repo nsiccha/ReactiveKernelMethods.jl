@@ -610,9 +610,8 @@ Base.@nospecializeinfer function _check_own_argument(s, f::_KernelRoutine, name:
         "tuple or a stream. Give the new value a name of its own, as in `mine = (; $name..., field=value)`, and use that " *
         "from there on"))
 end
-# The same method writes into that argument. Where the build holds the caller's as a record, the write is the caller's.
-# Where it holds one value, `r.counter = 0` moves the stream for the draws of this transition, and the caller gets it back
-# as it was; `copy!(r, q)` changes the copy that the call holds. An array is handed over in a copy, as for an assignment.
+# The same method writes into that argument. The write would be the caller's, whether the build holds the named tuple as a
+# record or as one value (`_writes_told`). An array is handed over in a copy, as for an assignment.
 Base.@nospecializeinfer function _check_given_argument(s, f::_KernelRoutine, name::Symbol, @nospecialize(told))
     _holds_named_tuple(s, told) || return
     throw(ArgumentError("the method `$(f.name)` writes into its argument `$name`, which holds a named tuple or a stream. " *
@@ -623,8 +622,7 @@ end
 # Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
 Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))
     told isa Symbol || return _holds_record(told)
-    T = get(s.source.types, told, Any)
-    T <: NamedTuple && isconcretetype(T)
+    !isnothing(_whole_type(s.source, told))
 end
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
@@ -2502,8 +2500,7 @@ function _kernel_told_record(s, name::Symbol, private::Bool)
     private && return false
     given = get(s.arguments,name,nothing)
     given isa Symbol || return given isa Union{NamedTuple,Tuple,_KernelBank}
-    T = get(s.source.types,given,Any)
-    T <: NamedTuple && isconcretetype(T)
+    !isnothing(_whole_type(s.source,given))
 end
 function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     _kernel_told_record(s,name,private) && return

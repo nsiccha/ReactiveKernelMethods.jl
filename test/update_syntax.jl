@@ -1557,6 +1557,16 @@ end
         coin = rand(r)
         return coin
     end
+    # Another name for the stream is a stream of its own.
+    renamed(r) = begin
+        mine = r
+        coin = rand(mine)
+        return coin
+    end
+    rename!() = begin
+        y += renamed(rng)
+        y += renamed(rng)
+    end
     halved(x) = begin
         x = x / 2
         return x
@@ -1658,6 +1668,15 @@ end
     end
     take!() = begin
         y += copied(rng, rng)
+    end
+    renamed(r) = begin
+        mine = r
+        coin = rand(mine)
+        return coin
+    end
+    rename!() = begin
+        y += renamed(rng)
+        y += rand(rng)
     end
     # A write into a record of the method's own.
     stepped(r) = begin
@@ -3013,6 +3032,17 @@ end
             note!(a, x + i)
         end
         out = b.seen
+    end
+end
+# A method without `!` that writes into a named tuple which its caller made.
+@kernel resets_mean(stats, out) = begin
+    reset(p) = begin
+        p.mu = 0.0
+        return mean_of(p)
+    end
+    go!() = begin
+        moved = stats
+        out = reset(moved)
     end
 end
 # A value with fields that is no named tuple.
@@ -4722,6 +4752,8 @@ end
             ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
+            ("one value", :rename!, one_value(:rename!), 4 + drawn(2) + drawn(2)),
+            ("a record", :rename!, record(:rename!), 4 + drawn(2) + drawn(2)),
             ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
             ("a record", :begin_again!, record(:begin_again!), 4 + drawn(0)),
             ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
@@ -4729,34 +4761,42 @@ end
         @test first(values(transition!(prepare_julia(s)))) == expected
     end
     @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
+    # The caller's stream moves by the draws from it alone, and not by those from a stream that the text makes itself.
+    y, v = 4.0, [1.0, 2.0]
+    @testset "$name moves the caller's stream by $draws, held as $held" for (held, state, inputs, name, draws) in (
+            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward!, 0),
+            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward_twice!, 0),
+            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :rename!, 0),
+            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :both!, 1),
+            ("a record", UpdateSyntax.given_record, (; y, rng), :onward!, 1),
+            ("a record", UpdateSyntax.given_record, (; y, rng), :rename!, 1),
+            ("a record", UpdateSyntax.given_record, (; y, rng), :ahead!, 1),
+            ("a record", UpdateSyntax.given_record, (; y, rng), :step!, 1))
+        s = compile_state_transition(state, name, inputs; outputs=(:rng,))
+        @test only(values(run!(s))) == random_stream(3, 2 + draws)
+        @test only(values(transition!(prepare_julia(s)))) == random_stream(3, 2 + draws)
+    end
+    # The same refusal for a named tuple that the method made itself: its type is known by what it was copied from.
+    @test_throws "the method `reset` writes into its argument `p`, which holds a named tuple" compile_state_transition(
+        UpdateSyntax.resets_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0); outputs=(:out,))
 end
 
-@testset "a draw from a stream that the call only leads to moves the caller's stream, or is refused" begin
+@testset "a draw from a stream that the call only leads to moves the caller's stream" begin
     drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
     p, moved = (; rng=random_stream(3, 2), scale=1.5), (; rng=random_stream(3, 4), scale=1.5)
     once = 4 + 4 * drawn(2)
-    # Built, the second draw is the one after the first, and the stream comes back at 4. It must not be built and come
-    # back at 2, and no draw may be repeated: the caller would draw the same numbers again without a word.
-    @testset "$name" for (name, state, inputs, expected, refusable) in (
-            ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), false),
-            ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved), true),
-            ("below the whole state", UpdateSyntax.given_below, (; y=4.0, p), (once + once * drawn(3), moved), true),
-            ("below a held state", UpdateSyntax.given_in_state, (; y=4.0, p, x=2.0),
-                (once + once * drawn(3), moved, 2.0), true),
+    # The second draw is the one after the first, and the stream comes back at 4. Up to 0.1.95 all but the first were
+    # refused, or built with a stream that came back at 2, so that the caller drew the same numbers again.
+    @testset "$name" for (name, state, inputs, expected) in (
+            ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved)),
+            ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved)),
+            ("below the whole state", UpdateSyntax.given_below, (; y=4.0, p), (once + once * drawn(3), moved)),
+            ("below a held state", UpdateSyntax.given_in_state, (; y=4.0, p, x=2.0), (once + once * drawn(3), moved, 2.0)),
             ("as a default", UpdateSyntax.given_default, (; y=4.0, rng=random_stream(3, 2)),
-                (4 + drawn(2) + drawn(3), random_stream(3, 4)), true))
-        s = try
-            compile_state_transition(state, :pull!, inputs; outputs=keys(inputs))
-        catch err
-            refusable && err isa ArgumentError || rethrow()
-            err
-        end
-        if s isa ArgumentError
-            @test occursin("draws from a stream", s.msg)
-        else
-            @test Tuple(values(run!(s))) == expected
-            @test Tuple(values(transition!(prepare_julia(s)))) == expected
-        end
+                (4 + drawn(2) + drawn(3), random_stream(3, 4))))
+        s = compile_state_transition(state, :pull!, inputs; outputs=keys(inputs))
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
 end
 

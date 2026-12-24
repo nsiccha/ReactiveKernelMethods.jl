@@ -928,6 +928,11 @@ this file. An entry that breaks something a dependant relies on says
   value whole after it or returns it, is refused.** A Cholesky factor is such
   a value. Only a named tuple is made of its fields again. The method took
   the value of before the write.
+- **An update with `!` that a method calls on a stream which it was given
+  changes the caller's stream,** as `restart!(r)` does in a method without
+  `!`, whether the build holds the stream as a record or as one value.
+- `mine = rng` is a stream of its own, and `rand(mine)` leaves `rng` where it
+  is. Where the build held `rng` as one value, the draw was refused.
 - What stays as it was: an update that is told a named tuple and changes it
   only by another name keeps what it was told, as the value of the call. This
   is for a named tuple that the method holds as one value; a record shows
