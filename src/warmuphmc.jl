@@ -486,7 +486,11 @@ end
         moved_point = from_model(current_model, pending_control)
         recovered_model, recovered_jacobian = to_model(moved_point, pending_control)
         point_returns = roundtrip_holds(current_model, recovered_model, roundtrip_tolerance)
-        point_value, point_gradient = target(moved_point, pending_control)
+        if holds_data
+            point_value, point_gradient = target(moved_point, pending_control, data)
+        else
+            point_value, point_gradient = target(moved_point, pending_control)
+        end
         point_finite = all_finite(moved_point, point_gradient) & isfinite(point_value)
         if moved_finite & point_finite & moved_returns & point_returns
             control = pending_control
@@ -844,6 +848,11 @@ than dual averaging. The prototype carries the rule's inputs, other than `target
 offers it, as `da_<name>`. `step_size_start` gives their start by the rule's own names, as in
 `step_size_start=(; log_step=0.0, told=0)`. With the standard rule it changes a start value and no
 name.
+
+`data` is a named tuple of the model's data, for a target that reads them
+([`warmuphmc_method`](@ref)). It is the last field of the prototype and an example: a chain's state is
+made from a prototype with the data of its fit, as in `merge(prototype, (; data=other))`, whose arrays
+may have other sizes. Without `data` the prototype has no such field.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -862,7 +871,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
         halo::Symbol=(centering === :adapt ? :ring : :online),
         indices=Int[], n_states::Integer=0, record_leaves::Bool=false,
-        step_size_rule=dual_averaging, step_size_start=nothing) where {T<:AbstractFloat}
+        step_size_rule=dual_averaging, step_size_start=nothing,
+        data::Union{Nothing,NamedTuple}=nothing) where {T<:AbstractFloat}
     D = _whmc_depth(max_tree_depth)
     # What the chain carries for its step-size rule, under the rule's own names
     # (`da_mu`). Another rule comes with its own start.
@@ -943,7 +953,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        window_step=T(NaN), previous_window_step=T(NaN),
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
-           energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
+           energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...,
+       # Last, because the precision of a method is that of the first number of its prototype, and the data
+       # may have another one.
+       (isnothing(data) ? (;) : (; data))...)
 end
 
 """
@@ -1034,41 +1047,167 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
        level=isnothing(level) || isempty(level.effect) ? nothing : level)
 end
 
-# The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`.
+# The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`, or
+# with the data behind the controls where the prototype has data, of the type `D`.
 # A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
-# the method, so it is checked here: two inputs, which take a chain's position and its centring controls, and two
-# results. Names in the other order are refused, because both inputs are vectors and nothing later would tell.
+# the method, so it is checked here: its inputs take a chain's position, its centring controls and the data, and it
+# has two results. The chain's own names in another order are refused, because position and controls are both vectors
+# and nothing later would tell.
 # A kernel that names its results gives them in the order it names them, as every method takes them.
 # A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
 # slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
-Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}) where {T}
+Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}, @nospecialize(D=nothing)) where {T}
     target isa PureKernel || return target
     given = getfield(target, :want)
     results = given isa NamedTuple ? keys(given) : given
     _names_results(target) && (target = _by_position(target))
     have, want = getfield(target, :have), getfield(target, :want)
     names, swapped = _symbol_names(have), (:gradient, :logdensity)
-    !isnothing(names) && length(names) == 2 && want isa Tuple && length(want) == 2 &&
-        have != (:control, :position) && want != swapped && results != swapped || throw(ArgumentError(
-        "a kernel given as `value_and_gradient` takes the position and the centring controls and returns the log " *
+    chain = isnothing(D) ? (:position, :control) : (:position, :control, :data)
+    !isnothing(names) && length(names) == length(chain) && want isa Tuple && length(want) == 2 &&
+        !_chain_names_moved(names, chain) && want != swapped && results != swapped || throw(ArgumentError(
+        "a kernel given as `value_and_gradient` takes " * (isnothing(D) ? "the position and the centring controls" :
+            "the position, the centring controls and the prototype's `data`") * " and returns the log " *
         "density and its gradient, each in this order; this one takes $have and returns $given"))
     V = Vector{T}
-    types = NamedTuple{(names...,)}((V, V))
+    types = NamedTuple{(names...,)}(isnothing(D) ? (V, V) : (V, V, D))
     declared, spec = _port_types(getfield(target, :types)), getfield(target, :spec)
     declared == types && return target
-    for name in names
+    _check_chain_types("value_and_gradient", spec, declared, types)
+    PureKernel(spec, getfield(target, :prepared), have, want, types, getfield(target, :callee))
+end
+# Whether a kernel has a name of the chain's at another place than the chain's own.
+_chain_names_moved(names, chain) = any(i -> names[i] in chain && names[i] !== chain[i], eachindex(chain))
+
+# What a kernel declares for its inputs holds what a chain gives it, `types` by the kernel's names.
+Base.@nospecializeinfer function _check_chain_types(keyword, @nospecialize(spec), @nospecialize(declared),
+        @nospecialize(types::NamedTuple))
+    for name in keys(types)
         P = declared isa NamedTuple && haskey(declared, name) ? declared[name] :
             spec isa ReactiveKernels.KernelSpec && haskey(spec.ports, name) ? _port_type(spec.ports[name]) : Any
-        V <: P || throw(ArgumentError("a kernel given as `value_and_gradient` declares its input `$name` as $P, " *
-            "and a chain of this prototype gives it a $V"))
+        types[name] <: P || throw(ArgumentError("a kernel given as `$keyword` declares its input `$name` as $P, " *
+            "and a chain of this prototype gives it a $(types[name])"))
     end
-    PureKernel(spec, getfield(target, :prepared), have, want, types, getfield(target, :callee))
+end
+
+# ---- A model's log density as the target --------------------------------------
+#
+# The model has its log density in its own coordinates. A chain moves in the
+# sampler's: with a centring frame the chain's density is the model's at the
+# mapped position, plus the log Jacobian of the map. `_chain_density` composes
+# the two into one kernel of the position, the controls and the data, with one
+# result, and ReactiveKernels differentiates that kernel in the position:
+# `backend` natively, `jax.value_and_grad` in emitted JAX. No derivative is
+# written here.
+#
+# It is one graph and not a kernel that calls two others, because an emitted
+# module computes once what the data alone determine (`prepare_data`), and
+# ReactiveKernels finds that part in the equations of the kernel it
+# differentiates, not behind a call in it.
+
+# The chain's density in the chain's precision. Data in double precision give a
+# chain in single precision a double.
+@kernel _density_plain(density, position, control) = begin
+    logdensity = oftype(position[1], density)
+end
+@kernel _density_framed(density, log_jacobian, position) = begin
+    logdensity = oftype(position[1], density + log_jacobian)
+end
+
+function _density_target(@nospecialize(model), to_model, backend, ::Type{T}, @nospecialize(D)) where {T}
+    density = _chain_density(model, to_model, T, D)
+    differentiated = ReactiveKernels.ad_value_and_gradient_kernel(density, backend; active=:position, want=:logdensity)
+    results, V = (:logdensity, :gradient), Vector{T}
+    if isnothing(D)
+        plain = @kernel density_target(position, control) = begin
+            joint = differentiated(position, control)
+            logdensity = joint[1]
+            gradient = joint[2]
+        end
+        return _typed_kernel(plain, results; position=V, control=V)
+    end
+    reading = @kernel density_target(position, control, data) = begin
+        joint = differentiated(position, control, data)
+        logdensity = joint[1]
+        gradient = joint[2]
+    end
+    _typed_kernel(reading, results; position=V, control=V, data=D)
+end
+
+function _chain_density(@nospecialize(model), to_model, ::Type{T}, @nospecialize(D)) where {T}
+    spec, have, want = _model_boundary(model, T, D)
+    parts, types = ReactiveKernels.KernelSpec[], Dict{Symbol,Any}()
+    given = isnothing(D) ? () : (:data,)
+    place = :position
+    if !isnothing(to_model)
+        frame = _names_results(to_model) ? _by_position(to_model) : to_model
+        place = :_joined_model_position
+        _join_part!(parts, types, frame.spec, frame.have => (:position, :control),
+            frame.want => (place, :_joined_log_jacobian))
+    end
+    _join_part!(parts, types, spec, have => (place, given...), (want,) => (:_joined_density,))
+    if isnothing(to_model)
+        _join_part!(parts, types, _density_plain, (:density, :position, :control) =>
+            (:_joined_density, :position, :control), (:logdensity,) => (:logdensity,))
+    else
+        _join_part!(parts, types, _density_framed, (:density, :log_jacobian, :position) =>
+            (:_joined_density, :_joined_log_jacobian, :position), (:logdensity,) => (:logdensity,))
+    end
+    ReactiveKernels.extract(ReactiveKernels.compose(parts...); have=(:position, :control, given...), want=:logdensity)
+end
+
+# A model's kernel, its inputs and its one result, checked against what the
+# chain has for it. Its names are its own, so only their number and their types
+# can be wrong.
+function _model_boundary(@nospecialize(model), ::Type{T}, @nospecialize(D)) where {T}
+    pure = model isa PureKernel
+    spec = pure ? getfield(model, :spec) : model
+    have = pure ? getfield(model, :have) : Tuple(spec.have_names)
+    given = pure ? getfield(model, :want) : Tuple(spec.want_names)
+    names, results = _symbol_names(have), _symbol_names(_name_tuple(given))
+    chain = isnothing(D) ? (Vector{T},) : (Vector{T}, D)
+    spec isa ReactiveKernels.KernelSpec && !isnothing(names) && !isnothing(results) &&
+        length(names) == length(chain) && length(results) == 1 || throw(ArgumentError(
+        "a kernel given as `logdensity` takes " * (isnothing(D) ?
+            "the position alone, because the prototype has no `data`" :
+            "the position and the prototype's `data`, in this order") *
+        ", and returns the log density alone; this one takes $have and returns $given"))
+    _check_chain_types("logdensity", spec, pure ? _port_types(getfield(model, :types)) : nothing,
+        NamedTuple{(names...,)}(chain))
+    spec, names, only(results)
+end
+
+# Adds a kernel to `parts`, which `compose` joins by name. Its inputs and its
+# results are pairs of its own names and those that they have in the whole, and
+# every other value gets a name that no other part has. `compose` joins ports of
+# one type, and `types` has the type of each name of the whole: an input of
+# another type reads the value through a kernel that passes it on.
+function _join_part!(parts, types, @nospecialize(spec), inputs::Pair, results::Pair)
+    rename, k = ReactiveKernels.rename, length(parts) + 1
+    names = Dict{Symbol,Symbol}(port => Symbol(:_joined, k, :_, port) for port in spec.port_order)
+    joined = (first(inputs)..., first(results)...)
+    allunique(joined) || throw(ArgumentError(
+        "a kernel of the chain's density has one value as two of its inputs and results, which are $joined"))
+    for (port, name) in zip(inputs...)
+        S = _port_type(spec.ports[port])
+        if get!(types, name, S) == S
+            names[port] = name
+        else
+            push!(parts, rename(_jax_port_bridge(types[name], S), :raw => name, :value => names[port]))
+        end
+    end
+    for (port, name) in zip(results...)
+        types[name] = _port_type(spec.ports[port])
+        names[port] = name
+    end
+    push!(parts, rename(spec, names...))
 end
 
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
         ad_backend=nothing, randomness=warmuphmc_randomness(), observers=(), inputs=(;),
         step_size_rule=dual_averaging)
+    warmuphmc_method(; logdensity, ad_backend, prototype, ...)
 
 The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
@@ -1080,6 +1219,24 @@ results, which every form has inside, so that no caller supplies it. The builder
 declares the kernel's inputs as vectors of the prototype's element type, and
 refuses a kernel whose own declaration does not hold them.
 `prototype` is [`warmuphmc_prototype`](@ref)'s exemplar state.
+
+`logdensity` takes the model's log density in the target's place: a kernel of
+ReactiveKernels (a `KernelSpec`, or a `PureKernel`) of the position in the
+model's own coordinates, with one result. The method maps a chain's position
+to these coordinates and adds the log Jacobian where there are centring cells,
+and `ad_backend` names the DifferentiationInterface backend that differentiates
+the whole, as in `ad_backend=AutoEnzyme()` after `using Enzyme`. Emitted JAX
+differentiates it with `jax.value_and_grad`. Every form of the method has the
+target inside, as with a `PureKernel`.
+
+Where the prototype has `data`, the target reads them: the model is
+`logdensity(position, data)`, and a `value_and_gradient` of either kind is
+called with `(position, control, data)`. The data are no part of what a chain
+carries. They are an input of the method (`method.data`), so one method serves
+every dataset of the model: a chain's state takes them from the prototype it is
+made from, a compiled round as declared data
+(`prepare_julia(program, prototypes; data=method.data)`), and an emitted module
+through `bind(data=module.prepare_data(data))`.
 
 The chains of a batch hold one `segment_evaluations`: the method names it as a
 `common` quantity of its [`QuorumMethod`](@ref), and a quorum refuses a batch
@@ -1106,8 +1263,8 @@ in `ad_backend=AutoEnzyme()` after `using Enzyme`. When a chain changes its
 controls, each retained halo row's gradient is taken into the new frame
 through that derivative, and the target is evaluated once, for the chain's
 current point. Emitted JAX differentiates the maps with `jax.value_and_grad`
-and does not use the backend, but the method is built with it. A prototype
-with fixed controls does not read `ad_backend`.
+and does not use the backend, but the method is built with it. With fixed
+controls only `logdensity` reads `ad_backend`.
 
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
@@ -1174,7 +1331,8 @@ prototype is built with the same rule, which carries the rule's other inputs as 
 ([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
-function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}, prototype::NamedTuple,
+function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,PureKernel}=nothing,
+        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         ad_backend=nothing, randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
@@ -1186,6 +1344,14 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
+    isnothing(value_and_gradient) == isnothing(logdensity) && throw(ArgumentError(
+        "give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, " *
+        (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
+    isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
+        "name the backend that differentiates `logdensity`, as in `ad_backend=AutoEnzyme()` after `using Enzyme` " *
+        "(a DifferentiationInterface backend)"))
+    holds_data = haskey(prototype, :data)
+    data_type = holds_data ? typeof(prototype.data) : nothing
     adapt_centering = warmuphmc_centering(prototype) === :adapt
     adapt_chains = !isnothing(level)
     score_pairs = adapt_centering && !isempty(prototype.centering_indices)
@@ -1210,7 +1376,9 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}
     left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
-    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    target = _warmup_target(isnothing(logdensity) ? value_and_gradient :
+        _density_target(logdensity, to_model, ad_backend, T, data_type), T, data_type)
+    bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
@@ -1288,8 +1456,8 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
-        mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
-    phases = (; z=euclidean_phasepoint)
+        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data)
+    phases = (; z=holds_data ? _data_phasepoint : euclidean_phasepoint)
     # The text writes a row of the ring and a draw where its rule says so, in a
     # branch. Under `vmap` a branch selects each array it writes whole, so these
     # three are stored after their branches (`stored_outside.jl`).
@@ -1304,7 +1472,7 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
         between, between_when=isnothing(between) ? nothing : :transport_pending,
-        common=(:segment_evaluations,), inputs=added)
+        common=(:segment_evaluations,), data=holds_data ? (:data,) : (), inputs=added)
 end
 
 """
@@ -1314,7 +1482,8 @@ One chain's initial state from WarmupHMC's `init = (; position, squared_scale)`,
 with `key` as the chain's root key:
 the start position and the diagonal of the initial covariance as inverse mass.
 Position, inverse mass and control must match the prototype's vector shapes.
-The chain owns its copies of those inputs.
+The chain owns its copies of those inputs. The `data` of the prototype it
+holds as they are, so the chains of a fit share one dataset.
 The first round evaluates the target there and runs the initial step-size search.
 """
 function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
@@ -1328,7 +1497,7 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
     values = merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
         (; chain_key=_whmc_root_key(prototype.chain_key, key)))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
-    MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
+    MethodState(graph; (n => n in method.data ? values[n] : deepcopy(values[n]) for n in sources)...)
 end
 
 # The method's layout exemplars, zeroed: they may hold uninitialized memory, and
@@ -1419,14 +1588,17 @@ target evaluation at the current point, and the locals that a round reads before
 it writes them, which are the NUTS tree a round can end inside of. They are the
 resolved quorum module's entry (`jax_source(method, carried)`). Every other
 local is scratch of one round. JAX would copy it for every chain in every round.
+The data of the method (`method.data`) are an input of a round that no chain
+carries, and are not among them.
 """
 function warmuphmc_carried(q::QuorumMethod)
     graph = q.method.graph
     sources = Tuple(x.name for x in graph.quantities if x.kernel === nothing)
     entry = (sources..., :logdensity, :gradient)
-    isnothing(graph.layouts) && return entry
+    carried(names) = Tuple(n for n in names if n ∉ q.data)
+    isnothing(graph.layouts) && return carried(entry)
     read = union!(_entry_reads(q.method, entry, entry), (:logdensity, :gradient),
         _entry_reads(MethodSpec(graph, Sequence()), entry, (q.summary,)))
     isnothing(q.between) || union!(read, _entry_reads(MethodSpec(graph, q.between), entry, entry))
-    Tuple(n for n in entry if !haskey(graph.layouts, n) || n in read)
+    carried(n for n in entry if !haskey(graph.layouts, n) || n in read)
 end

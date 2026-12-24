@@ -121,6 +121,13 @@ class BundleContract(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "would not sample model.py"):
                     bundle_of(tmp, kind, METHOD + "\nTARGET_BINDING = None\n")
 
+    def test_a_module_with_data_of_its_own_is_refused(self):
+        # The bundle gives a fit's data to model.py, and nothing would give this module its own.
+        for kind in ("fixed_dense", "warmuphmc"):
+            with self.subTest(kind=kind), TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(ValueError, "takes data of its own \\(data\\)"):
+                    bundle_of(tmp, kind, METHOD + '\nDATA = ("data",)\n')
+
     def test_the_model_is_bound_under_the_name_that_the_module_takes(self):
         # `bind` ignores a name that the module does not ask for, so the name has to be the module's.
         method = METHOD + "\ndef bind(**bindings):\n    return bindings\n"

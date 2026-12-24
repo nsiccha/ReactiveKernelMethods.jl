@@ -423,10 +423,15 @@ after a round, publish any summary inputs before judging its pending result.
 Never run another round before that judgment. All operations are JIT-compatible.
 `runtime_checks` is `:raise` or `:checkify`; see
 `jax_source(::QuorumMethod, ::Tuple)` for what `:checkify` asks of the
-operations that run rounds.
+operations that run rounds. A method with `data` is refused here: the module
+of `jax_source(::QuorumMethod, ::Tuple)` takes them once.
 """
-jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise) =
+function jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise)
+    isempty(method.data) || throw(ArgumentError(
+        "this module keeps every source quantity in a chain's state, and the method has data that stay the same for a " *
+        "run ($(join(method.data, ", "))): use `jax_source(method, carried)`, whose module takes them once"))
     _jax_module(method.method, method; float_type, runtime_checks)
+end
 
 const _JAX_CHECK_COUNT = """def _check_count(count):
     if count < 0:

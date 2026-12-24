@@ -1,5 +1,5 @@
 """
-    QuorumMethod(method, admission; summary, verdict, phases, statuses, common=())
+    QuorumMethod(method, admission; summary, verdict, phases, statuses, common=(), data=())
 
 A per-chain [`MethodSpec`](@ref) whose body is one round, run in lockstep over a
 batch of chains. After every round the pure RK kernel
@@ -16,6 +16,13 @@ whose chains differ in one of them. A target that runs the batch as one program
 gives the chains one value for each: in emitted JAX a loop that counts to a
 common quantity then runs equally long in every chain, and `jax.vmap` does not
 select every value the loop carries at each of its steps.
+
+`data` names source quantities that stay the same for a whole run, such as a
+model's data. The method may not write one. Every chain of a batch holds the
+same dataset, and a chain does not carry it from round to round: a compiled
+round takes it as declared data (`prepare_julia(program, prototypes;
+data=method.data)`), and an emitted module once, through `bind`
+(`jax_source(method, carried)`).
 """
 struct QuorumMethod
     method::MethodSpec
@@ -34,6 +41,8 @@ struct QuorumMethod
     between_when::Union{Nothing,Symbol}
     # Source quantities that every chain of a batch holds with the same value.
     common::Vector{Symbol}
+    # Source quantities that nothing writes and no chain carries: the data of a run.
+    data::Vector{Symbol}
     # The examples of the inputs that the builder's caller added for an
     # extension, by name (not public yet, kernel_extensions.jl). Each is the
     # input's value in a chain's state, unless the prototype that the state is
@@ -41,7 +50,7 @@ struct QuorumMethod
     inputs::NamedTuple
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing, common=(), inputs=(;))
+            prototypes=nothing, between=nothing, between_when=nothing, common=(), data=(), inputs=(;))
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -66,11 +75,32 @@ struct QuorumMethod
                 throw(ArgumentError("the common quantity $name must be a source quantity"))
             name == verdict && throw(ArgumentError("the verdict is each chain's own, not common"))
         end
+        data = collect(Symbol, data)
+        allunique(data) || throw(ArgumentError("a data quantity is named once"))
+        if !isempty(data)
+            written = Set{Symbol}()
+            for body in (method.body, between)
+                isnothing(body) && continue
+                _each_write(n -> push!(written, n), body)
+                _each_copy((destination, _) -> push!(written, destination), body)
+            end
+            isnothing(synchronize) || union!(written, synchronize.outputs)
+            for name in data
+                _require_quantity(method.graph, name)
+                method.graph.quantities[method.graph.index[name]].kernel === nothing ||
+                    throw(ArgumentError("the data quantity $name must be a source quantity"))
+                name == verdict && throw(ArgumentError("the verdict is each chain's own, and no data"))
+                name in common && throw(ArgumentError(
+                    "the data quantity $name is the same for every chain of a batch already, and is not `common` too"))
+                name in written && throw(ArgumentError(
+                    "the method writes $name, and data stays the same for a whole run"))
+            end
+        end
         inputs isa NamedTuple || throw(ArgumentError(
             "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
             "it is a `$(typeof(inputs))`"))
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when, common, inputs)
+            synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs)
     end
 end
 
@@ -142,7 +172,9 @@ end
 """Start a quorum with the same keywords as `run!`, judging its initial state once.
 
 Each chain needs a distinct `MethodState`. Separate chains may use identical
-inputs and keys. The chains must agree in the method's `common` quantities.
+inputs and keys. The chains must agree in the method's `common` quantities and
+in its `data`. Chains that hold the same arrays agree without a comparison of
+their entries.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states),
@@ -164,6 +196,14 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         value = read!(first(states), name)
         all(state -> isequal(read!(state, name), value), states) ||
             throw(ArgumentError("the chains of a batch must hold the same $name"))
+    end
+    for name in q.data
+        value = read!(first(states), name)
+        for state in states
+            other = read!(state, name)
+            other === value || isequal(other, value) || throw(ArgumentError(
+                "the chains of a batch have the same data, and `$name` differs between them"))
+        end
     end
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction,
         max_admitted_log_mass_gap, log_mass_gap_standard_errors, warmup_stepsize_margin, running_reference)

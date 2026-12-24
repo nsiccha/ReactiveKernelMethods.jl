@@ -146,6 +146,43 @@ this file. An entry that breaks something a dependant relies on says
   the first restart. `test/fixed_dense.jl` holds the state and the function,
   on the interpreter and as compiled Julia.
 
+### A warm-up takes a model's log density, with its data
+
+- **`warmuphmc_method(; logdensity, ad_backend, prototype)` takes the model's
+  log density in place of `value_and_gradient`:** a `KernelSpec` or a
+  `PureKernel` of the position in the model's own coordinates, with one
+  result. The method brings a chain's position into these coordinates where
+  the prototype has centring cells, adds the log Jacobian, and has
+  ReactiveKernels differentiate the whole: with `ad_backend` in Julia, with
+  `jax.value_and_grad` in emitted JAX. Before, a caller wrote the chain's
+  target and its gradient, or composed them from the model and the frame's
+  map. `value_and_gradient` was a required keyword. Now the method asks for
+  one of the two, with an `ArgumentError` for none and for both.
+- **`warmuphmc_prototype(...; data)` gives a target the model's data,** a named
+  tuple. The model is then `logdensity(position, data)`, and a
+  `value_and_gradient` of either kind is called with
+  `(position, control, data)`. The data are an input of the method, named in
+  its new field `data`, and no part of what a chain carries. One method serves
+  every dataset of the model: a chain's state takes the data of the prototype
+  it is made from, without a copy, and a compiled round takes them as declared
+  data (`prepare_julia(program, prototypes; data=method.data)`).
+- **An emitted module takes the data once.** The module of
+  `jax_source(method, carried)` for a method with data has `DATA` and
+  `prepare_data`, as the module of a resolved program has, and
+  `bind(data=module.prepare_data(data))` returns the module for these data.
+  `prepare_data` computes on the host what depends on the data alone. A
+  function of a module without its data raises. `jax_source(method)` refuses
+  such a method, and so does `rkm_bundle`, which gives a fit's data to the
+  bundle's model.
+- **`QuorumMethod(...; data)` names the source quantities that stay the same
+  for a run.** It refuses one that the method writes, and `quorum_state`
+  refuses chains with different data.
+- `fixed_dense_method` and the NUTS methods take no `logdensity`.
+- `test/warmuphmc_log_density.jl` holds the chain to that of a black box with
+  a gradient written by hand: on the interpreter, as compiled Julia and, where
+  `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed
+  and a changing centring frame on the interpreter.
+
 ### A warm-up takes a target that is a kernel
 
 - **`warmuphmc_method` takes a `PureKernel` as `value_and_gradient`,** beside
@@ -154,8 +191,8 @@ this file. An entry that breaks something a dependant relies on says
   NUTS methods, and every form of the method has it inside: compiled Julia
   needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
   JAX module has no target to bind. `control` holds the chain's centring
-  controls, so a kernel has no input for a model's data. The manual says what
-  follows from that ("Warm-up schedules").
+  controls. A kernel that reads a model's data takes them as a third input
+  (next entry).
 - **Breaking for `fixed_dense_method`: both warm-ups check such a kernel when
   they are built.** The builder declares the kernel's inputs as vectors of the
   prototype's element type, which `jax_source` needs. It refuses a kernel with

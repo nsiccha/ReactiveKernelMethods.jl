@@ -22,6 +22,21 @@ fit's chains and SYNC_WHEN, the index of the carried readiness flag. A module
 that does not take its target as `value_and_gradient` says so in
 `TARGET_BINDING`, as that of `jax_source(method)` does.
 
+The `data` of a method stay the same for a run, so no chain state holds them:
+`carried` does not name them, and the module takes them once.
+`prepare_data(*DATA)` computes on the host what depends on the data alone, and
+`bind(data=prepare_data(...))` returns the module for these data, beside a
+target that `bind` is given. A function of a module without its data raises.
+`bind` is a plain function of its arguments. A caller that has one compiled
+function for many datasets binds inside of it, and the prepared data are an
+argument of that function:
+
+    @jax.jit
+    def run(state, prepared):
+        return module.bind(data=prepared).run(state)
+
+JAX compiles it again for data of another size.
+
 `runtime_checks` is `:raise` or `:checkify` (see
 `jax_source(::ResolvedMethod)`). A caller that schedules chains on its own
 lanes exports with `:checkify` and maps `run`, `summary`, `admit` and
@@ -52,25 +67,36 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     all(in(carried), q.common) ||
         throw(ArgumentError("the carried state must include the common quantities $(join(q.common, ", "))"))
     q.summary in carried && throw(ArgumentError("the summary $(q.summary) is computed, not carried"))
-    locals = Tuple(x.name for x in graph.quantities if x.kernel === nothing && x.name ∉ carried)
-    round = resolve_method(q.method; valid=carried, outputs=carried, locals)
-    summary = resolve_method(MethodSpec(graph, Sequence()); valid=carried, outputs=(q.summary,), locals)
+    data = Tuple(q.data)
+    for name in data
+        name in carried && throw(ArgumentError(
+            "`$name` is data of the method, which is given to the module once: leave it out of the carried state"))
+    end
+    valid = (carried..., data...)
+    locals = Tuple(x.name for x in graph.quantities if x.kernel === nothing && x.name ∉ valid)
+    round = resolve_method(q.method; valid, outputs=carried, locals)
+    summary = resolve_method(MethodSpec(graph, Sequence()); valid, outputs=(q.summary,), locals)
     programs = [("_round_scope", round), ("_summary_scope", summary)]
     if q.between !== nothing
         q.between_when in carried || throw(ArgumentError("the carried state must include $(q.between_when)"))
         push!(programs, ("_between_scope",
-            resolve_method(MethodSpec(graph, q.between); valid=carried, outputs=carried, locals)))
+            resolve_method(MethodSpec(graph, q.between); valid, outputs=carried, locals)))
     end
+    isempty(data) || foreach(((_, program),) -> _check_data_binding(program), programs)
     protos = something(q.prototypes, (;))
     out = IOBuffer()
     println(out, "import jax\nimport jax.numpy as jnp\n")
     for (name, program) in programs
         println(out, "def $name(bindings):")
-        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks))
-        println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS)\n")
+        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks, data))
+        println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS",
+            isempty(data) ? "" : ", prepare_data=prepare_data", ")\n")
     end
     println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")
     println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
+    isempty(data) || _emit_quorum_data(out, data, !isnothing(q.between))
+    # A program reads the data as keywords after the carried values.
+    prepared(program) = isempty(data) ? "" : ", **_prepared(\"$program\")"
     println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
     _emit_kernel(out, q.admission, "admission"; float_type, runtime_checks)
     if sync !== nothing
@@ -102,11 +128,11 @@ def _like(new, old):
 
 def run(state):
     values, valid = state
-    result = _round.transition(*values)
+    result = _round.transition(*values$(prepared("round")))
     return tuple(_like(a, b) for a, b in zip(result, values)), valid
 
 def _read_summary_value(state):
-    return _summary.transition(*state[0])[0]
+    return _summary.transition(*state[0]$(prepared("summary")))[0]
 
 def _reader(i):
     if i == _CARRIED:
@@ -129,7 +155,7 @@ def between(state):
     if _between is None:
         return state
     values, valid = state
-    result = _between.transition(*values)
+    result = _between.transition(*values$(prepared("between")))
     return tuple(_like(a, b) for a, b in zip(result, values)), valid
 
 def _after_round(state):
@@ -162,6 +188,38 @@ def summary(state):
         "admit", "summary", "PHASES", "STATUSES",
         "between", "BETWEEN_WHEN"]
     sync === nothing || append!(names, ("synchronize", "SYNC_WHEN"))
+    isempty(data) || append!(names, ("prepare_data", "DATA"))
     source = _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE, runtime_checks)
     _jax_target(source, graph)
+end
+
+# `bind` takes the data of a method by one name, `data`, whatever the method calls its data quantities. A black box
+# of that name would ask for its function under it.
+function _check_data_binding(program::ResolvedMethod)
+    any(site -> site.kernel === :data, resolved_kernel_sites(program)) && throw(ArgumentError(
+        "`bind` takes the data as `data`, and a `BlackBoxKernel` of the method asks for its function under this name: " *
+        "give the kernel another name"))
+    nothing
+end
+
+# The module's `DATA` and `prepare_data`, over those of its programs, and what a program is handed of the bound data.
+function _emit_quorum_data(out, data, between::Bool)
+    used = union(Set{String}(_JAX_RESERVED), ("_round", "_summary", "_between"))
+    arguments = join((_jax_fresh!(used, name) for name in data), ", ")
+    programs = between ? ("round", "summary", "between") : ("round", "summary")
+    entries = join(("\"$program\": _$program.prepare_data($arguments)" for program in programs), ",\n            ")
+    println(out, "DATA = (", join((_jax_name(name) for name in data), ", "), ",)\n")
+    println(out, """def prepare_data($arguments):
+    \"\"\"The data `DATA`, the same for every chain and round, for `bind(data=...)`.
+
+    Computes once, on the host, what each program of the module reads of them.\"\"\"
+    return {$entries}
+
+_data = bindings.get("data")
+
+def _prepared(program):
+    if _data is None:
+        raise ValueError("the module has no data: use the module that `bind(data=prepare_data($arguments))` returns")
+    return _data[program]
+""")
 end
