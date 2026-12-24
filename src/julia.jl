@@ -278,19 +278,6 @@ function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky)
     _julia_store!(buffer.factors, value.factors)
     buffer
 end
-# Give the compiler a small constant copy size while keeping array lengths out
-# of the generated method and the prepared callable types.
-@inline _julia_copy_lanes!(dst::Vector{T}, src::Vector{T}, ::Val{N}) where {T,N} =
-    unsafe_copyto!(dst, 1, src, 1, N)
-
-@inline function _julia_copy_lanes!(dst, src, ::Val{N}) where N
-    start = firstindex(src)
-    @inbounds @simd for lane in 1:N
-        i = start + (lane - 1)
-        dst[i] = src[i]
-    end
-    dst
-end
 
 function _julia_copy_vector!(dst::StridedVector{T}, src::StridedVector{T}) where T
     axes(dst) == axes(src) || throw(DimensionMismatch("Julia transition result axes"))
