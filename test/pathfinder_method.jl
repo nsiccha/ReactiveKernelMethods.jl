@@ -245,11 +245,31 @@ point_mass(x, control) = (x == control ? -dot(x, x) / 2 : -Inf), -x
         @test_throws "`log_ratios` has the axes (Base.OneTo(5),)" run((; log_ratios=zeros(5), rng=random_stream(1)))
         @test run((; log_ratios=zeros(4), rng=random_stream(1))).resampled == 1:4
     end
-    # Pathfinder comes to the last case by itself where no draw of its Gaussian has a finite density. On the
-    # interpreter alone: the weights are the same kernel as above, which ran both ways.
+    # From 25 draws on, the largest fifth of the ratios is smoothed. Where fewer ratios are finite than that tail
+    # is long, the tail reaches draws with -Inf, and smoothing it gave each of them a quantile of the fit as its
+    # weight: one such draw of 30 ratios with 5 finite, four of 100 with 16 finite. Such a tail is not smoothed,
+    # so the weights are the finite ratios normalized. The function of the weights alone, which the method calls.
+    for (n, finite) in ((30, 5), (100, 16))
+        log_ratios = fill(-Inf, n)
+        log_ratios[(1:finite) .* (n ÷ finite)] = -3 .* (1:finite) ./ finite
+        inside = log_ratios .> -Inf
+        log_weights, shape = psis_log_weights(log_ratios, n)
+        @test all(==(-Inf), log_weights[.!inside])
+        @test log_weights[inside] ≈ log_ratios[inside] .- log(sum(exp, log_ratios[inside])) rtol = 1e-14
+        @test shape == Inf
+    end
+    # A tail of finite ratios alone is smoothed as before, also where every ratio below it is -Inf.
+    exact = fill(-Inf, 30)
+    exact[5:5:30] = -3 .* (1:6) ./ 6
+    smoothed, fitted = psis_log_weights(exact, 30)
+    @test isfinite(fitted) && all(==(-Inf), smoothed[exact .== -Inf])
+    @test !isapprox(smoothed[5:5:30], exact[5:5:30] .- log(sum(exp, exact[5:5:30])); rtol=1e-6)
+    # Pathfinder comes to the last case by itself where no draw of its Gaussian has a finite density, and says so in
+    # words of its own: its caller gave no `log_ratios`. On the interpreter alone: the refusal has the form of
+    # the resampling's above, which ran both ways, and the other sets run Pathfinder's weights in compiled Julia.
     stuck = pathfinder(point_mass; position=[1.0, 0.0], control=[1.0, 0.0], rng=random_stream(0), n_draws=4,
         max_trials=1)
-    @test_throws "log_ratios are all -Inf" run!(stuck; rng=random_stream(1))
+    @test_throws "no draw of the kept Gaussian has a finite log density" run!(stuck; rng=random_stream(1))
 end
 
 @testset "a start that is drawn, and what the constructor refuses" begin

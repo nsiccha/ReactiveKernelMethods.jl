@@ -190,6 +190,26 @@ end
     return log_weights, pareto_shape, effective_size
 end
 
+# The same for Pathfinder, whose caller gave no `log_ratios`: the refusals say what Pathfinder found. Its ratios are
+# finite or -Inf where the kept Gaussian has a finite log density at every draw (`keep!`), so they are all -Inf
+# where no draw has a finite log density of the target.
+@traceable function _pathfinder_log_weights(log_ratios, n)
+    top = -Inf
+    for i in 1:n
+        top = max(top, log_ratios[i])
+    end
+    top < Inf || throw(ArgumentError("the kept Gaussian has no finite log density at one of its draws"))
+    top != -Inf || throw(ArgumentError("no draw of the kept Gaussian has a finite log density"))
+    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
+    log_weights
+end
+@kernel _pathfinder_weights(log_ratios) = begin
+    log_weights = _pathfinder_log_weights(log_ratios, length(log_ratios))
+    pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
+    effective_size = kish_effective_size(log_weights, length(log_ratios))
+    return log_weights, pareto_shape, effective_size
+end
+
 # Importance resampling of M draws with the log ratios log p - log q: the weights are smoothed (Vehtari, Simpson,
 # Gelman, Yao and Gabry 2024, "Pareto smoothed importance sampling", JMLR 25) and the draws are resampled
 # systematically (Kitagawa 1996, "Monte Carlo filter and smoother for non-Gaussian nonlinear state space models",
@@ -255,8 +275,11 @@ The results are
 the Gaussian with the mean `position .+ gradient` and the unit covariance.
 
 A draw at which the log density is not finite has the log ratio `-Inf` and the weight zero. Where no draw has a
-finite log ratio there are no weights, and the call is refused as [`importance_resampling_method`](@ref) refuses
-such ratios, after the path and the draws: with few draws, give more, or catch the refusal and take another start.
+finite log density there are no weights, and the call is refused after the path and the draws, with the
+`ArgumentError` "no draw of the kept Gaussian has a finite log density": with few draws, give more, or catch the
+refusal and take another start. The JAX module raises the same words as its runtime checks do (`runtime_checks`);
+with the default `:raise`, a raise in one lane of `jax.vmap` ends the call for every lane. The C++ source throws
+`std::invalid_argument`.
 
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
@@ -289,7 +312,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
     path = compile_state_transition((_lbfgs_path, _pathfinder, _importance_resampling, starts...), :approximate!,
         inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
-            importance_weights=_importance_weights),
+            importance_weights=_pathfinder_weights),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
@@ -315,7 +338,8 @@ systematic resampling takes draw `m` either `floor(M * w[m])` or that plus one t
 `M` draws, so `draws[:, resampled]` is an equally weighted sample. One draw of it is a column chosen uniformly
 from `resampled`.
 
-A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken. Ratios with a
+A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken: where the
+smoothed tail would reach such a draw, nothing is smoothed and `pareto_shape` is `Inf`. Ratios with a
 `NaN` or `+Inf` among them, and ratios that are all `-Inf`, have no weights: a call with them is refused with an
 `ArgumentError` that names `log_ratios`, and returns nothing. The JAX module raises the same words as its runtime
 checks do (`runtime_checks`), and the C++ source throws `std::invalid_argument`.
