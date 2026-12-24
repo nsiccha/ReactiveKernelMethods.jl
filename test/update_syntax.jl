@@ -965,7 +965,7 @@ end
         x = left.x
     end
 end
-@kernel two_ends(x) = begin
+@kernel held_twice(x) = begin
     one = end_of(x)
     two = end_of(x)
     grow_it!(p) = begin
@@ -976,6 +976,7 @@ end
         x = x + 10
         seed!(two)
         grow_it!(one)
+        grow_it!(two)
     end
     # The second one, handed on before it has made its record.
     run_second!() = begin
@@ -2682,10 +2683,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
         "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
             ((; x=[1.5, 1.0], v=[0.5, -1.0]), [0.5, -1.0]), 0),
-        # `one` starts at 0 and grows by one. `two` starts at 10.
-        "member_two_of_one_text" => (owned(S.two_ends, :run!, (; x=0.0), (:x, :one_left, :two_left)),
-            (1.0, (; x=1.0), (; x=10.0)), 0),
-        "member_second_of_one_text" => (owned(S.two_ends, :run_second!, (; x=0.0), (:x, :one_left, :reached)),
+        # `one` starts at 0 and `two` at 10, and each grows by one. Both are handed on, so that taking the one
+        # for the other shows whichever of them is found first.
+        "member_two_of_one_text" => (owned(S.held_twice, :run!, (; x=0.0), (:x, :one_left, :two_left)),
+            (11.0, (; x=1.0), (; x=11.0)), 0),
+        "member_second_of_one_text" => (owned(S.held_twice, :run_second!, (; x=0.0), (:x, :one_left, :reached)),
             (11.0, (; x=0.0), 11.0), 0),
         "member_writes_given_tuple" => (owned(S.holds_shifted_mean, :go!, (; stats=(; n=2.0, mu=1.0)), (:stats,)),
             ((; n=2.0, mu=2.0),), 0),
@@ -2760,7 +2762,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         startswith(name, "member_") || continue
         kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
         result = kernel((s.inputs[n] for n in s.program.inputs)...)
-        @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
+        # A kernel with one output returns it as it is, a named tuple too.
+        @test all(map(isapprox_record, length(expected) == 1 ? (result,) : values(result), expected))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.

@@ -470,9 +470,9 @@ each with what to write. No default of a keyword changes.
   as in `held = shifted_mean(stats)`, and only an update of the held state
   writes to it, as in `a.mu += 1.0`. With `stats` among the outputs, 0.1.95
   returned it as it came in, without a word. It is returned as written now.
-  So is a random stream that only a held state draws from: 0.1.95 returned
-  it where it stood before the draws, and a caller who carried it on drew
-  the same numbers at every step. There is nothing to write differently.
+  So is a random stream that only the text of a held state draws from:
+  0.1.95 returned it where it stood before the draws, and a caller who
+  carried it on drew the same numbers at every step.
 - **Not refused, and the draws differ: a warm-up that changes its
   centring.** The retained gradients come into the new frame by
   differentiation and no longer by an evaluation of the target at every
