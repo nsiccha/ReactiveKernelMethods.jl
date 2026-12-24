@@ -73,6 +73,33 @@ end
     end
 end
 
+# The prototype of 0.1.95 had seven more fields: the halo row and the draw that its rounds stored after every
+# evaluation. A method that is built from one keeps them as fields that nothing reads or writes, and its chain is
+# that of a method built from this version's prototype. So is a chain of the latter from the older prototype.
+@testset "a prototype of 0.1.95 gives the same chain" begin
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=24, segment_length=8)
+    pending = (; halo_pending=false, halo_pending_slot=1, halo_pending_q=zeros(2), halo_pending_g=zeros(2),
+        draw_pending=false, draw_pending_slot=1, draw_pending_column=zeros(2))
+    @test isempty(intersect(keys(prototype), keys(pending)))
+    older = merge(prototype, pending)
+    build(p) = warmuphmc_method(; prototype=p, value_and_gradient=gaussian_target(ScaledGaussian([1.0, 2.0])))
+    method, of_older = build(prototype), build(older)
+    carried = warmuphmc_carried(method)
+    @test issetequal(setdiff(warmuphmc_carried(of_older), carried), keys(pending))
+    function chain(method, prototype)
+        state = warmuphmc_state(method, prototype; key=UInt64(17), position=[0.3, -0.4], inverse_mass=ones(2))
+        foreach(_ -> run!(state, method.method), 1:3)
+        state
+    end
+    reference, own, mixed = chain(method, prototype), chain(of_older, older), chain(method, older)
+    @test read!(reference, :transitions) > 5
+    for state in (own, mixed)
+        @test isempty(filter(n -> !isequal(read!(state, n), read!(reference, n)), carried))
+    end
+    @test all(n -> isequal(read!(own, n), pending[n]), keys(pending))
+end
+
 # A prototype that adapts its centring takes its frame as one argument, so that
 # the frame's leaf score cannot be left out. Every refusal comes before any
 # kernel is prepared.
