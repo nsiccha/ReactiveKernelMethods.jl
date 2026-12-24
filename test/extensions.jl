@@ -236,6 +236,12 @@ end
         visited += 1
     end
 end
+# `leaf_count` without its start: the observer updates a field that its text never starts.
+@kernel counts_unstarted() = begin
+    observe_leaf!() = begin
+        unstarted += 1
+    end
+end
 
 # An observer with an input of its own.
 @kernel error_count(limit) = begin
@@ -966,6 +972,70 @@ end
     @test out.shown == 3
     @test out.copied == 7
     @test out.filler_filled == 1
+    # Still open: the field of the copy that no update writes, `kept_left`, is no quantity of the method.
+    # It is one quantity with the value it was copied from, `u`. An entry that is asked for it by name
+    # stops, in words that name neither the copy nor the way out, which is `copied = kept.left` above.
+    text = try
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), (:at, :kept_left)))
+        "run"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("method names unknown quantity kept_left", text)
+end
+
+# What a caller of the five builders can copy. A header of theirs names no record: `point` stands for
+# values that the method computes, and the `inverse_mass` of a low-rank metric stands for one quantity,
+# the three parts of the metric in one value (`_metric_groups`). A point passes a record, the phase point.
+@kernel copies_metric(inverse_mass) = begin
+    metric_copy = copy(inverse_mass)
+    observe_initial!() = begin
+        asked = 1
+    end
+end
+@kernel copies_point() = begin
+    observe_leaf!(; z) = begin
+        held = copy(z)
+        seen = held.logdensity
+    end
+end
+
+# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
+# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
+# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
+# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
+# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
+# the logger prints a longer value with its middle left out.
+ext_probe(f) = try
+    f()
+catch err
+    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
+end
+
+@testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin
+    owned(method, stem) = join(sort!([String(n) for n in keys(method.graph.index) if startswith(String(n), stem)]), ", ")
+    metric = ext_probe() do
+        method = nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(copies_metric,))
+        "built, with the quantities under `metric_copy`: (" * owned(method, "metric_copy") * ")"
+    end
+    copied = Ref{Any}(nothing)
+    point = ext_probe() do
+        copied[] = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(copies_point,))
+        "built, with the quantities under `held`: (" * owned(copied[], "held") * ")"
+    end
+    # An entry that is asked by name for a field of the copy of the phase point which the observer does not write.
+    # The observer writes at a leaf alone, so the entry is the one for these outputs (`entry_for`): the entry
+    # for the method's own outputs holds no value of `seen`, and would be refused for that and not for the copy.
+    named = isnothing(copied[]) ? "not asked: the method was not built" : ext_probe() do
+        local method, outputs
+        method = copied[]
+        outputs = (nuts_outputs(method)..., :seen, :held_position)
+        resolve_method(method; valid=entry_for(method, outputs), outputs)
+        "an entry with the outputs `seen` and `held_position` is made"
+    end
+    @info "probe: an observer copies the low-rank metric" outcome = metric
+    @info "probe: an observer copies the phase point at a leaf" outcome = point entry = named
+    @test all(outcome -> outcome isa String, (metric, point, named))
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----
@@ -1531,6 +1601,12 @@ R.nuts_pieces(::PatientRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
 # A rule that brings an observer of its own: DynamicHMC's texts, and a count of the states visited.
 struct CountedRule <: R.NUTSRule end
 R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule(), metric), leaf_count)
+# The same on Stan's texts, which are DynamicHMC's with another test of a turn.
+struct StanCountedRule <: R.NUTSRule end
+R.nuts_pieces(::StanCountedRule, metric::Val) = merge(R.nuts_pieces(R.StanRule(), metric), leaf_count)
+# The same on BlackJAX's texts. A rule type of another package takes DynamicHMC's kernels, so these pieces are refused.
+struct BlackJAXCountedRule <: R.NUTSRule end
+R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJAXRule(), metric), leaf_count)
 
 @testset "a describing type chooses the texts, beside the Symbols" begin
     target = ext_target()
@@ -1552,6 +1628,25 @@ R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
     @test method_text(build(rule=CountedRule())) == method_text(build(observers=(leaf_count,)))
     @test method_text(build(rule=CountedRule(), observers=(energy_watch,))) ==
         method_text(build(observers=(leaf_count, energy_watch)))
+    # A rule type of another package takes DynamicHMC's kernels. On Stan's texts it is the method that the
+    # keyword gives beside `StanRule()`.
+    @test method_text(build(rule=StanCountedRule())) == method_text(build(rule=R.StanRule(), observers=(leaf_count,)))
+    # On BlackJAX's texts it is refused, in words that name what its author has: the two rules to build on.
+    text = try
+        build(rule=BlackJAXCountedRule())
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's", text)
+    @test occursin("BlackJAXCountedRule()", text)
+    @test occursin("so the two are of one rule. A rule type of another package takes DynamicHMC's kernels in this " *
+        "version: build its pieces with `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`", text)
+    @test !occursin("nuts_family", text)
+    # A method of BlackJAX's rule takes the observer by the keyword, under the Symbol and under the type.
+    blackjax = method_text(build(rule=:blackjax, observers=(leaf_count,)))
+    @test occursin("visited", blackjax) && blackjax != method_text(build(rule=:blackjax))
+    @test method_text(build(rule=R.BlackJAXRule(), observers=(leaf_count,))) == blackjax
     # A layer goes on top of a rule that is itself a layer.
     @test method_text(build(rule=R.StanRule(), layers=(patient_turns,))) ==
         method_text(build(layers=(R.stan_turns, patient_turns)))
@@ -1621,6 +1716,7 @@ end
     # A segment of three transitions. The observer starts again at every
     # transition, so it holds the leaves of the last one.
     segment(; kwargs...) = begin
+        local prototypes, outputs  # this set has the two names below, for the leaf step
         method = nuts_segment_method(; value_and_gradient=target, kwargs...)
         prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
         outputs = (nuts_segment_outputs(method)..., (haskey(method.graph.index, :visited) ? (:visited,) : ())...)
@@ -1647,6 +1743,41 @@ end
     # An input of the extension's own is given by example, and then to every call.
     counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
     @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
+
+    # Probes, nothing asserted: `counts_unstarted` updates a field that its text never starts. No test and
+    # no page said what that meets on a builder that is no chain. One line of the log for each builder.
+    # The names inside each probe are its own (`local`): this set has `prototypes` and `outputs` already.
+    one_transition = ext_probe() do
+        local method, state, once, states
+        method = reactive_nuts_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        state = reactive_nuts_state(method; EXT_ARGS...)
+        run!(state, method)
+        once, states = read!(state, :unstarted), read!(state, :n_states)
+        run!(state, method)
+        "built and run twice on one state: unstarted = $once with n_states = $states, then unstarted = " *
+            "$(read!(state, :unstarted)) with n_states = $(read!(state, :n_states))"
+    end
+    whole_segment = ext_probe() do
+        local method, prototypes, outputs, out
+        method = nuts_segment_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
+        outputs = (nuts_segment_outputs(method)..., :unstarted)
+        out = run_program(method, prototypes, entry_for(method, outputs), outputs)
+        "built and run for $n transitions: unstarted = $(out.unstarted), gradient_counts = $(out.gradient_counts)"
+    end
+    one_leaf = ext_probe() do
+        local method, prototypes, outputs, out
+        method = nuts_advance_method(; value_and_gradient=target, observers=(counts_unstarted,))
+        prototypes = nuts_advance_prototypes(method; a...)
+        outputs = (nuts_advance_outputs(method)..., :unstarted)
+        out = run_program(method, prototypes, entry_for(method, outputs), outputs)
+        "built; the prototypes " * (haskey(prototypes, :unstarted) ? "have unstarted = $(prototypes.unstarted)" : "have no `unstarted`") *
+            "; after one leaf unstarted = $(out.unstarted) with n_states = $(out.n_states)"
+    end
+    @info "probe: a field that is never started, over two transitions on one state" outcome = one_transition
+    @info "probe: a field that is never started, over a segment" outcome = whole_segment
+    @info "probe: a field that is never started, at one leaf of the leaf step" outcome = one_leaf
+    @test all(outcome -> outcome isa String, (one_transition, whole_segment, one_leaf))
 
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
@@ -1901,6 +2032,9 @@ end
     @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's, `:dynamichmc`", text)
     text = refused(() -> builders.fixed(pieces=R.nuts_pieces(R.DynamicHMCRule(), :dense)))
     @test occursin("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`", text)
+    # Under a rule of the package the advice names that rule, and no name that a caller does not have.
+    @test occursin("so the two are of one rule: build the pieces with `nuts_pieces` on that rule", text)
+    @test !occursin("nuts_family", text)
 end
 
 # ---- Every target ------------------------------------------------------------

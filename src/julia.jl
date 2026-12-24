@@ -278,19 +278,6 @@ function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky)
     _julia_store!(buffer.factors, value.factors)
     buffer
 end
-# Give the compiler a small constant copy size while keeping array lengths out
-# of the generated method and the prepared callable types.
-@inline _julia_copy_lanes!(dst::Vector{T}, src::Vector{T}, ::Val{N}) where {T,N} =
-    unsafe_copyto!(dst, 1, src, 1, N)
-
-@inline function _julia_copy_lanes!(dst, src, ::Val{N}) where N
-    start = firstindex(src)
-    @inbounds @simd for lane in 1:N
-        i = start + (lane - 1)
-        dst[i] = src[i]
-    end
-    dst
-end
 
 function _julia_copy_vector!(dst::StridedVector{T}, src::StridedVector{T}) where T
     axes(dst) == axes(src) || throw(DimensionMismatch("Julia transition result axes"))
@@ -393,6 +380,42 @@ _julia_store_fields!(b, v, leaves) = _julia_map((x, y) -> _julia_store!(x, y, le
 _julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}, leaves) where N = _julia_store_fields!(b, v, leaves)
 _julia_store!(b::NamedTuple{K}, v::NamedTuple{K}, leaves) where K = _julia_store_fields!(b, v, leaves)
 
+# An entry input that no instruction writes is the caller's array for the whole
+# call: the driver writes banks and destinations alone, and the entry keeps
+# both apart from every input that is read. So a store of that very array
+# keeps it, where a copy, a field read or a record of the input would copy it
+# into a bank. `inputs` are those arrays as the caller gave them
+# (`_julia_data_leaves` of the arguments), so no bank is among them. Unlike a
+# data array it is kept only with the axes of the bank: an array of other axes
+# is stored as before, and that store refuses it. `leaves` are the declared
+# data's, or `()`.
+@inline _julia_lent(buffer, value, inputs) = false
+@inline _julia_lent(buffer::AbstractArray, value::AbstractArray, inputs) =
+    typeof(value) === typeof(buffer) && axes(buffer) == axes(value) && _julia_is_leaf(value, inputs)
+@inline _julia_lent(buffer::_DenseCholesky, value::_DenseCholesky, inputs) =
+    typeof(value) === typeof(buffer) && buffer.uplo == value.uplo && buffer.info == value.info &&
+        _julia_lent(buffer.factors, value.factors, inputs)
+_julia_store_rest!(buffer, value, ::Tuple{}) = _julia_store!(buffer, value)
+_julia_store_rest!(buffer, value, leaves::Tuple) = _julia_store!(buffer, value, leaves)
+_julia_keep!(buffer, value, inputs, leaves) =
+    _julia_lent(buffer, value, inputs) ? value : _julia_store_rest!(buffer, value, leaves)
+_julia_keep_fields!(b, v, inputs, leaves) = _julia_map((x, y) -> _julia_keep!(x, y, inputs, leaves), b, v)
+_julia_keep!(b::NTuple{N,Any}, v::NTuple{N,Any}, inputs, leaves) where N = _julia_keep_fields!(b, v, inputs, leaves)
+_julia_keep!(b::NamedTuple{K}, v::NamedTuple{K}, inputs, leaves) where K = _julia_keep_fields!(b, v, inputs, leaves)
+
+# What a kernel is handed that may write its arguments (`_julia_own_code!`).
+# An array that the store kept (`_julia_lent`, the store's own question) goes
+# into the bank of the name that holds it, as the store filled that bank
+# before; the name then holds its bank. Any other value is handed over as it
+# is: a scalar, an array of the bank, and an array of declared data, which
+# keeps its own axes. `_julia_is_leaf` asks only the arrays of the value's own
+# type, so a value of another type costs nothing here.
+@inline _julia_own!(buffer, value, inputs) =
+    _julia_lent(buffer, value, inputs) ? _julia_store!(buffer, value) : value
+_julia_own_fields!(b, v, inputs) = _julia_map((x, y) -> _julia_own!(x, y, inputs), b, v)
+_julia_own!(b::NTuple{N,Any}, v::NTuple{N,Any}, inputs) where N = _julia_own_fields!(b, v, inputs)
+_julia_own!(b::NamedTuple{K}, v::NamedTuple{K}, inputs) where K = _julia_own_fields!(b, v, inputs)
+
 # RK prepares for exact argument types. A retained view uses the concrete
 # array type of its private bank. Normalize a borrowed entry to that same
 # representation once, and keep ordinary dense inputs borrowed without a copy.
@@ -472,6 +495,9 @@ mutable struct _JuliaPlan
     repeat_bound::Symbol
     # The local holding the declared data's leaves, or nothing without data.
     data_leaves::Union{Symbol,Nothing}
+    # The local holding the arrays of the entry inputs that no instruction
+    # writes (`_julia_keep!`), or nothing where the method has none.
+    input_leaves::Union{Symbol,Nothing}
     # Banks the driver writes; any other bank only converts an entry argument.
     written::Set{Symbol}
     # The program's value flows, its entry inputs, the names a write may have
@@ -487,7 +513,7 @@ function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
                 :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!,
-                :_julia_data_argument!,:_julia_data_leaves))
+                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!,:_julia_own!))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
@@ -495,14 +521,22 @@ function _JuliaPlan(graph, prototypes, gradient)
     end
     _JuliaPlan(graph,prototypes,gradient,Tuple{Symbol,Bool}[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
                names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
-               Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
+               nothing,Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
 end
 
 _julia_value(p,name) = p.fields[name]
 
-# A store into a bank, which with declared data borrows the data's own arrays.
-_julia_store_expr(p, slot, value) = isnothing(p.data_leaves) ?
-    :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
+# A store into a bank, which with declared data borrows the data's own arrays,
+# and keeps the array of an entry input that no instruction writes. `lent` is
+# the name of those inputs' arrays, or `nothing` where the value cannot be one
+# of them and the store asks none (`_julia_publish`). Of the stores that ask
+# here, the finished driver keeps the question only where the value may be one
+# of those arrays (julia_lent.jl).
+_julia_data_expr(p) = isnothing(p.data_leaves) ? Expr(:tuple) : p.data_leaves
+function _julia_store_expr(p, slot, value, lent=p.input_leaves)
+    isnothing(lent) || return :(_julia_keep!($slot, $value, $lent, $(_julia_data_expr(p))))
+    isnothing(p.data_leaves) ? :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
+end
 
 _julia_bank_name(p, name, spare) = Symbol(p.fields[name], spare ? "_spare" : "_buffer")
 function _julia_bank!(p, name, spare; write=true)
@@ -575,12 +609,23 @@ end
     values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
     _julia_store_fields!(buffers, values, leaves)
 end
+@inline function _julia_results!(buffers::NTuple{N,Any}, values, inputs, leaves) where N
+    values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
+    _julia_keep_fields!(buffers, values, inputs, leaves)
+end
 
-function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots, rotations)
+# `filled`: the array of the result is the slot itself, which the call has
+# written. A slot is a bank of the workspace or a destination, and neither is
+# the array of an input, so such a store asks no input for it.
+function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots, rotations; filled::Bool=false)
     allunique(outputs) || throw(ArgumentError("duplicate Julia publication"))
     fields = Symbol[_julia_value(p,name) for name in outputs]
+    lent = filled ? nothing : p.input_leaves
     write = if length(outputs) == 1
-        :($(only(fields)) = $(_julia_store_expr(p, only(slots), result)))
+        :($(only(fields)) = $(_julia_store_expr(p, only(slots), result, lent)))
+    elseif !isnothing(lent)
+        :($(Expr(:tuple,fields...)) =
+            _julia_results!(($(slots...),),$result,$lent,$(_julia_data_expr(p))))
     elseif isnothing(p.data_leaves)
         :($(Expr(:tuple,fields...)) = _julia_results!(($(slots...),),$result))
     else
@@ -658,6 +703,8 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     reuse = !gradient && !isnothing(binding) && getfield(binding, :reuse_first)::Bool && !isempty(inputs)
     reuse && !single && throw(ArgumentError("reuse_first requires a single array result"))
     key = _JuliaKey(kernel, inputs)
+    # The model is whatever the caller gives the call, so nothing answers for it.
+    vouched = !gradient && _julia_vouched(kernel, binding)
     prepared = nothing
     if kernel isa PureKernel && isnothing(binding)
         prepared = get(p.prepared, key, nothing)
@@ -668,13 +715,14 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         end
     end
     if !isnothing(prepared) && length(outputs) == 1
-        math = _julia_math(p,prepared,inputs,outputs[1])
+        math = _julia_math(p,prepared,inputs,outputs[1],vouched)
         isnothing(math) || return math
     end
     if !isnothing(prepared)
         _emitter_fallback!(:julia_math, isempty(outputs) ? :effect : first(outputs))
         foreach(n -> _julia_example!(p, n), inputs)
     end
+    own = vouched ? nothing : _julia_own_code!(p, inputs)
     slots, rotations = _julia_writes!(p, outputs, reuse ? inputs[2:end] : inputs)
     if gradient
         # One tuple-valued recipe or a transition publishing its two components.
@@ -724,7 +772,51 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
             result = call
         end
     end
-    _julia_publish(p, outputs, result, slots, rotations)
+    # The oracle writes the gradient into its slot, and an `into!` call with one
+    # array result writes that slot: the array of the result is the slot itself.
+    code = _julia_publish(p, outputs, result, slots, rotations; filled=gradient || (into && single))
+    isnothing(own) ? code : Expr(:block, own, code)
+end
+
+# Whether this package answers for a kernel: no function that a call of it
+# runs writes an argument. That holds for the storage kernels, which write
+# their destination alone, for the Cholesky solve that the driver puts in the
+# place of a pure kernel (`_julia_binding`), and for the kernels and functions
+# on the package's list (`_reads_only`, bindings.jl). Arithmetic that the
+# driver writes out itself (`_julia_math`) needs no answer: it hands a
+# function of the kernel's text numbers alone, and of an array it reads the
+# `length` and an entry at a place written in integers. For anything else
+# the contract of a binding is asked of its author and not checked: a
+# `BlackBoxKernel` of the caller's, a `MappedKernel`, a `PureKernel` of
+# another text, which runs as ReactiveKernels' kernel or as a call of the one
+# function it names. A binding made by `prepare_into` is among them: the list
+# holds no such function.
+Base.@nospecializeinfer function _julia_vouched(@nospecialize(kernel), @nospecialize(binding))
+    kernel isa _IndexedStorage && return true
+    kernel isa PureKernel && return !isnothing(binding) || _reads_only(getfield(kernel, :spec))
+    kernel isa BlackBoxKernel || return false
+    into! = getfield(binding, :into!)
+    _reads_only(getfield(binding, :callable)) && (isnothing(into!) || _reads_only(into!))
+end
+
+# The statements before a call for which the package does not answer. A store
+# keeps the array of an input that no instruction writes (`_julia_keep!`), so
+# a name that a write has reached can hold the caller's own array. Such a
+# call is given every name of that kind in the name's own bank, which is
+# filled here if the name holds an input's array: the copy that the store made
+# before, made at the first call that could write it. A name that no write has
+# reached is an entry input as the caller gave it, and is handed over as it
+# always was. The finished driver keeps this only for a name that may hold an
+# input's array where the call stands (julia_lent.jl).
+function _julia_own_code!(p, inputs::Vector{Symbol})
+    isnothing(p.input_leaves) && return nothing
+    code = Expr[]
+    for name in unique(inputs)
+        name in p.stored && _julia_has_array(p.prototypes[name]) || continue
+        value = _julia_value(p, name)
+        push!(code, :($value = _julia_own!($(_julia_bank!(p, name, false)), $value, $(p.input_leaves))))
+    end
+    isempty(code) ? nothing : Expr(:block, code...)
 end
 
 # The code of one instruction. Afterwards its writes may hold their values in
@@ -1016,6 +1108,26 @@ record mixes them with per-call values. Kernel bindings receive them as they
 are. An array the method computes from them in its own updates keeps the
 shape of its prototype; compute such arrays inside a kernel binding instead.
 The method may not assign a declared input.
+
+An entry input that is not declared keeps the axes of its prototype. Where the
+method reads it and never writes it, the driver keeps its arrays in the same
+way without a declaration: a quantity that copies it, reads a field of it or
+builds a record from it holds the caller's array during the call, and no copy
+is made until a kernel that this package does not answer for is given the
+quantity. A result is written into its destination as before, so no result
+holds an array of an input. The driver follows an input's array by name: a
+quantity is taken to hold one only where the input, or a quantity that may
+hold one, stands in what it is computed from. Every other quantity is stored
+as it was before an input was lent: copied into its own storage, or the
+data's own array where it holds declared `data`. So a kernel that returns the
+caller's array without an argument that holds it has it copied.
+
+A binding is given the values of its arguments as they are and must write none
+of them (`NativeBinding`). Nothing checks that, so a kernel that this package
+does not answer for (the model, a `BlackBoxKernel` or a `PureKernel` of the
+caller's, a `MappedKernel`) is given such a quantity in the quantity's own
+storage, which is filled before the call. The input itself it is given as the
+caller's array, as it always was.
 """
 function prepare_julia(program::ResolvedMethod, @nospecialize(prototypes::NamedTuple);
         gradient::Union{Symbol,Nothing}=nothing, data=(), _destinations=nothing)
@@ -1039,20 +1151,35 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
             "data input $name is not an entry input; declare among $(program.inputs)"))
     end
     isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
-    _flow!(p.flows, p.graph, program.body)
+    flow = _flow!(p.flows, p.graph, program.body)
+    # The body is the one that is written out. `_without_needless_copies` has
+    # gone over it, so a copy into a declared input that nothing reads any
+    # more, because its readers read the original, is not among its writes.
+    _refuse_assigned_data(program, data, flow)
+    live_entry = _live_in(flow, Set{Symbol}(program.outputs))
+    # The entry inputs whose arrays a store keeps (`_julia_keep!`): those that
+    # the method reads and that no instruction writes. An input that is
+    # written could be lent as well, since its own array is never written
+    # either; it is left out because every array that is lent is one more
+    # comparison at each store that asks for an array of its type, and the
+    # state that a method advances is most of its inputs.
+    lent = Int[i for (i, name) in enumerate(program.inputs) if name in live_entry && name ∉ data &&
+        name ∉ flow.writes && _julia_has_array(prototypes[name])]
+    isempty(lent) || (p.input_leaves = _julia_fresh!(p.used, :input_leaves))
     body = _julia_code!(p, program.body)
-    written = Set{Symbol}()
-    _julia_assigned!(written, written, body)
-    for name in data
-        _julia_value(p, name) in written && throw(ArgumentError(
-            "data input $name is assigned by the method; data stays the same for every call of a run"))
-    end
+    # Every store whose value a call did not put into its own slot was written
+    # as one that asks. A question stays only where the value may be one of
+    # the lent arrays, followed by name through the finished code. Every other
+    # store is the store of 0.1.94, from before an input was lent (a copy into
+    # its slot, or with declared data the data's own array), and so is right
+    # whatever its value is.
+    asks = !isempty(lent) && _julia_lent_only!(body,
+        Set{Symbol}(_julia_value(p, program.inputs[i]) for i in lent), p.input_leaves)
     setup = Expr[]
     input_loads = Expr[]
     sources = Expr[]
     destinations = Expr[]
     results = Symbol[]
-    live_entry = _live_in(p.flows[program.body], Set{Symbol}(program.outputs))
     # Explicit locals make a definition in a loop available on its exit.
     visible = Set(_julia_value(p,n) for n in program.inputs if n in live_entry)
     nested = Set{Symbol}()
@@ -1107,6 +1234,10 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
+    # The caller's arrays themselves, also where the entry converted one into a
+    # bank. A driver in which no place asks needs none of them.
+    asks && push!(input_loads,
+        :(local $(p.input_leaves) = _julia_data_leaves(($((:(args[$i]) for i in lent)...),))))
     spans = _bank_spans(p.flows, program, live_entry, p.entry)
     banks, loadbank = _julia_bank_storage(p, data, direct, spans)
     validator = :(function (ws,out,args,seen)

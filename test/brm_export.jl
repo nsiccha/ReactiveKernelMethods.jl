@@ -4,6 +4,8 @@ import TOML
 # extension that Julia loads once these five packages are loaded.
 using BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme, LogDensityProblems
 using ReactiveKernelMethods
+# The draws of an export held in distribution: references and statistics.
+include(joinpath(@__DIR__, "brm_draws.jl"))
 
 # The extension. `export_brm_method` is the one name of it that a caller
 # writes. The sets below that check a part of the export take the part from
@@ -299,6 +301,18 @@ end
     # the two targets have no draws in common. The dense transition is held
     # between the interpreter, compiled Julia and JAX in test/warmup_draws.jl,
     # for the same method with its draws as kernels of the package.
+    #
+    # Last, the script of test/brm_draws.py fits the export, and its draws are
+    # held in distribution to the model's posterior, as test/brm_draws.jl says.
+    # That posterior is Gaussian: the model gives both coefficients the prior
+    # Normal(0, 1), which the constant gap to the native target holds. The fit
+    # is 4 chains of 4000 draws from one fixed seed. A fit of 4 chains of 1000
+    # draws of this export had an effective sample size of 3,700 to 3,900 for
+    # the means and of 1,880 to 2,030 for the squares and the product; four
+    # times the draws should give four times that. Then this case catches,
+    # nine times in ten, a mean off by 0.05 posterior standard deviations and
+    # a variance off by 10 %. The two numbers are to be set from the first
+    # run's printed effective sample sizes.
     data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
@@ -319,6 +333,8 @@ end
         # The Python loader asks a dense method for its shared tuning.
         method = read(joinpath(dir, "method.py"), String)
         @test occursin(r"SYNC_WHEN = \d+", method) && occursin("BETWEEN_WHEN = None", method)
+        reference = linear_reference(hcat(ones(4), data.x), data.y, 0.2, zeros(2), ones(2))
+        @test constant_gap(q -> LogDensityProblems.logdensity(exported.problem, q), reference.logdensity, 2) < 1e-9
         python = get(ENV, "RK_JAX_PYTHON", "")
         if isempty(python)
             @test_skip "set RK_JAX_PYTHON to evaluate the emitted model at the native checkpoint"
@@ -345,6 +361,11 @@ end
                         (point["name"], true)
                 end
             end
+            fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224)
+            @test !isnothing(fit)
+            isnothing(fit) ||
+                hold_draws("fixed_dense, no centring cells", fit, whitened_moments(fit_draws(fit), reference),
+                    reference)
         end
     end
 end
@@ -365,14 +386,41 @@ end
     # chains at that control and at the checkpoint (test/brm_cells.py). The
     # second export starts away from the prior's median: there the effects are
     # zero, and a point with zero effects is the same point at every control.
+    #
+    # The first export is also the one whose draws are held in distribution to
+    # the model's posterior (test/brm_draws.jl): it takes the method's own
+    # sizes of a round and 4000 draws a chain, and test/brm_draws.py fits it
+    # with 4 chains from one fixed seed. The posterior is not Gaussian. Its
+    # reference is exact all the same: given the log of the group scale the
+    # other coordinates are Gaussian, and the log of the scale has a density
+    # in one dimension. The draws are compared through that factorisation, so
+    # a mean and a variance below are of the normal score of the log of the
+    # scale, and of the intercept and the effects in their standard deviations
+    # given the scale. No fit of this model has been measured. The comparison
+    # assumes that 4 chains of 4,000 draws give every one of its 16 quantities
+    # an effective sample size of 1,000 at least: below that the case fails by
+    # its floor, with correct draws too, and the answer is more draws. Every
+    # run prints each quantity's effective sample size and the least of them.
+    # At an effective sample size of 2,000, below which the draws are to go
+    # up, this case
+    # catches, nine times in ten, a mean off by 0.14 of those standard
+    # deviations, a variance off by 20 % and a tail of the log of the scale
+    # that holds 5.8 % or 14.2 % of the draws where it should hold 10 %; at
+    # 8,000, 0.07, 10 % and 7.9 % or 12.1 %. The numbers are to be set from the
+    # first run's printed effective sample sizes.
+    #
+    # Kind and cells are confounded between this case and the dense one above.
+    # When only this case fails, the first thing to run by hand is the model
+    # of the dense case, which has no cells, as `kind=:warmuphmc`.
     cells = 0
     median = brm_start(rk, (;); base=:prior_median)
     for centering in (:adapt, :fixed)
         mktempdir() do dir
-            given = centering === :fixed ? (; control=fill(0.5, cells)) : (;)
+            given = centering === :fixed ? (; n_draws=100, segment_length=32, control=fill(0.5, cells)) :
+                (; n_draws=4000)
             start = centering === :fixed ? median .+ 0.1 .* eachindex(median) : median
-            export_brm_method(dir, rk; kind=:warmuphmc, start, checkpoint=(; step=1e-3),
-                warmuphmc=(; centering, n_draws=100, segment_length=32, given...))
+            exported = export_brm_method(dir, rk; kind=:warmuphmc, start, checkpoint=(; step=1e-3),
+                warmuphmc=(; centering, given...))
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             method = read(joinpath(dir, "method.py"), String)
             @test saved["settings"]["centering"] == String(centering)
@@ -385,9 +433,44 @@ end
             @test cells == length(saved["indices"]) && !haskey(saved, "n_states")
             @test get(saved, "initial_control", nothing) == saved["check"]["control"] ==
                 (centering === :fixed ? fill(0.5, cells) : zeros(cells))
-            centering === :fixed || return
-            @test saved["check"]["point"] != saved["start"]
             python = get(ENV, "RK_JAX_PYTHON", "")
+            if centering === :adapt
+                # The reference is written in this order of the coordinates.
+                @test saved["names"] == ["mu_Intercept", "b_mu__g_g.tau.1", "b_mu__g_g.z.1.1", "b_mu__g_g.z.2.1"]
+                reference = group_scale_reference(data.y, Int.(levelcode.(data.g)), 0.2, 1.5, 2.0)
+                native = q -> LogDensityProblems.logdensity(exported.problem, q)
+                @test constant_gap(native, reference.logdensity, 4) < 1e-9
+                @test constant_gap(reference.factored, reference.logdensity, 4) < 1e-9
+                # The part of the map that is summed over a grid, held by a grid five times as coarse:
+                # the two tail points, and the score of the log scale at them and between them.
+                coarse = group_scale_reference(data.y, Int.(levelcode.(data.g)), 0.2, 1.5, 2.0;
+                    grid=range(-40.0, 8.0; step=0.01))
+                @test maximum(abs, collect(coarse.tails) .- collect(reference.tails)) < 1e-3
+                for s in (reference.tails[1], 0.0, reference.tails[2])
+                    q = [1.5, s, 0.0, 0.0]
+                    @test (s, abs(coarse.white(q)[1] - reference.white(q)[1]) < 1e-3) == (s, true)
+                end
+                if isempty(python)
+                    @test_skip "set RK_JAX_PYTHON to hold the draws of the export in distribution"
+                    return
+                end
+                fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224)
+                @test !isnothing(fit)
+                isnothing(fit) && return
+                draws = fit_draws(fit)
+                # Whether the cells adapted is printed and not held yet. The export starts every control
+                # at 0, and no fit of this model has shown where a correct warm-up leaves them: the
+                # assertion that a control left its start comes with the first run's numbers.
+                @test !isempty(fit["outcomes"]) && all(o -> length(get(o, "control", [])) == cells, fit["outcomes"])
+                println("controls after the warm-up, chain by chain (every cell starts at 0): ",
+                    [get(o, "control", nothing) for o in fit["outcomes"]], "; centring updates: ",
+                    [get(o, "centering_updates", nothing) for o in fit["outcomes"]])
+                hold_draws("warmuphmc, adaptive centring", fit,
+                    [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
+                    reference)
+                return
+            end
+            @test saved["check"]["point"] != saved["start"]
             if isempty(python)
                 @test_skip "set RK_JAX_PYTHON to start a bundle of the export at its control"
             else

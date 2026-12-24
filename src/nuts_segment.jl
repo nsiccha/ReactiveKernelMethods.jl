@@ -28,34 +28,90 @@ end
     take = key[1][key[3] + leaf, key[2]] < probability
 end
 
-# The segment's step-size rule is a ReactiveKernels kernel over one record,
-# which cannot hold a state. So it takes dual averaging as two functions: the
-# state a restart at `step_size` sets, and one adapting transition's update.
-# They are the updates `restart!` and `fit!` of `dual_averaging` in
-# `adaptation.jl`, and `test/fixed_dense.jl` holds them equal bit for bit.
-@traceable _dual_averaging_restart(step_size) =
-    (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
-@traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
-    next_m = m + 1
-    next_hbar = hbar + (target - acceptance_rate - hbar) / (next_m + t0)
-    log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
-    (next_m, next_hbar, log_step,
-     log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
-end
+# The kernels and functions of this package that the Julia driver answers for
+# (`_reads_only`, bindings.jl). They are the ones that are given a name which
+# holds a caller's variates: the randomness of a segment, and of one
+# transition that replays supplied variates (`nuts_randomness(:injected)` and
+# `(:injected_graph)`). An entry promises that no function its call runs
+# writes an argument. Each of these indexes, compares and divides, and
+# `_lowrank_momentum` is one expression. The driver hands an entry the
+# caller's own array under any name; before a call of any other kernel it
+# copies such an array into the name's storage (`_julia_own_code!`, julia.jl).
+# For a segment of 16 transitions that copy was all the variates once or more
+# a transition.
+#
+# Put a kernel here only after reading every function it calls, and give it
+# its call in test/julia_data.jl ("a kernel that the driver answers for writes
+# no argument"): the test calls each entry on fresh arrays, as the interpreter
+# and as the driver call it, and compares every argument with its copy bit for
+# bit. It fails for an entry without a call.
+#
+# The draws of a stream are not here, and none of the six is given a caller's
+# variates: a stream's key is an `Int64`, where the key of a segment or of a
+# replayed transition holds the caller's arrays. A transition has four
+# (nuts_random.jl) and the warm-ups add two (warmuphmc.jl).
+#   * `_stream_doubling`, `_stream_leaf` and `_stream_choice` take a key, a
+#     count and a probability, and the warm-ups' `_stream_transition_key` and
+#     `_stream_halo_uniform` a key and a count. No argument holds an array, so
+#     nothing is copied before their calls, on the list or off it. The test
+#     named above holds the five to those types.
+#   * `_stream_momentum` takes the position, of which it reads the `length`,
+#     and a diagonal scale, which it reads entry by entry. It writes neither,
+#     so it would keep an entry's promise. No copy is saved by one. The copy
+#     before a call is made only of an array that a store kept, under a name
+#     that a write has reached (`_julia_own!`), and a store keeps only an
+#     array that is itself a lent input (`_julia_lent`, julia.jl). The two
+#     methods that bind this draw, the warm-up and the fixed dense chain,
+#     hand it the position. As an input the position is not lent, since the
+#     transition writes it, and no statement of either method assigns a lent
+#     input to a position, so no store keeps one under its name. The scale
+#     beside it is the warm-up's metric, which a refit writes, or the dense
+#     chain's `unit_mass`, which no write reaches and which is handed over
+#     as the caller gave it in every version.
+#     What an entry would drop is the driver's question before the call,
+#     where the position may hold a lent array by the rule that follows
+#     names (julia_lent.jl). In a warm-up that adapts centring it may: the
+#     lent `centering_candidates` stands in the call that selects a control,
+#     that control in the call that moves the point, and the moved point is
+#     assigned to the position. The question is one comparison a transition
+#     and copies nothing. test/warmup_draws.jl prints the names that the
+#     driver asks about, for that warm-up, for one that adapts no centring
+#     and for the dense chain.
+append!(_READS_ONLY, (_segment_key, _segment_momentum, _segment_lowrank_momentum, _segment_doubling,
+    _segment_leaf, _nuts_graph_momentum, _nuts_graph_doubling, _nuts_graph_leaf,
+    _nuts_injected_momentum, _nuts_injected_doubling, _nuts_injected_leaf))
 
+# The segment's step-size rule is a ReactiveKernels kernel over one record,
+# which cannot hold a state. So it calls dual averaging's functions over the
+# record of its state (`dual_averaging.jl`): `dual_averaging_restart` for the
+# state a restart at `step_size` sets, and `dual_averaging_update` for one
+# adapting transition. The updates `restart!` and `fit!` of the state
+# `dual_averaging` in `adaptation.jl` call the same two.
+#
 # The segment's rule: while the state's `adapting` flag holds, every transition
 # adapts and the next one takes `exp(log_step)`; the averaged step size is kept
 # in the state. Nothing counts transitions: the caller ends adaptation on its
 # own evidence by copying `averaged_step_size` into the step size and clearing
 # the flag, after which the step size stays fixed.
+#
+# `averaged_step_size`, `adapting` and the settings are fields of the record
+# that the segment runs on. Dual averaging's own state has none of them. The
+# field follows the rule of `dual_averaging_averaged_step_size` for the state
+# beside it: the step size of the start until a transition has adapted
+# (`_dual_averaging_start`), and `exp(log_step_bar)` from the first update on.
+# Its start is `step_size` as it was given, where the function gives
+# `exp(log(step_size))`, so the kernel below writes the field and does not
+# call the function.
 @kernel _dual_averaging(adaptation, step_size, acceptance_rate, transition, n_transitions) = begin
     adapting = adaptation.adapting
-    updated = _dual_averaging_update(adaptation.mu, adaptation.m, adaptation.hbar, adaptation.log_step_bar,
-        acceptance_rate, adaptation.target_acceptance, adaptation.gamma, adaptation.t0, adaptation.kappa)
-    m = ifelse(adapting, updated[1], adaptation.m)
-    hbar = ifelse(adapting, updated[2], adaptation.hbar)
-    log_step = ifelse(adapting, updated[3], adaptation.log_step)
-    log_step_bar = ifelse(adapting, updated[4], adaptation.log_step_bar)
+    before = (; mu=adaptation.mu, m=adaptation.m, hbar=adaptation.hbar, log_step=adaptation.log_step,
+        log_step_bar=adaptation.log_step_bar)
+    updated = dual_averaging_update(before, acceptance_rate, adaptation.target_acceptance, adaptation.gamma,
+        adaptation.t0, adaptation.kappa)
+    m = ifelse(adapting, updated.m, adaptation.m)
+    hbar = ifelse(adapting, updated.hbar, adaptation.hbar)
+    log_step = ifelse(adapting, updated.log_step, adaptation.log_step)
+    log_step_bar = ifelse(adapting, updated.log_step_bar, adaptation.log_step_bar)
     averaged_step_size = ifelse(adapting, exp(log_step_bar), adaptation.averaged_step_size)
     next_step = ifelse(adapting, exp(log_step), step_size)
     next_adaptation = (; mu=adaptation.mu, m, hbar, log_step, log_step_bar, averaged_step_size, adapting,
@@ -80,10 +136,14 @@ end
 
 # The state after a search found `step_size`, as `warmuphmc_method` starts and
 # restarts dual averaging, adapting. Native and emitted starts share this
-# definition.
+# definition. The averaged step size of a state that no transition has adapted
+# is `step_size`, the rule of `dual_averaging_averaged_step_size` with the
+# step size as it was given: dual averaging's own state has `log_step_bar` at
+# zero then.
 @traceable function _dual_averaging_start(step_size, settings)
-    restart = _dual_averaging_restart(step_size)
-    (; mu=restart[1], m=restart[2], hbar=restart[3], log_step=restart[4], log_step_bar=restart[5],
+    restart = dual_averaging_restart(step_size)
+    (; mu=restart.mu, m=restart.m, hbar=restart.hbar, log_step=restart.log_step,
+       log_step_bar=restart.log_step_bar,
        averaged_step_size=step_size, adapting=true, target_acceptance=settings.target_acceptance,
        gamma=settings.gamma, t0=settings.t0, kappa=settings.kappa)
 end

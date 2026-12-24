@@ -829,6 +829,16 @@ the same leaves; the statistics differ from WarmupHMC's only when a window picks
 more or fewer than `recording_target`. The default is `:online`, and `:ring`
 under `centering=:adapt`, which moves the halo's rows into a new centring frame.
 
+`stepsize_adaptation_limit` (50) is the number of the transition, counted from
+each restart, at whose end the chain fixes its step size. The transitions
+before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging, and
+a limit of 0 or 1 gives none: the chain then goes on with the step size it
+began the epoch with. With few updates the step size kept is nearer to 1 than
+the adapted steps, because the average of DynamicHMC's count still has weight
+on its start: where the adapted steps are 0.01, a limit of 2 keeps 0.065, a
+limit of 5 keeps 0.016 and the default keeps 0.0100
+([`dual_averaging_averaged_step_size`](@ref) has the weights).
+
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the
 divergence gate does not restart the chain. The chain then restarts its
@@ -1171,7 +1181,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
-    # rule (not public yet) is bound under that name, and the prototype carries
+    # rule (`step_size_rule`) is bound under that name, and the prototype carries
     # its inputs as `da_<name>` (`warmuphmc_prototype(...; step_size_rule, step_size_start)`).
     # The prototype is the one of this rule, whichever rule it is.
     _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule")

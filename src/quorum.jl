@@ -26,7 +26,7 @@ struct QuorumMethod
     between::Union{Nothing,MethodInstruction}
     between_when::Union{Nothing,Symbol}
     # The examples of the inputs that the builder's caller added for an
-    # extension, by name (not public yet, kernel_extensions.jl). Each is the
+    # extension, by name (`inputs`, kernel_extensions.jl). Each is the
     # input's value in a chain's state, unless the prototype that the state is
     # made from has a field of the name.
     inputs::NamedTuple

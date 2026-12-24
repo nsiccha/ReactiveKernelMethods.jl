@@ -12,8 +12,9 @@
 # later call the smallest time out of five with that call's bytes and allocations. Then the first and a later call
 # of `worst_ess_rhat` as a plain function, and of MCMCDiagnosticTools' `ess` (bulk and tail) and `rhat`.
 #
-# Nothing is held to a recorded value here; test/diagnostics.jl does that. The two packages' estimators differ
-# (this one does not split the chains for the ESS), so their results are printed to be looked at, not compared.
+# Nothing is held to a recorded value here; test/diagnostics.jl does that. The ESS of this package is the library's
+# rule with every lag summed, where the library's default ends at lag 250, so the two results are printed to be
+# looked at, not compared.
 #
 # With a directory it also emits the method's JAX modules for `Float64` and for `Float32`, times the emission, and
 # writes them there with the draws. time_jax.py then times them on the device its JAX uses.
