@@ -138,7 +138,10 @@ function _resolve_layouts!(s)
 end
 
 # An equation as its text has it, for a refusal; nothing for a rule that has no text of its own.
-_equation_text(@nospecialize(infer), outputs) = nothing
+# `inputs` and `outputs` are the quantities that it reads and gives.
+_equation_text(@nospecialize(infer), inputs, outputs) = nothing
+# A result with a name of the build's own is shown without it.
+_equation_text(outputs, right::String) = all(_plain_name, outputs) ? "$(join(outputs, ", ")) = $right" : right
 
 # The one refusal of a name without a layout, for every function that builds a
 # method. It shows an equation that the build has every operand of and no answer
@@ -150,7 +153,7 @@ function _refuse_absent(rules, missing::Vector{Int}, absent::Vector{Symbol})
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
-        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.outputs)
+        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, rule.outputs)
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         break
@@ -241,6 +244,8 @@ function _layout_found(s, name::Symbol; again::Bool=false)
             _layout_known(result) || !(rule.infer isa _EquationLayout) || push!(unanswered, rule)
         elseif again && !isempty(unanswered)
             rule = popfirst!(unanswered)
+            # Another equation may have given its results by now, as in `_more_layouts!`.
+            all(n -> haskey(found, n), rule.outputs) && continue
             result = _ask_again(rule, found)
         else
             return nothing

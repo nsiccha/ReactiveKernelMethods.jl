@@ -586,8 +586,11 @@ this file. An entry that breaks something a dependant relies on says
   them was refused with `cannot infer sampler layout for`, unless another
   equation or an example in `hints` gave the shape. The build asks for them
   only where a value would be left without one, so a method that was built
-  before keeps its shapes.
+  before keeps its shapes. One read changes: an index `i` that is such a
+  product, as in `x[i]`, was taken for one index and is a vector of them.
   - A vector times a matrix of one row, as in `zero(x * transpose(x))`.
+    `x * x'` and a product of three factors with an array among them still
+    have none: write `2 * (x * transpose(x))`.
   - Several numbers that a function of Julia returns together, as in
     `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
     `minmax` and `sincos` are.

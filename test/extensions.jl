@@ -1189,6 +1189,14 @@ end
     # A transition whose shapes the first pass knows asks nothing again.
     @test asked_again(() -> compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,),
         hints=(; half=0, rest=0))) == 0
+    # A read that needs `j` asks for its equation alone: `i` has its value from its second equation.
+    source = R.MethodSource(; inputs=(; x))
+    equation!(out, text, inputs...) =
+        R._layout_rule!(R._MathLayout(Symbol[inputs...], Any[text], R), source, (out,), inputs)
+    equation!(:i, :(x * transpose(x)), :x)
+    equation!(:i, :(zero(x)), :x)
+    equation!(:j, :(x * transpose(i)), :x, :i)
+    @test asked_again(() -> R._layout_so_far(source, :j)) == 1
 end
 
 @testset "several numbers that a function of Julia returns together have a shape" begin
@@ -1279,6 +1287,10 @@ end
         "result of `half = sorted_of(x)`. " * ways("half")
     @test refused(holds_sorted, (:x,)) == "cannot infer sampler layout for ordered: the build knows no shape for the " *
         "result of `ordered = sort(x)`. " * ways("ordered")
+    # The build writes the equation of a read at a vector of indices itself, with names of its own.
+    read = R._MathLayout([:x, :i], Any[:(x[i, :])], R)
+    @test R._equation_text(read, (:A, :rows), (:picked,)) == "picked = A[rows, :]"
+    @test R._equation_text(read, (Symbol("#record3"), :rows), (:picked,)) === nothing
     started = compile_state_transition(starts_sorted, :go!, (; x); outputs=(:half,))
     @test only(values(run!(started))) == [1.0, 2.0, 3.0]
     hinted = compile_state_transition(calls_sorted, :go!, (; x); outputs=(:half,), hints=(; half=x))
