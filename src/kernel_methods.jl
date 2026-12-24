@@ -612,7 +612,11 @@ Base.@nospecializeinfer function _check_one_held(s, name::Symbol, @nospecialize(
     length(found) > 1 || return
     i = findfirst(f -> isdefined(getfield(last(f).state, :methods), name), found)
     isnothing(i) && return
-    update = isempty(s.active) || !(last(s.active) isa _KernelRoutine) ? "an update" : "`$(last(s.active).name)`"
+    # The default of an argument is built before its update is among the active ones (`_kernel_expanded`). There the
+    # last of them is the caller, which has no argument of the receiver's name, and the words name no update.
+    f = isempty(s.active) ? nothing : last(s.active)
+    known = f isa _KernelRoutine && (!(receiver isa Symbol) || receiver in f.positional || receiver in f.keywords)
+    update = known ? "`$(f.name)`" : "an update"
     handed = receiver isa Symbol ? "`$receiver`, a state that it was handed" : "a state that it names with a dot"
     states = join(("`$n`, a state `$(getfield(m.state, :name))`" for (n, m) in found), "; ")
     throw(ArgumentError("$update calls `$name` on $handed, and the build cannot tell which of these it is: $states. " *

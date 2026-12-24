@@ -238,6 +238,9 @@ this file. An entry that breaks something a dependant relies on says
     in which they are held. The same for a state that is handed to the
     update of another held state, and for one named with a dot,
     `step!(runner.mine)`.
+  - **Refused too where only one of the two states has the update.** Up to
+    0.1.95 such a text was built, and ran rightly, where that state was the
+    one that was found. The text could as well have handed on the other.
   - **What to change:** call the update in the text that holds the state, by
     its name there, as in `step!(twice)`; or give one of the two definitions
     another input name or a field of its own.
