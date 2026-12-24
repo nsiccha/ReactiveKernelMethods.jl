@@ -37,11 +37,10 @@ code("test/extensions.jl"; from=r"^@kernel energy_watch", to=r"^end$", limit=12)
 Every builder of a NUTS method takes observers by keyword: `reactive_nuts_method`, `nuts_advance_method`, `nuts_segment_method`, `warmuphmc_method` and `fixed_dense_method`.
 
 ```@eval kernels
-code("test/extensions.jl"; from=r"^\s*watched = reactive_nuts_method\(; value_and_gradient=target, record_leaves=true,$",
-    to=r"observers=\(energy_watch, leaf_count\)\)$")
+code("test/extensions.jl"; from=r"^\s*forward = method_text\(reactive_nuts_method\(; value_and_gradient=target, observers=\(energy_watch, leaf_count\)\)\)$")
 ```
 
-Observers run in the order given. A point without a listener leaves no instruction in the program, and a listener is inlined like any other routine of the method.
+Observers run in the order given, which the test reads off the method's text. A point without a listener leaves no instruction in the program, and a listener is inlined like any other routine of the method.
 
 ## What an observer reads and writes
 
@@ -175,13 +174,13 @@ A rule's header may also name `epoch_transitions`, the number of transitions don
 
 A stopping rule can be a value of a type besides the Symbols `:dynamichmc`, `:stan` and `:blackjax`. `DynamicHMCRule()`, `StanRule()` and `BlackJAXRule()` give the methods of those Symbols. `nuts_pieces(rule, metric)` returns the texts that a method is built from, and `merge(pieces, observer)` returns them with one more observer behind those they have.
 
-Another package describes its own method with a type and one method of `nuts_pieces`:
+Another package describes its own method with a type and one method of `nuts_pieces`. In the excerpt `R` is the test file's name for this package, `const R = ReactiveKernelMethods`:
 
 ```@eval kernels
 code("test/extensions.jl"; from=r"^struct CountedRule", to=r"^R\.nuts_pieces\(::CountedRule")
 ```
 
-In the test file `R` is the package, `const R = ReactiveKernelMethods`. After `using ReactiveKernelMethods` a package writes the five exported names alone, and adds its method as `ReactiveKernelMethods.nuts_pieces(::CountedRule, metric::Val) = ...`.
+After `using ReactiveKernelMethods` a package writes the five exported names alone, and adds its method as `ReactiveKernelMethods.nuts_pieces(::CountedRule, metric::Val) = ...`.
 
 `reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that `observers=(leaf_count,)` gives, and observers that its caller adds run behind the rule's own. The method can choose by the metric as well, as in `nuts_pieces(::CountedRule, ::Val{:dense})`.
 
