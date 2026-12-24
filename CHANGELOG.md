@@ -318,6 +318,31 @@ this file. An entry that breaks something a dependant relies on says
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.
 
+### Adding code to a sampler: what a reading of 0.1.95 found
+
+- **Fixed, and a result changes: the pieces of `:stan` give Stan's method.**
+  `nuts_pieces(:stan, metric)` returned the texts of DynamicHMC's rule, and
+  a method built from them tested a turn as DynamicHMC does, with no word: a
+  dot product of exactly zero was no turn. That was so in three places: a
+  builder that was given them as `pieces=` with `rule` left out;
+  `warmuphmc_method`, which has no `rule`; and a rule type of another
+  package whose method of `nuts_pieces` builds on them. The pieces now say
+  which rule they are of, and a method takes its test of a turn from them.
+  In the three places the method is Stan's, as it was with
+  `nuts_pieces(StanRule(), metric)`. A draw changes only where a dot product
+  is exactly zero.
+- **Breaking: a `rule` of the package beside pieces of another rule is
+  refused.** `reactive_nuts_method`, `nuts_segment_method` and
+  `nuts_advance_method` took `pieces=nuts_pieces(DynamicHMCRule(), metric)`
+  together with `rule=:stan`, and gave Stan's test of a turn; with
+  `rule=StanRule()` they gave DynamicHMC's. Both are refused now, in words
+  that name the two rules, and so is `rule=:dynamichmc` beside the pieces of
+  Stan's rule. What to write: leave `rule` out, and the method is of the
+  rule of its pieces; or build the pieces with `nuts_pieces` on the rule
+  that is meant. A rule type of another package names no rule of the
+  package, so nothing of it is refused here: its method takes what its
+  pieces say.
+
 ## 0.1.95
 
 ### What changes for a text that built before

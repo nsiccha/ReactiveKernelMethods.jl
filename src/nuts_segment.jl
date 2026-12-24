@@ -242,9 +242,11 @@ ends of the runs `path`, `pending`, `half` and `waiting`, which
 
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
 """
-function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
+function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule::PureKernel=dual_averaging_rule(float_type),
         keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+    # `rule` left out is DynamicHMC's (`_nuts_asked`).
+    rule = _nuts_asked(rule, pieces)
     d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
@@ -302,7 +304,8 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
     end
     pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers, added=keys(added))
     kernel_method(source, pieces, entry; bindings,
-        constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities),
+        constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities,
+            zero_turns=_zero_turns(pieces, family)),
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT, _metric_groups(metric)...), kept)
 end
 

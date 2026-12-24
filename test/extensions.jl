@@ -1604,6 +1604,9 @@ R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
 # The same on Stan's texts, which are DynamicHMC's with another test of a turn.
 struct StanCountedRule <: R.NUTSRule end
 R.nuts_pieces(::StanCountedRule, metric::Val) = merge(R.nuts_pieces(R.StanRule(), metric), leaf_count)
+# The same on the pieces of the Symbol `:stan`, which say that they are of Stan's rule.
+struct StanSymbolRule <: R.NUTSRule end
+R.nuts_pieces(::StanSymbolRule, metric::Val) = merge(R.nuts_pieces(:stan, metric), leaf_count)
 # The same on BlackJAX's texts. A rule type of another package takes DynamicHMC's kernels, so these pieces are refused.
 struct BlackJAXCountedRule <: R.NUTSRule end
 R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJAXRule(), metric), leaf_count)
@@ -1667,6 +1670,41 @@ R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJ
     # The same rule written with `next`: DynamicHMC's test, or an exact zero.
     @test still(injected(layers=(zero_is_a_turn,))) == stan
     @test_throws ArgumentError build(rule=:walnuts)
+
+    # The pieces say which rule they are of, and a method takes its test of a turn from them. So the pieces
+    # of `:stan` are Stan's method where no `rule` is given, as the pieces of `StanRule()` are, and under a
+    # rule type of another package that builds on them.
+    by_symbol, by_type = R.nuts_pieces(:stan, :diagonal), R.nuts_pieces(R.StanRule(), :diagonal)
+    @test still(injected(pieces=by_symbol)) == stan
+    @test still(injected(pieces=by_type)) == stan
+    @test still(injected(rule=StanSymbolRule())) == stan
+    @test method_text(build(pieces=by_symbol)) == method_text(build(rule=:stan))
+    @test method_text(build(pieces=by_type)) == method_text(build(rule=R.StanRule()))
+    @test method_text(build(rule=StanSymbolRule())) == method_text(build(rule=StanCountedRule()))
+    # Beside the rule they are of, in either spelling, they are that method.
+    @test method_text(build(rule=R.StanRule(), pieces=by_symbol)) == method_text(build(rule=:stan))
+    @test method_text(build(rule=:stan, pieces=by_type)) == method_text(build(rule=:stan))
+    # A rule of the package beside pieces of another rule says two things, and is refused in words that name both.
+    said(; kwargs...) = try
+        build(; kwargs...)
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    dynamic = R.nuts_pieces(R.DynamicHMCRule(), :diagonal)
+    for rule in (:stan, R.StanRule())
+        text = said(; rule, pieces=dynamic)
+        @test occursin("the pieces are of the rule `:dynamichmc`, and the builder was given `rule=$(repr(rule))`", text)
+        @test occursin("Pieces say which rule they are of, and a method takes its test of a turn from them: leave " *
+            "`rule` out, or build the pieces with `nuts_pieces` on the rule that is meant", text)
+    end
+    for rule in (:dynamichmc, R.DynamicHMCRule())
+        @test occursin("the pieces are of the rule `:stan`, and the builder was given `rule=$(repr(rule))`",
+            said(; rule, pieces=by_symbol))
+        @test occursin("the pieces are of the rule `:stan`", said(; rule, pieces=by_type))
+    end
+    # Beside the rule they are of, pieces are taken: the keyword then says nothing new.
+    @test method_text(build(rule=:dynamichmc, pieces=dynamic)) == method_text(build())
 end
 
 # ---- The same under the verb of a pure kernel: merge -----------------------
@@ -2035,6 +2073,25 @@ end
     # Under a rule of the package the advice names that rule, and no name that a caller does not have.
     @test occursin("so the two are of one rule: build the pieces with `nuts_pieces` on that rule", text)
     @test !occursin("nuts_family", text)
+
+    # The pieces say which rule they are of: those of `:stan` and of `StanRule()` give one method under
+    # every builder, which is not DynamicHMC's. The warm-up has no `rule`, and takes its test of a turn
+    # from its pieces.
+    by_symbol, by_type = R.nuts_pieces(:stan, :diagonal), R.nuts_pieces(R.StanRule(), :diagonal)
+    for name in (:segment, :leaf)
+        stan = method_text(builders[name](rule=:stan))
+        @test method_text(builders[name](pieces=by_symbol)) == stan
+        @test method_text(builders[name](pieces=by_type)) == stan
+        @test method_text(builders[name](rule=R.StanRule())) == stan
+        @test stan != method_text(builders[name]())
+        @test occursin("the pieces are of the rule `:dynamichmc`, and the builder was given `rule=:stan`",
+            refused(() -> builders[name](rule=:stan, pieces=R.nuts_pieces(:dynamichmc, :diagonal))))
+    end
+    chain_stan = method_text(builders.warmup(pieces=by_symbol).method)
+    @test chain_stan != method_text(builders.warmup().method)
+    @test method_text(builders.warmup(pieces=R.nuts_pieces(:dynamichmc, :diagonal)).method) == method_text(builders.warmup().method)
+    # The pieces of `StanRule()` hold the test as a layer, which no other test gives a warm-up.
+    @test chain_stan == method_text(builders.warmup(pieces=by_type).method)
 end
 
 # ---- Every target ------------------------------------------------------------

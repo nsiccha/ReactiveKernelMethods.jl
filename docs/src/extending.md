@@ -178,6 +178,8 @@ A rule's header may also name `epoch_transitions`, the number of transitions don
 
 A stopping rule can be a value of a type besides the Symbols `:dynamichmc`, `:stan` and `:blackjax`. `DynamicHMCRule()`, `StanRule()` and `BlackJAXRule()` give the methods of those Symbols. `nuts_pieces(rule, metric)` returns the texts that a method is built from, and `merge(pieces, observer)` returns them with one more observer behind those they have.
 
+The pieces say which rule they are of, and a method takes its test of a turn from them. So the pieces of `:stan` and of `StanRule()` give Stan's method wherever they are built from: under a builder that is given them as `pieces=`, under `warmuphmc_method`, which has no `rule`, and under a rule type of another package that builds on them. With pieces of DynamicHMC's rule or of Stan's a builder's `rule` is left out. Pieces of BlackJAX's rule are given together with `rule=:blackjax`, because the kernels of a method are those of the builder's `rule`. A `rule` of the package beside pieces that are of another rule is refused.
+
 Another package describes its own method with a type and one method of `nuts_pieces`. In the excerpt `R` is the test file's name for this package, `const R = ReactiveKernelMethods`:
 
 ```@eval kernels

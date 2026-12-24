@@ -198,12 +198,15 @@ struct _KernelPieces
     extensions::Tuple
     # The inputs that the builder's caller added for the extensions (`_check_added`).
     added::Tuple{Vararg{Symbol}}
+    # The rule that the pieces are of, where they say one: the pieces of a NUTS method do (`nuts_pieces`),
+    # and a builder takes from it what the text of that rule holds fixed.
+    rule::Union{Nothing,Symbol}
 end
-_KernelPieces(states::Tuple; points=(), open=(), offered=()) =
-    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), ())
-# The same pieces with other states or other extensions.
+_KernelPieces(states::Tuple; points=(), open=(), offered=(), rule=nothing) =
+    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), (), rule)
+# The same pieces with other states or other extensions. They stay of the rule they were of.
 _pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added))
+    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added), p.rule)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]

@@ -147,9 +147,10 @@ and no check can see that.
 
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
 """
-function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
+function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
-    _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
+    # `rule` left out is DynamicHMC's (`_nuts_asked`).
+    _replay_method(T, _nuts_asked(rule, pieces), metric, value_and_gradient, _nuts_advance, :advance!,
         (; transition=1, in_transition=false); pieces, layers, observers, added=_examples(T, inputs),
         # What the step keeps between its calls, which the header of an extension does not name.
         kept=(:in_transition,))
