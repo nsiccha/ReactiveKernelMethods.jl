@@ -95,8 +95,9 @@ this file. An entry that breaks something a dependant relies on says
 ### Fits from Python: where an export with centring cells starts, a batch that stops before its first commit, and one lane on a GPU
 
 - **Breaking: a fit that an earlier version began is not resumed.**
-  `python/rkm_bundle.py`, `python/rkm_fits.py` and `python/rkm_lanes.py`
-  change, and a fit's restart identity holds a digest of each of them:
+  `python/rkm_bundle.py`, `python/rkm_fits.py`, `python/rkm_lanes.py` and
+  `python/rkm_warmuphmc.py` change, and a fit's restart identity holds a
+  digest of each of them:
   `run_fits(..., resume=True)` on an output that an earlier version began is
   refused with "restart identity mismatch (sources, data, starts, settings,
   environment or batching)". Finish a running fit before the pin moves, or
