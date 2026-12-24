@@ -460,13 +460,15 @@ returns. No test compiles the C++ source.
 
 `compile_state_transition((state, more...), :method!, inputs; ...)` takes a
 tuple of states with their own methods in place of the one. The states are one
-scope: a name is the same field in each, a method of one calls a method of
-another by its name, and a bank that one declares is the other's too. A text
-that several methods use is then written once, as a state of its own, and each
-method gives it with the state that holds its entry. Every state needs its
-inputs, and two methods of one name are refused. The call with one state is
-unchanged. `test/states_together.jl` holds it on the interpreter and as
-compiled Julia.
+scope: a name is the same field in each, a bank that one declares is the
+other's too, and a method of one calls a method of another by its name where
+the name ends in `!`. A text that several methods use is then written once, as
+a state of its own, and each method gives it with the state that holds its
+entry. A function without `!` that a state's text defines is a name of that
+text alone: a function that several states share is a function of their
+module, marked `@traceable` for JAX and C++. Every state needs its inputs, and
+two methods of one name are refused. The call with one state is unchanged.
+`test/states_together.jl` holds it on the interpreter and as compiled Julia.
 
 ### NUTS: a guard that only saves work, kept velocities, and input lists that name what is read at entry
 

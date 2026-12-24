@@ -330,11 +330,13 @@ are in scope inside the method.
 
 A tuple of such states in place of the one builds the entry among the methods
 of all of them. The states are one scope: a name is the same field in each, a
-method of one calls a method of another by its name, and a bank that one
-declares is the other's too. A text that several methods use is then written
-once, as a state of its own, and each method gives it with the state that
-holds its entry. Every state needs its inputs, and two methods of one name
-are refused.
+bank that one declares is the other's too, and a method of one calls a method
+of another by its name where the name ends in `!`. A text that several methods
+use is then written once, as a state of its own, and each method gives it with
+the state that holds its entry. A function without `!` that a state's text
+defines is a name of that text alone: a function that several states share is
+a function of their module, marked `@traceable` for JAX and C++. Every state
+needs its inputs, and two methods of one name are refused.
 
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
