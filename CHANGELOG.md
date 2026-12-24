@@ -35,13 +35,14 @@ this file. An entry that breaks something a dependant relies on says
   driver calls one of them, a quantity among its arguments that holds an
   input's array is copied into the quantity's own storage. That is the copy
   the store made up to 0.1.94, made now at the first such call and only where
-  there is one. A method whose kernels are all the caller's, such as the step
-  of `minibatch_svi_method`, still makes this copy before each such call and
-  gains nothing there. The saving is where the readers of the quantity are
-  kernels of this package that were read in full: the randomness of a
-  segment, and of one transition that replays supplied variates
-  (`nuts_randomness(:injected)` and `(:injected_graph)`). A test calls each
-  of them and compares every argument with its copy afterwards.
+  there is one. The saving is where the readers of the quantity are kernels
+  of this package that were read in full: the randomness of a segment, and of
+  one transition that replays supplied variates (`nuts_randomness(:injected)`
+  and `(:injected_graph)`). A test calls each of them and compares every
+  argument with its copy afterwards. None of the kernels that the step of
+  `minibatch_svi_method` is composed of is among them, this package's own
+  included: where the driver hands one of those such a quantity, the copy is
+  made once, as up to 0.1.94.
 - **What a function that writes its argument reaches.** A binding must write
   none of its arguments (`NativeBinding`: "Other inputs are read-only").
   Neither this package nor ReactiveKernels checks that: ReactiveKernels'
