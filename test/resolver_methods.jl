@@ -24,7 +24,7 @@ const R = ReactiveKernelMethods
             @test cached || first(sites) == ()
             @test map(first, last(sites)) == (:while_body, :while_body)
             @test first(last(sites)) == (:while_body => :expanding)
-            for depth in (0, 1, 3)
+            for depth in (1, 3)
                 q = zeros(T, 2)
                 key = (T[1, 0.5], Bool[true, false, true], zeros(T, 7), zeros(T, 3))
                 mass = metric === :dense ? Matrix{T}(I, 2, 2) : ones(T, 2)

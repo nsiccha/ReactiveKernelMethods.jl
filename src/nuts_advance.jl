@@ -274,7 +274,9 @@ stopping rule of [`nuts_segment_method`](@ref). Prototypes fix types only.
 Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
-and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) for the
+and `divergence_threshold`. The kernel is called for every
+leaf, so it checks the shape of `metric_directions` and not that its columns are
+orthonormal: the method that binds it has to give such columns. Start with [`nuts_advance_state`](@ref) for the
 same `rule` (for a rule type of another package, with the method that
 `nuts_advance_method` builds for it), and a cached value and gradient. Every call evaluates
 the target once. A tree of another layout is refused before the kernel runs,
@@ -310,12 +312,13 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     for (i, n) in enumerate(slots)
         defaults[n] = :(tree[$i])
     end
-    checks = _replay_checks(graph, :dimension, :transition, true)
+    checks = _replay_checks(graph, :dimension, :transition, true; directions=false)
     checkpoint = defaults[:pending_first]
     push!(checks.args, quote
-        if transition < 1 || max_depth < 1
-            throw(ArgumentError("transition and max_depth must be positive"))
+        if transition < 1
+            throw(ArgumentError("transition must be positive"))
         end
+        $(_tree_depth_check())
         if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != dimension
             throw(DimensionMismatch("tree must match max_depth and position"))
         end

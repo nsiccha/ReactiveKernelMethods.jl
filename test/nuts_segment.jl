@@ -4,7 +4,7 @@
 # comparison.
 module PortableNUTSSegment
 using Test, Random
-using LinearAlgebra: dot, qr, Diagonal, I
+using LinearAlgebra: dot, norm, qr, Diagonal, I
 using ReactiveKernelMethods
 using ReactiveKernels: prepare, random_fold, random_normal, random_uniform, random_bool
 import JSON
@@ -941,15 +941,34 @@ rounding_equal(got, want) = isequal(got, want)
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_directions=zeros(d + 1, 2))
     @test_throws ArgumentError nuts_segment_prototypes(m; a..., metric_variances=[1.0, 0.0])
     # Directions that are not orthonormal: the momentum would not have the covariance of the metric.
-    # A column that is not used is zero, and rounding is allowed for.
+    # A column that is not used is zero, and an error of the columns that moves the momentum's variance by less than
+    # 1 % is allowed.
     U = a.metric_directions
-    given(V) = nuts_segment_prototypes(m; a..., metric_directions=V)
-    @test_throws "columns 1 and 2 have the inner product" given([U[:, 1] (U[:, 1] .+ U[:, 2]) ./ sqrt(2)])
-    @test_throws "column 2 has the squared length" given([U[:, 1] 1.1 .* U[:, 2]])
-    @test_throws "column 1 has the squared length" given([0.5 .* U[:, 1] U[:, 2]])
-    for V in ([U[:, 1] zeros(d)], (1 + 1e-12) .* U)
-        @test given(V).metric_directions == V
+    u, v = U[:, 1], U[:, 2]
+    given(V, S) = nuts_segment_prototypes(m; a..., metric_directions=V, metric_variances=S)
+    @testset "$words" for (V, words) in ([u (u .+ v) ./ sqrt(2)] => "its largest inner product with another column is 0.70",
+            [u 1.1 .* v] => "Along column 2 ", [0.5 .* u v] => "Along column 1 ")
+        @test_throws words given(V, [4.0, 0.25])
     end
+    @test_throws "Along column 1 the variance of the momentum is 34.0 % off" given([0.5 .* u v], [4.0, 0.25])
+    for V in ([u zeros(d)], (1 + 1e-12) .* U)
+        @test given(V, [4.0, 0.25]).metric_directions == V
+    end
+    # The same error of the columns: 0.05 % of the variance with the first two variances, and ten times it with the others.
+    slanted = [u (v .+ 3e-4 .* u)]
+    @test given(slanted, [4.0, 0.25]).metric_directions == slanted
+    @test_throws "must be orthonormal" given(slanted, [1e4, 1e-4])
+    # The error from the products of the columns is that of the draw and of the kinetic energy themselves.
+    errors_of = ReactiveKernelMethods._momentum_errors
+    rng = Xoshiro(20261224)
+    for S in ([3.0, 0.2, 10.0], [1.0, 1.0, 1.0], [2.0, 5.0, 0.7])
+        V = randn(rng, 8, 3)
+        b = (; inverse_mass=exp.(randn(rng, 8)), metric_directions=V, metric_variances=S)
+        draw = stack(lowrank_momentum(b).(eachcol(Matrix(1.0I, 8, 8))))
+        left = draw' * dense_inverse(b) * draw - I
+        @test errors_of(V, S) ≈ [norm(left * w) / norm(w) for w in eachcol(V)] rtol = 1e-8 atol = 1e-10
+    end
+    @test isempty(errors_of(zeros(5, 0), Float64[]))
     @test_throws DimensionMismatch entry(merge(a, (; metric_variances=ones(3))))
     @test_throws DimensionMismatch entry(merge(a, (; metric_directions=zeros(d + 1, 2))))
 end
@@ -967,6 +986,8 @@ end
     broken = [(; args=merge(a, change), outputs=expected[end], spare=Dict{Symbol,Int}(), status=1,
         exception=DimensionMismatch)
         for change in ((; metric_variances=ones(4)), (; metric_directions=zeros(length(a.position) + 1, 3)))]
+    push!(broken, (; args=merge(a, (; metric_directions=2 .* a.metric_directions, metric_variances=[4.0, 0.25, 4.0])),
+        outputs=expected[end], spare=Dict{Symbol,Int}(), status=1, exception=ArgumentError))
     lines = output_lines(compile_and_run(source, header,
         host_source(:nuts_segment, all_cases, expected; failures=broken, entry=LOWRANK_ENTRY)))
     segment_parity(lines, all_cases, expected)
@@ -1009,7 +1030,7 @@ const LOWRANK_SEARCHES = (
     b = with_directions(rng, all_cases[2], 2)
     @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, metric=:dense)
     @test_throws ArgumentError nuts_step_size_search_prototypes(diagonal; b...)
-    @test_throws ArgumentError nuts_step_size_search_prototypes(m; b..., metric_directions=2 .* b.metric_directions)
+    @test_throws ArgumentError nuts_step_size_search_prototypes(m; b..., metric_directions=2 .* b.metric_directions, metric_variances=[4.0, 0.25])
     @test_throws DimensionMismatch invoke_kernel(kernel, map(n -> merge(b, (; metric_variances=ones(3)))[n], s.entry)...)
 end
 
@@ -1022,7 +1043,8 @@ end
     source = nuts_step_size_search_cpp_source(m; name, all_cases[1]...)
     header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
     @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
-    broken = [(; args=merge(all_cases[2], (; metric_variances=ones(4))))]
+    doubled = (; metric_directions=2 .* all_cases[2].metric_directions, metric_variances=[4.0, 0.25, 4.0])
+    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled)]
     check_compiled_search(source, header, all_cases, expected, broken; name, entry=s.entry)
 end
 

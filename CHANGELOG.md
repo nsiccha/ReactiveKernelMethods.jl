@@ -18,12 +18,13 @@ This heading gets its number where the change is merged.
 - **Breaking: `max_depth = 0` is refused** by `reactive_nuts_prototypes`,
   `nuts_segment_prototypes`, the C++ entries of a transition and of a segment
   (status 1), `pack_inputs` of an emitted JAX module and `bind_nuts` of
-  `rkm_nuts`. The first two and the C++ entries took it. The transition then
-  took no step: it stayed where it was and returned `NaN` as its acceptance
-  rate, which a segment that adapts gave on to its step size. The warm-ups
-  and the entry of one leaf refused it already, and DynamicHMC does.
+  `rkm_nuts`. All of these took it up to 0.1.96. The transition then took no
+  step: it stayed where it was and returned `NaN` as its acceptance rate,
+  which a segment that adapts gave on to its step size. The warm-ups and the
+  entry of one leaf refused it already, and DynamicHMC does.
   - The refusal names the range, `max_depth must be in 1:62`, also for a limit
-    that is too large.
+    that is too large. `bind_nuts` and the emitted entry of one leaf had no
+    upper limit of their own.
   - What to change: a depth limit of at least 1. A chain that is not to move
     needs no transition.
   - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
@@ -38,11 +39,16 @@ This heading gets its number where the change is merged.
   it. With other columns the momentum has not the covariance that the kinetic
   energy has, so the chain has another distribution than the target, without
   an error: one column `(1, 1)` is enough.
-  - A column that is not used is zero, as before. Products of columns may
-    differ from 1 and 0 by the square root of the precision's `eps`, 1.5e-8 in
-    double and 3.5e-4 in single precision, which is far more than a
-    factorization loses.
-  - An emitted C++ or JAX entry checks the shapes alone, as before.
+  - A column that is not used is zero, as before.
+  - Rounding is allowed for: the variance of the momentum may be 1 % from the
+    metric's along any of the columns. How much an error of the columns matters
+    depends on `metric_variances`, about that error times the larger of `S`
+    and `1 / S`. With the `Q` of a QR in single precision and variances
+    between 1e-4 and 1e4 the variance is 0.2 % off.
+  - The C++ entries of a segment and of a search ask the same of each call and
+    return status 1. The kernels that another method binds
+    (`nuts_segment_kernel`, `nuts_step_size_search_kernel`,
+    `nuts_advance_kernel`) check the shapes alone, as before.
   - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
     these directions.
 

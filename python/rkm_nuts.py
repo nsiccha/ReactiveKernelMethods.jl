@@ -17,8 +17,8 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
     either a joint value_and_gradient(q, control) or a scalar logdensity(q, control).
     """
     max_depth = operator.index(max_depth)
-    if max_depth < 1:
-        raise ValueError("max_depth must be at least 1")
+    if not 1 <= max_depth <= 62:
+        raise ValueError("max_depth must be in 1:62")
     if divergence_threshold < 0:
         raise ValueError("divergence_threshold must be nonnegative")
     if logdensity is not None:

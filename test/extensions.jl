@@ -120,7 +120,7 @@ function emitted_jax(python, source, names; inputs=(;))
                     try:
                         call()
                     except ValueError as error:
-                        refused += "max_depth" in str(error)
+                        refused += "max_depth must be in 1:62" in str(error)
                 print("depth_refused", refused)
             """)
         printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
