@@ -41,6 +41,10 @@
 #   itself. Each set says what that is for its case. A sampler that is wrong
 #   by less passes. Each run prints every ESS, so the smallest fault it would
 #   have caught can be read off its log.
+# - What a failure shows: a whitened quantity is a score, and no quantity of
+#   the model. Where a comparison fails, the run also prints each coordinate's
+#   mean and standard deviation over the draws beside the reference's. Those
+#   lines are printed and not held.
 # - The estimator of the tolerance cannot hide a fault. An ESS estimated too
 #   high narrows the tolerance: the test gets stricter. One estimated too low
 #   widens it, and no further than `DRAWS_ESS_FLOOR` allows, because every
@@ -75,14 +79,16 @@ end
 """
 The posterior of `y ~ Normal(X b, sigma)` with `b[j] ~ Normal(prior_mean[j], prior_sd[j])`
 and a known `sigma`: Gaussian, precision `X'X / sigma^2` plus the prior's.
-`white(q)` is `L \\ (q - mean)`, standard normal under the posterior.
+`white(q)` is `L \\ (q - mean)`, standard normal under the posterior. `mean`
+and `sd` are each coordinate's, for the lines a failed comparison prints.
 """
 function linear_reference(X, y, sigma, prior_mean, prior_sd)
     covariance = Matrix(inv(Symmetric(X' * X ./ sigma^2 + Diagonal(1 ./ prior_sd .^ 2))))
     centre = covariance * (X' * y ./ sigma^2 .+ prior_mean ./ prior_sd .^ 2)
     L = cholesky(Symmetric(covariance)).L
     logdensity = q -> sum(logpdf.(Normal.(X * q, sigma), y)) + sum(logpdf.(Normal.(prior_mean, prior_sd), q))
-    (; mean=centre, covariance, logdensity, white=q -> L \ (q - centre), names=["w$i" for i in eachindex(centre)])
+    (; mean=centre, sd=sqrt.(diag(covariance)), covariance, logdensity, white=q -> L \ (q - centre),
+        names=["w$i" for i in eachindex(centre)])
 end
 
 """
@@ -105,7 +111,9 @@ point's own `s`. The share below `s` is an integral over `s`, taken with the
 trapezoid rule on `grid` and read between its points on a straight line: the
 density is smooth, and it must be below 1e-12 of its largest value at both
 ends of the grid, or this function throws. `tails` are the points of `s` with
-10 % of the posterior below and above.
+10 % of the posterior below and above. `mean` and `sd` are each coordinate's
+mean and standard deviation, summed over the same grid, for the lines a
+failed comparison prints.
 
 `logdensity` is the same posterior as a function of the coordinates, up to a
 constant, written from the model's statement and not from the factors above;
@@ -129,12 +137,21 @@ function group_scale_reference(y, group, sigma, a_mean, a_sd; grid=range(-40.0, 
         m = S * b
         (; mean=m, covariance=S, log_weight=-logdet(P) / 2 + dot(b, m) / 2 - tau + s)
     end
-    log_weights = [given(s).log_weight for s in grid]
+    parts = [given(s) for s in grid]
+    log_weights = [part.log_weight for part in parts]
     weights = exp.(log_weights .- maximum(log_weights))
     max(weights[1], weights[end]) < 1e-12 || error("the grid ends where the density of the log scale is not negligible")
     weights[1] /= 2
     weights[end] /= 2
     weights ./= sum(weights)
+    # Each coordinate's first and second moment: those of the Gaussian given s, summed over s.
+    moment, square = zeros(G + 2), zeros(G + 2)
+    for (weight, s, part) in zip(weights, grid, parts)
+        moment[others] .+= weight .* part.mean
+        square[others] .+= weight .* (diag(part.covariance) .+ part.mean .^ 2)
+        moment[2] += weight * s
+        square[2] += weight * s^2
+    end
     # The share of the posterior below each grid point: a point's own weight counts half.
     below = cumsum(weights) .- weights ./ 2
     function share(s)
@@ -163,7 +180,8 @@ function group_scale_reference(y, group, sigma, a_mean, a_sd; grid=range(-40.0, 
         part.log_weight + logpdf(MvNormal(part.mean, Symmetric(part.covariance)), q[others])
     end
     names = ["score of log tau"; "a given tau"; ["z$g given tau and those before" for g in 1:G]]
-    (; logdensity, factored, white, names, tails=(point(0.1), point(0.9)))
+    (; logdensity, factored, white, names, tails=(point(0.1), point(0.9)), mean=moment,
+        sd=sqrt.(square .- moment .^ 2))
 end
 
 """
@@ -203,14 +221,17 @@ fit_draws(fit) = reduce(hcat, [Float64.(row) for row in fit["draws"]])
 Hold every row of `rows` (`whitened_moments`, `tail_shares`) to the reference:
 its mean over the draws within `DRAWS_Z` standard errors of the exact value,
 and its effective sample size at least `DRAWS_ESS_FLOOR`. Prints each row, so
-a run's log has every ESS and every deviation.
+a run's log has every ESS and every deviation. Where a row fails, it also
+prints the mean and standard deviation of each of the model's coordinates
+over the draws beside those of `reference` (`mean`, `sd`): printed, not held.
 """
-function hold_draws(label, fit, rows)
+function hold_draws(label, fit, rows, reference)
     chains, n = length(fit["lengths"]), Int(fit["lengths"][1])
     @test (label, all(==(n), fit["lengths"])) == (label, true)
     total = chains * n
     println("draws of ", label, ": ", chains, " chains of ", n, ", chains ", fit["statuses"], ", ", fit["rounds"],
             " rounds, seconds ", fit["timing"])
+    failed = false
     for row in rows
         ess = effective_sample_size(row.values, chains, n)
         estimate = sum(row.values) / total
@@ -220,6 +241,16 @@ function hold_draws(label, fit, rows)
                 ess < 2 * DRAWS_ESS_FLOOR ? "  (ESS below twice the floor: raise the draws)" : "")
         @test (label, row.name, :ess, ess >= DRAWS_ESS_FLOOR) == (label, row.name, :ess, true)
         @test (label, row.name, :deviation, abs(deviation) <= DRAWS_Z) == (label, row.name, :deviation, true)
+        failed |= !(ess >= DRAWS_ESS_FLOOR && abs(deviation) <= DRAWS_Z)
+    end
+    failed || return
+    println("  a comparison of ", label, " failed. The model's coordinates, the draws beside the reference (not held):")
+    draws = fit_draws(fit)
+    for (i, name) in enumerate(fit["names"])
+        centre = sum(draws[i, :]) / total
+        spread = sqrt(sum(abs2, draws[i, :] .- centre) / (total - 1))
+        println("  ", rpad(name, 24), " mean ", rpad(round(centre; digits=4), 9), " sd ", rpad(round(spread; digits=4), 9),
+                " reference: mean ", rpad(round(reference.mean[i]; digits=4), 9), " sd ", round(reference.sd[i]; digits=4))
     end
 end
 

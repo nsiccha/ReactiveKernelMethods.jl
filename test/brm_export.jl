@@ -222,7 +222,8 @@ end
             fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224)
             @test !isnothing(fit)
             isnothing(fit) ||
-                hold_draws("fixed_dense, no centring cells", fit, whitened_moments(fit_draws(fit), reference))
+                hold_draws("fixed_dense, no centring cells", fit, whitened_moments(fit_draws(fit), reference),
+                    reference)
         end
     end
 end
@@ -302,7 +303,8 @@ end
                 isnothing(fit) && return
                 draws = fit_draws(fit)
                 hold_draws("warmuphmc, adaptive centring", fit,
-                    [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)])
+                    [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
+                    reference)
                 return
             end
             @test saved["check"]["point"] != saved["start"]
