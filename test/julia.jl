@@ -339,6 +339,24 @@ end
     @test transition!(with, out, target!, q, 3.) == (7., q) && calls[] == 1
 end
 
+@testset "a handle bound again is the handle" begin
+    calls = Ref(0)
+    target!(g, q, c) = (calls[] += 1; copyto!(g, q); 7.)
+    method = R.ResolvedMethod(sources(:q,:c,:v,:g), (:q,:c), (:v,:g),
+        sequence(R.ResolvedCall((:v,:g), box(:value_gradient, (q, c) -> (c * sum(q), c .* q)), (:q,:c))))
+    proto = (q=zeros(2), c=1., v=0., g=zeros(2))
+    ws = prepare_julia(method, proto; gradient=:value_gradient)
+    q = [1., 2.]
+    out = (nothing, zeros(2))
+    bound = bind_julia_oracle(ws, target!)
+    # A helper that binds whatever it is handed gets the handle back, and the transition calls the function.
+    @test bind_julia_oracle(ws, bound) === bound
+    @test transition!(ws, out, bind_julia_oracle(ws, bind_julia_oracle(ws, target!)), q, 3.) == (7., q)
+    @test calls[] == 1
+    # The second bind makes the check of the first.
+    @test_throws "no reachable gradient call in this workspace" bind_julia_oracle(prepare_julia(method, proto), bound)
+end
+
 @testset "bound oracle rejects changed intermediate types before calling the model" begin
     kernel = box(:eval, identity)
     q = [3.]

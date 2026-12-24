@@ -107,11 +107,19 @@ Pass the returned handle to `transition!`. The callable still fills the
 gradient destination and must return a scalar of the prepared type. An input
 view may be copied into the workspace's dense scratch. A failed model call
 propagates to the caller. Supply a fresh or recomputed cache on model changes.
-Concurrent transitions require separate workspaces.
+Concurrent transitions require separate workspaces. A handle bound again is
+returned as it is.
 """
 function bind_julia_oracle(ws::JuliaWorkspace, oracle!)
     isempty(ws.oracle_frames) && _refuse_julia_target()
     _BoundJuliaOracle(oracle!)
+end
+# A handle is bound already: a helper that binds whatever it is handed gets it
+# back, after the same check. A handle around a handle would fail at the first
+# transition, by the name of this internal type.
+function bind_julia_oracle(ws::JuliaWorkspace, bound::_BoundJuliaOracle)
+    isempty(ws.oracle_frames) && _refuse_julia_target()
+    bound
 end
 # The refusal of a target by a workspace that calls none, in one place for the
 # handle and for `transition!`.
