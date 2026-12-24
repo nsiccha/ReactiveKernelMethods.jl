@@ -2219,6 +2219,13 @@ this file. An entry that breaks something a dependant relies on says
   not assigned the source and has no entry value for it, not every copy of a
   source left out of `valid`), and on which commits the counts of blocks were
   taken.
+- The two stored bundles of the dense fixed-metric method under
+  `test/generated/orchestration` were not written again for 0.1.95. They still
+  made two halved products with the dense metric for the drift of a leapfrog
+  step, where 0.1.95 makes one, so the Python fit checks of 0.1.95 ran on that
+  method as it was written before the change. They are written again, and
+  `test/orchestration_stored.jl` now compares them with what the package
+  writes.
 
 ## 0.1.95
 
