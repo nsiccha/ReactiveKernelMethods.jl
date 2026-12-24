@@ -819,12 +819,15 @@ this file. An entry that breaks something a dependant relies on says
     stayed, and a draw before the line did not move it either.
 - **What to change:** give the new value a name of its own,
   `mine = (; r..., counter=0)`. `rand(mine)` leaves the caller's stream as
-  it is. It is built where the build holds the caller's stream as a record,
-  the first of the two cases. In the other one it is refused, as before, in
-  the words that "this step was given none".
+  it is.
 - An argument that holds a number or an array is handed over in a copy, and
   a method without `!` may assign its name, as before. So may a routine that
   a layer puts in place of another.
+- **Fixed: a draw from a stream that the update makes itself.** With `mine`
+  as above, a method that was given a stream which the build holds as one
+  value was refused, in the words that "this step was given none", and so
+  was a free update that is given a number or an array beside the stream.
+  Both are built.
 - Tested in `test/update_syntax.jl`.
 
 ### An update can call the function whose name it assigns

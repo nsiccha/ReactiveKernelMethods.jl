@@ -139,6 +139,18 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         get(s.source.types, like, Any) <: AbstractArray{Float32}
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
+# What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement has run by
+# then. So a name that the text gives to a stream of its own, as in `mine = (; r..., counter=0)`, holds none yet, and
+# the draw writes nothing that was there before the call. Whether a stream is there is asked where the draw is built.
+Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
+    generator = getfield(args, 1)
+    generator === () && return
+    if generator isa Symbol
+        T = get(s.source.types, generator, Any)
+        T <: NamedTuple && isconcretetype(T) || return
+    end
+    _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+end
 
 # ---- The built-in samplers ----------------------------------------------
 

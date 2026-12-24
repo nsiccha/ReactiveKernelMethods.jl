@@ -1407,6 +1407,12 @@ end
         name_another!(__self__, p, q)
     end
 end
+# A free update that draws from a stream of its own, beside a number that the call holds for it.
+@kernel draws_ahead!(state, rng, shift) = begin
+    mine = (; rng..., counter=rng.counter + shift)
+    coin = rand(mine)
+    state.y += coin
+end
 # Methods without `!` that assign the name of an argument, or give the new value a name of its own (`onward`). `mine`,
 # `coin` and `total` are names that no method with `!` and no equation assigns. The build holds `rng` as a record
 # where an update draws from it by its name, and as one value elsewhere: `given_stream` has no such draw, and
@@ -1429,6 +1435,11 @@ end
         end
         return coin
     end
+    onward(r) = begin
+        mine = (; r..., counter=r.counter + 5)
+        coin = rand(mine)
+        return coin
+    end
     halved(x) = begin
         x = x / 2
         return x
@@ -1446,6 +1457,9 @@ end
     end
     late!() = begin
         y += late(rng)
+    end
+    onward!() = begin
+        y += onward(rng)
     end
     halve!() = begin
         y = halved(y) + y
@@ -1489,6 +1503,10 @@ end
     end
     onward!() = begin
         y += onward(rng)
+        y += rand(rng)
+    end
+    ahead!() = begin
+        draws_ahead!(__self__, rng, rng.counter)
         y += rand(rng)
     end
 end
@@ -3128,7 +3146,9 @@ end
     # Built: the new value has a name of its own, and the caller's next draw is the one that it would have been. A
     # number and an array are handed over in a copy.
     @testset "$name, held as $held" for (held, name, s, expected) in (
+            ("one value", :onward!, one_value(:onward!), 4 + drawn(7)),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
+            ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
             ("a number", :halve!, one_value(:halve!), 6.0), ("an array", :double!, one_value(:double!), 9.0))
         @test first(values(run!(s))) == expected
         @test first(values(transition!(prepare_julia(s)))) == expected
