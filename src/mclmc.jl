@@ -195,6 +195,13 @@ end
 # the step size begins again. The decoherence length becomes sqrt(d), which is
 # the size of a target of unit variances (arXiv:2212.08549, section 2.6).
 # A step that was not taken gives no position.
+#
+# Whether the steps found a coordinate's variance is asked inside the line
+# that takes the new scale, and has no name of its own. A dotted comparison
+# under a name is a `BitVector` in Julia, where the method's example of it is
+# a `Vector{Bool}`, and the form that C++ and wasm are printed from refuses a
+# name with two types. Asked inside, no array of Booleans is a value of the
+# method, and the scale that the line gives is the same.
 @kernel tune_scale!(z, rule, moments; rng, n, step_size, decoherence_length, kicks, drifts) = begin
     moments.weight = zero(moments.weight)
     moments.spread = zero(moments.spread)
@@ -206,8 +213,7 @@ end
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
     variance = moments.spread ./ moments.weight
-    found = (variance .> 0) .& isfinite.(variance)
-    new_scale = ifelse.(found, sqrt.(variance), z.scale)
+    new_scale = ifelse.((variance .> 0) .& isfinite.(variance), sqrt.(variance), z.scale)
     ratio = new_scale ./ z.scale
     stretch = sqrt(dot(ratio, ratio) / length(z.position))
     z.scale = new_scale

@@ -542,6 +542,18 @@ end
         " of its method, and calls a target that is a Julia function at ", places, " places; with the target as a ",
         "kernel it has ", RKM._program_size(getfield(TUNING, :program)).instructions, " for ",
         RKM._method_size(TUNING.method.body))
+    # Each of these places with the loops and branches around it, the outermost first. A region is named as
+    # `resolved_kernel_sites` names it, with the value that counts or chooses it: `first`, `body`, `finish` and
+    # `empty` are the first round of a loop that is set apart, its later rounds, and what follows the loop after a
+    # round and without one; `repeat` is a loop whose rounds are one text.
+    sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
+    for (i, site) in enumerate(sites)
+        println("mclmc:   place ", lpad(i, 2), ": ", isempty(site.regions) ? "outside every loop and branch" :
+            join((string(kind, " of ", guard) for (kind, guard) in site.regions), " > "))
+    end
+    under(kind) = count(site -> any(region -> first(region) === kind, site.regions), sites)
+    println("mclmc:   of these places, ", under(:first), " stand in a first round that is set apart, ", under(:finish),
+        " in what follows a loop after a round, and ", under(:empty), " in what follows a loop without one")
     @test places == 7
     # The package's own measure of a program grown by copies (`program_notes`, `:larger_than_method`).
     @test scheduled <= 4 * in_text
