@@ -262,7 +262,11 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         doubling=PureKernel(_segment_doubling; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key)),
         choose_leaf=PureKernel(_segment_leaf; have=(:key, :leaf, :probability), want=:take),
         choose_doubling=nuts_randomness(:injected_graph).choose_doubling)
-    bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)...,
+    # `_nuts_bindings` keeps its result's type from its callers. With the type stated, no `merge` of
+    # this record has a first value of unknown type. Such a call is one that a method of another package
+    # for a type of its own could take, and loading that package would drop this function's compiled
+    # code from the image.
+    bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)::NamedTuple...,
         segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key), extra_bindings...)
     source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...), added)
     for (name, type) in pairs((; variates=Any, types...))
