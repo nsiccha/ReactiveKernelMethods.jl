@@ -183,9 +183,11 @@ this file. An entry that breaks something a dependant relies on says
   refuse integers where the prototype has floating-point numbers, and say what
   converts them, as `Float64.(values)`.
   - `prepare_data` takes a number of another width, as `float32` for `float64`,
-    if JAX holds it: without its 64-bit mode JAX has 32 bits for it, and an
-    integer above 2147483647 is refused. A dictionary's order says nothing
-    there. In Julia the fields of a named tuple have the prototype's order.
+    if the module holds it. Without its 64-bit mode JAX has 32 bits for it, and
+    an integer above 2147483647 is refused. A module of `float_type=Float32`
+    has 32 bits for a floating-point number in either mode. A dictionary's
+    order says nothing there. In Julia the fields of a named tuple have the
+    prototype's order.
   - `bind` refuses data that `prepare_data` did not return.
   - `prepare_julia(program, prototypes; data)` names the entry for every
     method. Before, its words were "expected a data array with element type
