@@ -1000,6 +1000,11 @@ this file. An entry that breaks something a dependant relies on says
   of `f(x)`. Give the whole value a name of its own. An update that reads
   only the whole after that is built, as before, also from a copy of the
   state.
+  - **One such text is still built in 0.1.96, as in 0.1.95, and nothing says
+    that the result is the old one:** `r` gets the whole value by a copy that
+    does not give the arguments of `f`, as in `t = (; t..., r=spare)` for a
+    state `t`, and `t.r.value` is read after it. A later version will refuse
+    it.
 - `mine = rng` is a stream of its own, and `rand(mine)` leaves `rng` where it
   is. Where the build held `rng` as one value, the draw was refused, and so
   was `(; mine..., counter=0)`. In a free update that is the method itself,
