@@ -159,6 +159,8 @@ function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
 end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src))
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src)
+    # No field of a state that another state holds which the build knows takes a value of the run.
+    _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs, inputs, dest, src)
     _copy_lanes(s.source, outputs, inputs)
@@ -208,6 +210,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
                 bound[target.name] = dest
             end
+            # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
+            _kernel_copy_asked(s, dest, value)
             _kernel_copy_fields!(outputs, inputs, dest, value)
         elseif dest isa Symbol && value isa Symbol && value !== :self
             push!(outputs, _source_slot(s.source, dest))

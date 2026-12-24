@@ -1596,6 +1596,37 @@ end
         add!(gate)
     end
 end
+# A copy of a whole state into a state that another state holds writes each of its fields, so each is asked
+# as the write of that one field is. `gate` was given `fast` of `constants` for `enabled` and `spare` a value
+# of the run: by `copy!`, by an assignment of the name, and in a free update that was handed the two. Two
+# states that were given the same name of `constants` are copied, and `a` takes the other's value.
+@kernel take_all!(t, other) = begin
+    copy!(t, other)
+end
+@kernel holds_two(a, b, flag) = begin
+    gate = switched(; a, enabled=fast)
+    spare = switched(; a=b, enabled=flag)
+    go!() = begin
+        copy!(gate, spare)
+        add!(gate)
+    end
+    named!() = begin
+        gate = spare
+        add!(gate)
+    end
+    handed!() = begin
+        take_all!(gate, spare)
+        add!(gate)
+    end
+end
+@kernel holds_twins(a, b) = begin
+    gate = switched(; a, enabled=fast)
+    spare = switched(; a=b, enabled=fast)
+    go!() = begin
+        copy!(gate, spare)
+        add!(gate)
+    end
+end
 # A field through the receiver is what the name alone is in that text: `self.seen` in a method of a state,
 # and `t.seen` in a free update that was given the state whole. In a state that another state holds that
 # is the held state's own value, here `inner_seen`, and not the holder's `seen`.
@@ -2240,6 +2271,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # The receiver and the name alone give the same count.
         "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        # A copy between two held states that were given the same name of `constants`: built, as before.
+        "held_copy_same_constant" => (compile_state_transition(S.holds_twins, :go!, (; a=1.0, b=2.0); outputs=(:a,),
+            constants=(; fast=true)), (3.0,), 0),
         # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
         # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first gave
         # (5.0, 2.0) and the second left `seen` at 5.0.
@@ -2684,6 +2718,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "as true, fixed when the method is built: the build decides by that value, so no update assigns the name. " *
             "Give the value of the run another name" compile_state_transition(S.holds_switched, :go!, (; a=1.0); outputs=(:a,),
             constants=(; fast=true))
+        # A copy of a whole state into a state that another state holds is asked field by field, in the
+        # words of the write of the one field, and says what to write in its place. Up to 0.1.95 the three
+        # texts were built, `enabled` was left out of the copy, and `add!` kept the arm for `fast`.
+        copies(update) = compile_state_transition(S.holds_two, update, (; a=1.0, b=2.0, flag=false); outputs=(:a,),
+            constants=(; fast=true))
+        no_copy = "`gate.enabled` takes a value of the run here, and `constants` gives `fast`, which it stands for here, " *
+            "as true, fixed when the method is built: the build decides by that value, so no update assigns the name. " *
+            "Give the value of the run another name. The copy writes every field of `gate`: assign the fields that " *
+            "the run gives one by one, as in `gate.field = value`"
+        for update in (:go!, :named!, :handed!)
+            @test_throws no_copy copies(update)
+        end
         # The holder handed whole to an update of the state it holds has fields and is no value by itself.
         @test_throws "a state that was handed whole to an update of a state it holds stands where one value is read or " *
             "written; it has fields, as in `whole.field`, and is no value by itself. Name the field, or hand the value over" compile_state_transition(

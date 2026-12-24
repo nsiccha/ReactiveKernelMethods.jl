@@ -545,20 +545,21 @@ end
 # parameter that was handed a name of `constants` is asked as that name is. A quantity that is the one of
 # a name which an equation of the state fixed is that equation's, reached by another name of `groups`
 # (`_kernel_fixed_at`). The build's own literal for a name of `constants` does not come here
-# (`_read_quantity`, `_kernel_expand`).
-Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held))
+# (`_read_quantity`, `_kernel_expand`). `more` is what the refusal says after these words where the write
+# is one of several that a single statement makes (`_kernel_copy_asked`).
+Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held), more::String="")
     held isa _Built && throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
-        "give the value of the run another name"))
+        "give the value of the run another name" * more))
     held isa Symbol || return held
     fixed = _kernel_fixed_at(s, held)
-    isnothing(fixed) || _kernel_unfixed(s, name, fixed)
+    isnothing(fixed) || _kernel_unfixed(s, name, fixed, more)
     value = _constant_value(s, held)
     value === _not_built && return held
     throw(ArgumentError(
         "`$name` takes a value of the run here, and `constants` gives " *
         (held === name ? "it" : "`$held`, which it stands for here,") * " as $(repr(value)), fixed when the method is built: " *
-        "the build decides by that value, so no update assigns the name. Give the value of the run another name"))
+        "the build decides by that value, so no update assigns the name. Give the value of the run another name" * more))
 end
 
 # What an equation of the state fixed under a name whose quantity is `slot`, or `nothing`. The records are
@@ -621,6 +622,50 @@ end
 Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTuple))
     for held in s.source.build.held_states
         last(held).record === record && return held
+    end
+    nothing
+end
+
+# A copy of a whole record into `dest`, as `copy!(gate, spare)` and `gate = spare` make it, and
+# `copy!(t, other)` in a free update that was handed the records. Where `dest` is the record of a state
+# that another state holds, the copy writes each field that it pairs with one of `src`, and each is asked
+# as the write of that one field is (`_kernel_whole`): the held state's own scope says what an equation of
+# it fixed, and whether the field stands for a name of `constants`. Not asked so, the copy left such a
+# field out without a word, since no quantity of the run stands for it (`_record_lanes`), and the updates
+# of the held state kept the arm that the build had chosen.
+#
+# A field that is the same in both is not written, and neither is one that an equation of each of two
+# held states fixed to the same value: what the build knows there is the same before and after. So two
+# states that were given the same name of `constants` are copied, one into the other.
+#
+# The fields are paired as the copy pairs them (`_kernel_copy_fields!`), and a record inside a record is
+# asked in turn, so a state that a held state holds is asked by its own scope.
+Base.@nospecializeinfer function _kernel_copy_asked(s, @nospecialize(dest), @nospecialize(src))
+    dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} || return
+    named = dest isa NamedTuple && src isa NamedTuple
+    # Two records that cannot be paired are refused where the copy is made.
+    named || nfields(dest) == nfields(src) || return
+    held = dest isa NamedTuple ? _kernel_held(s, dest) : nothing
+    from = src isa NamedTuple ? _kernel_held(s, src) : nothing
+    for i in 1:nfields(dest)
+        field = dest isa NamedTuple ? fieldname(typeof(dest), i) : nothing
+        named && !isdefined(src, field) && continue
+        mine, theirs = getfield(dest, i), named ? getfield(src, field) : getfield(src, i)
+        mine === theirs && continue
+        # A field that the record itself holds as fixed is refused where the fields are paired.
+        if !isnothing(held) && !(mine isa _Built)
+            name, member = held
+            more = ". The copy writes every field of `$name`: assign the fields that the run gives one by one, " *
+                "as in `$name.field = value`"
+            fixed = get(member.scope.records, field, nothing)
+            if fixed isa _Built
+                agrees = !isnothing(from) && get(last(from).scope.records, field, nothing) === fixed
+                agrees || _kernel_unfixed(member.scope, Symbol(name, :., field), fixed, more)
+            else
+                _kernel_unfixed(member.scope, Symbol(name, :., field), mine, more)
+            end
+        end
+        _kernel_copy_asked(s, mine, theirs)
     end
     nothing
 end

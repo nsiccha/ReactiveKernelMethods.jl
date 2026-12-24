@@ -58,6 +58,35 @@ this file. An entry that breaks something a dependant relies on says
   packages that use this one, BayesianRegressionModels and ReactiveKernelsPPL
   have no update of a state, and WarmupHMC and NUTS.jl have no text of a
   kernel. Others have not been read for it.
+- **Fixed, and a text can meet the refusal: a copy of a whole state into a
+  state that another state holds.** `copy!(gate, spare)`, `gate = spare` in
+  an update, and `copy!(t, other)` in a free update that is given the two,
+  write each field of `gate` that `spare` has too. The copy was not asked
+  what the build knows of those fields. Where `gate` was given a name of
+  `constants` for a field, as in `gate = switched(; a, enabled=fast)`, and
+  `spare` a value of the run for it, the field was left out of the copy
+  without a word: no quantity of the run stands for it. The updates of
+  `gate` kept the arm that `constants` chooses, whatever `spare` held. This
+  is so in 0.1.95 and before it.
+  - **It is refused now where the method is built,** in the words of the
+    write of that one field, `gate.enabled = v`, and with what to write:
+    "`gate.enabled` takes a value of the run here, and `constants` gives
+    `fast`, which it stands for here, as true, fixed when the method is
+    built: the build decides by that value, so no update assigns the name.
+    Give the value of the run another name. The copy writes every field of
+    `gate`: assign the fields that the run gives one by one, as in
+    `gate.field = value`". A field that an equation of the held state
+    fixed is refused in the same way.
+  - **What is copied as before:** a field that is the same quantity in
+    both, so two states that were given the same name of `constants`; a
+    field that an equation of each of the two fixed to the same value; and
+    every field that the build does not know.
+  - The advice of the refusal of `t = other` in a free update, "write
+    `copy!(t, ...)` to overwrite its fields", holds: the copy is built
+    unless it meets a field that the build knows, and then it says which.
+
+  No text of the package had the form, and none of its tests. For the
+  packages that use this one, the reading is the one above.
 
 ## 0.1.95
 
