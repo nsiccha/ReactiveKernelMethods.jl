@@ -175,7 +175,8 @@ end
 end
 @testset "a target that returns one number or one array is refused: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
-    both = "End its text in `return logdensity, gradient`, or name both in the kernel's `want`"
+    both = "End its text in `return logdensity, gradient`, or name both in the kernel's `want`. A model's log " *
+        "density without a gradient is given as `logdensity`"
     for (target, words) in (
             (only_density, "returns one number: the gradient is missing"),
             (only_named_density, "returns `logdensity`, which is one number: the gradient is missing"),

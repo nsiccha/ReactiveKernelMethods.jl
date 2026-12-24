@@ -6,7 +6,8 @@ The files of the directory say what is checked:
 
 - ``density.py`` against ``black_box.py``, its twin with a bound target. For each of two datasets of different length
   both start from the state that ``rkm_warmuphmc.warmuphmc_state`` builds and run three rounds.
-- ``framed.py``, whose density stands in a centring frame, against the values of Julia's interpreter.
+- ``interpreted.py`` against the values of Julia's interpreter, for each dataset in turn: a density in a centring frame,
+  or the dense warm-up.
 - ``counts.py``, which refuses data of another kind than its own.
 - ``running.py``, whose ``prepare_data`` computes integers from the data.
 - ``grouped.py``, a quorum method that was built without an example of its data, which two of its programs read.
@@ -73,12 +74,15 @@ def refused(words, function, *args, **kwargs):
         raise AssertionError(f"nothing was refused: {words}")
 
 
-def framed(directory):
+def interpreted(directory):
     """The interpreter's values before a move and some rounds become those after them."""
-    case = json.loads((directory / "framed.json").read_text())
-    module = load_module(directory / "framed.py")
+    module = load_module(directory / "interpreted.py")
     assert module.TARGET_BINDING is None
+    for case in json.loads((directory / "interpreted.json").read_text()):
+        interpreted_case(module, case)
 
+
+def interpreted_case(module, case):
     def written(chain):
         return warmuphmc_state(module, chain["spec"], key=None, position=chain["position"],
                                inverse_mass=chain["inverse_mass"], dtype=jnp.float64)
@@ -96,7 +100,7 @@ def framed(directory):
     for _ in range(case["rounds"]):
         state = run(state)
     compare(module.QUANTITIES[:-1], state[0], written(case["stop"])[0])
-    print(f"{len(state[0])} carried values are the interpreter's after {case['rounds']} rounds in a centring frame")
+    print(f"{len(state[0])} carried values are the interpreter's after {case['rounds']} rounds")
 
 
 def narrow(prepare, x, counts):
@@ -356,7 +360,7 @@ def two_fits(directory):
 
 def main(directory):
     directory = Path(directory)
-    checks = {"density.py": two_fits, "framed.py": framed, "counts.py": other_data, "running.py": computed,
+    checks = {"density.py": two_fits, "interpreted.py": interpreted, "counts.py": other_data, "running.py": computed,
               "grouped.py": grouped, "check.py": check_alone}
     present = [check for name, check in checks.items() if (directory / name).exists()]
     assert present, f"{directory} holds no module"

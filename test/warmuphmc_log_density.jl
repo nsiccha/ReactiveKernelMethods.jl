@@ -1,11 +1,11 @@
 module WarmupLogDensity
 
-# `warmuphmc_method` given a model's log density, alone or with the model's data. Nobody writes a gradient: the chain is
+# A warm-up given a model's log density, alone or with the model's data. Nobody writes a gradient: the chain is
 # that of a black box whose gradient is written here. The interpreter, compiled Julia and an emitted JAX module have the
 # density inside, and the data are given to each of them apart from the method, so that one method, one compiled round
 # and one module serve every dataset of the model.
 using Test, Random, ReactiveKernelMethods
-using ReactiveKernels: @kernel, KernelSpec
+using ReactiveKernels: @kernel, KernelSpec, random_fold
 import ReactiveKernelMethods as RKM
 import DifferentiationInterface as DI
 import Enzyme
@@ -58,6 +58,16 @@ function diagonal(::Type{T}=Float64; data=nothing, target...) where {T}
         position=T[0.3, -0.4, 0.2], inverse_mass=T[0.5, 1.0, 1.5])
     (; method, prototype, fresh)
 end
+# The dense warm-up, whose chains take a second key.
+function dense(::Type{T}=Float64; data=nothing, target...) where {T}
+    prototype = fixed_dense_prototype(T, 3; warmup=40, n_draws=8, segment_evaluations=40, max_tree_depth=3, key=0, data)
+    method = fixed_dense_method(; prototype, randomness=warmuphmc_randomness(:stream), target...)
+    fresh(; key=17, given...) = fixed_dense_state(method, merge(prototype, NamedTuple(given)); key,
+        sampling_key=random_fold(key, 0), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
+        inverse_mass=T[1.5 0.3 0.0; 0.3 1.0 -0.2; 0.0 -0.2 0.8])
+    (; method, prototype, fresh)
+end
+const WARMUPS = (("diagonal", diagonal), ("dense", dense))
 function after(state, method, rounds)
     foreach(_ -> run!(state, method.method), 1:rounds)
     values_of(state, method)
@@ -89,19 +99,36 @@ end
     @test isempty(resolved_kernel_sites(round_program(own.method, own.method.data)))
 end
 
-@testset "a chain in single precision with data in double precision" begin
+@testset "a fit of the dense warm-up is that of a black box: $label" for (label, density, box, data) in (
+        ("without data", unit_density, unit_box(), nothing),
+        ("with data", regression, black_box(), observations(6)))
+    own, called = dense(; data, logdensity=density, ad_backend=AD), dense(; data, value_and_gradient=box)
+    names = warmuphmc_carried(own.method)
+    @test names == warmuphmc_carried(called.method)
+    @test isempty(resolved_kernel_sites(round_program(own.method, own.method.data)))
+    # Both chains run to their last draw, through the round that gives them one metric and one step size.
+    fits = map((own, called)) do one
+        states = [one.fresh(), one.fresh(; key=18)]
+        run!(states, one.method)
+        map(state -> values_of(state, one.method), states)
+    end
+    @test all(chain -> chain[findfirst(==(:draw_index), names)] == 8, first(fits))
+    @test all(isempty, map((a, b) -> disagreeing(names, a, b), fits...))
+end
+
+@testset "a chain in single precision with data in double precision: $label" for (label, build) in WARMUPS
     data = observations(6)
-    own, called = diagonal(Float32; data, logdensity=regression, ad_backend=AD),
-        diagonal(Float32; data, value_and_gradient=black_box())
+    own, called = build(Float32; data, logdensity=regression, ad_backend=AD),
+        build(Float32; data, value_and_gradient=black_box())
     a = own.fresh()
     @test isempty(disagreeing(warmuphmc_carried(own.method), after(a, own.method, 1),
         after(called.fresh(), called.method, 1)))
     @test read!(a, :logdensity) isa Float32 && read!(a, :gradient) isa Vector{Float32}
 end
 
-@testset "the data are no part of what a chain carries" begin
+@testset "the data are no part of what a chain carries: $label" for (label, build) in WARMUPS
     data = observations(6)
-    (; method, prototype, fresh) = diagonal(; data, logdensity=regression, ad_backend=AD)
+    (; method, prototype, fresh) = build(; data, logdensity=regression, ad_backend=AD)
     @test method.data == [:data]
     @test last(keys(prototype)) === :data
     @test :data ∉ warmuphmc_carried(method)
@@ -111,13 +138,16 @@ end
     @test read!(state, :data) === data
     @test read!(state, :position) !== prototype.position
     # A method without data has none, and its prototype no field for them.
-    plain = diagonal(; logdensity=unit_density, ad_backend=AD)
+    plain = build(; logdensity=unit_density, ad_backend=AD)
     @test isempty(plain.method.data) && !haskey(plain.prototype, :data)
+    # Data of another kind are no start of a chain.
+    @test occursin("`data.y` holds Int64 values, which `Float64.(values)` converts, and Float64 values in the data " *
+        "that the method was built with", refusal(() -> fresh(; data=(; data.x, y=ones(Int, 6)))))
 end
 
-@testset "one method and one compiled round for every dataset" begin
+@testset "one method and one compiled round for every dataset: $label" for (label, build) in WARMUPS
     first_data, second_data = observations(6), observations(9)
-    (; method, fresh) = diagonal(; data=first_data, logdensity=regression, ad_backend=AD)
+    (; method, fresh) = build(; data=first_data, logdensity=regression, ad_backend=AD)
     names = warmuphmc_carried(method)
     program = round_program(method, method.data)
     @test program.inputs == (names..., :data)
@@ -129,13 +159,13 @@ end
         interpreted = after(fresh(; data), method, 1)
         @test isempty(disagreeing(names, Tuple(compiled), interpreted))
         # The interpreter's chain is that of the model with this dataset.
-        called = diagonal(; data, value_and_gradient=black_box())
+        called = build(; data, value_and_gradient=black_box())
         @test isempty(disagreeing(names, interpreted, after(called.fresh(), called.method, 1)))
         interpreted
     end
     @test !isempty(disagreeing(names, results...))
     # So is that of a black box, which is given the data as its third argument.
-    called = diagonal(; data=first_data, value_and_gradient=black_box())
+    called = build(; data=first_data, value_and_gradient=black_box())
     @test isempty(disagreeing(names, after(called.fresh(; data=second_data), called.method, 1), results[2]))
 end
 
@@ -280,13 +310,28 @@ function in_jax(write_files)
         @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
     end
 end
-# The emitted module goes from the interpreter's values `start` to its values `stop`, by a move into a new frame where
-# `move` says so, and by `rounds` rounds.
-rounds_in_jax(method, data, start, stop; rounds, move=false) = in_jax() do directory
-    write(joinpath(directory, "framed.py"), emitted(method))
-    write(joinpath(directory, "framed.json"), JSON.json((; data, start, stop, rounds, move)))
+# One emitted module goes, with the data of each case, from the interpreter's values `start` to its values `stop`: by a
+# move into a new frame where `move` says so, and by `rounds` rounds.
+rounds_in_jax(method, cases...) = in_jax() do directory
+    write(joinpath(directory, "interpreted.py"), emitted(method))
+    write(joinpath(directory, "interpreted.json"), JSON.json(collect(cases)))
 end
 emitted(method) = jax_source(method, warmuphmc_carried(method))
+# A matrix as Python reads it, by its rows.
+in_rows(data) = (; x=[collect(row) for row in eachrow(data.x)], data.y)
+
+@testset "rounds of the dense warm-up in JAX with the data of two fits" begin
+    (; method, fresh) = dense(; data=observations(6), logdensity=regression, ad_backend=AD)
+    cases = map((observations(6), observations(9))) do data
+        state = fresh(; data)
+        start = snapshot(state, method)
+        foreach(_ -> run!(state, method.method), 1:3)
+        @test read!(state, :transitions) > 5
+        (; data=in_rows(data), start, stop=snapshot(state, method), rounds=3, move=false)
+    end
+    @test first(cases).stop.position != last(cases).stop.position
+    rounds_in_jax(method, cases...)
+end
 
 # The one-cell funnel in the model's coordinates, with its observation as the data. `_one_cell_sampler` is the same
 # density and its gradient in the sampler's frame.
@@ -320,7 +365,8 @@ one_cell_box() = BlackBoxKernel(:value_and_gradient;
     @test isempty(disagreeing(names, compiled, after(state, method, 1)))
     @test read!(state, :transitions) > 0 && read!(state, :control) == [0.4]
     foreach(_ -> run!(state, method.method), 1:2)
-    rounds_in_jax(method, one_cell_data(m), first_state, snapshot(state, method); rounds=3)
+    rounds_in_jax(method,
+        (; data=one_cell_data(m), start=first_state, stop=snapshot(state, method), rounds=3, move=false))
 end
 
 # The chain evaluates its target at its current point when it moves into a new frame. Every chain here makes the same
@@ -364,21 +410,25 @@ end
     compiled, evaluations = compiled_round(method, moved), read!(moved, :evaluations)
     @test isempty(disagreeing(names, compiled, after(moved, method, 1)))
     @test read!(moved, :evaluations) > evaluations
-    rounds_in_jax(method, one_cell_data(m), before, snapshot(moved, method); rounds=1, move=true)
+    rounds_in_jax(method,
+        (; data=one_cell_data(m), start=before, stop=snapshot(moved, method), rounds=1, move=true))
 end
 
 @testset "what a log density is refused for" begin
     data = observations(6)
     density = (; logdensity=regression, ad_backend=AD)
-    either = "give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`"
-    @test occursin(either, refusal(() -> diagonal()))
-    @test occursin(either, refusal(() -> diagonal(; data, density..., value_and_gradient=black_box())))
-    @test occursin("name the backend that differentiates `logdensity`", refusal(() ->
-        diagonal(; data, logdensity=regression)))
-    # The model and the prototype agree about the data.
-    @test occursin("takes the position alone, because the prototype has no `data`", refusal(() -> diagonal(; density...)))
-    @test occursin("takes the position and the prototype's `data`, in this order", refusal(() ->
-        diagonal(; data, logdensity=unit_density, ad_backend=AD)))
+    for (builder, build) in (("warmuphmc_method", diagonal), ("fixed_dense_method", dense))
+        either = "give `$builder` its target as `value_and_gradient` or as `logdensity`"
+        @test occursin(either, refusal(() -> build()))
+        @test occursin(either, refusal(() -> build(; data, density..., value_and_gradient=black_box())))
+        @test occursin("name the backend that differentiates `logdensity`", refusal(() ->
+            build(; data, logdensity=regression)))
+        # The model and the prototype agree about the data.
+        @test occursin("takes the position alone, because the prototype has no `data`",
+            refusal(() -> build(; density...)))
+        @test occursin("takes the position and the prototype's `data`, in this order", refusal(() ->
+            build(; data, logdensity=unit_density, ad_backend=AD)))
+    end
     @kernel two_results(position) = begin
         first_part = sum(position)
         second_part = sum(abs2, position)
@@ -518,8 +568,7 @@ end
         write(joinpath(directory, "density.py"), emitted(method))
         write(joinpath(directory, "black_box.py"), emitted(diagonal(; data, value_and_gradient=black_box()).method))
         write(joinpath(directory, "spec.json"), JSON.json(warmuphmc_state_spec(method, prototype)))
-        rows(d) = (; x=[collect(row) for row in eachrow(d.x)], d.y)
-        write(joinpath(directory, "data.json"), JSON.json([rows(data), rows(observations(9))]))
+        write(joinpath(directory, "data.json"), JSON.json([in_rows(data), in_rows(observations(9))]))
     end
 end
 
