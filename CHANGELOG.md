@@ -71,6 +71,24 @@ this file. An entry that breaks something a dependant relies on says
   record of it) now shows what was written, where it held an earlier copy. A
   method whose bindings keep the rule computes what it computed.
 
+### Declared data in a JAX module
+
+- **Fixed, and a method can meet the refusal: `jax_source(...; data)` of a
+  method that assigns a declared input.** Declared data stays the same for
+  every call of a run, and `prepare_julia(...; data)` has refused a method
+  that assigns a declared input since 0.1.55. `jax_source` took the
+  declaration, and in the module it wrote, a kernel that read the input
+  after the assignment could be given the value that the run was prepared
+  with. It refuses now, with the words of `prepare_julia`, which for an
+  input `x` are "data input x is assigned by the method; data stays the same
+  for every call of a run". The two ask one check, which looks at every
+  instruction of the method, in whichever arm of a branch or pass of a loop
+  it stands. Declare the inputs that the method does not assign.
+  One difference stays. `prepare_julia` first drops the copies that nothing
+  needs. So it builds a method whose only write of the declared input is a
+  copy that every reader can take from the copy's source, where the input is
+  no result of the method. `jax_source` refuses that method.
+
 ## 0.1.95
 
 ### What changes for a text that built before

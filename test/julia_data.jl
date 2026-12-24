@@ -131,6 +131,53 @@ end
     overwrite = R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
         sequence(R.ResolvedPublish((:data,), (:other,))))
     @test_throws r"assigned by the method" prepare_julia(overwrite, (; data=zA, other=zA); data=(:data,))
+    # A JAX module is held to the same rule.
+    @test_throws r"assigned by the method" jax_source(overwrite; data=(:data,))
+end
+
+# Declared data stays the same for every call of a run, so no instruction of a
+# method writes an input that is declared data. The Julia driver and a JAX
+# module refuse such a method, and they ask one check for it: the same methods
+# are refused, with the same words.
+#
+# The cases stand against what `prepare_julia` and `jax_source` give and name
+# no function of either. They are meant to outlive the JAX printer that this
+# package has today: whatever writes the module is held to them.
+@testset "a declared input that the method writes is refused by both routes, with the same words" begin
+    # What a build says when it refuses, and `nothing` when it builds.
+    refusal(build) = try
+        build()
+        nothing
+    catch err
+        err isa ArgumentError || rethrow()
+        err.msg
+    end
+    said = "data input data is assigned by the method; data stays the same for every call of a run"
+    copied = R.ResolvedPublish((:data,), (:other,))
+    methods = (
+        # A copy into the input.
+        R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,), sequence(copied)),
+        # The same copy in an arm of a branch, which a call need not take.
+        R.ResolvedMethod(sources(:flag, :data, :other), (:flag, :data, :other), (:data,),
+            sequence(R.ResolvedIf(:flag, sequence(copied), sequence(), (:data,)))),
+        # The result of a kernel.
+        R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
+            sequence(R.ResolvedCall((:data,), box(:twice, x -> 2 .* x), (:other,)))),
+    )
+    for m in methods
+        examples = NamedTuple{m.inputs}(map(n -> n === :flag ? true : zA, m.inputs))
+        @test refusal(() -> prepare_julia(m, examples; data=(:data,))) == said
+        @test refusal(() -> jax_source(m; data=(:data,))) == said
+        # Beside another declared input, the refusal names the one that is written.
+        @test refusal(() -> prepare_julia(m, examples; data=(:other, :data))) == said
+        @test refusal(() -> jax_source(m; data=(:other, :data))) == said
+        # The rule is about declared inputs alone: a module of the same method
+        # is written without the declaration, and with the input declared
+        # that the method reads. (The sets above build the driver of a method
+        # that reads its declared data.)
+        @test jax_source(m) isa String
+        @test jax_source(m; data=(:other,)) isa String
+    end
 end
 
 value_of(x, fc) = -sum(abs2, fc.data.z .- x[1]) / 2 - fc.control[1] * x[2]^2

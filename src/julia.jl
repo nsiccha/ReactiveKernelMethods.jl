@@ -1163,6 +1163,10 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     end
     isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
     flow = _flow!(p.flows, p.graph, program.body)
+    # The body is the one that is written out. `_without_needless_copies` has
+    # gone over it, so a copy into a declared input that nothing reads any
+    # more, because its readers read the original, is not among its writes.
+    _refuse_assigned_data(program, data, flow)
     live_entry = _live_in(flow, Set{Symbol}(program.outputs))
     # The entry inputs whose arrays a store keeps (`_julia_keep!`): those that
     # the method reads and that no instruction writes. An input that is
@@ -1182,12 +1186,6 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     # whatever its value is.
     asks = !isempty(lent) && _julia_lent_only!(body,
         Set{Symbol}(_julia_value(p, program.inputs[i]) for i in lent), p.input_leaves)
-    written = Set{Symbol}()
-    _julia_assigned!(written, written, body)
-    for name in data
-        _julia_value(p, name) in written && throw(ArgumentError(
-            "data input $name is assigned by the method; data stays the same for every call of a run"))
-    end
     setup = Expr[]
     input_loads = Expr[]
     sources = Expr[]

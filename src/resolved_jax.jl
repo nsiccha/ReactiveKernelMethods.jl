@@ -1170,7 +1170,9 @@ device. A pure record constructor may combine them with per-call state: a
 consumer needing their fixed sizes composes that constructor through RK.
 Nested records, local copies and equivalent constructors on both arms of an
 `if` retain the data, with state arguments captured at construction. Sizes
-depending on changing state remain dynamic and are refused.
+depending on changing state remain dynamic and are refused. The method may
+not assign a declared input: a method with an instruction that writes one is
+refused, as `prepare_julia(...; data)` refuses it.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a
@@ -1286,6 +1288,11 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
+    # No instruction writes a declared input, which is the rule of the Julia
+    # driver and its check. What follows takes a declared input for the value
+    # the run was prepared with wherever the program reads it.
+    isempty(data) || _refuse_assigned_data(program, _name_set(data),
+        _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), graph, program.body))
     writes = _jax_program_writes(program, graph)
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,

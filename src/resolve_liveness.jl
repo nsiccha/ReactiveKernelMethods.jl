@@ -75,6 +75,21 @@ function _flow!(flows, graph, node)
     flows[node] = _value_flow(graph, node, flows)
 end
 
+# Data that a caller declares for a run (`prepare_julia(...; data)`,
+# `jax_source(...; data)`) stays the same for every call of the run, so no
+# instruction of the method writes a declared input. `flow` is the flow of the
+# body that a target writes out, and `flow.writes` holds every name that one
+# of its instructions writes, in whichever arm of a branch or pass of a loop.
+# Each target that takes declared data refuses here, so that all of them
+# refuse the same methods with the same words.
+function _refuse_assigned_data(program::ResolvedMethod, data::Set{Symbol}, flow::_ValueFlow)
+    for name in _julia_names(program.inputs)
+        name in data && name in flow.writes && throw(ArgumentError(
+            "data input $name is assigned by the method; data stays the same for every call of a run"))
+    end
+    nothing
+end
+
 function _is_dead_literal_compute(g, x::ResolvedCompute, live)
     x.quantity in live && return false
     q = g.quantities[g.index[x.quantity]]
