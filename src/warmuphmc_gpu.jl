@@ -33,7 +33,8 @@ R-hat above `rhat_threshold`, the runner's setting of that name; `nothing` keeps
 the runner's default. Short chains can need a looser one: at an autocorrelation
 of 0.5, 3 healthy chains with 20 coordinates were above 1.02 in 80 % of 200
 simulated fits with 250 draws each, and in none with 1000. PythonCall's Python
-needs the packages of `python/requirements-fits.txt`; without them no fit starts.
+needs BlackJAX and the packages of `python/requirements-fits.txt`; without them
+no fit starts.
 """
 struct WarmupHMCGPU
     chains::Int
@@ -67,13 +68,17 @@ function _diagnostics_warning(report)
     number(x) = string(round(x; sigdigits=3))
     left_out = [left for left in get(report, "left_out", ()) if left["result"] in ("disagrees", "unchecked")]
     reasons = String[]
-    status == "error" && push!(reasons, "The report failed with $(report["error_type"]): $(report["error"])")
+    if status == "error"
+        text = "The report failed with $(report["error_type"]): $(report["error"])"
+        # The runner's own text, as it stands.
+        push!(reasons, occursin("chain", report["error"]) ? text * " (chains counted from 0)" : text)
+    end
     status == "nonfinite" && push!(reasons, "A recorded draw of some chain is not finite.")
     rhat = get(report, "max_rhat", nothing)
     rhat === nothing || rhat <= report["rhat_threshold"] || push!(reasons,
         "R-hat of the kept chains is $(round(rhat; digits=4)) for $(place(report["worst"]["max_rhat"])), " *
         "above $(report["rhat_threshold"]).")
-    status == "unavailable" && haskey(report, "reason") && push!(reasons, "R-hat $(report["reason"]).")
+    haskey(report, "reason") && push!(reasons, "No R-hat of the returned draws: $(report["reason"]).")
     for (name, undefined) in sort!(collect(get(report, "undefined", ())); by=first)
         push!(reasons, "`$name` is undefined for $(place(undefined["first"])), the first of $(undefined["count"]).")
     end
@@ -85,7 +90,8 @@ function _diagnostics_warning(report)
         push!(reasons, "Chain $(left["chain"]), left out unfinished with $(left["draws"]) draws, " *
             verdict * " with the kept chains" * shift)
     end
-    isempty(left_out) || push!(reasons, "With `min_completed` equal to `chains`, no chain is left out.")
+    isempty(left_out) || push!(reasons, "With `min_completed` equal to `chains`, no chain is left out, " *
+        "but a single chain that fails then fails the fit.")
     string("The diagnostics of this fit read `", status, "`. The result's `diagnostics` has the whole report.",
         ("\n- " * reason for reason in reasons)...)
 end

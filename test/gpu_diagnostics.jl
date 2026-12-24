@@ -9,8 +9,8 @@ const EXT = Base.get_extension(ReactiveKernelMethods, :ReactiveKernelMethodsBRMP
 const NAMES = ["a", "b"]
 
 # A trace of `retained_trace`: draws × coordinates of the chains one after another.
-trace(np, chains, draws) = pydict(; draws=np.array(reduce(vcat, draws)), chains=pylist(chains),
-    log_density=np.array(vec(-sum(abs2, reduce(vcat, draws); dims=2) ./ 2)), lengths=pylist(size.(draws, 1)))
+trace(np, chains, draws; density=0) = pydict(; draws=np.array(reduce(vcat, draws)), chains=pylist(chains),
+    log_density=np.array(vec(-sum(abs2, reduce(vcat, draws); dims=2) ./ 2) .+ density), lengths=pylist(size.(draws, 1)))
 
 # The R-hat threshold with which the runner judges this sampler's fits, by the runner's own signature.
 function threshold(sampler)
@@ -20,13 +20,14 @@ function threshold(sampler)
     pyconvert(Float64, bound.arguments["rhat_threshold"])
 end
 
-# The runner's attempt for `kept` chains 0, 1, ... and one more chain of `status` with the draws `left`.
-function attempt(kept, left; finite=true, status="unfinished", sampler=WarmupHMCGPU())
+# The runner's attempt for `kept` chains 0, 1, ... and then the chains `left`, all of `status`, with a log density
+# that is off by `density`.
+function attempt(kept, left...; finite=true, status="unfinished", density=0, sampler=WarmupHMCGPU())
     np, diagnostics = pyimport("numpy"), pyimport("rkm_diagnostics")
     all_draws = trace(np, 0:length(kept)-1, kept)
-    c = length(kept)
-    all_draws["left_out"] = pylist([pydict(; chain=c, status, draws=size(left, 1), divergences=0,
-        trace=status == "unfinished" ? trace(np, [c], [left]) : nothing)])
+    all_draws["left_out"] = pylist([pydict(; chain=c, status, draws=size(draws, 1), divergences=0,
+        trace=status == "unfinished" ? trace(np, [c], [draws]; density) : nothing)
+        for (c, draws) in zip(length(kept):length(kept)+length(left)-1, left)])
     patch = pyimport("unittest.mock").patch.object(diagnostics, "retained_trace",
         return_value=pytuple((all_draws, finite, 0)))
     patch.start()
@@ -46,7 +47,8 @@ function judge(attempt)
 end
 first_line(status) =
     "The diagnostics of this fit read `$status`. The result's `diagnostics` has the whole report."
-const KEEP_ALL = "- With `min_completed` equal to `chains`, no chain is left out."
+const KEEP_ALL = "- With `min_completed` equal to `chains`, no chain is left out, but a single chain that " *
+    "fails then fails the fit."
 
 @testset "Julia's GPU sampler warns of diagnostics that do not read ok" begin
     @test EXT !== nothing
@@ -74,6 +76,13 @@ const KEEP_ALL = "- With `min_completed` equal to `chains`, no chain is left out
         "- Chain 4, left out unfinished with 5 draws, neither clearly agrees nor clearly disagrees " *
         "with the kept chains.", KEEP_ALL]
 
+    # Two chains are left out, and one is in another mode that only the log density shows.
+    report, lines = judge(attempt(kept, left, left[1:5, :]; density=20))
+    @test [entry["chain"] for entry in report["left_out"]] == [4, 5] && length(lines) == 4
+    @test startswith(lines[2], "- Chain 4, left out unfinished with 200 draws, disagrees") &&
+        endswith(lines[2], ", in the location of the log density.")
+    @test startswith(lines[3], "- Chain 5, left out unfinished with 5 draws, neither") && lines[4] == KEEP_ALL
+
     # The kept chains disagree. The runner writes an infinite R-hat as a text.
     chains = [kept[1], kept[2], kept[3] .+ [1.5 0]]
     apart = attempt(chains, left; status="stuck_stepsize")
@@ -94,15 +103,35 @@ const KEEP_ALL = "- With `min_completed` equal to `chains`, no chain is left out
     @test report["max_rhat"] == Inf && lines[2] == "- R-hat of the kept chains is Inf for `a`, above $default."
 
     _, lines = judge(attempt(kept[1:1], left))
-    @test lines[1] == first_line("unavailable") && startswith(lines[2], "- R-hat requires at least two admitted chains")
+    @test lines[1] == first_line("unavailable") &&
+        startswith(lines[2], "- No R-hat of the returned draws: requires at least two admitted chains")
     still = [hcat(ones(400), draws[:, 2]) for draws in kept]
     _, lines = judge(attempt(still, hcat(ones(200), left[:, 2])))
     @test lines[1] == first_line("unavailable") && "- `max_rhat` is undefined for `a`, the first of 1." in lines
     _, lines = judge(attempt(kept, left; finite=false))
     @test lines == [first_line("nonfinite"), "- A recorded draw of some chain is not finite."]
+    broken = [kept[1], kept[2], vcat([NaN 0], kept[3][2:end, :])]
+    _, lines = judge(attempt(broken, left; status="stuck_stepsize", finite=false))
+    @test lines == [first_line("nonfinite"), "- A recorded draw of some chain is not finite.",
+        "- No R-hat of the returned draws: nonfinite retained draws."]
     failed = pydict(; status="error", error_type="ValueError", error="no draws")
     report, lines = judge(pydict(; diagnostics=failed))
     @test lines == [first_line("error"), "- The report failed with ValueError: no draws"]
     @test keys(report) == Set(["status", "error_type", "error"])
+    failed["error"] = "chain 2 of fit 'x': invalid trace count 9"
+    @test endswith(judge(pydict(; diagnostics=failed))[2][2], "invalid trace count 9 (chains counted from 0)")
+end
+
+@testset "Julia's GPU sampler names the packages that its Python lacks" begin
+    fits = EXT._python().fits
+    @test EXT._check_packages(fits) === nothing
+    missing_package = pyimport("importlib.metadata").PackageNotFoundError("arviz-stats")
+    patch = pyimport("unittest.mock").patch("importlib.metadata.version", side_effect=missing_package)
+    patch.start()
+    try
+        @test_throws r"requirements-fits\.txt.*arviz-stats"s EXT._check_packages(fits)
+    finally
+        patch.stop()
+    end
 end
 end

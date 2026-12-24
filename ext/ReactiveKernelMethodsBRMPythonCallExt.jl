@@ -54,6 +54,21 @@ function _python()
        fits=pyimport("rkm_fits"))
 end
 
+# `run_fits` records its environment before it samples, but after the export was
+# written. Asked here, a package that is missing shows at once.
+function _check_packages(fits)
+    try
+        fits._environment()
+    catch err
+        err isa PyException || rethrow()
+        throw(ArgumentError("device=:gpu: RKM's fit runner cannot record its Python environment. It needs " *
+            "BlackJAX and the packages of `python/requirements-fits.txt` in PythonCall's Python: " *
+            "`python -m pip install blackjax -r $(joinpath(pkgdir(RKM), "python", "requirements-fits.txt"))`. " *
+            "Python said: " * sprint(showerror, err)))
+    end
+    nothing
+end
+
 # The accelerator JAX places work on by default; a GPU fit refuses anything else.
 function _accelerator(py)
     device = first(py.jax.devices())
@@ -180,6 +195,7 @@ _bundle(py, dir, s::WarmupHMCGPU) = py.bundle.WarmupHMCBundle(dir; chains=s.chai
 function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     py = _python()
     execution = _accelerator(py)
+    _check_packages(py.fits)
     data = _write_bundle(dir, s, problem, py)
     bundle = _bundle(py, dir, s)
     seed = s.seed === nothing ? rand(rng, UInt32) : s.seed
