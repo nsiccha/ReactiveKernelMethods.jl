@@ -34,12 +34,12 @@ end
 const CLIMB = PureKernel(climbed; have=(:position, :gradient, :step_size), want=:moved)
 const POINT = (:position, :logdensity, :gradient)
 
-function climb(value_and_gradient)
+function climb(value_and_gradient; outputs=POINT)
     names = (POINT..., :control, :step_size, :steps)
     graph = MethodGraph(Quantity[Quantity(n) for n in names])
     pass = Sequence(Transition(:position, CLIMB, (:position, :gradient, :step_size)),
         Transition((:logdensity, :gradient), value_and_gradient, (:position, :control)))
-    resolve_method(MethodSpec(graph, Repeat(:steps, pass)); valid=names, outputs=POINT)
+    resolve_method(MethodSpec(graph, Repeat(:steps, pass)); valid=names, outputs)
 end
 
 function climber(s)
@@ -107,6 +107,43 @@ const LAUNCHES = (("a plain loop", nothing), ("the CPU backend", CPU()))
     @test [(s, n) for s in 1:CHAINS for n in POINT if !same(part(kept(staying, n), s), expected[s][n])] == []
 end
 
+@testset "a kept input that the method leaves alone keeps its value" begin
+    names = (POINT..., :step_size)
+    program = climb(target(); outputs=names)
+    device = prepare_device(program, first(CLIMBERS); chains=CHAINS, shared=:control, keep=names, gradient=:eval => TARGET)
+    foreach(n -> keep!(device, n, climbing()[n]), names)
+    for _ in 1:2
+        @test all(iszero, transition!(device, (;), (; control=CONTROL, steps=climbing().steps)))
+    end
+    @test kept(device, :step_size) == climbing().step_size
+    expected = map(c -> foldl((c, _) -> merge(c, interpreted(program, c)), 1:2; init=c), CLIMBERS)
+    @test [(s, n) for s in 1:CHAINS for n in POINT if !same(part(kept(device, n), s), expected[s][n])] == []
+end
+
+# A method draws inside the kernel where its draws are kernels: a number is a
+# function of the stream's key and counter, and a chain has a stream of its own.
+@kernel jittered(position, rng) = begin
+    moved = position .+ ReactiveKernels.random_normals(rng.key, rng.counter, length(position))
+end
+
+@testset "a chain draws from its stream what the interpreter draws, on $launch" for (launch, backend) in LAUNCHES
+    names = (:position, :rng)
+    move = PureKernel(jittered; have=names, want=:moved)
+    method = MethodSpec(MethodGraph(Quantity[Quantity(n) for n in names]), Transition(:position, move, names))
+    program = resolve_method(method; valid=names, outputs=(:position,))
+    drawing = [(; position=[0.2, -0.5, 0.7], rng=random_stream(key, 4)) for key in (7, -8, 2^40 + 9)]
+    expected = [interpreted(program, c) for c in drawing]
+    @test !same(expected[1].position, expected[2].position)
+
+    device = prepare_device(program, first(drawing); chains=3, backend)
+    results = arrays(first(drawing), (:position,), 3)
+    @test all(iszero, transition!(device, results, stacked(drawing)))
+    @test [s for s in 1:3 if !isempty(differing(part(results, s), expected[s]))] == []
+
+    # With one stream for all, every chain would draw the same numbers.
+    @test_throws "the stream `rng`" prepare_device(program, first(drawing); chains=3, shared=:rng, backend)
+end
+
 @testset "a chain that fails says where, and leaves the others alone" begin
     program = climb(target())
     expected = [interpreted(program, c) for c in CLIMBERS]
@@ -120,12 +157,49 @@ end
     @test all(s -> isempty(differing(part(results, s), expected[s])), (1, 3, 4))
 
     # Too little storage is a number as well, and the message says what to do.
+    # The position is copied before the first pass, and finds no place.
     short = prepare_device(program, first(CLIMBERS); chains=CHAINS, shared=:control, gradient=:eval => TARGET,
         storage=[Float64 => 1, Int => 0, Bool => 0])
-    # Every chain makes a pass here, which needs more than one number.
     failures = transition!(short, results, merge(climbing(), (; steps=[1, 1, 2, 3])))
-    @test all(!iszero, failures)
-    @test all(f -> occursin("storage", device_failure(short, f)), failures)
+    @test failures == fill(-1, CHAINS)
+    # The numbers of the arrays' own failures, which `ProceduresDevice.status` lists.
+    for (number, words) in (0 => "succeeded", -1 => "storage", -2 => "out of range", -3 => "different sizes", -4 => "no entries")
+        @test occursin(words, device_failure(short, number))
+    end
+    @test_throws ArgumentError device_failure(short, -9)
+end
+
+# Two targets without a value where the first coordinate is above 1. One throws
+# there, as `log(-1.0)` does, and the other returns `NaN`.
+strict(q, c) = q[1] > 1 ? throw(DomainError(q[1])) : inside(q, c)
+careful(q, c) = ((value, gradient) = inside(q, c); (q[1] > 1 ? oftype(value, NaN) : value, gradient))
+
+# Not on `CPU()`: nothing catches an error in a kernel there, and what follows
+# is the back end's. That is to be seen once by hand.
+@testset "an error thrown in the target ends a call on the plain loop, and `NaN` is a result" begin
+    program = climb(target())
+    expected = [interpreted(program, c) for c in CLIMBERS]
+    prepare(f; options...) = prepare_device(program, first(CLIMBERS); chains=CHAINS, shared=:control,
+        bindings=(; eval=f), options...)
+    storage = prepare(inside).storage
+    position = copy(climbing().position)
+    position[1, 3] = 50.0
+    far = merge(climbing(), (; position))
+
+    results = arrays(first(CLIMBERS), POINT, CHAINS)
+    @test all(iszero, transition!(prepare(careful; storage), results, far))
+    @test isnan(results.logdensity[3])
+    @test all(s -> isempty(differing(part(results, s), expected[s])), (1, 2, 4))
+
+    device = prepare(strict; storage)
+    foreach(x -> fill!(x, 7.0), results)
+    @test_throws DomainError transition!(device, results, far)
+    # The chains before it have their results, and those after it have not run.
+    @test all(s -> isempty(differing(part(results, s), expected[s])), 1:2)
+    @test all(x -> all(==(7.0), part(x, 3)) && all(==(7.0), part(x, 4)), results)
+    # Nothing of it is left in the next call.
+    @test all(iszero, transition!(device, results, climbing()))
+    @test all(s -> isempty(differing(part(results, s), expected[s])), 1:CHAINS)
 end
 
 @noinline entry_bytes(device, results, inputs) = @allocated transition!(device, results, inputs)
@@ -157,7 +231,12 @@ end
     @test_throws "`shared`" prepare(; shared=:absent, answered...)
     @test_throws "`keep`" prepare(; keep=:absent, answered...)
     @test_throws "`control`" prepare(; shared=:control, keep=:control, answered...)
+    @test_throws "both answer" prepare(; bindings=(; eval=TARGET), answered...)
+    # Each call would start from the value that `keep!` set, whatever the last one did.
+    @test_throws "`step_size`" prepare(; keep=(:position, :step_size), answered...)
     @test_throws "`steps`" prepare_device(program, Base.structdiff(example, (; steps=0)); chains=CHAINS, answered...)
+    @test_throws "`step_size`" prepare_device(program, merge(example, (; step_size="0.1")); chains=CHAINS, answered...)
+    @test_throws "at least one chain" prepare_device(program, example; chains=0, answered...)
 
     device = prepare(; shared=:control, keep=:position, answered...)
     results, inputs = arrays(example, (:logdensity, :gradient), CHAINS), Base.structdiff(climbing(), (; position=0))
