@@ -375,9 +375,10 @@ written into) is cut here to what this rule adds.
     record of inputs, in `cpp_source` and in every NUTS entry. The record of
     the results stays `rk_result`. A kernel of the method (`resolved_kernel`,
     `nuts_transition_kernel`, `nuts_segment_kernel`) has the port `v_result`
-    for it. Up to 0.1.95 `resolved_kernel` refused such an input. Everywhere
-    else, as in `inputs=(; result=1)` and in the arguments of the emitted JAX
-    entry, the input keeps its name.
+    for it, and so has the browser's binding of a C++ entry. Up to 0.1.95
+    `resolved_kernel` refused such an input. In Julia, as in
+    `inputs=(; result=1)`, and in the arguments of the emitted JAX entry the
+    input keeps its name.
 - **Fixed: a state with an input named `count` or `index` may have a loop.**
   The lowering gives these names to the number of a loop's rounds and to their
   counter, and a loop such as `for k in eachindex(x)` was refused in such a

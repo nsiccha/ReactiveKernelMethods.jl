@@ -851,10 +851,25 @@ end
         apart!()
         x += sum(result) + sum(value)
     end
-    # What `opaque` gives has no layout that the build can find.
-    size_of(u) = opaque(u)
+    # `opaque` gives an array, for which the build cannot find a layout. Nothing else gives one to `result` in
+    # `picked` and to `value` in the methods that call it: an expression reads the array or a copy of it.
+    picked(u) = opaque(u)
     unseen!() = begin
-        x = size_of(v)
+        x = sum(picked(v))
+    end
+    # The value decides here how `v` is read: by one index or by an array of them. By the alphabet the name of this
+    # method comes before `picked`, and in the text the value of `picked` comes first.
+    at_picked!() = begin
+        part = v[picked(v)]
+        x = sum(part)
+    end
+end
+
+# The same without an input that has such a name.
+@kernel unnamed_picks(v, x) = begin
+    picked(u) = opaque(u)
+    unseen!() = begin
+        x = sum(picked(v))
     end
 end
 
@@ -3235,9 +3250,16 @@ end
     kernel = resolved_kernel(build(:both!))
     @test :v_result in kernel.have_names && :value in kernel.have_names && :result ∉ kernel.have_names
     # An input's example still gives a layout to a value of the lowering's that no equation gives one, as before.
-    bindings = (; opaque=u -> sum(abs2, u))
-    s = build(:unseen!; given=(; inputs..., result=0.0), bindings)
-    @test only(values(run!(s))) == 5.0
+    # The input `value` has another layout, so that of the value first in the text is taken, and for all of them.
+    given = (; inputs..., result=[0.0, 0.0], value=1)
+    @test only(values(run!(build(:unseen!; given, bindings=(; opaque=u -> 2 .* u))))) == 6.0
+    # Without such an example the layout is not known.
+    @test_throws "cannot infer sampler layout" compile_state_transition(UpdateSyntax.unnamed_picks, :unseen!, (; v=[1.0, 2.0], x=0.0);
+        outputs=(:x,), bindings=(; opaque=u -> 2 .* u))
+    # A decision of the build and the layout at the end go by the same example: `result` says an array of indices,
+    # and `value` one index.
+    given = (; inputs..., result=[1, 1], value=1)
+    @test only(values(run!(build(:at_picked!; given, bindings=(; opaque=u -> [2, 2]))))) == 4.0
 end
 
 @testset "Calls with keywords and anonymous functions" begin

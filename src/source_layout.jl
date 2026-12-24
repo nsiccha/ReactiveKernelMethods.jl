@@ -105,12 +105,17 @@ function _same_type!(s, to::Symbol, from::Symbol)
     end
     nothing
 end
-# The next of `names` that takes its spare example, where no rule can go on: one that has no layout in `found` and that
-# none of the `waiting` rules gives, or else the first without one.
-function _next_spare(layouts::_SourceLayouts, names, found::Dict{Symbol,Any}, waiting)
-    isempty(layouts.spares) && return nothing
-    left = Symbol[n for n in names if haskey(layouts.spares, n) && !haskey(found, n)]
+# The next of the names `among` that takes its spare example, where no rule can go on: one that has no layout in `found`
+# and that none of the `waiting` rules gives, or else one without a layout; of several the first declared. What the build
+# decides by an example while the bodies are built (`_layout_found`) and what the value gets at the end
+# (`_resolve_layouts!`) are both chosen here, so they are the same example. A quantity is declared where the text first
+# assigns it, so one that a later line copies the value to does not come before it.
+function _next_spare(s, among, found::Dict{Symbol,Any}, waiting)
+    spares = s.layouts.spares
+    isempty(spares) && return nothing
+    left = Symbol[n for n in keys(spares) if n in among && !haskey(found, n)]
     isempty(left) && return nothing
+    sort!(left; by=n -> (get(s.index, n, typemax(Int)), n))
     given = Set{Symbol}(n for rule in waiting for n in rule.outputs)
     left[something(findfirst(n -> n ∉ given, left), 1)]
 end
@@ -146,7 +151,7 @@ function _resolve_layouts!(s)
     end
     while true
         if isempty(ready)
-            n = _next_spare(layouts, (q.name for q in s.quantities), layouts.values,
+            n = _next_spare(s, keys(s.index), layouts.values,
                 (rule for (i,rule) in enumerate(layouts.rules) if missing[i] > 0))
             isnothing(n) && break
             given!(n,layouts.spares[n])
@@ -197,7 +202,7 @@ function _layout_found(s, name::Symbol)
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
         if isnothing(k)
-            n = _next_spare(layouts, sort!(collect(seen)), found, rules)
+            n = _next_spare(s, seen, found, rules)
             isnothing(n) && return nothing
             found[n] = layouts.spares[n]
             continue

@@ -1747,6 +1747,13 @@ end
     # the method is built.
     @test occursin("the state `inner_rule_reader`, which an extension holds, names `da_t`, which it does not take",
         refused(() -> builders.warmup(observers=(holds_rule_reader,))))
+    # `result` and `value` are free on each of these builders too, as inputs and as a field.
+    @testset "names of the lowering: $name" for (name, build) in pairs(builders)
+        graph(m) = (m isa MethodSpec ? m : m.method).graph
+        named = graph(build(observers=(takes_result, takes_value), inputs=(; result=1, value=[0.5, 0.25])))
+        @test all(n -> haskey(named.index, n), (:result, :value, :kept, :shares))
+        @test haskey(graph(build(observers=(keeps_value,))).index, :value)
+    end
     # Nor does a state that an extension holds get a field of the prototype as its slot.
     @test occursin("the observer `holds_segment` would hold a value of `segment` as `segment_evaluations`, which is an " *
         "input of the method; give the state it holds another name than `segment`",
