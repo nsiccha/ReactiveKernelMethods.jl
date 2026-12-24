@@ -46,6 +46,16 @@ function dense(::Type{T}=Float64; mode=:stream, key=17) where {T}
     (; method, prototype, fresh)
 end
 
+# The diagonal warm-up of a funnel with one cell whose centring it adapts, for the text of its driver.
+function centring(::Type{T}=Float64; key=17) where {T}
+    prototype = warmuphmc_prototype(T, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=24, segment_length=8, key=0, n_cells=1, control=T[0.0], centering=:adapt, indices=[1])
+    method = warmuphmc_method(; value_and_gradient=one_cell_target(OneCellFunnel(1.5, 0.05)), prototype,
+        centering=one_cell_kernels(T), randomness=warmuphmc_randomness(:stream))
+    fresh() = warmuphmc_state(method, prototype; key, position=T[0.3, -0.4, 0.2], inverse_mass=T[0.5, 1.0, 1.5])
+    (; method, prototype, fresh)
+end
+
 # One round of a chain as a program: what the chain carries goes in and comes out.
 const PROGRAMS = IdDict{Any,Any}()
 function round_program(method)
@@ -84,11 +94,16 @@ function interpreted(case, rounds)
         NamedTuple{carried}(carried_values(state, carried))
     end
 end
-function compiled(case, rounds)
+# A round prepared as compiled Julia, and the first values of what the chain carries.
+function prepared_round(case)
     carried = warmuphmc_carried(case.method)
     values = carried_values(case.fresh(), carried)
-    prepared = prepare_julia(round_program(case.method), merge(case.method.prototypes, NamedTuple{carried}(values));
-        gradient=:value_and_gradient)
+    prepare_julia(round_program(case.method), merge(case.method.prototypes, NamedTuple{carried}(values));
+        gradient=:value_and_gradient), values
+end
+function compiled(case, rounds)
+    carried = warmuphmc_carried(case.method)
+    prepared, values = prepared_round(case)
     map(1:rounds) do _
         values = map(deepcopy, Tuple(transition!(prepared, map(destination, values), oracle!; inputs=values)))
         NamedTuple{carried}(values)
@@ -199,6 +214,38 @@ end
     @test isequal(interpreted(DIAGONAL, 1), interpreted(DIAGONAL, 1))
     @test !isequal(interpreted(DIAGONAL, 1), interpreted(diagonal(; key=18), 1))
     @test !isequal(interpreted(DENSE, 1), interpreted(dense(; key=18), 1))
+end
+
+# Before a call for which the package does not answer, a driver asks of a name that may hold an array which
+# the caller lent whether it does (`_julia_own!`, src/julia.jl). A pass over the finished driver leaves the
+# question only where the name may hold one (src/julia_lent.jl). The momentum's draw of a stream is such a
+# call, and is handed the position (the comment at the list in src/nuts_segment.jl). The run prints the names
+# that each prepared round asks about. A warm-up that adapts centring keeps questions: the candidates of its
+# centring are lent, and they reach the control it selects, the point it moves and the position by name.
+@testset "the names a prepared round asks about before a call" begin
+    # The text of a prepared round's driver, and the names of which it asks.
+    function asked(case)
+        text = RKM.RuntimeGeneratedFunctions.get_expression(first(prepared_round(case)).driver)
+        names = String[]
+        walk(x) = if x isa Expr
+            x.head === :call && first(x.args) === :_julia_own! && push!(names, string(x.args[3]))
+            foreach(walk, x.args)
+        end
+        walk(text)
+        text, sort!(unique!(names))
+    end
+    # Each case is built and prepared inside a set of its own, and the new one comes last. No other test
+    # builds a warm-up that adapts centring with a stream's draws, and none prepares the funnel's three
+    # kernels as compiled Julia. If either fails, the two lines before it are printed, and the failure is
+    # that set's alone and says nothing about the question.
+    cases = ("diagonal" => () -> DIAGONAL, "dense" => () -> DENSE, "diagonal with centring adapted" => centring)
+    @testset "$label" for (label, case) in cases
+        text, names = asked(case())
+        println("$label: the prepared round asks of ", length(names), " names whether they hold a lent array",
+            isempty(names) ? "" : ": " * join(names, ", "))
+        @test text isa Expr
+        case === centring && @test !isempty(names)
+    end
 end
 
 @testset "the dense warm-up's two keys" begin

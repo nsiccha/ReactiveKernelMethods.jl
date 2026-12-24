@@ -386,9 +386,14 @@ function _julia_math_fill!(p, dest, staged, let_bindings, @nospecialize(rhs))
 end
 
 # `vouched`: whether the package answers for the kernel (`_julia_vouched`). The
-# arithmetic written out below calls a function on numbers alone, whatever the
-# kernel is. A body that is one call of a named function hands that function
-# the arguments, so the call is prepared like any other (`_julia_own_code!`).
+# arithmetic written out below needs no answer, whatever the kernel is, since
+# nothing in it writes an argument. A function of the kernel's text is called
+# on numbers, entry by entry. Of an array held under a name the text may also
+# read the `length`, and one entry at a place written in integers (`x[1]`):
+# both read. The operations on whole arrays are the driver's own (a matrix
+# product, a gather, a scatter), and each fills its destination, a bank of the
+# driver. A body that is one call of a named function hands that function the
+# arguments, so the call is prepared like any other (`_julia_own_code!`).
 function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouched::Bool)
     k = f isa ReactiveKernels._KernelSignatureCallable ? getfield(f, :target) : f
     k isa ReactiveKernels.NonAllocatingKernel || return nothing

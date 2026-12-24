@@ -23,8 +23,8 @@ An export draws with the host's generator (a JAX key here, a `UInt64` seed in
 Julia), so the two targets have no draws in common. The dense transition is
 held between the interpreter, compiled Julia and JAX in test/warmup_draws.jl,
 for the same method with its draws and the momentum's factor as kernels of the
-package, on a Gaussian target. No test of a group holds an export's draws in
-distribution.
+package, on a Gaussian target. An export's draws are held in distribution by
+test/brm_draws.jl, for two exports of test/brm_export.jl.
 """
 import sys
 
