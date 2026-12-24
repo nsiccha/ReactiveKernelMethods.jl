@@ -215,6 +215,40 @@ this file. An entry that breaks something a dependant relies on says
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.
 
+### The warm-ups' random draws as kernels: what a reading of 0.1.95 found
+
+- **Breaking, and fixed: Python's state of a dense chain that draws from a
+  stream has two keys.** `rkm_warmuphmc.warmuphmc_state` gave a chain of
+  `fixed_dense_method` built with `warmuphmc_randomness(:stream)` its one
+  `key` for both of the chain's keys. Sampling transition `t` then drew the
+  random numbers of warm-up transition `t`, the same momentum, directions and
+  choices, and nothing said so. The builder now takes `sampling_key`, as
+  Julia's `fixed_dense_state` does, and refuses such a chain without it.
+  Write
+
+  ```python
+  state = warmuphmc_state(module, spec, key=17, sampling_key=rkm_warmuphmc.stream_fold(17, 0), ...)
+  ```
+
+  - `rkm_warmuphmc.stream_fold(key, data)` is new: ReactiveKernels'
+    `random_fold` in Python, so that `stream_fold(key, 0)` is the second key
+    that Julia's `random_fold(key, 0)` is. No transition of the warm-up draws
+    under it.
+  - **What to make anew:** every draw of a dense chain in `:stream` whose
+    state came from Python's builder since 0.1.95. Such a chain's warm-up is
+    as it was. A state built in Julia was never wrong: `fixed_dense_state`
+    requires both keys.
+  - **What carried the fault:** nothing that the package exports or runs. No
+    exporter of the package builds a dense method with `:stream`, and the fit
+    runner and the bundles pass JAX keys, which such a method does not take.
+    Only a state that a caller built by hand with Python's builder carried it.
+  - A chain with JAX keys may leave `sampling_key` out and write its own into
+    the state afterwards, as the fit runner does; where it is given, it is the
+    chain's second key. A method whose chain has one key refuses it.
+  - `test/warmup_draws.py` builds the dense chain through the builder and
+    holds its two keys to those of Julia's state, `stream_fold` to
+    `random_fold`, and the refusal of a chain from one key.
+
 ## 0.1.95
 
 ### What changes for a text that built before

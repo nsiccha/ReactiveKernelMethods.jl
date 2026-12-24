@@ -152,6 +152,9 @@ end
     kinds = Dict(entry.name => entry.kind for entry in spec)
     @test all(name -> kinds[name] == "stream_key", ("key", "chain_key", "tree_key", "subtree_key", "choice_key"))
     @test kinds["transitions"] == "int"
+    # The dense chain's second key is a key of the stream too.
+    dense_kinds = Dict(entry.name => entry.kind for entry in warmuphmc_state_spec(DENSE.method, DENSE.prototype))
+    @test dense_kinds["chain_key"] == "stream_key" && dense_kinds["sampling_key"] == "stream_key"
 end
 
 @testset "the momentum's factor as a kernel" begin
@@ -213,6 +216,18 @@ end
     run!(state, DENSE.method)
     @test read!(state, :phase) == 4 && read!(state, :draw_index) == 8
     @test read!(state, :key) === random_fold(random_fold(17, 0), 8)
+    # Every random number of a transition is a function of the transition's
+    # key, so the two parts share no number while they share no such key. With
+    # one integer for both keys, sampling transition t would draw the momentum
+    # of warm-up transition t.
+    draws = RKM._typed_randomness(warmuphmc_randomness(:stream), Float64)
+    noise(root, t) = first(invoke_kernel(draws.momentum_and_tree, invoke_kernel(draws.transition_key, root, t),
+        zeros(3), ones(3)))
+    for t in 1:8
+        @test random_fold(17, t) != random_fold(random_fold(17, 0), t)
+        @test noise(17, t) != noise(random_fold(17, 0), t)
+    end
+    @test noise(17, 3) == noise(17, 3)
 end
 
 # --- JAX ------------------------------------------------------------------------------
@@ -241,14 +256,21 @@ function write_case(directory, name, case, rounds)
     Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES, "initial" => initial, "final" => final)
 end
 # What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
-loader(case) = Dict("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
+loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
     "position" => [0.3, -0.4, 0.2], "inverse_mass" => [0.5, 1.0, 1.5])
+# The dense chain's first state has two keys, as `fixed_dense_state` takes
+# them, a metric that is a matrix, and a step size, which the builder leaves
+# at the prototype's. `folds` are keys that Python's `stream_fold` must give.
+const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17, -1)]
+dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => random_fold(17, 0),
+    "inverse_mass" => [METRIC[i, :] for i in axes(METRIC, 1)], "step_size" => 0.4,
+    "folds" => [Dict("key" => key, "data" => data, "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
 
 @testset "a round in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
             cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL)),
-                write_case(directory, "dense", DENSE, ROUNDS.dense)]
+                merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             python = ENV["RK_JAX_PYTHON"]
             script = joinpath(@__DIR__, "warmup_draws.py")

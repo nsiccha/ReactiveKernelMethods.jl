@@ -7,7 +7,9 @@ of the Julia interpreter. The module's only bound function is the target. Its
 rounds must end in the interpreter's state: keys, counts and flags exactly, and
 floating-point values to a scaled deviation of 1e-7 (the two compilers round
 differently). A case with a spec starts from the state that
-``rkm_warmuphmc.warmuphmc_state`` builds from it and an integer key.
+``rkm_warmuphmc.warmuphmc_state`` builds from it and an integer key. The dense
+chain has two keys: the builder gives the two that Julia's state has, and
+refuses to build the chain from one.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -25,7 +27,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_warmuphmc import warmuphmc_state
+from rkm_warmuphmc import stream_fold, warmuphmc_state
 
 DTYPES = {"Float64": jnp.float64, "Float32": jnp.float32, "Int64": jnp.int64, "Bool": jnp.bool_}
 
@@ -38,6 +40,40 @@ def value(entry):
     data = [convert(v) for v in data] if isinstance(data, list) else convert(data)
     array = jnp.asarray(data, dtype=DTYPES[entry["dtype"]])
     return array.reshape(tuple(entry["shape"])) if "shape" in entry else array
+
+
+def refused(build, words):
+    """The message of the ValueError that ``build`` must raise, which holds ``words``."""
+    try:
+        build()
+    except ValueError as error:
+        assert words in str(error), f"refused in other words: {error}"
+        return str(error)
+    raise AssertionError(f"built a state that must be refused with: {words}")
+
+
+def check_keys(case, method, built, build):
+    """The keys of the state that the builder gave: one for the diagonal chain, two for the dense one."""
+    read = lambda name: int(built[0][method.QUANTITIES.index(name)])
+    assert read("chain_key") == case["key"]
+    if "sampling_key" not in case:
+        # A chain with one key takes no second one.
+        refused(lambda: build(sampling_key=1), "leave `sampling_key` out")
+        return
+    # Julia's two keys. In 0.1.95 the builder gave the dense chain one integer for both.
+    chain, sampling = read("chain_key"), read("sampling_key")
+    assert sampling == case["sampling_key"], (sampling, case["sampling_key"])
+    assert sampling == int(stream_fold(case["key"], 0)), "the second key is the first with 0 folded in"
+    assert chain != sampling
+    # Transition t of either part draws every one of its random numbers under
+    # its part's key with t folded in: the two parts share no transition's key.
+    for t in range(1, 9):
+        assert int(stream_fold(chain, t)) != int(stream_fold(sampling, t)), t
+    # The fold is ReactiveKernels' `random_fold`, number for number.
+    for row in case["folds"]:
+        assert int(stream_fold(row["key"], row["data"])) == row["fold"], row
+    # From one key the builder builds no dense chain, and its words give the advice.
+    refused(build, "sampling_key=rkm_warmuphmc.stream_fold(key, 0)")
 
 
 def check(case, directory):
@@ -55,15 +91,24 @@ def check(case, directory):
     state = method.initialize(**{n: value(v) for n, v in case["initial"].items()})
     if "spec" in case:
         # The package's loader builds the same first state from the exported spec and an integer key.
-        built = warmuphmc_state(method, case["spec"], key=case["key"], position=case["position"],
-                                inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+        def build(**keys):
+            return warmuphmc_state(method, case["spec"], key=case["key"], **keys, position=case["position"],
+                                   inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+
+        built = build(sampling_key=case["sampling_key"]) if "sampling_key" in case else build()
+        check_keys(case, method, built, build)
+        if "step_size" in case:
+            # Julia's `fixed_dense_state` takes the step size; the builder leaves the prototype's.
+            index = method.QUANTITIES.index("step_size")
+            built = method.WRITERS[index](built, jnp.asarray(case["step_size"], dtype=jnp.float64))
         for entry in case["spec"]:
             index = method.QUANTITIES.index(entry["name"])
             if entry["kind"] == "stream_key":
                 assert built[0][index].dtype == jnp.int64, entry["name"]
-        for quantity in ("chain_key", "position", "inverse_mass", "step_size"):
-            index = method.QUANTITIES.index(quantity)
-            np.testing.assert_array_equal(built[0][index], state[0][index], err_msg=quantity)
+        for quantity in ("chain_key", "sampling_key", "position", "inverse_mass", "step_size"):
+            if quantity in method.QUANTITIES:
+                index = method.QUANTITIES.index(quantity)
+                np.testing.assert_array_equal(built[0][index], state[0][index], err_msg=quantity)
         state = built
     run = jax.jit(method.run)
     for _ in range(case["rounds"]):

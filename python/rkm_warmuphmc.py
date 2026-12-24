@@ -146,22 +146,63 @@ def stream_key(seed):
     return jnp.asarray(seed, dtype=jnp.int64)
 
 
-def warmuphmc_state(module, spec, *, key, position, inverse_mass, control=None, dtype):
+def stream_fold(key, data):
+    """The key that a stream's key gives for the integer ``data``.
+
+    This is ``ReactiveKernels.random_fold(key, data)``, the number an emitted
+    module computes for it: one Threefry2x32 block (20 rounds) of the 64-bit
+    key at the 64-bit counter ``data``, each split into its high and its low
+    32-bit word, and the block's two words, high word first, read as a 64-bit
+    integer. A dense chain's second key is ``stream_fold(key, 0)``
+    (``warmuphmc_state``). Needs JAX's 64-bit mode.
+    """
+    from jax.extend.random import threefry_2x32
+    k = jax.lax.bitcast_convert_type(stream_key(key), jnp.uint64)
+    c = jax.lax.bitcast_convert_type(stream_key(data), jnp.uint64)
+    words = threefry_2x32(((k >> 32).astype(jnp.uint32), (k & 0xFFFFFFFF).astype(jnp.uint32)),
+                          jnp.stack([(c >> 32).astype(jnp.uint32), (c & 0xFFFFFFFF).astype(jnp.uint32)]))
+    bits = (words[0].astype(jnp.uint64) << 32) | words[1].astype(jnp.uint64)
+    return jax.lax.bitcast_convert_type(bits, jnp.int64)
+
+
+def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_mass, control=None, dtype):
     """One chain's state from Julia's ``warmuphmc_state_spec`` (export.json).
 
     WarmupHMC's ``init = (; position, squared_scale)``: the start and the
     diagonal of its covariance as inverse mass. Integers follow JAX's default
     integer width; floats take the export's ``dtype``. ``key`` is a JAX PRNG
     key, or an integer for a spec whose keys are ``stream_key``.
+
+    A dense chain (``fixed_dense_method``) has two keys, ``key`` for its
+    warm-up and ``sampling_key`` for its draws, as Julia's
+    ``fixed_dense_state`` takes them. Transition ``t`` of either part draws
+    under its key with ``t`` folded in, so one key for both gives the draws
+    the random numbers of the warm-up. A chain that draws from a stream
+    requires ``sampling_key``: pass ``sampling_key=stream_fold(key, 0)``,
+    under which no transition of the warm-up draws. With JAX keys
+    ``sampling_key`` may be left out, and the chain's ``sampling_key`` is then
+    ``key`` until the caller writes another one into the state.
     """
+    kinds = {entry["name"]: entry["kind"] for entry in spec}
+    if sampling_key is None:
+        if kinds.get("sampling_key") == "stream_key":
+            raise ValueError(
+                "this chain has two keys, `key` for its warm-up and `sampling_key` for its draws, and "
+                "`sampling_key` is missing. The same integer for both would give the draws the random numbers "
+                "of the warm-up: pass `sampling_key=rkm_warmuphmc.stream_fold(key, 0)`, under which no "
+                "transition of the warm-up draws")
+    elif kinds.get("sampling_key") not in ("key", "stream_key"):
+        raise ValueError("`sampling_key` is the second key of a dense chain (`fixed_dense_method`), and this "
+                         "method's chain has one key: leave `sampling_key` out")
     values = {}
     for entry in spec:
         name, kind = entry["name"], entry["kind"]
+        root = sampling_key if name == "sampling_key" and sampling_key is not None else key
         if kind == "key":
-            values[name] = key
+            values[name] = root
             continue
         if kind == "stream_key":
-            values[name] = stream_key(key)
+            values[name] = stream_key(root)
             continue
         dt = {"bool": bool, "int": int, "float": dtype}[kind]
         if "shape" not in entry:
