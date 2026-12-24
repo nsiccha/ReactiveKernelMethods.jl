@@ -161,14 +161,14 @@ this file. An entry that breaks something a dependant relies on says
   did not say it:** `python/rkm_warmuphmc.py` changed there, which is one of
   the eleven files whose digests the identity holds (`_environment()` in
   `python/rkm_fits.py`).
-- **Fixed: an export of a model with centring cells and no walk states
-  records its controls, and its bundle starts there.** `export_brm_method` wrote `initial_control` for a model with walk
-  states alone. A model with centring cells and none of those could be
-  exported with a control (`warmuphmc = (; control)`): its native checkpoint
-  ran at that control, and `WarmupHMCBundle` started every chain at control
-  zero. The export records the control for every model with centring cells:
-  the one its method was given, zero without one. `n_states` stays with the
-  walk states.
+- **Fixed: an export of a model with centring cells and no walk states records
+  its controls, and its bundle starts there.** `export_brm_method` wrote
+  `initial_control` for a model with walk states alone. A model with centring
+  cells and none of those could be exported with a control (`warmuphmc = (;
+  control)`): its native checkpoint ran at that control, and `WarmupHMCBundle`
+  started every chain at control zero. The export records the control for
+  every model with centring cells: the one its method was given, zero without
+  one. `n_states` stays with the walk states.
 - **Fixed: the exported start is a point of the model, and a bundle maps it
   into the sampler's frame at the controls the chains start with,** wherever
   the export has centring cells. 0.1.95 mapped it for an export with walk
