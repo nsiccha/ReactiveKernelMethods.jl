@@ -1235,6 +1235,24 @@ end
     twice = 2 .* x
     return once, twice
 end
+# Two kernels with names of Base, whose results have another shape and another type than Base's have.
+# They stand in a module of their own, so that the names are Base's in the rest of this file.
+module NamedAsBase
+using ReactiveKernelMethods: @kernel
+@kernel vec(x) = begin
+    square = x * transpose(x)
+end
+@kernel cld(k, n) = begin
+    share = k / n
+end
+@kernel calls_them(x, k, n) = begin
+    go!() = begin
+        table = vec(x)
+        part = cld(k, n)
+        parts = zero(x) .+ part
+    end
+end
+end
 @kernel calls_spread(x, y) = begin
     go!() = begin
         half = spread_of(x, y)
@@ -1267,6 +1285,10 @@ end
     # Another number of arguments, a kernel with several results, and an equation without a shape.
     @test all(e -> e === R._unknown_layout, (R._kernel_example(emptied, Any[x, y]), R._kernel_example(two_of, Any[x]),
         R._kernel_example(sorted_of, Any[x])))
+    # A kernel of the module with the name of a function of Base has its own shape, and not that function's.
+    named = compile_state_transition(NamedAsBase.calls_them, :go!, (; x, k=5, n=2); outputs=(:table, :part, :parts))
+    @test values(run!(named)) == (x * x', 2.5, [2.5, 2.5, 2.5])
+    @test values(transition!(prepare_julia(named))) == (x * x', 2.5, [2.5, 2.5, 2.5])
     half = compile_state_transition(calls_spread, :go!, (; x, y); outputs=(:half,))
     @test only(values(run!(half))) ≈ (x .- y) * (x .- y)' ./ 2
 end

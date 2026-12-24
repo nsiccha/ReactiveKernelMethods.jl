@@ -312,10 +312,13 @@ function _layout_pure_scalar(@nospecialize(f), ts)
     !isnothing(T) && isbitstype(T) && T <: Number ? T : nothing
 end
 
-# What the name `op` of a call stands for in a text of the module `author`.
+# What the name `op` of a call stands for in a text of the module `author`. A
+# name that the module gives a value itself is never Base's, also where it is
+# no constant, as the name of a kernel is not. Then there is no answer here,
+# and a kernel is asked for its own layout (`_layout_call_more`).
 function _layout_callee(author, op)
-    if isdefined(author, op) && isconst(author, op)
-        getglobal(author, op)
+    if isdefined(author, op)
+        isconst(author, op) ? getglobal(author, op) : nothing
     elseif op in (:dot, :cholesky, :logdet, :Symmetric, :transpose, :adjoint, :diag, :norm) && isdefined(LinearAlgebra, op)
         getglobal(LinearAlgebra, op)
     elseif isdefined(Base, op)
@@ -417,7 +420,7 @@ end
 function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     broadcasted && return _unknown_layout
-    # The name of a kernel is no constant of its module, which `_layout_callee` asks for.
+    # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
     kernel = isdefined(author, op) ? getglobal(author, op) : nothing
     kernel isa ReactiveKernels.KernelSpec && return _kernel_example(kernel, args)
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])

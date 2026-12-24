@@ -582,6 +582,10 @@ this file. An entry that breaks something a dependant relies on says
   update, an earlier line that starts the name from a value whose shape is
   known, as `half = zero(x)` does; or an example in `hints`, where the
   function that builds the method takes them.
+- **Fixed: a kernel of the module with the name of a function of Base.** Its
+  result was given the shape and the type that Base's function has. With
+  `cld` a kernel of the module that divides, `cld(k, n)` counted as an
+  integer. It now has those that the kernel's own equations give.
 - **New: three more forms of an equation have a shape.** A method with one of
   them was refused with `cannot infer sampler layout for`, unless another
   equation or an example in `hints` gave the shape. The build asks for them
