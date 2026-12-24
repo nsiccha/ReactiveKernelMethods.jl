@@ -160,7 +160,20 @@ end
 # (`prepare_nonallocating requires single-output recipes`), and prepares a function that takes one apart inside
 # itself. So the smoothing runs once for each of the two; one call with both results serves again when
 # ReactiveKernels prepares it.
+#
+# No weight is made of ratios that are no ratios. A NaN or +Inf is none, and of ratios that are all -Inf every
+# weight would be 0 / 0; a -Inf among finite ratios is a weight of zero. The largest ratio says which it is: `max`
+# gives NaN where one ratio is NaN, +Inf where one is +Inf, and -Inf where all are. The refusal is an
+# `ArgumentError` on the interpreter and in compiled Julia; the JAX module raises it as its runtime checks do, and
+# the C++ source throws `std::invalid_argument`. It stands in the function of the weights, which every form
+# computes.
 @traceable function _smoothed_log_weights(log_ratios, n)
+    top = -Inf
+    for i in 1:n
+        top = max(top, log_ratios[i])
+    end
+    top < Inf || throw(ArgumentError("log_ratios holds a NaN or +Inf; a log ratio is a number below +Inf"))
+    top != -Inf || throw(ArgumentError("log_ratios are all -Inf, so no draw has a weight; one must be finite"))
     log_weights, pareto_shape = psis_log_weights(log_ratios, n)
     log_weights
 end
@@ -241,6 +254,10 @@ The results are
 `best_iteration` is 0 and `elbo` is `-Inf` when the path could not leave its first point; the draws are then from
 the Gaussian with the mean `position .+ gradient` and the unit covariance.
 
+A draw at which the log density is not finite has the log ratio `-Inf` and the weight zero. Where no draw has a
+finite log ratio there are no weights, and the call is refused as [`importance_resampling_method`](@ref) refuses
+such ratios, after the path and the draws: with few draws, give more, or catch the refusal and take another start.
+
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
 of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
@@ -290,6 +307,11 @@ The results are `resampled`, `log_weights`, `pareto_shape`, `effective_size` and
 systematic resampling takes draw `m` either `floor(M * w[m])` or that plus one times, for its weight `w[m]` and
 `M` draws, so `draws[:, resampled]` is an equally weighted sample. One draw of it is a column chosen uniformly
 from `resampled`.
+
+A log ratio is a number below `+Inf`, or `-Inf` for a draw of weight zero, which is never taken. Ratios with a
+`NaN` or `+Inf` among them, and ratios that are all `-Inf`, have no weights: a call with them is refused with an
+`ArgumentError` that names `log_ratios`, and returns nothing. The JAX module raises the same words as its runtime
+checks do (`runtime_checks`), and the C++ source throws `std::invalid_argument`.
 """
 function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng)
     isempty(log_ratios) && throw(ArgumentError("log_ratios needs at least one draw"))

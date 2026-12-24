@@ -113,6 +113,29 @@ this file. An entry that breaks something a dependant relies on says
   `warmuphmc_method` runs on, as before: dual averaging's fields, and beside
   them `averaged_step_size = step_size`, `adapting = true` and the settings.
 
+### `importance_resampling_method` and `pathfinder_method` refuse log ratios of which no weights can be made
+
+- **Breaking: a call with a `NaN` or `+Inf` among `log_ratios`, or with ratios
+  that are all `-Inf`, is refused.** In 0.1.95 it returned `log_weights` that
+  were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
+  ones, and nothing said so. It is now an `ArgumentError` that names
+  `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
+  the same words as its runtime checks do (`runtime_checks`), and the C++ source
+  throws `std::invalid_argument`. A caller whose ratios can be such tests them
+  before the call, `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or
+  catches the refusal.
+- **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
+  is never taken.
+- **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
+  no draw of the kept Gaussian has a finite log density: with a single draw
+  outside the support, or from a start at which the gradient is not finite.
+  That call is refused in the same words, after the path and the draws. With
+  few draws, give more; or catch the refusal and take another start.
+- `psis_log_weights` checks nothing, as before. Its docstring now says that it
+  returns weights that are all `NaN` for such ratios.
+- Test: `test/pathfinder_method.jl`, "ratios that are no numbers, or that are
+  all -Inf, have no weights".
+
 ## 0.1.95
 
 ### What changes for a text that built before

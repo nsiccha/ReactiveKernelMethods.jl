@@ -116,6 +116,9 @@ after entry `n`, and `k` is the Pareto shape. Entries of `lr` after `n` take no 
 `Float32` values; the arithmetic is `Float64` for both, so `Float32` ratios give the result of the same values as
 `Float64`.
 
+Nothing is checked. With a `NaN` or `+Inf` among `lr[1:n]`, or with values that are all `-Inf`, every weight is
+`NaN`; [`importance_resampling_method`](@ref) refuses such ratios before it calls this.
+
 The largest [`psis_tail_length`](@ref)`(n)` ratios are replaced by the expected order statistics of the
 generalized Pareto distribution fitted to their excess over the largest ratio below them
 ([`generalized_pareto_fit`](@ref)), none larger than the largest ratio; then the log weights are normalized
