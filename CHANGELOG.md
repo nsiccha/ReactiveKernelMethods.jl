@@ -38,8 +38,16 @@ this file. An entry that breaks something a dependant relies on says
   call drew. A state is put back by a copy of its table of values, of one
   reference for each name, made at the start of every `run!` and of every
   round of `advance!`. `quorum_state`, which judges the chains once, leaves
-  them as they were given if that judging throws. `run!` on a sampler and
-  `transition!` kept the previous result before, and do so now.
+  them as they were given if that judging throws. `advance_streaming!`
+  returns the draws it streamed only at its end, so a call of it that
+  throws puts the carry and every chain back to where the call began, the
+  rounds it completed with the round that threw: nothing has moved past a
+  draw that the caller did not get, and the same call again streams every
+  draw again. Before, the chains ahead of the one that threw kept their
+  step of the broken round, and a second call either refused the trace or,
+  before the first draw of an epoch, went on with the chains out of step.
+  `run!` on a sampler and `transition!` kept the previous result before,
+  and do so now.
 - **Fixed: a target that fills and returns the same array at every call
   gives the right result under `run!`.** `run!` kept the array that a bound
   function returned, and no copy of it. A function that reuses its result

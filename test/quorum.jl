@@ -249,6 +249,44 @@ end
     @test isequal(broken.verdicts, whole.verdicts)
 end
 
+@testset "quorum: a streaming call that throws leaves what the call began with" begin
+    calls, fail_at = Ref(0), Ref(0)
+    # A round moves the clock and streams one draw, the new clock, at the place after the draws before it.
+    step = BlackBoxKernel(:step; native=NativeBinding(clock -> begin
+        calls[] += 1
+        calls[] == fail_at[] && error("fails once")
+        clock + 1, fill(Float64(clock + 1), 1, 1), clock
+    end))
+    summary = PureKernel(scripted_summary; have=(:clock, :script), want=:summary,
+        types=(clock=Int, script=Vector{Float64}))
+    graph = MethodGraph([Quantity(:clock), Quantity(:script), Quantity(:summary, (:clock, :script), summary),
+        Quantity(:verdict), Quantity(:draws), Quantity(:trace_start), Quantity(:trace_count), Quantity(:trace_epoch)])
+    method = QuorumMethod(MethodSpec(graph, Transition((:clock, :draws, :trace_start), step, (:clock,))),
+        ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    chain() = MethodState(graph; clock=0, script=Float64[3, 0, 0.5, 0.0, 0.0, 0.1, 1.0, NaN, NaN, 0],
+        verdict=[0.0, NaN, NaN, NaN], draws=zeros(1, 1), trace_start=0, trace_count=1, trace_epoch=1)
+    whole = advance_streaming!(quorum_state([chain(), chain()], method))
+    @test whole == [Dict(1 => [1.0 2.0 3.0]), Dict(1 => [1.0 2.0 3.0])]
+    # The fourth step is the second chain's in round 2. Round 1 is complete by then, with a draw of each
+    # chain that the call has not returned, and the first chain has made its step of round 2.
+    states = [chain(), chain()]
+    carry = quorum_state(states, method)
+    calls[], fail_at[] = 0, 4
+    @test_throws ErrorException advance_streaming!(carry)
+    @test carry.rounds == 0 && !carry.finished
+    @test [read!(s, :clock) for s in states] == [0, 0] && [read!(s, :trace_start) for s in states] == [0, 0]
+    # The same call again streams every draw, those of round 1 too.
+    @test advance_streaming!(carry) == whole
+    @test carry.finished && carry.rounds == 3
+    # An error of `stop` is put back as an error of a kernel is.
+    states = [chain(), chain()]
+    carry = quorum_state(states, method)
+    @test_throws ErrorException advance_streaming!(carry; stop=c -> c.rounds == 2 && error("stops badly"))
+    @test carry.rounds == 0 && [read!(s, :clock) for s in states] == [0, 0]
+    @test advance_streaming!(carry; stop=c -> c.rounds == 2) == [Dict(1 => [1.0 2.0]), Dict(1 => [1.0 2.0])]
+end
+
 # An admission that returns one row of verdicts, whatever the number of chains: the judging fails where it
 # writes the second chain's verdict, after it wrote the first chain's.
 @kernel short_admission(summaries, verdicts, settle, thresholds) = begin

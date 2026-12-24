@@ -449,8 +449,18 @@ streamed draws join its epoch's host record, which must continue where the
 round before ended. Once all chains are ready, the method shares tuning before
 judging the round. Returns, per chain, every streamed draw by epoch
 (`Dict(epoch => coordinates × draws)`).
+
+A call that throws, by an error of a kernel or of `stop`, by a trace that does
+not continue or by an interrupt, leaves the carry and every chain as they were
+before the call. The draws are returned only at the end, so the rounds that
+the call completed are put back with the round that threw: nothing has moved
+past a draw that the caller did not get, and the same call again streams
+every draw again.
 """
-function advance_streaming!(carry::QuorumState; stop=carry -> false)
+advance_streaming!(carry::QuorumState; stop=carry -> false) =
+    _or_as_it_was(() -> _advance_streaming!(carry, stop), carry)
+
+function _advance_streaming!(carry::QuorumState, stop)
     states = carry.states
     T = eltype(read!(first(states), :draws))
     recorded = [Dict{Int,Int}() for _ in states]

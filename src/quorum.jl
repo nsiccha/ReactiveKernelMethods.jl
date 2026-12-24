@@ -82,7 +82,8 @@ run!(state::MethodState, q::QuorumMethod; kwargs...) = (run!([state], q; min_com
 Construct with [`quorum_state`](@ref), then call [`advance!`](@ref). A budget
 boundary does not judge or settle the chains. Treat `states` as owned by this
 carry until it finishes; modifying them externally invalidates its decision.
-After a round that throws, the carry and its chains hold the last complete round.
+After a round that throws, the carry and its chains hold the last complete round;
+after a call of [`advance_streaming!`](@ref) that throws, what they held before the call.
 """
 mutable struct QuorumState
     states::Vector{MethodState}
