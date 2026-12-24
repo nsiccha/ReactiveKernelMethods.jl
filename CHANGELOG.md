@@ -981,9 +981,14 @@ this file. An entry that breaks something a dependant relies on says
     syntax error up to 0.1.95. Declare the fields, and write the named tuple
     where it is used.
   - **Breaking:** `gap_of((low=low, high=high), scale)`, a named tuple without
-    a `;` in the argument of a function's call. The build took the names of
-    its fields for quantities of the method, so such a text could build where
-    the method has quantities of these names. Write `(; low=low, high=high)`.
+    a `;` inside the right side of an assignment or inside a condition, at any
+    depth: as an argument, the value of a keyword, in an index or an array,
+    and as an arm of `c ? a : b`. The build took the names of its fields for
+    quantities of the method, so such a text could build where the method has
+    quantities of these names. Write `(; low=low, high=high)`. The form is
+    taken as before where it is the whole right side of an update,
+    `ends = (low=a, high=b)`, or a part of such a named tuple, in a `return`,
+    and as the argument of a call of a method of the state.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
