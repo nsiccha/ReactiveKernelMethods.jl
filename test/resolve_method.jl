@@ -104,12 +104,28 @@ end
     record = traced(log, :record, (a, i) -> a + i)
     m = MethodSpec(g, Repeat(:n, Sequence(Transition(:result, record, (:cached, :index2)),
         SetValue(:x, 5), SetValue(:n, 0)); index=:i))
+    # `cached` comes in with a value of its own, and every round reads it and
+    # then writes `x`. Nothing reads it after the loop: the first round, which
+    # reads the value that came in, stands apart from the rounds that compute it.
+    for n in (0, 1, 3)
+        p = differential(m, (x=1, i=-5, n=n, cached=99, index2=-999, result=0),
+            (:result, :index2, :i, :n), log)
+        loop = only(p.body.instructions)
+        @test loop isa R.ResolvedPeelRepeat
+        @test Set(loop.merged) == Set((:result, :index2, :i, :n))
+        @test count(t -> first(t) === :cached, log) == max(n - 1, 0)
+        @test_throws ArgumentError run_resolved(p, 1, -5, -1, 99, -999, 0)
+    end
+    # With `cached` read after the loop, every path from the loop's head reads
+    # it first: it is computed at the end of a round, and the loop is one loop.
+    # The value that came in still serves the first round, and a call without a
+    # round returns it.
     for n in (0, 1, 3)
         p = differential(m, (x=1, i=-5, n=n, cached=99, index2=-999, result=0),
             (:result, :index2, :cached, :i, :n), log)
-        loop = only(p.body.instructions)
-        @test loop isa R.ResolvedPeelRepeat
-        @test Set(loop.merged) == Set((:result, :index2, :cached, :i, :n))
+        @test only(p.body.instructions) isa R.ResolvedRepeat
+        @test count(t -> first(t) === :cached, log) == n
+        @test run_resolved(p, 1, -5, n, 99, -999, 0)[3] == (n == 0 ? 99 : 6)
         @test_throws ArgumentError run_resolved(p, 1, -5, -1, 99, -999, 0)
     end
 
@@ -266,6 +282,59 @@ end
         program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:y, :z), log)
         @test sites(program, :a) == [()]
         @test count(==(:a), first.(log)) == 1
+    end
+
+    # Every round of a counted loop reads `a` and then writes what `a` is
+    # computed from, and `a` is read after the loop. It is current on the way
+    # into the loop and not after a round, and every path from the loop's head
+    # reads it first: it is computed at the end of a round, at one place, and
+    # no first round stands apart. That is one evaluation a round, as the method
+    # makes them: in each round after the first, and at the read after the loop.
+    move = traced(log, :move, (x, a) -> x + a)
+    round = Sequence(Transition(:y, use, (:y, :a)), Transition(:x, move, (:x, :a)))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, round), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:x, :y, :z), log)
+        @test sites(program, :a) == [(), (:repeat => :n,)]
+        @test sites(program, :use) == [(:repeat => :n,)]
+        @test count(==(:a), first.(log)) == n + 1
+    end
+    # A round that ends with a read of `a`, as a step does that reads the
+    # gradient at its start and has it again at its end. `a` is not current on
+    # the way into the loop and is current after a round, and a round reads it
+    # first. It is computed before the loop, at one place, which a call without
+    # a round needs for the read after the loop, and the loop is one loop.
+    closing = Sequence(round, Materialize(:a))
+    m = MethodSpec(graph, Sequence(Repeat(:n, closing), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:x, :y, :z), log)
+        @test sites(program, :a) == [(), (:repeat => :n,)]
+        @test sites(program, :use) == [(:repeat => :n,)]
+        @test count(==(:a), first.(log)) == n + 1
+    end
+    # A round that writes what `a` is computed from before it reads `a`, and
+    # again after: `a` is computed in the round, and after the loop if a round
+    # ran. A computation at the end of a round would be one more for every
+    # round, so none stands there.
+    shift = traced(log, :shift, x -> x + 1)
+    early = Sequence(Transition(:x, shift, (:x,)), Transition(:y, use, (:y, :a)), Transition(:x, shift, (:x,)))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, early), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        differential(m, (x=1, y=0, z=0, c=false, n=n), (:x, :y, :z), log)
+        @test count(==(:a), first.(log)) == 1 + n + (n > 0)
+    end
+    # A quantity computed from the round's index: every round reads `b` first
+    # and then writes `x`, and `b` is read after the loop. Computed at the end
+    # of a round it would not be the next round's, whose index is written
+    # first, so it is computed where the method computes it: in each round,
+    # and after the loop if a round ran.
+    indexed = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:z), Quantity(:n), Quantity(:i),
+        Quantity(:b, (:x, :i), traced(log, :b, (x, i) -> x + i))])
+    turn = Sequence(Transition(:y, use, (:y, :b)), Transition(:x, shift, (:x,)))
+    m = MethodSpec(indexed, Sequence(Materialize(:b), Repeat(:n, turn; index=:i), Transition(:z, other, (:z, :b))))
+    for n in 0:3
+        differential(m, (x=1, y=0, z=0, n=n, i=0), (:x, :y, :z), log)
+        @test count(==(:b), first.(log)) == 1 + n + (n > 0)
     end
 end
 

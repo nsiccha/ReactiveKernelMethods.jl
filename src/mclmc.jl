@@ -323,29 +323,26 @@ end
 # stages. Their lengths are values of the run. A chain does the same amount of
 # work whatever it finds, so chains tuned side by side end together.
 #
-# The target is read once before the first stage: its log density (`start`)
-# and its gradient (`start_gradient`). Every call evaluates it there in any
-# case: at the first kick, or for the outputs `logdensity` and `gradient`
-# where no stage has a step. So the two reads cost no call of the target.
+# No line here reads the target before the first stage. A step reads the log
+# density and the gradient before it moves the position, and ends with both at
+# hand, so the way into the first stage's loop lacks what the end of a round
+# has. The scheduler computes both before that loop, since every path from
+# the loop's head reads them first: a round does, the next stage does, and a
+# call without a step returns them (`_compute_earlier!`, resolve_method.jl).
+# That is the one evaluation that every call makes at its start, and the
+# scheduled program holds a step once for each stage.
 #
-# They are there for the schedule. A step reads the log density and the
-# gradient before it moves the position, and ends with both at hand. Read
-# here, both are at hand at the head of each stage's loop on every path, on
-# entry as after a round, so the scheduled program holds a step once for each
-# stage. Without the read of the gradient the entry has none where a round
-# ends with one. The first round of the first stage's loop is then set apart,
-# and the stages after it are copied into both exits of that loop. The read of
-# the log density does not stand in for it: the two are parts of the target's
-# one result, and each is a quantity of its own.
-# With that read alone the program called the target at 19 places, which is
-# nine steps for the three of this text (test/mclmc.jl counts the places).
+# Up to 0.1.95 this text read both itself (`start = z.logdensity` and
+# `start_gradient = z.gradient`), because the scheduler then answered such a
+# loop by setting its first round apart, and copied the later stages into
+# both of its exits: with the first read alone the program called the target
+# at 19 places, which is nine steps for the three of this text
+# (test/mclmc.jl counts the places).
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
         trust, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))
     rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, trust)
     moments = (; weight = zero(step_size), mean = zero(z.position), spread = zero(z.position))
-    start = z.logdensity
-    start_gradient = z.gradient
     step_size = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_scale!(z, rule, moments; rng, n = n_scale, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_length!(z, rule; rng, n = n_length, trace, step_size, decoherence_length, kicks, drifts)

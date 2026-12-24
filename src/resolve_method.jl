@@ -821,6 +821,23 @@ _first_use(graph, x::_ResidualWhile, name, watched) = _first_use(graph, x.loop, 
 # call site. The second is the latest. Only this block is examined: a read
 # that follows the block does not count. Returns whether a place was found.
 #
+# At a loop the paths meet at its head: the way in, and the end of a round.
+# From the head a path leaves the loop or runs a round and is at the head
+# again. So the quantity is computed on both ways into the head, before the
+# loop and at the end of a round, if every path from the head reads it first:
+# what follows the loop does, and a round writes or acts on nothing before it
+# reads. A loop on a condition also reads at its head, in its test. A counted
+# loop has no test, and writes its index at the start of a round: a quantity
+# computed from the index is not the next round's at the end of this one, and
+# is left to the other answers.
+#
+# No path gains a computation at a loop either. The quantity is stale from an
+# instruction that writes what it is computed from until the next computation,
+# and every such stretch ends in one computation, here as in the method: the
+# method computes at the next read, which every path has, and this computes
+# at the end of the round or before the loop, which is earlier on the same
+# path with nothing written between.
+#
 # The caller asks only for a quantity whose facts differed on the paths that
 # `xs[at]` merges. Every place makes the quantity current on every path into
 # the join: before an instruction that leaves it alone, at the end of both
@@ -864,6 +881,15 @@ function _compute_earlier!(xs, at, pc, direct, graph, name)
         insert!(xs, at, read)
     elseif origin isa Choose
         xs[at] = Choose(origin.condition, Sequence(origin.yes, read), Sequence(origin.no, read))
+    elseif origin isa Repeat && (isnothing(origin.index) || origin.index ∉ watched) && use(origin.body) !== :stops
+        # A counted loop whose rounds write what the quantity is computed from,
+        # each after it has read the quantity if it reads or writes at all. What
+        # follows the loop reads it first (`after`). The read at the end of a
+        # round computes only where the round has made the quantity stale, and
+        # a branch in the round that leaves it current on one arm is answered in
+        # the round's own block.
+        xs[at] = Repeat(origin.count, Sequence(origin.body, read), origin.index)
+        insert!(xs, at, read)
     else
         return false
     end

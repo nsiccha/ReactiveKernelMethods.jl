@@ -538,11 +538,13 @@ end
         @test calls(() -> transition!(prepared; lengths...)) == expected
     end
     # What the text has: a step once in each of the three stages. A step's program calls the
-    # target at two places, in the rounds of its row after the first and before its last kick;
-    # at the first kick the gradient is at hand, from the step before or from the tuning's
-    # start. With the read at the start that makes 1 + 3 * 2 places. A stage whose first round
-    # is set apart, or which is copied into both exits of the stage before, shows here as more
-    # places, and each copy of a step is compiled.
+    # target at two places, each after a drift: in the first round of its row, which is set
+    # apart for the log density, and in the rounds after it. At the first kick the gradient is
+    # at hand, from the step before or from the tuning's start. The text reads the target at no
+    # place of its own: the scheduler computes it once before the first stage, where every path
+    # reads it first. That makes 1 + 3 * 2 places. A stage whose first round is set apart, or
+    # which is copied into both exits of the stage before, shows here as more places, and each
+    # copy of a step is compiled.
     program = getfield(counting, :program)
     places = count(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
     scheduled, in_text = RKM._program_size(program).instructions, RKM._method_size(counting.method.body)
