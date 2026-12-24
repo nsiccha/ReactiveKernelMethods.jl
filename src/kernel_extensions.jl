@@ -1,5 +1,10 @@
-# Extending a method that is built from states. A prototype: nothing here is
-# exported, and the spellings are open.
+# Extending a method that is built from states. Public from 0.1.95 on, and in
+# the manual ("Adding code to a sampler"): observers at the points of a NUTS
+# method, an example of every input that an observer adds, the package's
+# accumulators held by an observer, the rule types with `nuts_pieces` and
+# `merge(pieces, observer)`, and the two doors (the implicit step of
+# `riemannian_hmc`, the step-size rule of the warm-up). Layers and `replace`
+# are in the package and are not promised: their spellings are open.
 #
 # Points. The author of a method names its points: routines that the method's
 # text calls and that do nothing by themselves. A point passes its values by
@@ -24,7 +29,8 @@
 # what those hold. It may not assign a quantity of the method or of another
 # observer, by name or through a value the point passes. A name in its header
 # is an input and none of its own: it reads that and never assigns it, also not
-# through a state that it holds. The method therefore
+# through a state that it holds, and not through a second name for a record
+# that the header names (`_extension_own`). The method therefore
 # computes with an observer what it computes without it. What belongs to the
 # method is read from the method as it is built, not from a list.
 #
@@ -111,8 +117,11 @@
 # field at all: a target that does not test the guard makes those calls
 # always, and a count kept there would differ between targets
 # (`_check_guarded`). NUTS's test of a turn by DynamicHMC's rule and Stan's is
-# called so; BlackJAX's is not. A layer may listen at points too, and there
-# it assigns only its own, as an observer does.
+# called so; BlackJAX's is not. A value that a layer changes goes into the call
+# of `next` as an expression, as in `next(u, v, 2 .* rho)`. The expression may
+# call a kernel of the author's own, whose values on the way stay inside it
+# (`turns_on_emptied`, test/extensions.jl). A layer may listen at points too,
+# and there it assigns only its own, as an observer does.
 #
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what
@@ -1336,6 +1345,12 @@ _extension_scope(s, ::Nothing, @nospecialize(states::Tuple), i::Int) = s
 # the arrays and states that those hold. A name in its header is none of them:
 # it is an input, which the extension reads and never assigns, also not through
 # a state that it holds and whose input the header carries (`_check_slots`).
+# Nor is what such a name stands for. An equation `mine = pair`, where `pair` is
+# a name of the header that holds a record of the method, gives the field `mine`
+# that same record and no copy (`_kernel_declare!`), and so does a name for
+# `mine` and for a part of the record. The record's values stay the method's:
+# the extension reads through `mine` and writes nothing through it. A copy,
+# `mine = copy(pair)`, has values of its own.
 function _extension_own(s, state::_KernelState)
     own = Set{Symbol}()
     for name in _julia_names(state.fields)
@@ -1346,7 +1361,25 @@ function _extension_own(s, state::_KernelState)
             _kernel_write!(own, s.records[name])
         end
     end
-    setdiff!(own, _julia_names(state.inputs))
+    for name in _julia_names(state.inputs)
+        delete!(own, name)
+        setdiff!(own, _header_values(s, name))
+    end
+    own
+end
+# What a name in a header stands for in the method: its quantity, or the values
+# of the record that it holds (`_kernel_named`, which asks no reader).
+function _header_values(s, name::Symbol)
+    held = Set{Symbol}()
+    _kernel_write!(held, _kernel_named(s, name))
+    held
+end
+# The name in the header of `state` that stands for the value `slot`, or `nothing`.
+function _header_name(s, state::_KernelState, slot::Symbol)
+    for name in _julia_names(state.inputs)
+        slot in _header_values(s, name) && return name
+    end
+    nothing
 end
 
 # The state that the extension `state` holds and gave `name` to keep a value
@@ -1375,10 +1408,17 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
     isempty(foreign) && return
     name = first(foreign)
     held = _given_to(s, state, name)
+    # A value of a record that a name of the header holds, written through that name or through a second
+    # name for it (`_extension_own`).
+    through = _header_name(s, state, name)
     hint = name in _julia_names(state.inputs) ?
         "`$name` is an input in its header: an extension reads that and never assigns it, also not through a state that it holds. " *
             "A state that it holds keeps its values in fields that the extension's own text assigns: give it those, " *
             "as in `acc = welford(count, centre, scatter; eye)`" :
+        !isnothing(through) ?
+        "`$name` is a value of `$through`, a name in its header: an extension reads that and never assigns it, also not " *
+            "through another name for it" * (_holds_record(_kernel_named(s, through)) ?
+                ", as `mine = $through` gives one. A copy, `mine = copy($through)`, has values of the extension's own" : "") :
         !isnothing(held) ?
         "`$name` is what `$held`, a state that `$(state.name)` holds, was given to keep a value in, and no text of " *
             "`$(state.name)` assigns it. A field of an extension is a name that its own text assigns, and that " *

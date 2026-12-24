@@ -1,0 +1,188 @@
+# Adding code to a sampler
+
+```@setup kernels
+using Main.KernelPages: code, files
+```
+
+The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in four ways:
+
+- it listens at a point that the method names;
+- it keeps a running statistic there with one of the package's accumulators;
+- it puts a routine or a rule of its own in place of a part that the method opens;
+- it chooses the texts of a NUTS method by a type of its own.
+
+What added code reads and writes is checked when the method is built. A method without added code is the program it was before.
+
+Every text on this page is one that `test/extensions.jl` builds and runs.
+
+## Listen at a point
+
+A NUTS transition names two points. A point is a routine that the method calls and that does nothing by itself.
+
+| Point | Where the method calls it | What it passes |
+| :-- | :-- | :-- |
+| `observe_initial!` | at the first state of a transition | `z` |
+| `observe_leaf!` | at every state that a leapfrog step adds, after the state is weighed | `z`, `energy_error`, `index` |
+
+- `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
+- `energy_error` is the energy of the transition's first state less the energy of this one, and `-Inf` for a state that the target cannot evaluate. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states.
+- `index` is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.
+
+An observer is a state that defines a routine under the name of a point. The routine takes those of the point's values that it names:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel energy_watch", to=r"^end$", limit=12)
+```
+
+Every builder of a NUTS method takes observers by keyword: `reactive_nuts_method`, `nuts_advance_method`, `nuts_segment_method`, `warmuphmc_method` and `fixed_dense_method`.
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*watched = reactive_nuts_method\(; value_and_gradient=target, record_leaves=true,$",
+    to=r"observers=\(energy_watch, leaf_count\)\)$")
+```
+
+Observers run in the order given. A point without a listener leaves no instruction in the program, and a listener is inlined like any other routine of the method.
+
+## What an observer reads and writes
+
+An observer **reads** the values that a point passes, its own fields, and the names in its header. It **writes** its own fields, which are the names that its text assigns. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.
+
+A header names what the observer depends on besides the points:
+
+| A name in the header | Example | Where |
+| :-- | :-- | :-- |
+| an input of the method | `max_depth` | every builder |
+| the number of doublings done, 0 while the first tree is built | `num_doublings` | every builder |
+| the step size and the depth limit of the transition under way | `step_size`, `max_depth` | the two chains, which keep them in their state |
+| a setting of a chain's prototype | `n_draws` | the two chains |
+| an input of the observer's own | `limit` | every builder, with `inputs` |
+
+A setting is a keyword of the prototype's builder, `warmuphmc_prototype` or `fixed_dense_prototype`. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.
+
+An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`.
+
+## An input of the observer's own
+
+A name in the header that the method does not have is an input that the observer adds:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel error_count", to=r"^end$", limit=12)
+```
+
+The builder takes an example of every such input, by name. The spelling is the same on every builder:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and_gradient=target, observers=\(error_count,\), inputs=\(; limit=0.5\)\)$")
+```
+
+- **The example gives the input its type.** A floating-point example takes the method's floating-point type, whatever precision it was written in. An integer stays an integer and a flag a flag.
+- **A value given later takes the example's type.** `reactive_nuts_state` and `reactive_nuts_prototypes` take the value as `inputs=(; limit=0.5)` too. A floating-point input takes a real number, an integer input an integer, a flag a flag, and an array an array of as many dimensions. Any other value is refused, by the Julia entries and by the emitted JAX entry alike. A whole floating-point number such as `2.0` is no integer.
+- **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
+- **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
+
+In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record, and a field left unset is 0.
+
+## Keep a running statistic
+
+The package's accumulators are states with their own updates: `welford` for a running mean and covariance, `dual_averaging` for a step size, and `shifted_sums` for sums of values and of their squares. [The warm-up schedules](samplers/warmup.md) show their texts. The package does not export them; a text that holds one imports it by name, as in `using ReactiveKernelMethods: welford`. An observer holds an accumulator as a method of the package does, and calls its updates:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel leaf_moments", to=r"^end$", limit=12)
+```
+
+- **The accumulator keeps its values in fields of the observer.** The observer's own text assigns each of them, and that assignment is the field's start and its shape. An update of the accumulator writes those fields and nothing else of the method.
+- **A value that the accumulator only reads is an input in the observer's header,** given where the accumulator is held, as `eye` is here.
+- **Each accumulator keeps its values in fields of its own.** Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as `sums.delta` is: an update that assigns it is refused, whether the accumulator was given the value where it is held (`other = resets(sums.delta)`), or its update is told the value or handed the other accumulator at the call. It may read such a value.
+- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `fit!(moments, z.position)`, it reads. An assignment to the name of an argument changes the update's copy of what it was told, and not the caller's value. An accumulator writes a field of the observer only where it was given that field where it is held.
+- **What is handed whole is no copy.** An update that is handed the phase point `z` or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method's, as every field of `z` is, and where the other accumulator keeps the field as its own. Where the field is one of the observer's own, the text is built and the write arrives. A second name for a record, as an equation `again = kept` gives one, is the same record and no copy, so a write through one name shows through the other.
+
+The method is built and run as any other. `EXT_ARGS` holds the key, the position, the step size, the inverse mass and the depth limit of the test:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*method = reactive_nuts_method\(; value_and_gradient=target, record_leaves=true, observers=\(leaf_moments,\),$",
+    to=r"^\s*run!\(state, method\)$", limit=4)
+```
+
+A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator's name: `averaging.step` is `averaging_step`. This observer tells `dual_averaging` the acceptance probability of each state of a transition, `exp(min(energy_error, 0))`:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel leaf_averaging", to=r"^end$", limit=20)
+```
+
+`observe_initial!` assigns the five fields, and `restart!` on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer's own text assigns it, and that assignment is its type and its shape.
+
+### Over a whole run
+
+With `reactive_nuts_method` the loop over transitions is the caller's. A statistic begins at `observe_initial!` there, and one that goes on over several transitions is the caller's to carry: in as an input of the observer's own, out as an output.
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
+```
+
+`warmuphmc_method` and `fixed_dense_method` have the loop inside, and they keep an observer's fields in the chain's state. **In a new state every field of an observer is zero, and a flag is `false`. A field keeps its value from one transition to the next and from one round to the next.** A statistic over a whole run therefore starts once, behind a flag of the observer's own:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
+```
+
+## Another implicit step for Riemannian HMC
+
+`riemannian_hmc` opens its implicit step, `generalized_leapfrog!`. A routine bound under that name stands in its place. It takes what the step takes, and calls the step it replaces as `next`:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel half_step!", to=r"^end$")
+```
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*build\(step_size, n_steps; kwargs\.\.\.\) = riemannian_hmc", to=r"kwargs\.\.\.\)$")
+```
+
+The test builds the method with `build(0.125, 3; bindings=(; generalized_leapfrog! = half_step!))`, and its result is that of the standard method at half the step size.
+
+In a routine that is bound so, `next` is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text `next` is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes.
+
+## Another step-size rule for the warm-up
+
+The chain of `warmuphmc_method` holds its step-size rule as a state. `step_size_rule` has another state held in its place. The chain uses this much of a rule, and a rule gives all of it:
+
+| What the chain uses | |
+| :-- | :-- |
+| the input `target` | the target acceptance rate |
+| the update `restart!(step_size)` | starts the rule again from a step size |
+| the update `fit!(acceptance)` | tells the rule the acceptance rate of one transition |
+| the values `step` and `average` | the step size of the next transition, and the one to keep |
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel kept_step", to=r"^end$", limit=12)
+```
+
+The rule's other inputs are its own. The prototype carries them as `da_<name>`, so the prototype is built with the same rule and with their start:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^\s*kept_prototype = warmuphmc_prototype\(Float64, 2; small\.\.\., step_size_rule=kept_step,$",
+    to=r"^\s*kept = rounds\(kept_prototype, 60; step_size_rule=kept_step\)$")
+```
+
+A rule may hold a state in its own text, and that state may be the package's dual averaging (`using ReactiveKernelMethods: dual_averaging`). The rule gives it the rule's own values to keep and calls its updates from its own. The rule below adds nothing to dual averaging: its prototype carries the five values that the standard one carries, and a chain with it takes the step sizes of the standard chain. A rule that differs from dual averaging in one place starts from this text:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^@kernel holds_averaging", to=r"^end$", limit=12)
+```
+
+A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told. `fixed_dense_method` has no such keyword.
+
+## Choose the texts of a NUTS method by a type
+
+A stopping rule can be a value of a type besides the Symbols `:dynamichmc`, `:stan` and `:blackjax`. `DynamicHMCRule()`, `StanRule()` and `BlackJAXRule()` give the methods of those Symbols. `nuts_pieces(rule, metric)` returns the texts that a method is built from, and `merge(pieces, observer)` returns them with one more observer behind those they have.
+
+Another package describes its own method with a type and one method of `nuts_pieces`:
+
+```@eval kernels
+code("test/extensions.jl"; from=r"^struct CountedRule", to=r"^R\.nuts_pieces\(::CountedRule")
+```
+
+`reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that `observers=(leaf_count,)` gives, and observers that its caller adds run behind the rule's own. The method can choose by the metric as well, as in `nuts_pieces(::CountedRule, ::Val{:dense})`.
+
+```@eval kernels
+files("Every text of this page, with its tests" => "test/extensions.jl")
+```

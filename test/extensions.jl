@@ -861,6 +861,41 @@ end
         folded = 100 * half + 10 * rest
     end
 end
+# A second name for a record that a header names. `pair` is a group of the method that stands for its
+# inputs `u` and `v`, and after `mine = pair` the field `mine` holds that same record: no copy of it, and
+# no record of the observer's own. The observer reads through `mine` and writes nothing through it.
+@kernel renames_pair(pair) = begin
+    mine = pair
+    after_pace!(; at) = begin
+        seen = mine.left + mine.right + at
+    end
+end
+@kernel writes_renamed(pair) = begin
+    mine = pair
+    after_pace!(; at) = begin
+        mine.left = at
+    end
+end
+# A record of the observer's own. `kept = copy(pair)` has values of its own, `kept_left` and `kept_right`,
+# which start each call as the values of `pair`, and `again = kept` is a second name for that same record.
+# A state that the observer holds is handed the record whole at the point, and its update assigns a field
+# of it. A record that is handed whole is held in no copy across the call, so the write arrives in the
+# observer's value, and a read through the second name shows it.
+@kernel sets_right() = begin
+    set_right!(record, value) = begin
+        record.right = value
+        filled = 1
+    end
+end
+@kernel keeps_pair(pair) = begin
+    kept = copy(pair)
+    again = kept
+    filler = sets_right()
+    after_pace!(; at) = begin
+        set_right!(filler, kept, at)
+        shown = again.right
+    end
+end
 
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
@@ -897,6 +932,43 @@ end
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+@testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin
+    pieces = R._KernelPieces((paces,); points=(:after_pace!,))
+    inputs = (; k=2, u=7, v=8)
+    # `pair` is a group that stands for inputs alone, which a header may name (`_check_header`).
+    built(observer) = begin
+        ctx = R.MethodSource(; inputs)
+        ctx, R.kernel_method(ctx, merge(pieces, observer), :pace!; groups=(; pair=(; left=:u, right=:v)))
+    end
+    # Read through the second name: built, and the values are the method's inputs. 7 + 8 + 3.
+    ctx, method = built(renames_pair)
+    out = R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), (:at, :seen)))
+    @test out.at == 3
+    @test out.seen == 18
+    # Written through the second name: refused at the point, as a write through `pair` itself is. The
+    # record's values are the method's, whatever name the observer's text has for the record.
+    text = try
+        built(writes_renamed)
+        "built"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("at the point `after_pace!` the observer `writes_renamed` writes `u`, which is not its own", text)
+    @test occursin("`u` is a value of `pair`, a name in its header: an extension reads that and never assigns it, also not " *
+        "through another name for it, as `mine = pair` gives one", text)
+    # A copy of the record is the observer's own, and a held state's update that is handed it whole writes
+    # a field of it: `kept_right` is `at`, which is 3, where the copy began the call as `v`, which is 8.
+    # `kept_left` is `u` as copied, and the read through the second name gives what was written.
+    ctx, method = built(keeps_pair)
+    out = R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs),
+        (:at, :kept_left, :kept_right, :shown, :filler_filled)))
+    @test out.at == 3
+    @test out.kept_left == 7
+    @test out.kept_right == 3
+    @test out.shown == 3
+    @test out.filler_filled == 1
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----
@@ -2070,9 +2142,10 @@ end
     return next(z; step_size=half, max_iterations, tolerance)
 end
 # A replacement that calls the standard step twice in a row is as valid, and its
-# values are right; scheduling it took 520 s here against 2 s. The cause is in
-# the scheduler and has its own row (todo `1mckcpt`, with the scheduler's
-# lane), so the test holds the one-call form.
+# values are right. Scheduling it took 520 s here against 2 s, until the
+# scheduler took together the paths that nothing later can tell apart (e8ba5b3,
+# whose `test/path_groups.jl` bounds the work of the standard step twice). The
+# test here holds the one-call form, which is what the manual shows.
 #
 #     next(z; step_size=half, max_iterations, tolerance) || return false
 #     return next(z; step_size=half, max_iterations, tolerance)
@@ -2649,8 +2722,9 @@ end
     end
 end
 # Dual averaging of the leaves' acceptance rates towards `aim`. The energy error that a leaf's point
-# passes is the energy at the start of the transition less the leaf's, so a leaf is accepted with
-# probability `exp(min(energy_error, 0))`.
+# passes is the energy at the start of the transition less the leaf's. NUTS accepts no single leaf: the
+# acceptance probability of a leaf is `exp(min(energy_error, 0))`, and the transition's
+# `acceptance_rate` is the mean of these.
 @kernel leaf_averaging(aim, step_size) = begin
     averaging = dual_averaging(pace_mu, pace_m, pace_hbar, pace_log, pace_log_bar; target=aim)
     observe_initial!() = begin
@@ -2866,6 +2940,34 @@ end
         told_turn = told_turn + 2
         clear!(wiper, told_turn)
         count!(adder, told_turn)
+    end
+end
+# A state that counts the calls of its update in a value of its own.
+@kernel counts_calls() = begin
+    start!() = begin
+        calls = 0
+    end
+    call!() = begin
+        calls = calls + 1
+    end
+end
+# A routine of this module that is handed a state and calls its update, as a text of the method does
+# (`draw_readers!`, src/svi_fields.jl).
+@kernel call_through!(counter) = begin
+    call!(counter)
+end
+# Two such states in one observer. At every leaf the point calls the update of the first itself and hands
+# the second to the routine.
+@kernel leaf_calls() = begin
+    direct = counts_calls()
+    handed = counts_calls()
+    observe_initial!() = begin
+        start!(direct)
+        start!(handed)
+    end
+    observe_leaf!() = begin
+        call!(direct)
+        call_through!(handed)
     end
 end
 # Welford's moments over a whole run of a chain. A chain keeps an observer's
@@ -3100,6 +3202,13 @@ end
     run!(turned, turning)
     @test read!(turned, :wiper_cleared) == read!(turned, :adder_counted) == 1
     @test read!(turned, :told_turn) == 2n
+    # A routine of the observer's module that is handed a state at a point calls that state's update: the
+    # state counts as the one does whose update the point calls itself, once for each leaf.
+    calling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(leaf_calls,))
+    called = reactive_nuts_state(calling; EXT_ARGS...)
+    run!(called, calling)
+    @test read!(called, :direct_calls) == n
+    @test read!(called, :handed_calls) == n
     # A field through the receiver is the state's own value, in an assignment and in a condition: what
     # `self.record` writes and what a branch on it reads is `passes_record`, a count of the leaves, and not
     # the method's `record` of `constants`, which is `true` here. Each is what the name alone gives.

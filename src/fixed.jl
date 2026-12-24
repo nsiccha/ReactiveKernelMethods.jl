@@ -205,7 +205,8 @@ function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_
 end
 
 """
-    fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness())
+    fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
+                       observers=(), inputs=(;))
 
 Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
@@ -216,6 +217,12 @@ With `randomness=warmuphmc_randomness(:stream)` and a prototype built with
 momentum's factor of the metric are kernels of the package, and the target is
 the only function of the host that a round calls
 (see [`warmuphmc_randomness`](@ref)).
+
+`observers` and `inputs` are those of [`reactive_nuts_method`](@ref). On a chain the example is the
+input's value unless the prototype that a chain's state is made from has a field of the name. The chain
+keeps an observer's fields in its state: zero in a new state, and kept from one transition and one round
+to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
+and a setting of the prototype.
 """
 function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
         pieces=nothing, layers=(), observers=(), inputs=(;))
