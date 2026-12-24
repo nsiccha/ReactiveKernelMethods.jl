@@ -678,7 +678,9 @@ program it was.
   - A second name for a record that the header names, as `mine = pair` gives
     one, is no record of the observer's own: the observer reads through it,
     and a write through it is refused as a write through `pair` is. A copy,
-    `mine = copy(pair)`, has values of the observer's own.
+    `mine = copy(pair)`, is the observer's own: a field of it that is written
+    at a point holds what was written, and a field that nothing writes reads
+    as the value that was copied.
   - Still open: a field of an observer under the name of a phase point that
     no state of the method takes in its header is not refused. No method of
     the five builders has such a phase point. Each gives its method one

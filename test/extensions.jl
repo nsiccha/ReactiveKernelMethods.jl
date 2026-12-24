@@ -862,11 +862,13 @@ end
         mine.left = at
     end
 end
-# A record of the observer's own. `kept = copy(pair)` has values of its own, `kept_left` and `kept_right`,
-# which start each call as the values of `pair`, and `again = kept` is a second name for that same record.
-# A state that the observer holds is handed the record whole at the point, and its update assigns a field
-# of it. A record that is handed whole is held in no copy across the call, so the write arrives in the
-# observer's value, and a read through the second name shows it.
+# A record of the observer's own. `kept = copy(pair)` has the values of `pair` at the start of each call,
+# and `again = kept` is a second name for that same record. A state that the observer holds is handed the
+# record whole at the point, and its update assigns a field of it. A record that is handed whole is held in
+# no copy across the call, so the write arrives in the observer's value, and a read through the second
+# name shows it. The method keeps a quantity for a field of the copy that an update writes, here
+# `kept_right`. A field that no update writes is one quantity with the value it was copied from, so the
+# method has no `kept_left`: the observer reads that field into `copied`, a field of its own.
 @kernel sets_right() = begin
     set_right!(record, value) = begin
         record.right = value
@@ -880,6 +882,7 @@ end
     after_pace!(; at) = begin
         set_right!(filler, kept, at)
         shown = again.right
+        copied = kept.left
     end
 end
 
@@ -953,14 +956,15 @@ end
         "through another name for it, as `mine = pair` gives one", text)
     # A copy of the record is the observer's own, and a held state's update that is handed it whole writes
     # a field of it: `kept_right` is `at`, which is 3, where the copy began the call as `v`, which is 8.
-    # `kept_left` is `u` as copied, and the read through the second name gives what was written.
+    # The read through the second name gives what was written, and the field that nothing writes is `u`
+    # as copied, which is 7.
     ctx, method = built(keeps_pair)
     out = R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs),
-        (:at, :kept_left, :kept_right, :shown, :filler_filled)))
+        (:at, :kept_right, :shown, :copied, :filler_filled)))
     @test out.at == 3
-    @test out.kept_left == 7
     @test out.kept_right == 3
     @test out.shown == 3
+    @test out.copied == 7
     @test out.filler_filled == 1
 end
 
