@@ -1493,6 +1493,10 @@ Base.@nospecializeinfer function _kernel_defined(s, caller::Module, @nospecializ
     end
 end
 
+# How a refusal says a statement, on one line, and the place of it, on a line of its own.
+_statement_said(@nospecialize(x)) = replace(string(Base.remove_linenums!(deepcopy(x))),r"\s+" => " ")
+_place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)"
+
 # The refusal. Its first line has the update, the name and the statement, and
 # nothing that moves with the file: `test/extensions.jl` compares two of them.
 @noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
@@ -1500,10 +1504,10 @@ end
     update = isnothing(at) ? nothing : s.active[at]
     lhs, rhs = said.args
     # A condition has a name of the build's making, which is none of the text.
-    statement = Base.remove_linenums!(deepcopy(lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said))
+    statement = lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
-        " calls `$name` in `", replace(string(statement),r"\s+" => " "), "`, and nothing in its reach defines `$name`",
-        isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)", "\n",
+        " calls `$name` in `", _statement_said(statement), "`, and nothing in its reach defines `$name`",
+        _place_said(line), "\n",
         _undefined_advice(s,caller,name,update,_call_arguments(rhs,name)))))
 end
 function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
@@ -2020,6 +2024,111 @@ function _kernel_locals!(names, x)
     nothing
 end
 
+# ---- An argument that is assigned and not read again -----------------------
+#
+# What an update is told is held in a copy where its text assigns the name
+# (`_kernel_expand`, `_kernel_expanded`), so the assignment reaches no caller.
+# An update that reads the name afterwards uses the copy as a value of its own,
+# and one that returns it hands it back. One that does neither expected the
+# write to arrive, or says nothing: it is refused where the method is built.
+#
+# The text decides it, and one text has one answer in every build: a read
+# counts wherever the text can come to it after the assignment, in the next
+# round of a loop and in an arm that a build cuts. A read that only gives the
+# name its next value is none, as in `total += xs[i]` in a loop: the sum is
+# lost all the same.
+
+# The names among `names` that `x` reads. The name of a keyword or of a field
+# that `x` makes is no read, and neither is the variable of a generator.
+function _kr_reads!(reads::Set{Symbol}, x, names)
+    x isa Symbol && x in names && push!(reads,x)
+    x isa Expr && x.head !== :quote || return reads
+    foreach(a -> _kr_reads!(reads,a,names),x.head in (:kw,:(=)) ? x.args[2:end] : x.args)
+    reads
+end
+# Whether `x` calls an update or draws.
+_kr_calls_update(x) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
+    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS)) || any(_kr_calls_update,x.args))
+# The names that are read from `x` on, where `live` are those read after it.
+# Each assignment to a name that is not among those goes to `found`, as the
+# name, the statement and its line: the last one in the text comes first.
+# `loop` holds what is read where the loop around `x` ends and where its next
+# round begins.
+function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, loop=nothing)
+    before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,loop)
+    x isa Expr || return _kr_reads!(copy(live),x,names)
+    if x.head === :block
+        at, lines = line, Any[]
+        for a in x.args
+            a isa LineNumberNode && (at = a)
+            push!(lines,at)
+        end
+        for i in reverse(eachindex(x.args))
+            live = before(x.args[i],live,lines[i])
+        end
+        return live
+    elseif x.head in (:if,:elseif)
+        no = length(x.args) == 3 ? before(x.args[3],live) : live
+        return before(x.args[1],union(before(x.args[2],live),no))
+    elseif x.head in (:&&,:||)
+        return before(x.args[1],union(before(x.args[2],live),live))
+    elseif x.head in (:for,:while)
+        # What is read where a round begins grows until a pass over the loop adds nothing, and that pass counts.
+        head, body = x.args
+        again = live
+        while true
+            trial = Any[]
+            pass(y, after) = _kr_live!(trial,y,after,names,caller,line,(; leave=live,again))
+            entered = union(pass(body,again),live)
+            x.head === :while && (entered = pass(head,entered))
+            if issubset(entered,again)
+                append!(found,trial)
+                return x.head === :for ? _kr_reads!(copy(again),head,names) : again
+            end
+            again = union(again,entered)
+        end
+    elseif x.head === :return
+        return _kr_reads!(Set{Symbol}(),x,names)
+    elseif x.head in (:break,:continue) && !isnothing(loop)
+        return x.head === :break ? loop.leave : loop.again
+    elseif x.head === :local
+        return foldr(before,x.args; init=live)
+    elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
+        return before(macroexpand(caller,x),live)
+    elseif x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
+        lhs, rhs = x.args
+        assigned, after = Set{Symbol}(), copy(live)
+        for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,)), name in (Meta.isexpr(t,:parameters) ? t.args : (t,))
+            # `v[i] = x` and `s.field = x` use what the name holds.
+            name isa Symbol ? name in names && push!(assigned,name) : _kr_reads!(after,name,names)
+        end
+        unread = setdiff(assigned,after)
+        isempty(unread) || push!(found,(first(sort!(collect(unread))),x,line))
+        setdiff!(after,assigned)
+        # The value of a name that nothing reads: what it is computed from is not read for that name's own sake.
+        # An update that computes it may keep what it is told, so there each read counts.
+        own = lhs isa Symbol && !_kr_calls_update(rhs) ? unread : Set{Symbol}()
+        haskey(_kr_updates,x.head) && union!(after,setdiff(assigned,own))
+        # `a = b = x` gives `a` what `b` holds.
+        Meta.isexpr(rhs,:(=)) && _kr_reads!(after,first(rhs.args),names)
+        return setdiff(before(rhs,after),own)
+    end
+    _kr_reads!(copy(live),x,names)
+end
+# The first such assignment of an update, or nothing.
+function _kr_unread(name::Symbol, arguments, body, caller::Module, line)
+    endswith(String(name),'!') || return nothing
+    found = Any[]
+    _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
+    isempty(found) ? nothing : last(found)
+end
+@noinline _kernel_unread(update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode) = throw(ArgumentError(
+    "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
+    "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
+    "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
+    "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
+    "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."))
+
 # Arguments with a default are a name and the assignment that gives it.
 function _kr_signature(args, what)
     positional, keywords, defaults = Symbol[], Symbol[], Pair{Symbol,Any}[]
@@ -2155,7 +2264,9 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
         "the name marks statements that only save work (`if only_saves_work(c) ... end`); give the routine another name")
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
+    authored = body
     body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    unread = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -2195,10 +2306,12 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     # named is marked (`_kr_mark_known`); `single` decides nothing by now.
     once = Set{Symbol}(n for (n,count) in _assignments!(Dict{Symbol,Int}(),body)
         if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
-    built = _kr_mark_known(body,once,added,env)
+    built = _kr_block(_kr_mark_known(body,once,added,env),env,line,caller,false)
+    # The text is read whole, and refused by whoever builds a method with it.
+    isnothing(unread) || (built = _kr_call(:_kernel_unread,QuoteNode(name),QuoteNode.(unread)...))
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
-        Expr(:->,env,_kr_block(built,env,line,caller,false)),
+        Expr(:->,env,built),
         Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,

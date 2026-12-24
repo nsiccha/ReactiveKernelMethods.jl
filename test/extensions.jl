@@ -2557,6 +2557,20 @@ end
         log_step += acceptance
     end
 end
+# A rule that tells an update of its own a value of its own, and the update assigns the name it is told.
+@kernel rule_that_loses(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    raise!(told) = begin
+        told = told + 1
+    end
+    fit!(acceptance) = begin
+        raise!(log_step)
+    end
+end
 # `phase` is a value of the chain, which no rule is given.
 @kernel rule_that_peeks(log_step; target) = begin
     step = exp(log_step)
@@ -2703,6 +2717,11 @@ end
     @test occursin("the state `rule_that_overwrites`, held in place of `dual_averaging`, writes `acceptance_rate` in its " *
         "update `fit!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_overwrites)))
+    # An update that is told a value of the rule's own writes nothing that is not the rule's, and what it
+    # assigns is its copy of the value: the refusal is the one that any other text meets.
+    @test startswith(refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_loses)),
+        "ArgumentError: `raise!` assigns `told`, the name of one of its arguments, in `told = told + 1`, and nothing else in " *
+        "it reads `told` after that")
     # Nor through a state that the rule holds and that has nothing of its own. The check of that state's
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
@@ -3072,8 +3091,7 @@ end
     end
 end
 # Two states that are given nothing where they are held. The update of each is told `told_turn`, a field of
-# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it. The
-# observer's own text adds two at each leaf.
+# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it.
 @kernel tells_two() = begin
     wiper = clears_told()
     adder = counts_told()
@@ -3319,20 +3337,17 @@ end
     @test read!(told, :heard_again) == read!(told, :heard_total)
     @test read!(told, :heard_total) ≈ read!(both, :sum_total)
     # Two states whose updates are both told one field of the observer's own, and both assign the name they
-    # are told, are built: nothing was given where they are held, so neither keeps its values where the
-    # other does. Both updates run at every leaf. The field keeps what the observer's own text gave it, two
-    # for each leaf: a value that is told at a call is held in a copy across the call where the update can
-    # overwrite it, and the update's assignment changes that copy. Were the two assignments to arrive in
-    # the order of the calls, the field would be 1 after each leaf; the first alone would leave 0 and the
-    # second alone three for each leaf.
-    # This holds the rule of 0.1.93 as it is found, for an argument of an update in any text: nobody
-    # decided it, and it was found by reading. Another outcome here says that the reading is wrong, and
-    # goes to the one who rules on the base language before anything is repaired.
-    turning = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
-    turned = reactive_nuts_state(turning; EXT_ARGS...)
-    run!(turned, turning)
-    @test read!(turned, :wiper_cleared) == read!(turned, :adder_counted) == 1
-    @test read!(turned, :told_turn) == 2n
+    # are told. Such an assignment changes the copy in which the value is held across the call, and the field
+    # would keep what the observer's own text gave it, two for each leaf. So the first of the two updates is
+    # refused, as in any other text: the field is the observer's own, and no check of an extension meets it.
+    text = try
+        reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test startswith(text, "ArgumentError: `clear!` assigns `x`, the name of one of its arguments, in `x = zero(x)`, and " *
+        "nothing else in it reads `x` after that")
     # A routine of the observer's module that is handed a state at a point calls that state's update: the
     # state counts as the one does whose update the point calls itself, once for each leaf.
     calling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(leaf_calls,))

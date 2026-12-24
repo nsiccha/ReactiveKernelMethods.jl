@@ -196,6 +196,12 @@ and a method's name says what the method does:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
   and its line.
+- An assignment to the name of an argument changes the update's own copy of
+  what it was told, and not the caller's value. An update that assigns the
+  name and then neither reads it for anything else nor returns it is refused
+  when the method is built. To change the caller's value, return the new one
+  (`x = add!(x, y)`), or hand the update the state and write through a dot
+  (`s.x = ...`).
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build

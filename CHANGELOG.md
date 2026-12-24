@@ -507,6 +507,39 @@ this file. An entry that breaks something a dependant relies on says
   is near.
 - Tested in `test/states_together.jl`.
 
+### An argument that an update assigns and does not read again is refused
+
+- **Breaking: such an update is no longer built.** What an update is told is
+  held in a copy where its text assigns the name, so
+
+  ```julia
+  add!(total, xs) = begin
+      for i in eachindex(xs)
+          total += xs[i]
+      end
+  end
+  ```
+
+  was built up to 0.1.95, and left the caller's `total` as it was. The build
+  now refuses an update that assigns the name of an argument and reads it
+  nowhere after that. A read that only gives the name its next value, as
+  here, does not count. The refusal names the update, the argument and the
+  statement, with the file and the line below. It holds for a method of a
+  state, for a free update, and for the rules and the observers of another
+  package.
+- What to change. Return the value and let the caller take it, as in
+  `total = add!(total, xs)`; or assign a field of the state's own, under
+  another name than the argument's; or hand the update the state and write
+  through a dot, as in `s.total += xs[i]`.
+- What is built as before: an update that reads the name after the
+  assignment, wherever its text can come to the read, also in the next round
+  of a loop and in an arm that a build cuts; one that returns the name; and
+  every write through a state or a record that is handed whole. `x[i] = v`
+  and `copy!(x, v)` on an argument are taken as before. They change the
+  update's copy too, where `x` is a value and no record.
+- Tested in `test/update_syntax.jl` and, for a rule and an observer, in
+  `test/extensions.jl`.
+
 ## 0.1.95
 
 ### What changes for a text that built before

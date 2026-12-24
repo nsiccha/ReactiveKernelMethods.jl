@@ -1175,6 +1175,89 @@ end
         step!(m)
     end
 end
+# What an update does with the name of an argument. Each entry hands its update `a`, a value of the state.
+@kernel raise_handed!(state) = begin
+    state.a = state.a + 1
+end
+@kernel lose_free!(state, x) = begin
+    x = x + state.a
+end
+@kernel give_free!(x) = begin
+    x = x + 1
+    return x
+end
+@kernel told(a, xs) = begin
+    lose!(x) = begin
+        x = x + 1
+    end
+    # The next round reads `total` for its own next value alone, and the sum is lost.
+    total!(total, terms) = begin
+        for i in eachindex(terms)
+            total += terms[i]
+        end
+    end
+    # The other arm reads the name, and no path leads there from the assignment.
+    other_arm!(x) = begin
+        if a > 0
+            x = 2x
+        else
+            a = x
+        end
+    end
+    use!(x) = begin
+        x = x + 1
+        a = 10x
+    end
+    round!(x) = begin
+        for i in 1:3
+            a += x
+            x = 2x
+        end
+    end
+    # The build cuts the arm that reads the name. The text is the same in every build, and so is the answer.
+    cut!(x) = begin
+        x = x + 1
+        if isnothing(xs)
+            a = x
+        else
+            a += 5
+        end
+    end
+    give!(x) = begin
+        x = x + 1
+        return x
+    end
+    loses!() = begin
+        lose!(a)
+    end
+    totals!() = begin
+        total!(a, xs)
+    end
+    in_other_arm!() = begin
+        other_arm!(a)
+    end
+    frees!() = begin
+        lose_free!(__self__, a)
+    end
+    uses!() = begin
+        use!(a)
+    end
+    rounds!() = begin
+        round!(a)
+    end
+    cuts!() = begin
+        cut!(a)
+    end
+    gives!() = begin
+        a = give!(a)
+    end
+    gives_free!() = begin
+        a = give_free!(a)
+    end
+    hands!() = begin
+        raise_handed!(__self__)
+    end
+end
 # The name is written at the end of a round, and the next round reads it.
 @kernel sized_round(a, xs, n, rounds) = begin
     go!() = begin
@@ -1242,6 +1325,9 @@ end
     # A parameter of an update of the state is the name that the call gave.
     set!(flag) = begin
         flag = a > 100
+        if flag
+            a += 1
+        end
     end
     handed!() = begin
         set!(fast)
@@ -1505,6 +1591,7 @@ end
     # A parameter that the call leaves out and whose default is `nothing`.
     own_first!(frame=nothing) = begin
         frame = frame + a
+        a = frame
     end
     own_first_value!() = begin
         own_first!()
@@ -1526,6 +1613,9 @@ end
     record_later!(frame=nothing) = begin
         if a > 0
             frame = (; shift=x[1])
+        end
+        if !isnothing(frame)
+            a += frame.shift
         end
     end
     record_under_condition!() = begin
@@ -2733,4 +2823,35 @@ end
     bindings = (; given=x -> x)
     @test_throws r"given is a function given in `bindings`.*by position" build(:bound!, :x; bindings)
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
+end
+
+@testset "an argument that an update assigns and does not read again is refused where the method is built" begin
+    build(name) = compile_state_transition(UpdateSyntax.told, name, (; a=1.0, xs=[1.0, 2.0]); outputs=(:a,))
+    # An assignment to the name of an argument changes the update's copy of what it was told. The first line
+    # says the update, the name and the statement, and the place stands below it.
+    @testset "$name" for (name, update, argument, statement) in ((:loses!, "lose!", "x", "x = x + 1"),
+            (:totals!, "total!", "total", "total += terms[i]"), (:in_other_arm!, "other_arm!", "x", "x = 2x"),
+            (:frees!, "lose_free!", "x", "x = x + state.a"))
+        text = try
+            build(name)
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test first(split(text, '\n')) == "ArgumentError: `$update` assigns `$argument`, the name of one of its arguments, in " *
+            "`$statement`, and nothing else in it reads `$argument` after that"
+        @test occursin("update_syntax.jl:", text)
+        # The ways that work: the value returned, a field of the state's own, the state handed whole.
+        @test occursin("Return the value and let the caller take it, as in `$argument = $update(...)`; assign a field of the " *
+            "state's own, under another name than the argument's; or have the update handed the state that holds the value, " *
+            "and write through a dot, as in `s.$argument = ...`.", text)
+    end
+    # Built: the name is read after the assignment, in the next round of a loop, or in an arm that the build
+    # cuts; the update returns it; or it is handed the state whole, and the write arrives.
+    @testset "$name" for (name, expected) in ((:uses!, 20.0), (:rounds!, 8.0), (:cuts!, 6.0), (:gives!, 2.0),
+            (:gives_free!, 2.0), (:hands!, 2.0))
+        s = build(name)
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
 end
