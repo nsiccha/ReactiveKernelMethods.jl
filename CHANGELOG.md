@@ -549,7 +549,9 @@ this file. An entry that breaks something a dependant relies on says
   step size that is not finite and positive, whatever the decoherence length:
   "step_size must be finite and positive".
 - **Breaking: every number that the constructor refuses is refused at a call
-  too,** by `run!` and by `transition!`, in the constructor's words. In 0.1.95
+  too,** by `run!` and by `transition!`, in the constructor's words, but for
+  an `n_length` above the `capacity` of the build, which runs `capacity` steps
+  as before. In 0.1.95
   a call took them: a step size of `NaN` left the direction `NaN` and the
   position where it was; with `trust = 0` no step's energy error moved the
   step size; `energy_error_target = 0` counted every step as failed;
@@ -570,7 +572,9 @@ this file. An entry that breaks something a dependant relies on says
   and the docstrings say it: the interpreter walks the row it is given, and
   compiled Julia refuses one whose number of stages is not the build's, with
   a `DimensionMismatch` that names `kicks`. Name the scheme where the method
-  is built, with `splitting`. `control` is not held to the build either.
+  is built, with `splitting`. The same holds for a `control` of another size,
+  which compiled Julia takes where `prepare_julia(method; data=(:control,))`
+  names it.
 - **A number of a call is converted as the constructor converts it,** as for
   `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
   size one. Compiled Julia refused it with "expected a scalar of type
@@ -587,6 +591,38 @@ this file. An entry that breaks something a dependant relies on says
 - Tests: `test/mclmc.jl`, "a call is refused what the constructor refuses, in
   the same words", "a call with a row of another number of stages" and "a step
   with a cached target is given the target with the position".
+
+### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken
+
+- **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
+  the position, the log density or its gradient is not finite.** From such a
+  start no step was ever taken: the chain stood still, and the tuning
+  returned the `scale` it was given and a step size that every step had made
+  smaller, as if it had tuned. Give a start at which the target and its
+  gradient are finite; `finite_start_method` draws one.
+  - A `position` with a NaN or an infinity is refused where the method is
+    built and at a call of `run!` or `transition!`: "position must be finite,
+    as the chain starts there; position[2] is NaN". So is a `cached` target
+    that is not finite, with its value.
+  - A build never evaluates the target, so the target's value at a finite
+    position is refused where the method runs, before its first step: "the log
+    density at the start is not finite, ..." or "the gradient at the start is
+    not finite, ...". This holds in every form. It is an `ArgumentError` in
+    Julia; the JAX module raises it as its runtime checks do, and with the
+    default `runtime_checks = :raise` a raise in one lane of `jax.vmap` ends
+    the call for every lane; the C++ function returns the status 1 and no
+    message.
+- **The tuning returns three more outputs,** `n_step_size_failed`,
+  `n_scale_failed` and `n_length_failed`: the numbers of steps of its three
+  stages that were not taken, because their energy error was not finite.
+  Before, a tuning in which a third of the steps failed looked like any
+  other. They stand after `rng`. **Breaking for Python callers of the JAX
+  module that unpack its results into eight names:** there are eleven now;
+  take them by name from `OUTPUTS`.
+- Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
+  counts the steps it did not take, for each stage", "a step of the third
+  stage that is not taken adds no distance" and the sets of the JAX modules
+  and of the compiled C++.
 
 ### `transition!` binds a function that it is handed
 
