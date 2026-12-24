@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.96
+## 0.1.97
 
 ### The scale of an HSGP cell is BayesianRegressionModels' function
 
@@ -32,7 +32,7 @@ this file. An entry that breaks something a dependant relies on says
   record, `adaptive_centering_log_scale`, which a frame calls. This package
   has no formulas for the spectra any more.
 - **New: a Matérn HSGP term is centred** (`cov=:matern32` and the other
-  orders). Up to 0.1.95 `brm_centering_kernels` refused such a model with
+  orders). Up to 0.1.96 `brm_centering_kernels` refused such a model with
   `unsupported HSGP spectrum matern`. A spectrum or a hyperparameter kind that
   BayesianRegressionModels adds later is covered once its function has it; a
   record the function has no formula for is refused there, with an
@@ -42,13 +42,18 @@ this file. An entry that breaks something a dependant relies on says
   0.3.160 is the first with `adaptive_centering_scale_table` and
   `adaptive_centering_log_scale`. The test and held-out panel projects pin it.
 - **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
-  BayesianRegressionModels loaded.** Up to 0.1.95 rows written by hand built a
+  BayesianRegressionModels loaded.** Up to 0.1.96 rows written by hand built a
   frame with the package alone. Without BayesianRegressionModels the call now
   raises an `ArgumentError`: "an HSGP centering cell takes its scale from
   BayesianRegressionModels' `adaptive_centering_log_scale`: load that package
   (`using BayesianRegressionModels`)". `brm_centering_kernels` is a method of
   the extension and has the package loaded. Rows without an HSGP cell build as
   before.
+- **Breaking, for rows written by hand only: a `:car` or `:cdar` cell whose
+  hyperparameter has `kind=:log_predictor` is refused** (`unsupported
+  centering hyperparameter kind log_predictor`). Up to 0.1.96 such a row
+  built, because the field cells read their hyperparameters as the HSGP cells
+  did. BayesianRegressionModels gives these cells bounded records only.
 - To emit a frame with HSGP cells (`jax_kernels`, `cpp_source`),
   ReactiveKernels reads the source of that function from
   BayesianRegressionModels' ReactiveKernels extension, which loads once
@@ -61,9 +66,10 @@ this file. An entry that breaks something a dependant relies on says
   decides whether a cell is on its floor (a spectral log scale at or below
   -110) on the single-precision number, natively as in an emitted program.
 - The package calls no function of SpecialFunctions any more (it called
-  `besselix` for the periodic spectrum). The entries in `[deps]`, `[sources]`
-  and `[compat]` stay: ReactiveKernels needs the same fork, and the projects
-  of this repository name it through them.
+  `besselix` for the periodic spectrum). Its entries in `[deps]`, `[sources]`
+  and `[compat]` stay in this version. The package's own code needs none of
+  them any more, and ReactiveKernels has SpecialFunctions as a weak dependency
+  only; taking a dependency out is a change of its own.
 - Tests: `test/brm_centering.jl` holds the map, its inverse, the Jacobian and
   the geometry of a Matérn term, of a term over space and a period and of a
   grouped term with a covariate slope to BayesianRegressionModels' own map,
