@@ -918,8 +918,8 @@ this file. An entry that breaks something a dependant relies on says
 
 ### An argument that an update assigns and does not read again is refused
 
-- **Breaking: such an update is no longer built.** What an update is told is
-  held in a copy where its text assigns the name, so
+- **Breaking: such an update is no longer built.** A plain value that an
+  update is told is held in a copy where its text assigns the name, so
 
   ```julia
   add!(total, xs) = begin
@@ -931,17 +931,23 @@ this file. An entry that breaks something a dependant relies on says
 
   was built up to 0.1.95, and left the caller's `total` as it was. The build
   now refuses an update that assigns the name of an argument and reads it
-  nowhere after that. A read that only gives the name its next value, as
-  here, does not count. The refusal names the update, the argument and the
-  statement, with the file and the line below. It holds for a method of a
-  state, for a free update, and for the rules and the observers of another
-  package.
+  nowhere after that, where the call gives the argument as a plain value: a
+  number, an array or `nothing`. A read that only gives the name its next
+  value, as here, does not count. The refusal names the update, the argument
+  and the statement, with the file and the line below. It holds for a method
+  of a state, for a free update, and for the rules and the observers of
+  another package.
 - **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
   argument that the call gives as a plain value, and nothing in the update
   reads `x` afterwards. The copy took the write, and the caller's array
-  stayed as it was. A record or a state that is handed whole takes the
-  write, as in `copy!(z, z0)` for a phase point `z`, so one text can be built
-  for one call and refused for another.
+  stayed as it was.
+- **What the refusals pass over:** an argument that holds a record, as a
+  phase point is, a named tuple or a random stream. A method of a state that
+  is handed `z` whole writes the caller's fields with `z = z0` and with
+  `copy!(z, z0)`, and `r = (; r..., counter=0)` sets the caller's stream. So
+  one text can be built for one call and refused for another. In a free
+  update an assignment to the name of a record is refused as before, in the
+  words that it "would name another record".
 - What to change. Return the value and let the caller take it, as in
   `total = add!(total, xs)`; or assign a field of the state's own, under
   another name than the argument's; or hand the update the state and write
