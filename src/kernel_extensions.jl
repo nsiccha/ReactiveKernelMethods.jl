@@ -1428,6 +1428,7 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
     length(parts) == 1 ? only(parts) : Sequence(parts...)
 end
 Base.@nospecializeinfer function _kernel_writes!(writes, s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
+    writes isa _Changes && (writes.any = true)      # also where nothing listens in this build
     for listener in p.listeners
         _kernel_writes!(writes, _kernel_reading(s, listener.reader), listener.routine,
             _listener_arguments(p, listener, args, kws)...)

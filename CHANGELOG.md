@@ -286,8 +286,8 @@ written into) is cut here to what this rule adds.
     - A branch that the build decides, as by the length of an array, is no
       such path. An argument that holds a number or an array has the caller's
       value on every path, and may be assigned on some.
-  - **Breaking, and refused where the definition is read:** a call of such a
-    method that stands alone as a statement, as `reset()` here:
+  - **Breaking, and refused where the call is built:** a call of such a method
+    that stands alone as a statement and changes nothing, as `reset()` here:
 
     ```julia
     reset() = begin
@@ -300,19 +300,25 @@ written into) is cut here to what this rule adds.
     ```
 
     Up to 0.1.95 the call set the state's `best`. Now `best` is the method's
-    own, and the call would change nothing without a word. Name the method
-    with `!`, or use what it returns. A call that can do more than the text
-    of the state shows is taken: of a method that draws, of one that a layer
-    may replace or that calls such a one, and of one that calls a name which
-    its module does not have.
+    own, and the call would change nothing without a word. The same for a
+    method of a state that another state holds, called as `reset(inner)`. Name
+    the method with `!`, or use what it returns.
+    - **Built:** a call that draws, since it moves the stream; one that opens a
+      point, where an observer may listen; one of `turns`, which a layer may
+      replace; and one of an argument, as `f(x)` in an update that is handed
+      `f`.
+    - **Built too:** a call of a method that calls a function given in
+      `bindings`. It is called each time the line runs, and it may do more than
+      return a value. A kernel is pure, also one given in `bindings`, and a
+      function of the module is taken for pure. If one prints, give the call a
+      name, as in `shown = note(x)`: then it is built.
   - **Not refused, and it can give other numbers:** `y = both()`, where
     `both` returns a value and also assigns a name of the state, as in
     `best = x`. The state's `best` was set by that call up to 0.1.95, and
-    now it stays. The same for a lone call of a method that is taken by the
-    line above, and for a method of a state that another state holds, called
-    as `reset(inner)`. **What to look for:** a method without `!` that
-    assigns a name which the state has. If it is to set it, give the method
-    a name with `!`.
+    now it stays. The same for a call that stands alone and draws, or that
+    calls a function given in `bindings`. **What to look for:** a method
+    without `!` that assigns a name which the state has. If it is to set it,
+    give the method a name with `!`.
   - **Refused where the call is built:** a method without `!` that writes a
     field of the state, an entry of a field or of an argument (`v[1] = x`),
     or a field of a stream (`rng.counter = 0`), itself or through a routine

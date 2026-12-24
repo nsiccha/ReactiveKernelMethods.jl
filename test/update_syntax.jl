@@ -1579,6 +1579,91 @@ end
     end
 end
 
+# Calls that stand alone as a statement. A method without `!` owns every name that it assigns, so all that such a call
+# can change is a stream that it draws from.
+@kernel chances(rng, seen) = begin
+    step() = begin
+        coin = rand(rng)
+        return coin
+    end
+    reset() = begin
+        seen = 0.0
+    end
+end
+twice_of(x) = 2x
+@kernel hand_over!(t, act) = begin
+    act(t.v)
+    t.y += 1
+end
+@kernel lone_calls(y, v, rng, seen) = begin
+    inner = chances(; rng, seen)
+    dotted(x) = 2 .* x
+    dotted!() = begin
+        dotted(v)
+        y += 1
+    end
+    clear() = begin
+        seen = y
+    end
+    clear!() = begin
+        clear()
+        y += seen
+    end
+    reset!() = begin
+        reset(inner)
+        y += seen
+    end
+    plain(x) = twice_of(x)
+    plain!() = begin
+        plain(y)
+        y += 1
+    end
+    short!() = begin
+        y += 1
+        y > 1 && dotted(v)
+    end
+    through() = begin
+        clear()
+        kept = y
+        return kept
+    end
+    nested!() = begin
+        y = through()
+    end
+    noted(x) = opaque(x)
+    noted!() = begin
+        noted(y)
+        y += 1
+    end
+    noted_within(x) = 1 + 2 * opaque(x)
+    noted_within!() = begin
+        noted_within(y)
+        y += 1
+    end
+    jitter() = rand(rng)
+    jitter!() = begin
+        jitter()
+        y += rand(rng)
+    end
+    step!() = begin
+        step(inner)
+        y += rand(rng)
+    end
+    turns(u) = dot(u, u) < 0
+    turns!() = begin
+        turns(v)
+        y += 1
+    end
+    turned(u) = turns(2 .* u)
+    turned!() = begin
+        turned(v)
+        y += 1
+    end
+    handed!() = begin
+        hand_over!(__self__, dotted)
+    end
+end
+
 # ---- a kernel at every slice of an axis ----------------------------------
 @kernel projection(x, w) = begin
     reach = dot(w, x)
@@ -3011,27 +3096,6 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     a = raised()
                 end
             end)),
-        # Up to the version before, `best` was the state's and this call set it.
-        "a call that does nothing" => ("`reset()` stands alone as a statement and changes nothing: a method without `!` owns " *
-            "every name that it assigns, and what this call computes is lost. Name the method `reset!` if it is to change " *
-            "the state. Or let it return what it computes, and give that a name, as in `value = reset()`",
-            :(@kernel tracker(x, best) = begin
-                reset() = begin
-                    best = x
-                end
-                step!() = begin
-                    reset()
-                    x = x + best
-                end
-            end)),
-        "such a call in the short form of an `if`, last in the text" => ("`doubled(x)` stands alone as a statement and changes nothing",
-            :(@kernel tracker(x, best) = begin
-                doubled(y) = 2 * dot(y, y)
-                step!() = begin
-                    x = x + best
-                    x > 1 && doubled(x)
-                end
-            end)),
         "a count kept by a method without `!`" => ("the method `counted` reads `n` before it assigns it. A method without `!` owns every name",
             :(@kernel counts(n) = begin
                 counted() = begin
@@ -3042,22 +3106,57 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     )
         @test_throws text macroexpand(S, definition)
     end
-    # A call that stands alone is taken where it can do something that the text of the state does not show: the method
-    # draws, it calls a point for a listener, a layer may replace it or a routine that it calls, or it calls a name that
-    # can stand for a method of a held state. The package opens no routine under another name.
-    @testset "a call of `$(first(m.args[1].args))` that stands alone is taken" for m in (:(moved(r) = randn(r)), :(told(z) = observe!(z)),
-            :(turns(u) = dot(u, u) < 0), :(turned(u) = turns(2 .* u)), :(jittered(u) = noise(inner) * u))
-        opened = m.args[1].args[1] === :turned ? [:(turns(u) = dot(u, u) < 0)] : []
-        call = Expr(:call, m.args[1].args...)
-        @test macroexpand(S, :(@kernel tracker(x, z, u, r, inner) = begin
-            $(opened...)
-            $m
-            step!() = begin
-                $call
-                x = x + 1
+    # A call that stands alone and changes nothing. Up to the version before, the names that such a method assigns were the
+    # state's, and the call set them.
+    @testset "a call that stands alone and changes nothing is refused" begin
+        calls = Float64[]
+        opaque = x -> (push!(calls, x); 2x)
+        doubling = PureKernel(S.two_times; have=(:x,), want=:value)
+        alone(update; opaque=opaque, outputs=(:y,)) = compile_state_transition(S.lone_calls, update,
+            (; y=1.0, v=[1.0, 2.0], rng=random_stream(3, 2), seen=5.0); outputs, bindings=(; opaque))
+        said(update; kw...) = try
+            alone(update; kw...)
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        # An operator with a dot, a name of the state's, the method of a held state, a function of the module, the short
+        # form of an `if`, and a method that calls such a one.
+        @testset "$update" for (update, method) in (:dotted! => :dotted, :clear! => :clear, :reset! => :reset, :plain! => :plain,
+                :short! => :dotted, :nested! => :clear)
+            text = said(update)
+            @test occursin(Regex("`$method\\(\\.\\.\\.\\)` stands alone as a statement \\(at [^)]*update_syntax\\.jl:[0-9]+\\) and " *
+                "changes nothing: a method without `!` owns every name"), text)
+            @test occursin("Name the method `$(method)!` if it is to change the state. Or let it return what it computes, and " *
+                "give that a name, as in `value = $method(...)`", text)
+        end
+        # A kernel is pure, also where it is given in `bindings`. A function given there may do more than return a value:
+        # the call is built, and it is made each time the line runs.
+        @test occursin("`noted(...)` stands alone as a statement", said(:noted!; opaque=doubling))
+        @testset "$update calls a function of `bindings`" for update in (:noted!, :noted_within!)
+            empty!(calls)
+            s = alone(update)
+            @test isempty(calls)
+            @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 2.0
+            @test calls == [1.0, 1.0]
+        end
+        # A draw moves the stream: that of the state, in a method of its own and in one of a state that it holds. The
+        # second has the name of a function of Julia.
+        @testset "$update draws" for update in (:jitter!, :step!)
+            s = alone(update; outputs=(:y, :rng))
+            for out in (run!(s), transition!(prepare_julia(s)))
+                @test out.y == 1 + ReactiveKernels.random_uniform(Int64(3), Int64(3))
+                @test out.rng == random_stream(3, 4)
             end
-        end)) isa Expr
+        end
+        # A layer may replace `turns`, and an update may be handed a method that changes something. A point that nothing
+        # listens to is in `test/extensions.jl`.
+        @testset "$update" for update in (:turns!, :turned!, :handed!)
+            s = alone(update)
+            @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 2.0
+        end
     end
+    # The package opens no routine under another name.
     @test ReactiveKernelMethods._NUTS_OPEN === ReactiveKernelMethods._OPEN_ROUTINES
     # `(r=2.0, b=3.0)` is a named tuple and assigns neither `r` nor `b`: the method reads the state's `r`.
     @testset "a named tuple without `;` assigns nothing" for parts in (:((r=2.0, b=3.0)), :((; r=2.0, b=3.0)))

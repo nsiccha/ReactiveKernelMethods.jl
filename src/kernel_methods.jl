@@ -178,9 +178,10 @@ mutable struct _BuildFacts
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
     unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
+    outside::Int                     # how many calls of a function of `bindings` that is no kernel the updates have made so far (`_kernel_alone`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[], Dict{Symbol,String}())
+    Set{Symbol}(), Any[], Dict{Symbol,String}(), 0)
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -342,8 +343,19 @@ struct _BesideDraws
     slots::Set{Symbol}
 end
 Base.push!(writes::_BesideDraws, slot::Symbol) = (push!(writes.slots, slot); writes)
+# Whether a routine can change anything, for a call that stands alone (`_kernel_alone`). A draw is a change, since it moves
+# its stream. So are the two that write nothing in one build and something in another: a point, which a listener may
+# hear, and a routine that a builder opens to a layer.
+mutable struct _Changes
+    any::Bool
+end
+Base.push!(changes::_Changes, ::Symbol) = (changes.any = true; changes)
+# The routines that a builder of this package opens to a layer. A state does not say that a builder opens one of its
+# methods, so the name is asked.
+const _OPEN_ROUTINES = (:turns,)
 Base.@nospecializeinfer function _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
     writes isa _BesideDraws && _is_draw(f) && return
+    writes isa _Changes && f.name in _OPEN_ROUTINES && return (writes.any = true; nothing)
     formals, _ = _kernel_formals(f, args, kws)
     # These locals cannot designate any caller-visible field, even if the
     # caller owns a field with the same name.
@@ -681,6 +693,30 @@ Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize
 end
 Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,_MemberMethod}), @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s,f,args,kws))
+
+# The call of `name`, which has no `!`, that stands alone as a statement; `place` is its line. A method without `!` owns
+# every name that it assigns, so a call that can change nothing is lost. Up to 0.1.96 it set the state's value of such
+# a name, and the text would go on without it and say nothing.
+#
+# What the call can change is collected as before every call. One thing the build does not see: what a function of
+# `bindings` does besides its result. It is called each time the line runs, and it may print, or keep something, so a
+# method that calls one is built. A kernel is pure, and so is any other function that an equation names.
+#
+# An update that calls its argument, as `go!(t, f) = f(t.x)`, may be handed another one that changes something.
+Base.@nospecializeinfer function _kernel_alone(s, name::Symbol, place::String, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
+    f isa Union{_KernelRoutine,_MemberMethod} && !isnothing(_kernel_routine(f).own) && !haskey(s.arguments,name) ||
+        return _kernel_invoke(s,f,args,kws)
+    changes = _Changes(false)
+    _kernel_writes!(changes,s,f,args,kws)
+    facts = s.source.build
+    before = facts.outside
+    body = _kernel_invoke(s,f,args,kws)
+    changes.any || facts.outside > before || throw(ArgumentError(
+        "`$name(...)` stands alone as a statement$(isempty(place) ? "" : " (at $place)") and changes nothing: a method " *
+        "without `!` owns every name that it assigns, and what this call computes is lost. Name the method `$(name)!` if " *
+        "it is to change the state. Or let it return what it computes, and give that a name, as in `value = $name(...)`"))
+    body
+end
 
 # The names of a kernel's fields here, and the ports it is asked for. An input
 # that `groups` gives another name reads that quantity. It may depend on the
@@ -1470,6 +1506,9 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
     operands = Any[args...]
     passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
+    called = Symbol[operands[i] for i in eachindex(operands) if passed[i]]
+    bound && push!(called,_kernel_called(s,f)::Symbol)
+    any(n -> !(getfield(s.bindings,n) isa Union{PureKernel,ReactiveKernels.KernelSpec}),called) && (s.source.build.outside += 1)
     bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home)
     actual = bound ? _kernel_called(s,f)::Symbol : f
     given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,caller,f)
@@ -1626,7 +1665,8 @@ function _kr_argument(x,env,caller; peek=false)
     x isa Symbol && return _kr_call(:_kernel_argument,env,QuoteNode(x),_kr_outer(x,caller))
     _kr_member(x,env; peek)
 end
-function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
+# `line` is that of the statement, for a call that stands alone.
+function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
         isnothing(writes) || return _kr_call(:_kernel_write!,writes,_kr_member(x.args[2],env))
@@ -1654,9 +1694,12 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
             QuoteNode(receiver isa Symbol ? receiver : nothing))
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
-    isnothing(targets) ? _kr_call(:_kernel_invoke,env,actuals...) :
-        _kr_call(:_kernel_call_values,env,_kr_targets(targets,env),actuals...)
+    isnothing(targets) || return _kr_call(:_kernel_call_values,env,_kr_targets(targets,env),actuals...)
+    endswith(String(name),"!") ? _kr_call(:_kernel_invoke,env,actuals...) :
+        _kr_call(:_kernel_alone,env,QuoteNode(name),_kr_place(line),actuals...)
 end
+_kr_place(::Nothing) = ""
+_kr_place(line::LineNumberNode) = isnothing(line.file) ? "" : "$(line.file):$(line.line)"
 _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,env) for t in targets)...)
 
 # An assignment between names moves whole records where they stand for one.
@@ -1901,7 +1944,7 @@ function _kr_block(x, env, line, caller, derived)
         return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
     elseif x.head === :call
         derived && _kr_no_step("`$x` stands by itself", "call")
-        return _kr_invoke(x,env,caller)
+        return _kr_invoke(x,env,caller; line)
     end
     throw(ArgumentError("unsupported reactive method statement $x"))
 end
@@ -2174,7 +2217,7 @@ function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
     if x isa Symbol
         x in reached.some || push!(found.early, x)
         line = found.line[]
-        x in reached.every || push!(found.open, x => (isnothing(line.file) ? "" : "$(line.file):$(line.line)"))
+        x in reached.every || push!(found.open, x => _kr_place(line))
     elseif x isa LineNumberNode
         found.line[] = x
     elseif x isa Pair                           # a field of `kr_record`: its name => its value
@@ -2260,8 +2303,7 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
     nothing
 end
 
-function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), idle=Set{Symbol}(),
-        single=Set{Symbol}())
+function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -2269,7 +2311,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         "the name marks statements that only save work (`if only_saves_work(c) ... end`); give the routine another name")
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
-    body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure,idle)
+    body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -2357,7 +2399,7 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
     writes a field of the state, an entry of an argument or a field of a
     stream is refused, also where a routine that it calls does it, and so is
     one that assigns the name of an argument that holds a stream or another
-    named tuple. A call of it that stands alone as a statement and can change
+    named tuple. A call of it that stands alone as a statement and changes
     nothing is refused too.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
@@ -2414,7 +2456,6 @@ macro kernel(given)
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(defs,first.(replaces))
-    idle = _idle_methods(defs,pure_methods,__module__)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
     env = gensym(:scope)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
@@ -2425,8 +2466,7 @@ macro kernel(given)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?
-        (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,)), idle=setdiff(idle,(:next,))) :
-        (; methods, pure=pure_methods, idle)
+        (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,))) : (; methods, pure=pure_methods)
     layered = first.(replaces)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; named(x)...,single,own=_kr_owns(x,layered))) for x in defs)...))

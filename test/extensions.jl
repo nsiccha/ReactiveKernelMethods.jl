@@ -825,6 +825,21 @@ end
         after_pace!(; at)
     end
 end
+# The same point, opened by a method without `!` that does nothing else, and an observer that listens there.
+@kernel tells(k) = begin
+    told(n) = begin
+        after_pace!(; at=n)
+    end
+    pace!() = begin
+        told(k)
+        at = k + 1
+    end
+end
+@kernel hears() = begin
+    after_pace!(; at) = begin
+        heard = at
+    end
+end
 # The equations of `given_draws` (test/update_syntax.jl) in an observer: an
 # entry at a computed index, and two entries inside a larger expression.
 # `draws` is a record of arrays that the method's caller gives.
@@ -932,6 +947,21 @@ end
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+# A call of a method without `!` that stands alone and changes nothing is refused (test/update_syntax.jl). Whether
+# something listens at a point is the builder's matter, so the text is built either way.
+@testset "a call that only opens a point is built, also where nothing listens" begin
+    pieces = R._KernelPieces((tells,); points=(:after_pace!,))
+    built(pieces, outputs) = begin
+        ctx = R.MethodSource(; inputs=(; k=2))
+        method = R.kernel_method(ctx, pieces, :pace!)
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), (:k,), outputs))
+    end
+    @test built(pieces, (:at,)).at == 3
+    out = built(merge(pieces, hears), (:at, :heard))
+    @test out.at == 3
+    @test out.heard == 2
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin
