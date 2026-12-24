@@ -417,7 +417,8 @@ end
 # `position` is the array that sizes what a method returns, so a call's has the axes of the build's (`sized` of
 # `_checks_entry`), and `direction`, `scale` and a cached `gradient` have its length by the conditions below.
 # `kicks` and `drifts` size nothing: the text walks the row it is given (`symmetric_splitting!`), so the
-# interpreter takes a row with any number of stages, and compiled Julia one with the build's.
+# interpreter takes a row with any number of stages, and compiled Julia one with the build's, or any where its
+# `data` names both.
 #
 # Nothing here makes an array, so the check of a compiled call allocates nothing.
 #
@@ -601,7 +602,8 @@ in the same words, and convert a number as it does (`step_size = 1` is taken):
   method is built, with `splitting`:** compiled Julia takes a row with as many
   stages as the build's alone, and refuses another with a `DimensionMismatch`
   that names the input. The interpreter walks the row it is given, whatever
-  its number of stages.
+  its number of stages, and so does compiled Julia where
+  `prepare_julia(method; data=(:kicks, :drifts))` names both.
 - A `position` of another length than the build's is refused with a
   `DimensionMismatch` that names it, and so are a `direction`, a `scale` and a
   cached `gradient` that do not match the position. Build a method for each

@@ -721,9 +721,10 @@ this file. An entry that breaks something a dependant relies on says
   and the docstrings say it: the interpreter walks the row it is given, and
   compiled Julia refuses one whose number of stages is not the build's, with
   a `DimensionMismatch` that names `kicks`. Name the scheme where the method
-  is built, with `splitting`. The same holds for a `control` of another size,
-  which compiled Julia takes where `prepare_julia(method; data=(:control,))`
-  names it.
+  is built, with `splitting`. A step that is prepared with
+  `prepare_julia(method; data=(:kicks, :drifts))` takes a row of any number of
+  stages. The same holds for a `control` of another size, which compiled Julia
+  takes where `prepare_julia(method; data=(:control,))` names it.
 - **A number of a call is converted as the constructor converts it,** as for
   `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
   size one. Compiled Julia refused it with "expected a scalar of type
@@ -738,8 +739,9 @@ this file. An entry that breaks something a dependant relies on says
 - A Julia generator together with `rng = random_stream(key)` in one call is
   refused, as for every method of `draws_from` (the entry above).
 - Tests: `test/mclmc.jl`, "a call is refused what the constructor refuses, in
-  the same words", "a call with a row of another number of stages" and "a step
-  with a cached target is given the target with the position".
+  the same words", "a call with a row of another number of stages", "a step
+  with a cached target is given the target with the position" and, for a row
+  that `data` names, "a step whose energy error is not finite is not taken".
 
 ### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken and sets no scale from a few positions
 
@@ -792,6 +794,13 @@ this file. An entry that breaks something a dependant relies on says
   than ten positions leaves the scale", "a step of the third stage that is not
   taken adds no distance" and the sets of the JAX modules and of the compiled
   C++.
+- **Tests alone: steps that are not taken, in every form.** Until now only the
+  interpreter ran one. Compiled Julia is held to the interpreter on a target
+  with a wall, for the step and for a tuning whose later stages have steps of
+  both kinds; the JAX modules and the tuning's C++ are held to compiled Julia
+  on such calls. "a step has one half of its refresh before the splitting's
+  step and the other after it" fails for a step that loses either half, which
+  no test did.
 
 ## 0.1.95
 
