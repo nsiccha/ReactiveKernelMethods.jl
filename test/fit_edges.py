@@ -20,6 +20,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import treebars as tb
+from changed_runner import RUNNER_FILES, check_changed_files
 from rkm_bundle import ExportBundle, FitJob
 from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint
 from rkm_storage import Store, output_lock
@@ -149,6 +150,16 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert {s.directory.name: s.manifest() for s in groups(path)} == before
     assert Store(path).manifest() == result
     tb.update_progress(progress, "Batches share one compilation and match an independent one exactly")
+
+    # A resume goes on only with the runner files the run began with. The
+    # identity is compared before any fit's status is read, so a finished run
+    # shows it without a fit. A refusal writes an `error-*.json` beside the
+    # manifest and leaves the manifest as it was.
+    assert set(result["identity"]["environment"]["runtime"]) == set(RUNNER_FILES)
+    assert check_changed_files(lambda: run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True),
+                               RUNNER_FILES) == result
+    assert Store(path).manifest() == result
+    tb.update_progress(progress, "A resume is refused for a changed runner file")
 
     staged = args.output / "staged"
     with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("sampling computed diagnostics")):
@@ -340,6 +351,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert recorded["dispersed"]["parent"] is None and recorded["dispersed"]["initial"] != fingerprint(None)
     tb.update_progress(progress, "Diagnostic/infrastructure errors, changed-target and cold starts retained")
     (args.output / "passed.json").write_text(json.dumps(dict(memory=memory,
-        checks="key domains; bounded allocation; shared compilation; ledger reconciliation; invalid/nonfinite fits; "
+        checks="key domains; bounded allocation; shared compilation; ledger reconciliation; changed runner files; "
+               "invalid/nonfinite fits; "
                "diagnostic/infrastructure errors; changed-target and cold starts"), indent=2))
 print("Runner edge acceptance passed on", jax.default_backend(), flush=True)

@@ -105,8 +105,10 @@ this file. An entry that breaks something a dependant relies on says
   `admitted_draws` still read it. It is a refusal: no fit goes on with other
   code than it began with. **The same held for a fit of 0.1.93 or 0.1.94 under
   0.1.95, and the entry of 0.1.95 did not say it:** `python/rkm_warmuphmc.py`
-  changed there, which is one of the eleven files whose digests the identity
-  holds (`_environment()` in `python/rkm_fits.py`).
+  changed there, which is one of the files whose digests the identity holds
+  (`_environment()` in `python/rkm_fits.py`). There are twelve. Up to 0.1.95
+  they were eleven: every compiled program of a fit is built through
+  `python/rkm_checks.py`, and its digest is new in this version.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
   `initial_control` for a model with walk states alone. A model with centring
