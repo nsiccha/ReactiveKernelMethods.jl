@@ -363,7 +363,13 @@ end
 # schedule the method a second time, and takes this one (`_kept_schedule`).
 # The schedule names quantities and holds the kernels of the method's
 # statements. It holds neither of the two vectors, so a list still goes when
-# its method does.
+# its method does: at the next call for a list after the two vectors are
+# collected, or when `_NUTS_ENTRIES_KEPT` newer lists have been asked.
+#
+# One lock is around the kept lists. A call for a list holds it while it
+# schedules a method it has no list of, and a `resolve_method` takes it for
+# the lookup (`_kept_schedule`), so on another thread it waits that long.
+# The docstring of `nuts_inputs` says both to a caller.
 struct _NutsEntry
     quantities::WeakRef
     instructions::WeakRef
@@ -450,6 +456,22 @@ the name of the source it reads.
 A caller that lists every source as `valid` instead, as this function did
 before, still gets the same program: an entry value the method does not read
 is checked against its example at each call and not used.
+
+The list is read off a schedule of the method, which takes as long as a
+resolve. So the 32 lists asked last are kept, of this function,
+[`nuts_segment_inputs`](@ref) and [`nuts_advance_inputs`](@ref) together, each
+with its schedule. A second call for the same method returns the kept list,
+and `resolve_method` with that list and the outputs it was read for takes the
+kept schedule and does not schedule the method again.
+- **What a kept list keeps alive:** the kernels of the method's statements,
+  each with what it captured. It keeps neither the method nor its graph, and
+  so not the target, which is the kernel of an equation. It goes at the next
+  call for a list after the method is collected, or when 32 newer lists have
+  been asked.
+- **The lock:** the kept lists are behind one lock. A call for the list of a
+  method that has none kept holds it while it schedules the method, and
+  `resolve_method` takes it once at its start. A resolve on another thread
+  waits for that long.
 """
 nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
 
