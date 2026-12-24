@@ -1053,6 +1053,33 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
        level=isnothing(level) || isempty(level.effect) ? nothing : level)
 end
 
+# The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`.
+# A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
+# the method, so it is checked here: two inputs, which take a chain's position and its centring controls, and two
+# results. Names in the other order are refused, because both inputs are vectors and nothing later would tell.
+# A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
+# slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
+Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}) where {T}
+    target isa PureKernel || return target
+    have, want = getfield(target, :have), getfield(target, :want)
+    names = _symbol_names(have)
+    !isnothing(names) && length(names) == 2 && want isa Tuple && length(want) == 2 &&
+        have != (:control, :position) && want != (:gradient, :logdensity) || throw(ArgumentError(
+        "a kernel given as `value_and_gradient` takes the position and the centring controls and returns the log " *
+        "density and its gradient, each in this order; this one takes $have and returns $want"))
+    V = Vector{T}
+    types = NamedTuple{(names...,)}((V, V))
+    declared, spec = _port_types(getfield(target, :types)), getfield(target, :spec)
+    declared == types && return target
+    for name in names
+        P = declared isa NamedTuple && haskey(declared, name) ? declared[name] :
+            spec isa ReactiveKernels.KernelSpec && haskey(spec.ports, name) ? _port_type(spec.ports[name]) : Any
+        V <: P || throw(ArgumentError("a kernel given as `value_and_gradient` declares its input `$name` as $P, " *
+            "and a chain of this prototype gives it a $V"))
+    end
+    PureKernel(spec, getfield(target, :prepared), have, want, types, getfield(target, :callee))
+end
+
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
         randomness=warmuphmc_randomness(), observers=(), inputs=(;), step_size_rule=dual_averaging)
@@ -1061,8 +1088,12 @@ The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose round
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
 chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
 its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
-is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
-exemplar state.
+is the sampler-frame target: a [`BlackBoxKernel`](@ref), which every form of the
+method calls from outside, or a [`PureKernel`](@ref) with those two inputs and two
+results, which every form has inside, so that no caller supplies it. The builder
+declares the kernel's inputs as vectors of the prototype's element type, and
+refuses a kernel whose own declaration does not hold them.
+`prototype` is [`warmuphmc_prototype`](@ref)'s exemplar state.
 
 With centring cells and fixed controls, `to_model(position, control) ->
 (model_position, log_jacobian)` maps retained draws to the model frame: the
@@ -1143,7 +1174,7 @@ prototype is built with the same rule, which carries the rule's other inputs as 
 ([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
-function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
+function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
@@ -1175,7 +1206,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)

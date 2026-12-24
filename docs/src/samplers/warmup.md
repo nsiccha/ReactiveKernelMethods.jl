@@ -62,6 +62,19 @@ files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorde
 
 Julia runs a complete warm-up with `run!(states, method)`: rounds of every chain until the quorum is met. The emitted JAX modules expose `run` for a single chain's round and `run_quorum` for a batch.
 
+## A target that is a kernel
+
+`value_and_gradient` of either warm-up is a function that each form calls from outside, as a `BlackBoxKernel`, or a kernel of the position and the centring controls, as the NUTS methods take one:
+
+```julia
+value_and_gradient = PureKernel(target; have=(:position, :control), want=(:logdensity, :gradient))
+method = warmuphmc_method(; value_and_gradient, prototype)
+```
+
+Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it leaves nothing to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them.
+
+The second input holds the chain's centring controls, so a kernel has no input for a model's data. Data written into its text are compiled with it, and another dataset needs another method. A black box has no such limit: an exported bundle binds the model with the data of each fit. So `rkm_bundle` refuses a method whose target is a kernel.
+
 ## The random draws
 
 A round draws a key for each transition, the momentum, the direction of each doubling, the choices of the tree and, in `warmuphmc_method`, the leaves that the halo records. `warmuphmc_randomness` gives both warm-ups these draws.

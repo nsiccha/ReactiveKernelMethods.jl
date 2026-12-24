@@ -208,6 +208,13 @@ function _emit_jax_import(out, binding::JAXBinding, name)
     end
 end
 
+# Whether a module leaves this kernel to its consumer, who supplies it with `module.bind(name=callable)`.
+_jax_callback(@nospecialize(kernel)) = kernel isa BlackBoxKernel && isnothing(target_binding(kernel, Val(:jax)))
+# A quorum module that leaves nothing to its consumer has its target inside, as a kernel, and says so under the
+# name a NUTS module has for it (`jax_nuts_source`): `bind` ignores a name that the module does not ask for, so
+# a consumer who binds a model would sample the module's own target. Any other module has the text it always had.
+_jax_closed(source, closed::Bool) = closed ? source * "\nTARGET_BINDING = None\n" : source
+
 function _emit_kernel(out, kernel::BlackBoxKernel, id; rk_options...)
     b = target_binding(kernel, Val(:jax))
     if isnothing(b)
@@ -390,7 +397,8 @@ states with a leading chain axis (`jax.vmap` of `initialize` or of a writer).
 It runs `jax.vmap(run)` rounds inside one `jax.lax.while_loop` until
 `min_completed` chains are admitted or none is active, then settles the
 remaining verdicts. `thresholds` is the admission kernel's threshold vector.
-`PHASES` and `STATUSES` name the phase and status codes.
+`PHASES` and `STATUSES` name the phase and status codes. A module whose target
+is a kernel has nothing to bind and says so with `TARGET_BINDING = None`.
 
 `begin_quorum(states, min_completed, thresholds)` creates an explicit carry;
 `advance_quorum(carry, max_rounds)` advances a bounded number of rounds. Its
@@ -540,7 +548,8 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES"]
     quorum === nothing || append!(names, (_JAX_QUORUM_OPERATIONS..., "PHASES", "STATUSES"))
     preamble = quorum === nothing ? "" : _JAX_QUORUM_PREAMBLE
-    _bound_jax_module(body, names; preamble, runtime_checks)
+    source = _bound_jax_module(body, names; preamble, runtime_checks)
+    _jax_closed(source, quorum !== nothing && !any(_jax_callback, e.kernels))
 end
 
 function _emit_quorum_driver(out, judgment; accessors="")
