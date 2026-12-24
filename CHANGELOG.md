@@ -11,6 +11,66 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.96
 
+### Compiled Julia: a method keeps the arrays of an input that it only reads
+
+- **`prepare_julia` no longer copies an entry input that the method reads and
+  never writes.** A quantity that copies such an input, reads a field of it or
+  builds a record from it holds the caller's array during the call. Up to
+  0.1.95 each of these stores copied the array into the workspace at every
+  call, whatever its size. A NUTS segment (`nuts_segment_method`,
+  `nuts_advance_method`) copied its whole record of variates once or more at
+  every transition, so the copying of a segment grew with the square of its
+  number of transitions. A caller who declared the variates as `data` had the
+  saving already and keeps it.
+- **The rule.** An input is lent where no instruction of the method writes it.
+  An input that some instruction writes is copied into the workspace as
+  before, and every result is written into its destination, so no result
+  holds an array of an input. An input that is not declared `data` keeps the
+  axes of its prototype: an array of other axes is refused at entry
+  (`DimensionMismatch`), as before. Declared `data` is what it was.
+- **Only a store whose value may be an input's array asks for one.** To keep
+  the caller's array, a store asks at each call whether its value is one of
+  the lent arrays. The driver writes that question only where the input, or a
+  quantity that may hold its array, stands in what is stored: a record of the
+  input, a field of that record, a copy, what a kernel returned that was given
+  one, followed by name through the branches and loops of the method. Every
+  other store does not ask and is the store of 0.1.95: it copies its value
+  into the quantity's own storage, or, for a quantity that holds declared
+  `data`, gives the data's own array. So for a store, not asking is always
+  right, and the reading by name can only lose a saving: a kernel that
+  returns the caller's array without an argument that holds it (a binding
+  that has the array from elsewhere) has it copied. With a question at every
+  store, a warm call of a NUTS transition asked 122 times and kept nothing.
+- **A kernel that the package does not answer for is given such a quantity in
+  the quantity's own storage, as before.** The model, a `BlackBoxKernel` or a
+  `PureKernel` of the caller's and a `MappedKernel` may call a function that
+  writes its argument, which nothing checks (the next point). Before the
+  driver calls one of them, a quantity among its arguments that holds an
+  input's array is copied into the quantity's own storage. That is the copy
+  the store made up to 0.1.95, made now at the first such call and only where
+  there is one. The saving is where the readers of the quantity are kernels
+  of this package that were read in full: the randomness of a segment, and of
+  one transition that replays supplied variates (`nuts_randomness(:injected)`
+  and `(:injected_graph)`). A test calls each of them and compares every
+  argument with its copy afterwards. None of the kernels that the step of
+  `minibatch_svi_method` is composed of is among them, this package's own
+  included: where the driver hands one of those such a quantity, the copy is
+  made once, as up to 0.1.95.
+- **What a function that writes its argument reaches.** A binding must write
+  none of its arguments (`NativeBinding`: "Other inputs are read-only").
+  Neither this package nor ReactiveKernels checks that: ReactiveKernels'
+  `prepare`, `prepare_nonallocating` of a kernel and `interpret` hand a
+  function that a kernel's text calls the array itself, where
+  `prepare_nonallocating` of a procedure and `prepare_device` copy an input
+  in. A function that breaks the rule writes the caller's array where its
+  argument is an entry input itself, also under the name of a plain copy
+  (`y = copy(x)`), which `prepare_julia` forwards to the input, or where it
+  is an array of declared `data` under any name. It did so up to 0.1.95. One
+  thing is new for such a function: another quantity of the method that
+  holds the same input's array (a copy that is not forwarded, a field or a
+  record of it) now shows what was written, where it held an earlier copy. A
+  method whose bindings keep the rule computes what it computed.
+
 ### More than eight results of a kernel under one name
 
 - **Fixed: a method that keeps more than eight results of a kernel under one
