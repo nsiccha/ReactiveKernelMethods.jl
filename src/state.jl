@@ -158,10 +158,13 @@ struct MethodGraph
     # What the sizes of the entries have to satisfy, for the branches that the
     # build decided by a size.
     conditions::Vector{_EntryCondition}
+    # A source that the text of a method without `!` names => the refusal, in the author's words, of a read that a path
+    # comes to without an assignment (`_unassigned_said`). Only `resolve_method` asks it.
+    unassigned::Dict{Symbol,String}
 end
 
 function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
-        layouts=nothing, conditions=_EntryCondition[])
+        layouts=nothing, conditions=_EntryCondition[], unassigned=Dict{Symbol,String}())
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -186,7 +189,7 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions)
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, unassigned)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies

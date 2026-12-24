@@ -19,13 +19,17 @@ struct _KernelRoutine{F,W}
     # them, as for a free routine, beside those that the lowering added. Its call changes nothing but
     # the streams that it draws from (`_check_changes_nothing`).
     own::Union{Nothing,Tuple}
+    # Of those names the ones with a read that an assignment may not have reached, each with the lines of these reads
+    # (`_kr_check_own`). The scheduler decides, and refuses in these words (`_unassigned_own`).
+    open::Vector{Pair{Symbol,String}}
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
-    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing)
+    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing,
+        Pair{Symbol,String}[])
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -173,9 +177,10 @@ mutable struct _BuildFacts
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
+    unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), Any[])
+    Set{Symbol}(), Any[], Dict{Symbol,String}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -511,6 +516,15 @@ Base.@nospecializeinfer function _check_own_argument(s, f::_KernelRoutine, name:
         "tuple or a stream. Give the new value a name of its own, as in `own = (; $name..., field=value)`, and use that " *
         "from there on"))
 end
+# The refusal of a read of `name`, which the method `method` without `!` owns, on a path that has not assigned it. The
+# scheduler finds the path (`_unassigned_said`, resolve_method.jl): it follows the branches that the build has decided
+# and the Booleans of a loop that is left early, so it takes texts of which the text alone does not say that they are
+# right. `places` says the lines of the reads that it can be.
+_unassigned_own(method::Symbol, name::Symbol, places::String) =
+    "the method `$method` reads `$name`$places, and a path to that read does not assign it. A method without `!` owns " *
+    "every name that it assigns, for its whole body and one set for each call, also where the state has a value of that " *
+    "name. Assign `$name` on every path before the read. Or give what the method assigns another name, and start that one " *
+    "from the state's value, as in `own = $name`. Or name the method `$(method)!` if it is to change the state's `$name`"
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
 Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_BuildFrame, @nospecialize(x))
@@ -558,6 +572,9 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             end
         end
         name in f.positional || name in f.keywords || (frame.own[name] = slot)
+    end
+    for (name, places) in f.open
+        s.source.build.unassigned[Symbol(prefix, name)] = _unassigned_own(f.name, name, places)
     end
     drawn = length(prelude)
     for name in _julia_names(fieldnames(typeof(f.defaults)))
@@ -2107,48 +2124,89 @@ _kr_owns(def, layered) = (name = first(first(def.args).args); !endswith(String(n
 # of such a name where no assignment of it can have run has nothing to read, also where the state has a value
 # of that name, and the definition is refused. `body` is the lowered text, whose statements stand in the
 # order in which they run. `arguments` have a value from the call. A name that the lowering added is none of
-# the author's.
-function _kr_check_own(name, body, arguments, added)
-    assigned, early = Set{Symbol}(arguments), Symbol[]
-    _kr_early_reads!(early, assigned, body)
-    for n in early
-        n in assigned && n ∉ added || continue
+# the author's. The answer is the names with a read that some path may come to without an assignment, each with the
+# lines of these reads: whether there is such a path the build says (`_unassigned_own`).
+function _kr_check_own(name, body, arguments, added, returns, line)
+    reached, found = _OwnReached(Set{Symbol}(arguments), Set{Symbol}(arguments)), _OwnReads(Symbol[], Pair{Symbol,String}[], Ref(line))
+    _kr_own_reads!(found, reached, body)
+    # A method that returns one name leaves no statement for its `return`: the name is read where the text ends.
+    foreach(n -> _kr_own_reads!(found, reached, n), returns)
+    for n in found.early
+        n in reached.some && n ∉ added || continue
         throw(ArgumentError("the method `$name` reads `$n` before it assigns it. A method without `!` owns every name " *
             "that it assigns, for its whole body and one set for each call, also where the state has a value of that " *
             "name. Give what it assigns another name, or name the method `$(name)!` if it is to change the state's `$n`"))
     end
-    nothing
+    open = Pair{Symbol,String}[]
+    for n in unique(first.(found.open))
+        n in reached.some && n ∉ added || continue
+        places = unique!(String[last(p) for p in found.open if first(p) === n && !isempty(last(p))])
+        push!(open, n => (isempty(places) ? "" : " (at $(join(places, " or ")))"))
+    end
+    open
 end
-# The names that `x` reads where no assignment has reached them, in the order of the text, into `early`.
-# `assigned` holds the names that an assignment may have reached where `x` stands, and takes those that `x`
-# assigns: after a branch the names of either arm, after a loop those of its body. Each arm starts from what
-# stood before the branch, and a loop's body is read as its first pass. A closure and a generator are not
-# read. A form that this does not know is read as a sequence of its parts, so it can add no name to
-# `assigned` but by an assignment inside it.
-function _kr_early_reads!(early::Vector{Symbol}, assigned::Set{Symbol}, x)
+# Where a read stands: the names that an assignment may have reached, and those that one has reached on every path.
+struct _OwnReached
+    some::Set{Symbol}
+    every::Set{Symbol}
+end
+Base.copy(r::_OwnReached) = _OwnReached(copy(r.some), copy(r.every))
+_reach!(r::_OwnReached, name::Symbol) = (push!(r.some, name); push!(r.every, name); nothing)
+# What the walk finds, in the order of the text: the names read where no assignment has reached them, and every name
+# read where one may not have, with the line of the read.
+struct _OwnReads
+    early::Vector{Symbol}
+    open::Vector{Pair{Symbol,String}}
+    line::Base.RefValue{LineNumberNode}
+end
+# Walks `x`, which stands where `reached` says, and adds to `reached` what `x` assigns: after a branch the names
+# of either arm, and on every path those of both; after a loop those of its body, and on every path none of them,
+# since it may run no pass. Each arm starts from what stood before the branch, and a loop's body is read as its first
+# pass. A read in a closure or a generator is no early one, since it can stand for a name of the closure's own. A form
+# that this does not know is read as a sequence of its parts, so it can add no name but by an assignment inside it.
+function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
     if x isa Symbol
-        x in assigned || push!(early, x)
+        x in reached.some || push!(found.early, x)
+        line = found.line[]
+        x in reached.every || push!(found.open, x => (isnothing(line.file) ? "" : "$(line.file):$(line.line)"))
+    elseif x isa LineNumberNode
+        found.line[] = x
     elseif x isa Pair                           # a field of `kr_record`: its name => its value
-        _kr_early_reads!(early, assigned, last(x))
+        _kr_own_reads!(found, reached, last(x))
     elseif x isa Union{Tuple,AbstractVector}    # the targets of `kr_call` are not read here (see there)
-        foreach(a -> _kr_early_reads!(early, assigned, a), x)
+        foreach(a -> _kr_own_reads!(found, reached, a), x)
     elseif x isa Expr
-        _kr_early_expr!(early, assigned, x)
+        _kr_own_expr!(found, reached, x)
     end
     nothing
 end
-function _kr_early_expr!(early::Vector{Symbol}, assigned::Set{Symbol}, x::Expr)
-    reads(a) = _kr_early_reads!(early, assigned, a)
+function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
+    reads(a) = _kr_own_reads!(found, reached, a)
     # A target: a name is assigned. Of a field or an entry the name that holds it is read.
-    assigns(t) = t isa Symbol ? push!(assigned, t) : Meta.isexpr(t, (:tuple, :parameters)) ? foreach(assigns, t.args) : reads(t)
+    assigns(t) = t isa Symbol ? _reach!(reached, t) : Meta.isexpr(t, (:tuple, :parameters)) ? foreach(assigns, t.args) : reads(t)
     # An arm or a body, on its own copy of what was assigned before it.
     function apart(part)
-        inner = copy(assigned)
-        _kr_early_reads!(early, inner, part)
+        inner = copy(reached)
+        _kr_own_reads!(found, inner, part)
         inner
     end
+    # A part of a closure or a generator, which has `names` of its own.
+    function inside(names, parts...)
+        inner = copy(reached)
+        foreach(n -> _reach!(inner, n), names)
+        foreach(p -> _kr_own_reads!(_OwnReads(Symbol[], found.open, found.line), inner, p), parts)
+    end
     head, args = x.head, x.args
-    if head in (:->, :generator, :comprehension, :typed_comprehension, :quote)
+    if head === :quote
+    elseif head === :->
+        inside(_syntax_names!(Set{Symbol}(), args[1]), args[2])
+    elseif head === :generator
+        clauses = Meta.isexpr(args[2], :filter) ? args[2].args[2:end] : args[2:end]
+        ranged = filter(c -> Meta.isexpr(c, :(=), 2), clauses)
+        names = Set{Symbol}()
+        foreach(c -> _syntax_names!(names, c.args[1]), ranged)
+        inside((), (c.args[2] for c in ranged)...)
+        inside(names, args[1], (Meta.isexpr(args[2], :filter) ? args[2].args[1:1] : ())...)
     elseif head === :kr_map                     # its arguments are names; the cell and its results are none
         reads(args[2])
     elseif head === :(=)
@@ -2164,23 +2222,24 @@ function _kr_early_expr!(early::Vector{Symbol}, assigned::Set{Symbol}, x::Expr)
     elseif head in (:if, :elseif)
         reads(args[1])
         arms = [apart(arm) for arm in args[2:end]]
-        foreach(arm -> union!(assigned, arm), arms)
+        foreach(arm -> union!(reached.some, arm.some), arms)
+        length(arms) == 2 && union!(reached.every, intersect(arms[1].every, arms[2].every))
     elseif head === :while
         reads(args[1])
-        union!(assigned, apart(args[2]))
+        union!(reached.some, apart(args[2]).some)
     elseif head === :kr_while                   # the test runs before each check of the flag
         reads(args[1])
         reads(args[2])
-        union!(assigned, apart(args[3]))
+        union!(reached.some, apart(args[3]).some)
     elseif head === :for
-        inner = copy(assigned)
+        inner = copy(reached)
         for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
             Meta.isexpr(h, :(=), 2) || continue
-            _kr_early_reads!(early, inner, h.args[2])
-            h.args[1] isa Symbol ? push!(inner, h.args[1]) : _kr_early_reads!(early, inner, h.args[1])
+            _kr_own_reads!(found, inner, h.args[2])
+            h.args[1] isa Symbol ? _reach!(inner, h.args[1]) : _kr_own_reads!(found, inner, h.args[1])
         end
-        _kr_early_reads!(early, inner, args[2])
-        union!(assigned, inner)
+        _kr_own_reads!(found, inner, args[2])
+        union!(reached.some, inner.some)
     elseif head === :call || (head === :. && length(args) == 2 && !(args[2] isa QuoteNode))
         # The function's name is no value that the method reads; `r.f(x)` reads `r`.
         args[1] isa Symbol || reads(args[1])
@@ -2210,7 +2269,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     _kernel_locals!(locals, body)
     # A method of a state with `!` assigns the state's fields; only its own temporaries are private. One
     # without `!` owns every name it assigns, as a free routine does (`_kr_owns`).
-    own && _kr_check_own(name, body, [pos;kw], added)
+    open = own ? _kr_check_own(name, body, [pos;kw], added, returns, line) : Pair{Symbol,String}[]
     owned = own ? Tuple(setdiff(locals, added)) : nothing
     free || own || filter!(in(added),locals)
     # A default is an assignment the update makes when its caller omits the
@@ -2254,7 +2313,8 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false)))
-            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(owned))
+            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(owned),
+        QuoteNode(open))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

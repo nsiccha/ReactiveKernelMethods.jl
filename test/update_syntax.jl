@@ -1899,6 +1899,70 @@ end
         T[picked, :, :] = V
     end
 end
+
+# Methods without `!` that some path comes to the end of without an assignment of the name they read. The text has a
+# file name of its own, so that a refusal's line can be compared (`own_paths_line`).
+const own_paths_text = """
+@kernel own_paths(y, scale, xs, rounds) = begin
+    branched(x) = begin
+        if x > 1
+            scale = 2.0
+        end
+        return scale * x
+    end
+    looped(v, n) = begin
+        for i in 1:n
+            newest = v[i]
+        end
+        return newest
+    end
+    generated(v) = begin
+        total = sum(scale * v[i] for i in eachindex(v); init=0.0)
+        scale = 2.0
+        return total * scale
+    end
+    recorded(x) = begin
+        if x > 1
+            pair = (; low=x, high=2 * x)
+        end
+        return pair.low
+    end
+    # The build knows the length and keeps the one arm, which assigns `part`.
+    sized(v) = begin
+        if length(v) == 2
+            part = sum(v)
+        end
+        return part + 1
+    end
+    # An argument that holds a number starts with the caller's value on every path.
+    capped(x) = begin
+        if x > 1
+            x = 1.0
+        end
+        return x + 1
+    end
+    branch!() = begin
+        y = branched(y)
+    end
+    loop!() = begin
+        y = looped(xs, rounds)
+    end
+    generate!() = begin
+        y = generated(xs)
+    end
+    record!() = begin
+        y = recorded(y)
+    end
+    size!() = begin
+        y = sized(xs)
+    end
+    cap!() = begin
+        y = capped(y)
+    end
+end
+"""
+own_paths_line(part) = findfirst(line -> occursin(part, line), split(own_paths_text, '\n'))
+include_string(@__MODULE__, own_paths_text, "own_paths.jl")
 end
 
 module UpdateSyntaxPlain
@@ -2813,6 +2877,24 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end)),
     )
         @test_throws text macroexpand(S, definition)
+    end
+    # A name of the method's own that a path has not assigned where it is read. Up to the version before, the read gave
+    # what the state held under that name, which an earlier call may have left there.
+    @testset "a method's own name is assigned on every path to its read" begin
+        entry(y) = (; y, scale=3.0, xs=[1.0, 2.0], rounds=2)
+        built(update; y=0.5) = owned(S.own_paths, update, entry(y), (:y, :scale))
+        @testset "$method" for (update, method, name, read) in ((:branch!, "branched", "scale", "return scale * x"),
+                (:loop!, "looped", "newest", "return newest"), (:generate!, "generated", "scale", "sum(scale * v[i]"),
+                (:record!, "recorded", "pair", "return pair.low"))
+            @test_throws "the method `$method` reads `$name` (at own_paths.jl:$(S.own_paths_line(read))), and a path to that " *
+                "read does not assign it. A method without `!` owns every name that it assigns" built(update)
+        end
+        # Built: the build decides the branch, or the name is an argument's. The state's `scale` stays.
+        @testset "$update at $y" for (update, y, expected) in ((:size!, 0.5, 4.0), (:cap!, 0.5, 1.5), (:cap!, 5.0, 2.0))
+            s = built(update; y)
+            @test Tuple(values(run!(s))) == (expected, 3.0)
+            @test Tuple(values(transition!(prepare_julia(s)))) == (expected, 3.0)
+        end
     end
     # A method without `!` changes nothing, which is asked where its call is built, of what the call can write.
     @testset "a method without `!` that would change something is refused where it is called" begin

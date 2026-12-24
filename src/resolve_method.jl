@@ -244,9 +244,9 @@ function _demand!(s, name)
     # the sources it is given no entry value for, which it takes as scratch.
     # A copy of fields comes here for every field without an equation that it
     # copies (`_schedule!` of `CopyFields`).
-    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
+    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(_unassigned_said(graph, name,
         "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
-        "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
+        "assign it. Give it an entry value in `valid`, or assign it on every path before the read")))
     for dep in graph.quantities[i].dependencies
         _demand!(s, dep)
     end
@@ -254,6 +254,15 @@ function _demand!(s, name)
     flags !== nothing && haskey(flags, name) && push!(s.code, ResolvedConst(flags[name], true))
     s.valid[i] = true
     _each_case(c -> c.valid[i] = true, s)
+end
+
+# The refusal of a read of the source `name` that a path comes to without an assignment. A name that a method without
+# `!` owns is no name that a caller can give in `valid`, so the author's words stand there (`MethodGraph.unassigned`),
+# also for a field of the record that such a name holds. Every other source has the words `said`.
+function _unassigned_said(graph, name::Symbol, said::String)
+    haskey(graph.unassigned, name) && return graph.unassigned[name]
+    holders = [n for n in keys(graph.unassigned) if startswith(String(name), string(n, '_'))]
+    isempty(holders) ? said : graph.unassigned[argmax(n -> length(String(n)), holders)]
 end
 
 function _write_cache_flags!(code, resolution, destinations)
@@ -1052,9 +1061,9 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
     # The fact of a source is other than `true` only if it has no entry
     # value: of the paths that meet there, some have assigned it and some have
     # not (`_demand!`).
-    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(text *
+    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(_unassigned_said(graph, name, text *
         ": source $name has no entry value, and only some of the paths that meet there assign it before it is read. " *
-        "Give it an entry value in `valid`, or assign it on every path to the read")
+        "Give it an entry value in `valid`, or assign it on every path to the read"))
     graph.quantities[graph.index[name]].kernel isa PureKernel || return ArgumentError(text)
     cause = nothing
     _each_observer(invocation) do copy

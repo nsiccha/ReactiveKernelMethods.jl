@@ -236,6 +236,12 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A method without `!` owns the names that it assigns
 
+**Not to be merged as it stands.** This entry lands after 0.1.96 and is
+written against 0.1.95. When 0.1.96 is in, it moves under the next version's
+heading, "0.1.95" becomes "0.1.96" where the version before is meant, and what
+the entry of 0.1.96 says already (a stream whose name is assigned, or that is
+written into) is cut here to what this rule adds.
+
 - **Breaking: a name that a method of a state without `!` assigns is the
   method's own, and no field of the state.** Each call has a set of its own,
   for the whole body, also where the state has a value of that name, as in a
@@ -254,6 +260,32 @@ this file. An entry that breaks something a dependant relies on says
   - **Refused where the definition is read:** a method without `!` that reads
     such a name before it assigns it. `a = a + 1` there read the state's `a`
     and wrote it up to 0.1.95.
+  - **Breaking, and refused where the method is built:** a method without `!`
+    that assigns such a name on some paths only and reads it on another, as in
+
+    ```julia
+    branched(x) = begin
+        if x > 1
+            scale = 2.0
+        end
+        return scale * x
+    end
+    ```
+
+    The same holds for a name that only the body of a loop assigns, where the
+    loop can run no pass. The refusal names the method, the name and the line
+    of the read.
+    - **Up to 0.1.95** the read got what the state held as `scale`. That was
+      the value at entry only until a call took the arm: this call left 2.0
+      in the state, and every later call read 2.0. So the result depended on
+      the calls before, and nothing said so. Where the state had no value of
+      that name, the build refused the read, in words about `valid`.
+    - **What to change:** assign the name on every path before the read. Or
+      give what the method assigns another name, and start it from the
+      state's value: `own = scale` before the branch, and `own` from there on.
+    - A branch that the build decides, as by the length of an array, is no
+      such path. An argument that holds a number or an array has the caller's
+      value on every path, and may be assigned on some.
   - **Refused where the call is built:** a method without `!` that writes a
     field of the state, an entry of a field or of an argument (`v[1] = x`),
     or a field of a stream (`rng.counter = 0`), itself or through a routine
@@ -265,7 +297,8 @@ this file. An entry that breaks something a dependant relies on says
     that line would move the caller's stream, and one after it the new one.
     - **Up to 0.1.95 such a line did one of two things, and nothing said
       which.** Where an update of the state draws from the stream by its
-      name, or writes a field of it, the line overwrote the caller's stream:
+      name, writes a field of it, or hands it to an update with `!`, as in
+      `f!(rng)`, the line overwrote the caller's stream:
       with `counter=0` the caller drew its first numbers again. Elsewhere it
       changed a copy that the call held. The caller's stream stayed, and a
       draw before the line did not move it either.
