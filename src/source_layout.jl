@@ -24,8 +24,10 @@ struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
     rows::Dict{Symbol,Any}      # the names that are given a transposed vector, with Julia's own row (`_Row`)
+    asked::Vector{_LayoutRule}  # the rules that have been asked, for other examples (`_layouts_at`)
+    handed::Vector{Any}         # the names that took an example without a rule, each `name => function` (`_hand_example!`)
 end
-_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Any}())
+_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Any}(), _LayoutRule[], Any[])
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -97,6 +99,12 @@ function _record_layout!(s, name::Symbol, @nospecialize(value))
 end
 # The example of `name` as it was given, for another name that takes it over: with Julia's own row in it.
 _given_example(layouts::_SourceLayouts, name::Symbol) = haskey(layouts.rows, name) ? layouts.rows[name] : layouts.values[name]
+# `name` takes an example that no rule gives it: a number of the text, or what a hint says of a function's
+# result. `example` makes it from the examples of the source, so it is made again at others (`_layouts_at`).
+function _hand_example!(s, name::Symbol, @nospecialize(example))
+    push!(s.layouts.handed, name => example)
+    _record_layout!(s, name, example(s.layouts))
+end
 
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
     isnothing(s.layouts) || push!(s.layouts.rules, _LayoutRule(inputs, outputs, infer))
@@ -146,6 +154,7 @@ function _resolve_layouts!(s)
     isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
     _find_rows!(layouts)
     isempty(layouts.rows) || _check_rows(layouts)
+    append!(layouts.asked, layouts.rules)
     empty!(layouts.rules)
     nothing
 end
@@ -359,6 +368,22 @@ function method_layouts(s)
     shared = Base.IdSet{Any}()
     Dict{Symbol,Any}(q.name => _compact_exemplar(s.layouts.values[q.name], shared)
         for q in s.quantities if q.name ∉ s.entries)
+end
+
+# The layouts of the built source `s` at other examples. `other` has the same
+# inputs and hints with other sizes, and nothing was built from it. What the
+# build of `s` handed on is handed on again, and its rules are asked again. That
+# is all there is to a second build: no rule holds a size of an example, and the
+# build writes none into the method. It compares sizes to decide a branch, and
+# the branches of `s` stand (`_BuiltSize`, kernel_static.jl).
+function _layouts_at(s, other)
+    layouts = other.layouts
+    for (name, example) in s.layouts.handed
+        _record_layout!(other, name, example(layouts))
+    end
+    foreach(q -> _source_slot(other, q.name), s.quantities)
+    copy!(layouts.rules, s.layouts.asked)
+    method_layouts(other)
 end
 
 # The type of every entry input of an input-based source at its example. The

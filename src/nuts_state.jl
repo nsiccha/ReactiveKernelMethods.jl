@@ -9,10 +9,10 @@
 # A low-rank metric has 2 directions at the example and a segment 3 transitions.
 const _NUTS_EXAMPLE = (; dimension=5, max_depth=7, directions=2, transitions=3)
 
-# A method with a text of an extension is built at a second example too
-# (`_nuts_from`). Such a text can write a size of its own, and an array of 5
-# entries is then no position. Each axis is read by its two numbers: 5 and 18
-# are the dimension, and 5 and 5 a fixed size of 5.
+# The shapes of a method with a text of an extension are asked at a second
+# example too (`_nuts_from`). Such a text can write a size of its own, and an
+# array of 5 entries is then no position. Each axis is read by its two numbers:
+# 5 and 18 are the dimension, and 5 and 5 a fixed size of 5.
 #
 # The step from the first number to the second tells the sizes apart. No two
 # have the same step: 1 for the depth, 11 for the directions, 13 for the
@@ -69,16 +69,16 @@ function _with_axes(@nospecialize(a), @nospecialize(b), read)
     T, n = first(typeof(a).parameters), length(a.dims)
     _AxesLayout{T,n}(ntuple(i -> read(a.dims[i], b.dims[i]), n))
 end
-# Of a method without a text of an extension, which is built once: its axes
-# have the numbers of the first example, and 1 is a fixed size.
+# Of a method without a text of an extension: its axes have the numbers of the
+# first example, and 1 is a fixed size.
 function _single_axis(n::Int, ::Int)
     sizes = _with_tape(_NUTS_EXAMPLE)
     at = n == 1 ? nothing : findfirst(==(n), values(sizes))
     n == 1 ? 1 : isnothing(at) ? _OtherAxis(n, n, nothing) : keys(sizes)[at]
 end
 
-# The examples of a caller's inputs for the second build, and what each pair of
-# numbers stands for. The first build has the caller's own examples. An array
+# The second examples of a caller's inputs, and what each pair of numbers
+# stands for. The first examples are the caller's own. An array
 # or an integer inside a tuple is moved too, and nothing follows it.
 #
 # Axes of the caller's arrays that have one number in the first example have one
@@ -113,10 +113,10 @@ function _second_example(added::NamedTuple)
     NamedTuple{keys(added)}(Tuple(Any[moved(added[n], n) for n in keys(added)])), pairs
 end
 
-# What the builds of one NUTS method share. `source` makes the source of the
-# method at an example, with the inputs that the caller adds. The fields have
-# no parameters, so Julia compiles the functions that take this once and not
-# for each target (`test/builder_new_target.jl`).
+# What a NUTS method is built from. `source` makes the source of the method at
+# an example, with the inputs that the caller adds. The fields have no
+# parameters, so Julia compiles the functions that take this once and not for
+# each target (`test/builder_new_target.jl`).
 struct _NUTSBuild
     source::Any
     pieces::_KernelPieces
@@ -126,15 +126,11 @@ struct _NUTSBuild
     groups::NamedTuple
     kept::Tuple
 end
-# The method at one example, and the outcomes of its comparisons of sizes. With
-# those of an earlier build as `before` it decides as that build did.
-Base.@nospecializeinfer function _nuts_built(b::_NUTSBuild, example::NamedTuple, @nospecialize(added::NamedTuple),
-        before::Vector{Bool})
+# The source of the method at an example, and the method built from it.
+Base.@nospecializeinfer function _nuts_built(b::_NUTSBuild, example::NamedTuple, @nospecialize(added::NamedTuple))
     source = b.source(example, added)::MethodSource
-    append!(source.build.before, before)
-    method = only(_pieces_method(source, b.pieces, (b.entry,), b.bindings; b.constants, b.groups,
+    source, only(_pieces_method(source, b.pieces, (b.entry,), b.bindings; b.constants, b.groups,
         phases=(; z=euclidean_phasepoint), b.kept))::MethodSpec
-    method, source.build.compared
 end
 
 # Whether a method has a text that this package did not write.
@@ -142,21 +138,21 @@ _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize
     !isnothing(pieces) || layers !== () || observers !== () || added !== (;) || _rule_of_another_package(rule)
 
 # The method of a NUTS builder. The package's own texts keep arrays of the
-# method's sizes alone, and one build reads them by one number. A method with
-# another text is built twice. It is the first of the two, and its graph keeps
-# what each axis follows. The second is dropped.
+# method's sizes alone, and one number says which. With another text the build's
+# shapes are asked a second time, at the second example (`_layouts_at`), and the
+# graph keeps what each axis follows.
 Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool)
-    method, compared = _nuts_built(b, _NUTS_EXAMPLE, added, Bool[])
+    source, method = _nuts_built(b, _NUTS_EXAMPLE, added)
     extended || return method
     larger, pairs = _second_example(added)
-    again = try
-        _nuts_built(b, _NUTS_SECOND, larger, compared)[1]
+    others = try
+        _layouts_at(source, b.source(_NUTS_SECOND, larger)::MethodSource)
     catch err
         err isa Union{ArgumentError,DimensionMismatch} || rethrow()
         throw(ArgumentError(_one_size_only(err.msg)))
     end
     read(m::Int, n::Int) = m == n ? m : get(() -> _OtherAxis(m, n, nothing), pairs, m => n)
-    layouts, others = method.graph.layouts, again.graph.layouts
+    layouts = method.graph.layouts
     for name in collect(keys(layouts))
         layouts[name] = _with_axes(layouts[name], others[name], read)
     end

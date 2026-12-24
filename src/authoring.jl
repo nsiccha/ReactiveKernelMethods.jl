@@ -443,7 +443,7 @@ end
 end
 
 function _source_literal(s,n,value)
-    isnothing(s.layouts) || _record_layout!(s,n,value)
+    isnothing(s.layouts) || _hand_example!(s,n,Returns(value))
     SetValue(_source_slot(s,n),value)
 end
 function _source_index(s,n,count)
@@ -463,6 +463,6 @@ function _source_predicate(s, guard=false)
     n=Symbol(guard ? "#only_saves_work" : "#condition",count(k -> _is_guard(k) == guard,keys(s.predicates))+1)
     s.predicates[n]=false
     s.types[n]=Bool
-    isnothing(s.layouts) || _record_layout!(s,n,false)
+    isnothing(s.layouts) || _hand_example!(s,n,Returns(false))
     n
 end

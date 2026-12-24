@@ -25,8 +25,8 @@ this file. An entry that breaks something a dependant relies on says
   method with an extension was built at one example, of 5 coordinates and a
   depth of 7, and its state read a field of 5 entries as one of the position's
   size, 128 as the states of the longest trajectory and, on a segment, 3 as
-  the transitions. It is built at two examples now, and reads each axis by
-  both numbers.
+  the transitions. Its shapes are worked out at two examples now, and each
+  axis is read by both numbers.
   - A fixed length of 5 stays 5. Where the field was meant to follow the
     position, start it from the position, as `zero(z.position)`.
   - A field from an added array of 5 has the size of the array that the state
@@ -37,8 +37,8 @@ this file. An entry that breaks something a dependant relies on says
 - **Two added arrays with one number of entries in the example count as one
   size.** Where a field has that size and the values given later do not agree,
   the state and the entries refuse them by name.
-- The build of a method with an extension takes longer, since it is made
-  twice. A method without one is built once, as before.
+- The build of a method with an extension takes a little longer, since it
+  works out every shape a second time. A method without one does not.
 
 ### The build of a method
 

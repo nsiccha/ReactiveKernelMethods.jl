@@ -166,11 +166,9 @@ mutable struct _BuildFacts
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     lengths::Vector{_BankLength}     # the banks declared by a name (`_check_bank_lengths`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
-    compared::Vector{Bool}           # the outcome of every comparison of sizes, in the order the build made them
-    before::Vector{Bool}             # those of an earlier build of the same texts that this one still has to repeat (`_compared!`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), _BankLength[], Any[], Bool[], Bool[])
+    Set{Symbol}(), _BankLength[], Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -464,7 +462,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             "write `copy!($name, ...)` to overwrite its fields"))
         slot = scope.arguments[name] = Symbol(prefix, name)
         if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
-            _record_layout!(s.source,slot,_given_example(s.source.layouts,name))
+            _hand_example!(s.source,slot,x -> _given_example(x,name))
         end
         if haskey(formals,name)
             given = formals[name]
@@ -960,7 +958,7 @@ function _hint_results!(ctx, name, actual, slots, fields)
     example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
         "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), " *
         "but it returns (; $(join(fields, ", ")))"))
-    foreach((slot,n) -> _record_layout!(ctx,slot,getfield(example,n)),slots,fields)
+    foreach((slot,n) -> _hand_example!(ctx,slot,x -> getfield(_given_example(x,actual),n)),slots,fields)
 end
 
 # `r = f(x)` as an equation, of a state or of a pure kernel that is given `f`.
@@ -1008,7 +1006,8 @@ Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(des
         end
         # `hints=(; r=(; slope=x))` gives examples for the fields of `r`.
         example = isnothing(ctx.layouts) || !haskey(ctx.layouts.values,held) ? nothing : _given_example(ctx.layouts,held)
-        example isa NamedTuple && foreach(n -> isdefined(record,n) && _record_layout!(ctx,getfield(record,n),getfield(example,n)),
+        example isa NamedTuple && foreach(n -> isdefined(record,n) &&
+                _hand_example!(ctx,getfield(record,n),x -> getfield(_given_example(x,held),n)),
             _julia_names(fieldnames(typeof(example))))
         return Symbol[getfield(record,n) for n in fields]
     elseif isnothing(target) && dest isa Tuple && nfields(dest) == length(fields)
@@ -1057,7 +1056,9 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         examples = dest isa Symbol ? (example,) : Tuple(example)
         length(outputs) == length(examples) || throw(ArgumentError(
             "the hint for $name has $(length(examples)) values, but its call assigns $(length(outputs))"))
-        foreach((n,x) -> _record_layout!(s.source,n,x),outputs,examples)
+        for (i,n) in enumerate(outputs)
+            _hand_example!(s.source,n,dest isa Symbol ? x -> _given_example(x,actual) : x -> Tuple(_given_example(x,actual))[i])
+        end
     elseif dest isa Tuple
         kernel isa PureKernel && _bound_field_layout!(s.source,dest,args,kernel)
     elseif !isnothing(s.source.layouts) && !haskey(s.source.layouts.values,dest)
@@ -1134,7 +1135,7 @@ Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(
         for (n,callee) in zip(slots,Any[callees...])
             callee isa Symbol && _kernel_has_binding(s,callee) || continue
             actual = _kernel_ref(s,callee)
-            haskey(s.source.layouts.values,actual) && _record_layout!(s.source,n,_given_example(s.source.layouts,actual))
+            haskey(s.source.layouts.values,actual) && _hand_example!(s.source,n,x -> _given_example(x,actual))
         end
     end
     own = _julia_names(names)

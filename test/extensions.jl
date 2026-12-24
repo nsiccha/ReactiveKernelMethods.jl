@@ -4157,8 +4157,8 @@ end
     end
     target = ext_target()
     # A state follows the dimension, the depth, the `2^depth` states of the longest trajectory, an axis of an array
-    # that the caller gives, and a fixed number. A method with an extension is built at two examples, and a field
-    # whose axis is none of these at the two is refused by its state.
+    # that the caller gives, and a fixed number. The build of a method with an extension has its shapes at two
+    # examples, and a field whose axis is none of these at the two is refused by its state.
     follows = "A state follows the dimension (5 and 18), the depth (7 and 8), the `2^depth` states of the longest " *
         "trajectory (128 and 256), an axis of an array given in `inputs`, and a number of entries that the text fixes."
     refused_state(observer, added, given) = message(() -> begin
@@ -4371,14 +4371,33 @@ end
     end
 end
 
-@testset "probe, nothing asserted: what the second example adds to the build of a method" begin
-    added = (; limit=0.5)
-    pieces = R._nuts_method_pieces(:dynamichmc, :diagonal; pieces=nothing, layers=(), observers=(error_count,), added=keys(added))
-    # As `reactive_nuts_method` makes it.
-    build = R._NUTSBuild((example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
+# What `reactive_nuts_method` builds from for these observers and inputs.
+function nuts_build(observers, added)
+    pieces = R._nuts_method_pieces(:dynamichmc, :diagonal; pieces=nothing, layers=(), observers, added=keys(added))
+    R._NUTSBuild((example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
         R._nuts_bindings(Float64, :dynamichmc, :diagonal, ext_target(), nuts_randomness()),
         R._nuts_constants(:dynamichmc, :diagonal; record=false, observe=R._listens(pieces),
             zero_turns=R._zero_turns(pieces, :dynamichmc)), (; point=R._POINT), ())
+end
+
+@testset "the shapes that a build is asked for at a second example are those of a second build" begin
+    # An array sized by the depth, numbers, `welford` with a square input, and an input beside a field of two sizes.
+    for (observers, added) in ((energy_watch,) => (;), (error_count, leaf_sums) => (; limit=0.5),
+            (leaf_moments,) => (; eye=zeros(4, 4)), (over_edges, keeps_products) => (; edges=zeros(6)))
+        build = nuts_build(observers, added)
+        larger, _ = R._second_example(added)
+        source, first_built = R._nuts_built(build, R._NUTS_EXAMPLE, added)
+        _, second_built = R._nuts_built(build, R._NUTS_SECOND, larger)
+        asked, built = R._layouts_at(source, build.source(R._NUTS_SECOND, larger)), second_built.graph.layouts
+        @test issetequal(keys(asked), keys(built))
+        @test isempty([n for n in keys(asked) if !isequal(asked[n], get(built, n, missing))])
+        @test !isequal(asked, first_built.graph.layouts)
+    end
+end
+
+@testset "probe, nothing asserted: what the second example adds to the build of a method" begin
+    added = (; limit=0.5)
+    build = nuts_build((error_count,), added)
     seconds(extended) = (R._nuts_from(build, added, extended); minimum(@elapsed(R._nuts_from(build, added, extended)) for _ in 1:5))
     one_example, two_examples = seconds(false), seconds(true)
     @info "probe: seconds for the build of a method with an observer" one_example two_examples ratio = two_examples / one_example
