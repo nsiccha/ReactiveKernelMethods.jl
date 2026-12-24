@@ -154,8 +154,10 @@ this file. An entry that breaks something a dependant relies on says
   `run_fits(..., resume=True)` on an output that an earlier version began is
   refused with "restart identity mismatch (sources, data, starts, settings,
   environment or batching)". Finish a running fit before the pin moves, or
-  start it anew. It is a refusal: no fit goes on with other code than it
-  began with. **The same held from 0.1.94 to 0.1.95, and the entry of 0.1.95
+  start it anew. A finished output is refused in the same words, since the
+  identity is compared before any fit's status is read; `fit_ledger` and
+  `admitted_draws` still read it. It is a refusal: no fit goes on with
+  other code than it began with. **The same held from 0.1.94 to 0.1.95, and the entry of 0.1.95
   did not say it:** `python/rkm_warmuphmc.py` changed there, which is one of
   the eleven files whose digests the identity holds (`_environment()` in
   `python/rkm_fits.py`).
