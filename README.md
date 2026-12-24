@@ -1010,6 +1010,17 @@ centring keeps the chosen controls for the fit. Adaptive centring uses the
 retained halo to regress each state on its conditional mean, then scores
 the scale grid using gradients in the new frame. Unlike a streaming
 WarmupHMC leaf sample, this uses the same rows as the metric refit.
+
+An export of a model with centring cells and no walk states records its
+controls too: those its method was given (`warmuphmc = (; control)`), zero
+without them. They are the controls of its native checkpoint, and
+`WarmupHMCBundle` starts its chains there; `initial_control=x` sets every c
+to x. The exported start is a point of the model, and the bundle maps it
+into the sampler's frame at the controls the chains start with, so the chains
+start at that point whatever the controls. An export of such a model from
+before this record has no controls: its chains start at zero and at its
+start as given, as they did, and with `initial_control=x` its start is
+mapped like any other.
 Whole-chain comparisons use up to 32 groups of walks and 500 rows per
 group. They evaluate the target in each trial frame, including the effects
 on parent coordinates. Dense exports still sample in model coordinates.
