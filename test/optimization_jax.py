@@ -4,10 +4,14 @@ Usage: python test/optimization_jax.py <directory written by test/pathfinder_met
 
 The directory holds `optimization_cases.py` and one module `<name>.py` for each of its cases. A case is the
 module's name, the inputs of one call by name and the outputs Julia returned for them, or a tuple of calls with the
-tuple of their outputs, which are the lanes of one `jax.vmap`. Every output of a case is compared: a float must have
-Julia's type and lie within TOLERANCES, and an integer, a Boolean and a stream are compared exactly. The path of an
-optimizer repeats its arithmetic, so the last digits of JAX and of Julia differ by more than one rounding; the
-tolerances are far above that and far below any fault of a formula.
+tuple of their outputs, which are the lanes of one map. A module is mapped and compiled as its mode asks
+(`rkm_checks.Checks.of`): one written with `runtime_checks = :checkify`, as a module of several lanes is, with
+`rkm_checks.lanes` and `rkm_checks.compiled`, and one written with the default with `jax.vmap` and `jax.jit`.
+
+Every output of a case is compared: a float must have Julia's type and lie within TOLERANCES, and an integer, a
+Boolean and a stream are compared exactly. The path of an optimizer repeats its arithmetic, so the last digits of
+JAX and of Julia differ by more than one rounding; the tolerances are far above that and far below any fault of a
+formula.
 
 Every difference is printed, and so is a case that raised, after which the others still run. Then the exit status
 says whether there was one.
@@ -26,6 +30,7 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 sys.path[:0] = [sys.argv[1], str(Path(__file__).resolve().parents[1] / "python")]
+from rkm_checks import Checks
 
 TOLERANCES = {"float64": (1e-8, 1e-10), "float32": (1e-5, 1e-6)}  # relative and absolute
 
@@ -62,16 +67,23 @@ def shared(values):
 
 
 def run(module, calls):
-    """The results of the calls: of one call by itself, and of several as the lanes of one `jax.vmap`, which maps
-    the inputs that differ between them, as a caller who maps over streams writes it."""
+    """The results of the calls: of one call by itself, and of several as the lanes of one map, which maps the
+    inputs that differ between them, as a caller who maps over streams writes it.
+
+    The map and the compilation are those of the module's mode. Under `jax.vmap` JAX also computes the lanes of a
+    loop that have ended and the arm of a branch that a lane does not take. A module written with
+    `runtime_checks = :checkify` holds a check of such a computation back with its other results, and a check that
+    a lane did fail raises here as checkify's `JaxRuntimeError`, a `ValueError`. A default module calls the host
+    from every check that JAX computes, so under the map it can raise for a lane that never ran the check."""
+    checks = Checks.of(module)
     given = [[call[name] for call in calls] for name in module.INPUTS]
     if len(calls) == 1:
-        results = (jax.jit(module.transition)(*(values[0] for values in given)),)
+        results = (checks.compiled(module.transition)(*(values[0] for values in given)),)
     else:
         axes = tuple(None if shared(values) else 0 for values in given)
         stacked = (values[0] if axis is None else jax.tree.map(lambda *lanes: np.stack(lanes), *values)
                    for values, axis in zip(given, axes))
-        mapped = jax.jit(jax.vmap(module.transition, in_axes=axes))(*stacked)
+        mapped = checks.compiled(checks.lanes(module.transition, in_axes=axes))(*stacked)
         results = tuple(jax.tree.map(lambda value: value[lane], mapped) for lane in range(len(calls)))
     return jax.block_until_ready(results)
 
