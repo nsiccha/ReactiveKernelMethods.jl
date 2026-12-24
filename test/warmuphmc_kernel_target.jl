@@ -128,6 +128,27 @@ end
     end
 end
 
+@kernel returning_target(position, control) = begin
+    logdensity = -dot(position, position) / 2
+    gradient = -position
+    return logdensity, gradient
+end
+@kernel returning_position_target(position) = begin
+    logdensity = -dot(position, position) / 2
+    gradient = -position
+    return logdensity, gradient
+end
+@testset "the dense warm-up takes the kernel itself, with the boundary of its text" begin
+    plain, bare = dense(kernel_target()), dense(returning_target)
+    names, a, b = warmuphmc_carried(plain.method), plain.fresh(), bare.fresh()
+    run!(a, plain.method.method)
+    run!(b, bare.method.method)
+    @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, bare.method)))
+    # It is checked and declared as one inside a `PureKernel`, so the module has it inside.
+    @test endswith(jax_source(bare.method, names), "\nTARGET_BINDING = None\n")
+    @test occursin("takes the position and the centring controls", refusal(() -> dense(returning_position_target)))
+end
+
 @testset "a kernel that names its results gives them in the order it names them: $label" for (label, build) in
         (("diagonal", diagonal), ("dense", dense))
     plain = build(kernel_target())
