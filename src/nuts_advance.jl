@@ -222,7 +222,8 @@ without evaluating the target. Use them for `prepare_julia`, and as the
 inputs of each call with the moving values replaced. The tree fields hold a
 fresh tree and `transition` is 1. The depth limit must be positive. A
 `:lowrank` method takes `metric_directions` (d × k) and
-`metric_variances` (length k); another takes neither. `inputs` gives a value
+`metric_variances` (length k), as [`nuts_segment_prototypes`](@ref) does;
+another takes neither. `inputs` gives a value
 for every input that an extension added to the method, by name, as in
 `inputs=(; limit=0.5)`.
 """

@@ -402,7 +402,9 @@ Values for every source of a segment, constructed without evaluating the
 target. Shapes are checked as the emitted entry checks them, and `max_depth`
 is at least 1. A `:lowrank`
 segment takes `metric_directions` (d × k) and `metric_variances` (length k,
-positive); another takes neither. `inputs` gives a value for every input that
+positive); another takes neither. The columns of `metric_directions` must be
+orthonormal, or zero where a direction is not used, to within the square root
+of the precision's `eps`; the emitted entry does not check that. `inputs` gives a value for every input that
 an extension added to the method, by name, as in `inputs=(; limit=0.5)`.
 """
 function nuts_segment_prototypes(method::MethodSpec; variates, position, control, step_size,

@@ -940,6 +940,16 @@ rounding_equal(got, want) = isequal(got, want)
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_variances=ones(3))
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_directions=zeros(d + 1, 2))
     @test_throws ArgumentError nuts_segment_prototypes(m; a..., metric_variances=[1.0, 0.0])
+    # Directions that are not orthonormal: the momentum would not have the covariance of the metric.
+    # A column that is not used is zero, and rounding is allowed for.
+    U = a.metric_directions
+    given(V) = nuts_segment_prototypes(m; a..., metric_directions=V)
+    @test_throws "columns 1 and 2 have the inner product" given([U[:, 1] (U[:, 1] .+ U[:, 2]) ./ sqrt(2)])
+    @test_throws "column 2 has the squared length" given([U[:, 1] 1.1 .* U[:, 2]])
+    @test_throws "column 1 has the squared length" given([0.5 .* U[:, 1] U[:, 2]])
+    for V in ([U[:, 1] zeros(d)], (1 + 1e-12) .* U)
+        @test given(V).metric_directions == V
+    end
     @test_throws DimensionMismatch entry(merge(a, (; metric_variances=ones(3))))
     @test_throws DimensionMismatch entry(merge(a, (; metric_directions=zeros(d + 1, 2))))
 end
@@ -999,6 +1009,7 @@ const LOWRANK_SEARCHES = (
     b = with_directions(rng, all_cases[2], 2)
     @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, metric=:dense)
     @test_throws ArgumentError nuts_step_size_search_prototypes(diagonal; b...)
+    @test_throws ArgumentError nuts_step_size_search_prototypes(m; b..., metric_directions=2 .* b.metric_directions)
     @test_throws DimensionMismatch invoke_kernel(kernel, map(n -> merge(b, (; metric_variances=ones(3)))[n], s.entry)...)
 end
 

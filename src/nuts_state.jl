@@ -293,9 +293,26 @@ const _LOWRANK_METRIC = :lowrank_metric
 _nuts_metric_entry(metric) = metric === :lowrank ? (:inverse_mass, _LOWRANK_ENTRY...) : (:inverse_mass,)
 _nuts_metric_of(graph::MethodGraph) = haskey(graph.index, _LOWRANK_METRIC) ? :lowrank : :diagonal
 
+# Two columns of the low-rank directions `U` whose product is not what it has to
+# be, with that product, or `nothing`: a column has length 1, or 0 where it is
+# not used, and two columns are orthogonal. Only then is the momentum that a
+# transition draws of the covariance that its kinetic energy has, so with other
+# directions a chain has another distribution than the target. An error of
+# `sqrt(eps)` is allowed: it moves the metric by as much, relative to the
+# largest `|S - 1|`, and a factorization that lost no more has it.
+function _not_orthonormal(U::AbstractMatrix{T}) where {T}
+    products, allowed = U' * U, sqrt(eps(T))
+    for j in axes(products, 2), i in 1:j
+        x = products[i, j]
+        abs(x) <= allowed || i == j && abs(x - 1) <= allowed || return (i, j, x)
+    end
+    nothing
+end
+
 # Checked values of the low-rank metric's entry arguments for positions of
-# length `d`: `metric_directions` a d × k matrix, `metric_variances` k positive
-# finite variances. A metric other than `:lowrank` takes neither.
+# length `d`: `metric_directions` a d × k matrix with orthonormal or zero
+# columns, `metric_variances` k positive finite variances. A metric other than
+# `:lowrank` takes neither.
 function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions, metric_variances) where {T}
     if _nuts_metric_of(graph) !== :lowrank
         metric_directions === nothing && metric_variances === nothing ||
@@ -310,6 +327,12 @@ function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions
     U, S = convert(Matrix{T}, metric_directions), convert(Vector{T}, metric_variances)
     all(isfinite, U) && all(s -> isfinite(s) && s > 0, S) ||
         throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
+    wrong = _not_orthonormal(U)
+    if wrong !== nothing
+        i, j, x = wrong
+        throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used: " *
+            (i == j ? "column $i has the squared length $x" : "columns $i and $j have the inner product $x")))
+    end
     (; metric_directions=U, metric_variances=S)
 end
 

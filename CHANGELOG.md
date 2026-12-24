@@ -29,6 +29,23 @@ This heading gets its number where the change is merged.
   - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
     step-size search, which has no tree.
 
+### Low-rank directions have to be orthonormal
+
+- **Breaking: `metric_directions` that are not orthonormal are refused** by
+  `nuts_segment_prototypes`, `nuts_advance_prototypes` and
+  `nuts_step_size_search_prototypes`, and so by everything that builds with
+  them. The documentation asked for orthonormal columns and nothing checked
+  it. With other columns the momentum has not the covariance that the kinetic
+  energy has, so the chain has another distribution than the target, without
+  an error: one column `(1, 1)` is enough.
+  - A column that is not used is zero, as before. Products of columns may
+    differ from 1 and 0 by the square root of the precision's `eps`, 1.5e-8 in
+    double and 3.5e-4 in single precision, which is far more than a
+    factorization loses.
+  - An emitted C++ or JAX entry checks the shapes alone, as before.
+  - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
+    these directions.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
