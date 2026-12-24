@@ -47,8 +47,8 @@ end
     rkm = ReactiveKernelMethods
     # What Julia appends to the `MethodError`, for a session in which `loaded`
     # says which packages are there and the extension is not.
-    hint(raised; loaded, extension_loaded=Returns(false)) = sprint() do io
-        rkm._package_extension_error_hint(io, raised, (), (); loaded, extension_loaded)
+    hint(raised; loaded, extension_loaded=Returns(false), packages=rkm._PACKAGE_EXTENSION_PACKAGES) = sprint() do io
+        rkm._package_extension_error_hint(io, raised, (), (); loaded, extension_loaded, packages)
     end
     plain = MethodError(export_brm_method, ("dir", nothing))
     # A call with keywords raises the error in this form on Julia 1.10.
@@ -72,6 +72,25 @@ end
     @test hint(MethodError(brm_centering_kernels, (nothing,)); loaded=Returns(false)) ==
         "\n`brm_centering_kernels` is defined once BayesianRegressionModels is loaded. " *
         "It is not loaded here. Add `using BayesianRegressionModels`."
+    # Julia has no public function that says whether a package is loaded.
+    # Where the one the package asks has no answer, for all packages or for
+    # one, the sentence still names what to load and leaves out which is
+    # missing.
+    unknown = defined * "Add `using` for each of them that is not loaded yet."
+    @test hint(plain; loaded=Returns(nothing)) == unknown
+    @test hint(keywords; loaded=id -> id.name == "Enzyme" ? nothing : true) == unknown
+    @test hint(MethodError(brm_centering_kernels, (nothing,)); loaded=Returns(nothing)) ==
+        "\n`brm_centering_kernels` is defined once BayesianRegressionModels is loaded. " *
+        "Add `using BayesianRegressionModels` if it is not loaded yet."
+    # On the Julia of this run it has an answer: yes for a package that is
+    # loaded, no for one that is not.
+    @test rkm._package_loaded(Base.PkgId(rkm)) === true
+    @test rkm._package_loaded(Base.PkgId(Base.UUID("00000000-0000-0000-0000-000000000000"), "NoSuchPackage")) === false
+    # A package that was compiled without its `Project.toml` beside it has an
+    # empty table. The sentence then names the extension.
+    @test hint(plain; loaded=Returns(false), packages=Dict{Symbol,Vector{Base.PkgId}}()) ==
+        "\n`export_brm_method` is defined once the extension `ReactiveKernelMethodsBRMExportExt` is loaded. " *
+        "Julia loads it when the packages that `Project.toml` of ReactiveKernelMethods names for it are loaded."
     # The packages are the ones `Project.toml` names for the extension, with
     # the identifiers it gives them.
     asked = Base.PkgId[]

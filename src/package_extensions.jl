@@ -71,36 +71,64 @@ const _PACKAGE_EXTENSION_FUNCTIONS = (
 # comprehension. What the file holds has no type the compiler knows, and a
 # function of this package that worked on it would stand in the image with
 # calls that a method of another package drops (test/image_invalidation.jl).
+#
+# The table is part of the image, so the file is not read again: a system
+# image or a bundled application that holds the package has the table without
+# the file beside it. Where the file is not there while the package is
+# compiled, the table stays empty and the sentence names the extension alone.
 const _PACKAGE_EXTENSION_PACKAGES = Dict{Symbol,Vector{Base.PkgId}}()
 let file = joinpath(dirname(@__DIR__), "Project.toml")
-    include_dependency(file)
-    project = TOML.parsefile(file)
-    for (extension, packages) in project["extensions"]
-        identifiers = Base.PkgId[]
-        for name in (packages isa AbstractString ? [packages] : packages)
-            # A package that an extension waits for stands in `[weakdeps]`,
-            # or in `[deps]` where the package loads it anyway.
-            table = haskey(project["weakdeps"], name) ? project["weakdeps"] : project["deps"]
-            push!(identifiers, Base.PkgId(Base.UUID(table[name]), name))
+    if isfile(file)
+        include_dependency(file)
+        project = TOML.parsefile(file)
+        for (extension, packages) in project["extensions"]
+            identifiers = Base.PkgId[]
+            for name in (packages isa AbstractString ? [packages] : packages)
+                # A package that an extension waits for stands in `[weakdeps]`,
+                # or in `[deps]` where the package loads it anyway.
+                table = haskey(project["weakdeps"], name) ? project["weakdeps"] : project["deps"]
+                push!(identifiers, Base.PkgId(Base.UUID(table[name]), name))
+            end
+            _PACKAGE_EXTENSION_PACKAGES[Symbol(extension)] = identifiers
         end
-        _PACKAGE_EXTENSION_PACKAGES[Symbol(extension)] = identifiers
     end
 end
 
-_package_loaded(id::Base.PkgId) = Base.root_module_exists(id)
+# Whether a package is loaded in this session, or `nothing` where Julia cannot
+# be asked. Julia has no public function for the question.
+# `Base.root_module_exists` answers it in Julia 1.10 to 1.12 and is not public.
+# The sentence stands on the path of an error, so a Julia without the function,
+# or one in which it raises, gets `nothing` here and a sentence without the
+# part that needs the answer.
+function _package_loaded(id::Base.PkgId)
+    isdefined(Base, :root_module_exists) || return nothing
+    try
+        Base.root_module_exists(id)::Bool
+    catch
+        nothing
+    end
+end
+# `Base.get_extension` is public.
 _package_extension_loaded(extension::Symbol) = Base.get_extension(@__MODULE__, extension) !== nothing
 _listed(names) = join(names, ", ", " and ")
 
 # What a call of `f` says while `extension` is not loaded, and `nothing` once
 # it is: a call that no method takes then gets Julia's own words. `loaded`
-# says whether a package is loaded in this session.
-function _package_extension_sentence(f, extension::Symbol, loaded, extension_loaded)
+# says whether a package is loaded in this session, or `nothing` where that
+# is not known. `packages` is the table above.
+function _package_extension_sentence(f, extension::Symbol, loaded, extension_loaded, packages)
     extension_loaded(extension) && return nothing
-    packages = _PACKAGE_EXTENSION_PACKAGES[extension]
-    names = [id.name for id in packages]
-    absent = [id.name for id in packages if !loaded(id)]
+    waited = get(packages, extension, nothing)
+    waited === nothing && return "`$(nameof(f))` is defined once the extension `$extension` is loaded. " *
+        "Julia loads it when the packages that `Project.toml` of ReactiveKernelMethods names for it are loaded."
+    names = [id.name for id in waited]
     one = length(names) == 1
     defined = "`$(nameof(f))` is defined once $(_listed(names)) $(one ? "is" : "are") loaded. "
+    known = [loaded(id) for id in waited]
+    all(there -> there isa Bool, known) || return defined *
+        (one ? "Add `using $(only(names))` if it is not loaded yet." :
+            "Add `using` for each of them that is not loaded yet.")
+    absent = [name for (name, there) in zip(names, known) if !there]
     # Julia loads an extension as soon as the last of its packages is loaded.
     # Where it did not, loading the extension raised an error.
     isempty(absent) && return defined * (one ? "It is" : "All of them are") *
@@ -117,11 +145,12 @@ end
 # itself. As raised, that error is one of `Core.kwcall`, whose second argument
 # is the function; this form is read too.
 function _package_extension_error_hint(io, exc, argtypes, kwargs;
-        loaded=_package_loaded, extension_loaded=_package_extension_loaded)
+        loaded=_package_loaded, extension_loaded=_package_extension_loaded,
+        packages=_PACKAGE_EXTENSION_PACKAGES)
     f = exc.f === Core.kwcall && exc.args isa Tuple && length(exc.args) > 1 ? exc.args[2] : exc.f
     for (g, extension) in _PACKAGE_EXTENSION_FUNCTIONS
         f === g || continue
-        sentence = _package_extension_sentence(g, extension, loaded, extension_loaded)
+        sentence = _package_extension_sentence(g, extension, loaded, extension_loaded, packages)
         sentence === nothing || print(io, "\n", sentence)
         return
     end
