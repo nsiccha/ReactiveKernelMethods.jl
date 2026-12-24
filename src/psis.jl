@@ -126,8 +126,8 @@ generalized Pareto distribution fitted to their excess over the largest ratio be
 
 The weights are only normalized, not smoothed, when the tail has fewer than 5 draws, as with `n < 25`, or its
 values are all equal (`k = Inf`; arviz-stats refuses such a sample), or when the fit gives no finite shape (`k` as
-the fit gives it). With `n` from 25 to 29 the tail has 5 draws, of which the first quartile is the first, so the
-fit gives `NaN` for every sample, as arviz-stats' does.
+the fit gives it). With `n` from 25 to 29 the tail has 5 draws, of which the first quartile is the first, so where
+such a tail is fitted at all, the fit gives `NaN` for every sample, as arviz-stats' does.
 
 Such a `k` says that no shape was estimated, and nothing of how good the sample is. A caller who holds the shape to
 a threshold asks `k <= threshold`, which is false for `Inf` and for `NaN`; `k > threshold` is false for a `NaN`

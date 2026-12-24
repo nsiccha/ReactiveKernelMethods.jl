@@ -675,7 +675,8 @@ counted = [true, true, false, true]                     # the chains that count
 bulk, tail, rhat, finite = worst_ess_rhat(draws, counted, n)   # their first n draws
 
 # The smoothed, normalized log weights of n log importance ratios, and the
-# Pareto shape.
+# Pareto shape. `Inf` and `NaN` (always below 30 ratios) say that none was
+# estimated, so ask `k <= 0.7` and not `k > 0.7`, which a `NaN` passes as good.
 log_weights, k = psis_log_weights(log_ratios, n)
 effective = kish_effective_size(log_weights, n)
 ```
@@ -1674,7 +1675,7 @@ small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
 and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
 solve returned float64 there and the density failed. Put `python/` (and
-Treebars' `python/` for the lane test) on `PYTHONPATH`.
+Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
 It compares trace blocks and outcomes after warm-up and sampling interruptions

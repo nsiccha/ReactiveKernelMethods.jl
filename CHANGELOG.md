@@ -109,6 +109,15 @@ this file. An entry that breaks something a dependant relies on says
   (`_environment()` in `python/rkm_fits.py`). There are twelve. Up to 0.1.95
   they were eleven: every compiled program of a fit is built through
   `python/rkm_checks.py`, and its digest is new in this version.
+  - For a model that solves an ODE the identity also holds the versions of
+    diffrax, equinox, lineax and optimistix and the choice of solver
+    (`RK_JAX_ODE_KERNEL`): such a fit is refused on resume after one of them
+    changed. A fit without an ODE is not refused for the choice of solver. If
+    its model imports equinox for its loops, the version of equinox is held as
+    well.
+  - The identity's entry `prepared` follows the values that `prepare_data`
+    returned. Up to 0.1.95 it followed only their names. A change of the data
+    was refused all the same, because the raw inputs are in the identity too.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
   `initial_control` for a model with walk states alone. A model with centring
@@ -499,9 +508,11 @@ this file. An entry that breaks something a dependant relies on says
   result arrays, and how to keep several paths; the four ways in which
   `best_iteration` is 0, of which a start at the maximum is one; that a
   start that is not finite ends the path; and when `pareto_shape` is no
-  shape: `Inf` with fewer than 25 draws, and `NaN` with 25 to 29, as in
-  arviz-stats. Hold it to a threshold as `pareto_shape <= 0.7`:
-  `pareto_shape > 0.7` is false for a `NaN` too.
+  shape: `Inf` with fewer than 25 draws, and otherwise `NaN` with 25 to 29, as
+  in arviz-stats. No shape was estimated then, and the weights are the plain
+  normalized ratios. Hold it to a threshold as `pareto_shape <= 0.7`:
+  `pareto_shape > 0.7` is false for a `NaN` too. The package itself holds no
+  shape to a threshold.
 - Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
   with a large offset"; `test/pathfinder_method.jl`, "a path that cannot leave
   its first point" and "ratios that are no numbers, or that are all -Inf, have
@@ -1233,7 +1244,11 @@ this file. An entry that breaks something a dependant relies on says
 - **Documented: what `warmuphmc_method` does with a `stepsize_adaptation_limit`
   of 0 or 1,** which is not changed. Neither adapts a step size, and the chain
   samples at a step size of 1: with 1 from its second transition on, with 0
-  from its first restart on. The docstring also says what few updates keep.
+  from its first restart on. With 0 a chain that never restarts returns all its
+  draws at the step size of the search, which is a start for adaptation and no
+  calibrated step size: in WarmupHMC, chains from its default start that were
+  kept at it were stuck in 8 runs of 12. The docstring also says what few
+  updates keep.
   `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
 
 ### More than eight results of a kernel under one name
@@ -1393,6 +1408,29 @@ this file. An entry that breaks something a dependant relies on says
   update draws from a stream.
 - Test: `test/lbfgs_method.jl`, "the forms of the two methods, and a compiled
   iteration that allocates nothing".
+
+### A JAX warm-up that is given a point near a maximum starts at the target's scale
+
+- **Fixed: such a chain started far from the point, with a unit metric.** A
+  `WarmupHMCBundle` with `init="pathfinder_from_start"`, or with a position
+  given for each chain, runs Pathfinder from that point. Near a maximum the
+  optimizer stops after one step, and the one Gaussian that BlackJAX has scored
+  then is that of the point itself, with the unit covariance. The chain started
+  at a draw from it: for a target with the scale 0.01, some 100 standard
+  deviations away. `usable` was true for it.
+- **It reached further than points near a maximum where the log density is
+  large.** BlackJAX's optimizer stops where a step improves the log density by
+  less than 1e-5 of its absolute value. With many observations and a log
+  density of 1e7, a point one standard deviation from the maximum ended after
+  one step too, and 0.1.95 then started up to 30,000 standard deviations away.
+- Such a point now counts as one that gives no fit, as a point with a gradient
+  of exactly zero did: Pathfinder runs again from the point moved by 0.05 and
+  then by 1 in each coordinate, times a standard normal number, and if neither
+  gives a fit the chain starts at the point itself with a unit metric.
+- Starts from uniform points, `init="pathfinder"` without a position, are
+  unchanged. So are given points for which an iterate after the first has a
+  finite score. A longer path without one counts as one without a fit too.
+- Test: `test/warmuphmc_pathfinder.py`, `given_points_near_a_maximum`.
 
 ### Documents and tests of 0.1.95 corrected
 
