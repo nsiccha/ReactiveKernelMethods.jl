@@ -5,6 +5,7 @@ module ResolvedProcedureTests
 # `run_resolved`. The form's own interpreter and the kernel ReactiveKernels
 # builds from the form must give its results.
 using Test
+using Libdl
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel, PureKernel, BlackBoxKernel, NativeBinding, MappedKernel, MethodGraph,
     Quantity, resolved_procedure, resolved_kernel, run_resolved
@@ -81,6 +82,11 @@ end
     y = r[1] + r[2]
     return y
 end
+@kernel form_names!(s) = begin
+    a1, a2, a3, a4, a5, a6, a7, a8, a9 = results(s.x)
+    y = a1 + a9
+    return y
+end
 @kernel form_reads_either!(s, direct) = begin
     if direct
         r = results(s.x)
@@ -136,6 +142,25 @@ function compiles(source::AbstractString)
     mktempdir() do dir
         write(joinpath(dir, "unit.cpp"), source)
         success(run(ignorestatus(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/unit.cpp -o $dir/unit.o`)))
+    end
+end
+
+# What a printed source gives for one number, for a method of one number in
+# and one number out: its status and its result.
+function by_cpp(source::AbstractString, name::Symbol, x::Float64)
+    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
+    mktempdir() do dir
+        library = joinpath(dir, "unit." * Libdl.dlext)
+        write(joinpath(dir, "unit.cpp"), source)
+        run(`$cxx -std=c++17 -shared -fPIC -O1 $dir/unit.cpp -o $library`)
+        handle = Libdl.dlopen(library)
+        try
+            out = Ref(NaN)
+            status = ccall(Libdl.dlsym(handle, name), Cint, (Cdouble, Ref{Cdouble}), x, out)
+            (Int(status), out[])
+        finally
+            Libdl.dlclose(handle)
+        end
     end
 end
 
@@ -369,31 +394,34 @@ end
     @test run_resolved(whole, 1.0) == (ntuple(i -> 1.0 + i, 9),)
     @test agrees(whole, example(x=0.0), 1.0)
     # A statement of a method text that reads `r[1] + r[2]` is one kernel that
-    # takes the nine results as one value. The tuple is built for it, and C++
-    # takes the method.
+    # takes the nine results as one value. The tuple is built for it, and the
+    # C++ of the method gives the same number.
     summed = RKM.ResolvedMethod(graph(:x, :joint, :sum), (:x,), (:sum,),
         seq(call((:joint,), nine, (:x,)), call((:sum,), pure(form_two_of, (:r,)), (:joint,))))
     @test run_resolved(summed, 1.0) == (5.0,)
     @test agrees(summed, example(x=0.0), 1.0)
-    @test compiles(ReactiveKernelMethods.cpp_source(summed, example(x=0.0); name=:nine_under_one_name))
+    @test by_cpp(ReactiveKernelMethods.cpp_source(summed, example(x=0.0); name=:nine_under_one_name),
+        :nine_under_one_name, 1.0) == (0, 5.0)
     # Twenty-four results: kept as one value, and the first and the last read.
     many = pure(form_many, (:x,); want=ntuple(i -> Symbol(:b, i), 24))
     all_kept = RKM.ResolvedMethod(graph(:x, :joint), (:x,), (:joint,), seq(call((:joint,), many, (:x,))))
-    @test any(c -> Procedures.callee_name(c) === :tuple_of_24,
-        Procedures.callees(resolved_procedure(all_kept, example(x=0.0)).procedure))
+    as_many = resolved_procedure(all_kept, example(x=0.0)).procedure
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_24, Procedures.callees(as_many))
+    @test Procedures.type_of(as_many, :joint) === NTuple{24,Float64}
     @test run_resolved(all_kept, 1.0) == (ntuple(i -> 1.0 + i, 24),)
     @test agrees(all_kept, example(x=0.0), 1.0)
     first_and_last = RKM.ResolvedMethod(graph(:x, :joint, :sum), (:x,), (:sum,),
         seq(call((:joint,), many, (:x,)), call((:sum,), pure(form_ends_of, (:r,)), (:joint,))))
     @test run_resolved(first_and_last, 1.0) == (27.0,)
     @test agrees(first_and_last, example(x=0.0), 1.0)
-    @test compiles(ReactiveKernelMethods.cpp_source(first_and_last, example(x=0.0); name=:many_under_one_name))
+    @test by_cpp(ReactiveKernelMethods.cpp_source(first_and_last, example(x=0.0); name=:many_under_one_name),
+        :many_under_one_name, 1.0) == (0, 27.0)
 end
 
 @testset "an update reads more than eight results of a function by position" begin
     # The text keeps the nine results under the name `r`. `y = r[1] + r[2]` is
     # one kernel that takes `r` as one value, so the form builds the tuple of
-    # nine, and C++ takes the method.
+    # nine, and the C++ of the method gives the same number.
     bindings = (; results=pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9)))
     nine = ntuple(_ -> 0.0, 9)
     s = compile_state_transition(form_place, form_reads!, (; x=1.0); bindings, outputs=(:y,),
@@ -401,14 +429,24 @@ end
     @test transition!(prepare_julia(s); x=1.0).y == 5.0
     @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(resolved_procedure(s).procedure))
     @test by_form_of(s, (; x=1.0)) == (5.0,)
-    @test compiles(cpp_source(s))
-    # The same with the name assigned in both arms of a branch.
+    @test by_cpp(cpp_source(s), :transition, 1.0) == (0, 5.0)
+    # The same with the name assigned in both arms of a branch. Its C++ has
+    # two results; it is compiled and not run.
     s = compile_state_transition(form_place, form_reads_either!, (; x=1.0, direct=true); bindings,
         outputs=(:y, :z), hints=(; r=nine, y=0.0, z=0.0))
     done = transition!(prepare_julia(s); x=1.0, direct=true)
     @test (done.y, done.z) == (3.0, 2.0)
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(resolved_procedure(s).procedure))
     @test by_form_of(s, (; x=1.0, direct=true)) == (3.0, 2.0)
     @test compiles(cpp_source(s))
+    # Each result under a name of its own is one call with nine results: the
+    # form builds no tuple for it.
+    s = compile_state_transition(form_place, form_names!, (; x=1.0); bindings, outputs=(:y,), hints=(; y=0.0))
+    @test transition!(prepare_julia(s); x=1.0).y == 12.0
+    @test !any(c -> startswith(String(Procedures.callee_name(c)), "tuple_of"),
+        Procedures.callees(resolved_procedure(s).procedure))
+    @test by_form_of(s, (; x=1.0)) == (12.0,)
+    @test by_cpp(cpp_source(s), :transition, 1.0) == (0, 12.0)
 end
 
 @testset "a kernel's own value does not replace a value of the method with its name" begin

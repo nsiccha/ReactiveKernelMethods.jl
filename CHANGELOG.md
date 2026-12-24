@@ -16,19 +16,27 @@ this file. An entry that breaks something a dependant relies on says
 - **Fixed: a method that keeps more than eight results of a kernel under one
   name and reads that name as one value is built again.** 0.1.93 to 0.1.95
   refused it ("keeps at most 8 results of a kernel under one name that is
-  read as a whole"), where 0.1.92 built it. `resolved_procedure`,
-  `resolved_kernel`, `cpp_source` and every other entry that takes a method
-  as one kernel now build it for any number of results. This takes back the
-  entry of 0.1.93 "**Breaking:** more than eight results of a kernel under
-  one name that is read as one value are refused".
+  read as a whole"), where 0.1.92 built it. The converter to the method form
+  has no number of its own any more past which it refuses. Tested with nine
+  and with 24 results: `resolved_procedure` and `resolved_kernel` build the
+  method and give its values, and the C++ that `cpp_source` prints for it is
+  compiled and run. This takes back the entry of 0.1.93 "**Breaking:** more
+  than eight results of a kernel under one name that is read as one value
+  are refused".
 - **Which texts met the refusal.** An update that keeps the results of a
-  function of `bindings` under one name and reads them by position,
-  `r = f(x)` and then `y = r[1] + r[2]`. Such a statement is one kernel that
-  takes `r` as one value, so the method was refused although its text reads
-  fields, and the refusal's first advice, "read the results through their
-  fields", could not be followed from a text. Its second advice could, then
-  as now: `a1, a2, ..., a9 = f(x)` is one call with nine results and builds
-  no tuple.
+  function of `bindings` with more than eight results under one name and
+  reads them by position, `r = f(x)` and then `y = r[1] + r[2]`. Such a
+  statement is one kernel that takes `r` as one value, so the method was
+  refused although its text reads two results. Two such texts with nine
+  results are tested, one call and the name assigned in both arms of a
+  branch: `prepare_julia` and the method form give their values. The C++ of
+  the first is compiled and run, that of the second, which has two results,
+  is compiled.
+- **Texts that did not meet it.** `a1, a2, ..., a9 = f(x)` is one call with
+  nine results and builds no tuple, which is tested from a text, its C++
+  run. A function with one result that is a tuple, as `nuts_segment_kernel`
+  is, gives a name that is one value of one result, and its text reads it by
+  position as before.
 - No stored program's text changes. The tuple of two to eight values is
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.

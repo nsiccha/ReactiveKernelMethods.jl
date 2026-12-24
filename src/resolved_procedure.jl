@@ -729,10 +729,11 @@ call assigns them, a field read is an assignment, and the joint name itself is
 no name of the procedure. Where the method reads the joint as one value
 (another kernel takes it, it is copied, it is an output), or a field is read
 into an array that is then updated by slices, a kernel of this package builds
-the tuple, of however many results, and its fields are read by kernels. So is
-one result that a call takes apart. As C++, ReactiveKernels prints a method
-with such a tuple only with `runtime = :portable`, which [`cpp_source`](@ref)
-of this package passes: its default runtime refuses a tuple that holds arrays.
+the tuple, for more than eight results as for fewer, and its fields are read
+by kernels. So is one result that a call takes apart. As C++, ReactiveKernels
+prints a method with such a tuple only with `runtime = :portable`, which
+[`cpp_source`](@ref) of this package passes: its default runtime refuses a
+tuple that holds arrays.
 
 `prototypes` supplies types, never numerical constants or array sizes: of
 every input, of a runtime-cache slot that names no value of its layout, of a
