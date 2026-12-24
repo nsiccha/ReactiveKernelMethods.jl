@@ -24,8 +24,8 @@ end
     logdensity = -dot(position, position) / 2
     gradient = -position
 end
-black_box() = BlackBoxKernel(:value_and_gradient;
-    native=NativeBinding((position, control) -> (-dot(position, position) / 2, -position)))
+black_box(name=:value_and_gradient; options...) = BlackBoxKernel(name;
+    native=NativeBinding((position, control) -> (-dot(position, position) / 2, -position)), options...)
 
 function diagonal(value_and_gradient, ::Type{T}=Float64) where {T}
     prototype = warmuphmc_prototype(T, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
@@ -119,10 +119,25 @@ end
         for wrong in (PureKernel(position_target; have=(:position,), want=WANT),
                 PureKernel(unit_target; have=HAVE, want=:logdensity),
                 PureKernel(unit_target; have=reverse(HAVE), want=WANT),
-                PureKernel(unit_target; have=HAVE, want=reverse(WANT)))
+                PureKernel(unit_target; have=HAVE, want=reverse(WANT)),
+                PureKernel(unit_target; have=HAVE, want=(; gradient=:gradient, logdensity=:logdensity)),
+                PureKernel(unit_target; have=HAVE, want=(; value=:gradient, slope=:logdensity)))
             @test occursin("takes the position and the centring controls and returns the log density and its gradient, " *
                 "each in this order", refusal(() -> build(wrong)))
         end
+    end
+end
+
+@testset "a kernel that names its results gives them in the order it names them: $label" for (label, build) in
+        (("diagonal", diagonal), ("dense", dense))
+    plain = build(kernel_target())
+    names, a = warmuphmc_carried(plain.method), plain.fresh()
+    run!(a, plain.method.method)
+    for want in ((; logdensity=:logdensity, gradient=:gradient), (; value=:logdensity, slope=:gradient))
+        named = build(PureKernel(unit_target; have=HAVE, want))
+        b = named.fresh()
+        run!(b, named.method.method)
+        @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, named.method)))
     end
 end
 
@@ -143,6 +158,37 @@ end
     # The module that keeps a flag beside every value says the same.
     @test endswith(jax_source(build(kernel_target()).method), "\nTARGET_BINDING = None\n")
     @test !occursin("TARGET_BINDING", jax_source(build(black_box()).method))
+
+    # A black box may bring a JAX function of its own, which `bind` replaces. What the module says goes by the
+    # name under which it takes a target, and not by whether it would run without one.
+    jax = JAXBinding("fixture", "value_and_gradient")
+    forms(target) = (method = build(target).method; (jax_source(method, warmuphmc_carried(method)), jax_source(method)))
+    for text in forms(black_box(; jax))
+        @test occursin("bindings.get(\"value_and_gradient\", ", text)
+        @test !occursin("TARGET_BINDING", text)
+    end
+    for text in (forms(black_box(:posterior; jax))..., forms(black_box(:posterior))...)
+        @test occursin("bindings.get(\"posterior\", ", text)
+        @test endswith(text, "\nTARGET_BINDING = \"posterior\"\n")
+    end
+end
+
+@kernel counting_tick(clock) = begin
+    next_clock = clock + 1
+end
+@kernel counting_summary(clock) = begin
+    summary = [ifelse(clock >= 2, 4.0, 1.0), 0.5, 0.0, 0.0, 0.1, 1.0, 1.0, NaN, NaN]
+end
+@testset "a quorum without a target says nothing about one" begin
+    kernel(spec, want) = PureKernel(spec; have=(:clock,), want, types=(; clock=Int))
+    graph = MethodGraph([Quantity(:clock), Quantity(:summary, (:clock,), kernel(counting_summary, :summary)),
+        Quantity(:verdict)])
+    method = QuorumMethod(MethodSpec(graph, Transition(:clock, kernel(counting_tick, :next_clock), (:clock,))),
+        ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    for text in (jax_source(method), jax_source(method, (:clock, :verdict)))
+        @test !occursin("TARGET_BINDING", text)
+    end
 end
 
 @testset "a round in JAX with the target inside" begin
