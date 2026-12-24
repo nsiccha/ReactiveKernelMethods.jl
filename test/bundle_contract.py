@@ -100,6 +100,21 @@ class BundleContract(unittest.TestCase):
                         with self.assertRaises(FileNotFoundError):
                             load()
 
+    def test_a_module_with_its_own_target_is_refused(self):
+        # Its `bind` ignores a target, so a fit would sample the module's own and not model.py.
+        for kind in ("fixed_dense", "warmuphmc"):
+            with self.subTest(kind=kind), TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                (path / "export.json").write_text(json.dumps(dict(kind=kind, names=["a", "b"], dtype="float64",
+                    start=[0, 0], indices=[], state_spec={}, segment_length=5,
+                    settings=dict(segment_evaluations=3, n_draws=5))))
+                (path / "model.py").write_text(MODEL)
+                (path / "method.py").write_text(
+                    "QUANTITIES = ('trace_count',)\nSYNC_WHEN = 0\n\nTARGET_BINDING = None\n")
+                with self.assertRaisesRegex(ValueError, "would not sample model.py"):
+                    (WarmupHMCBundle(path, chains=2, init="start") if kind == "warmuphmc"
+                     else ExportBundle(path, kind=kind, chains=2))
+
     def test_level_frame_starts_and_overrides(self):
         for mode in ("fixed", "adapt"):
             with self.subTest(mode=mode), TemporaryDirectory() as tmp:
