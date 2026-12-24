@@ -732,7 +732,7 @@ Julia takes the 64-bit normal numbers rounded. Its choices of a leaf and of a
 doubling compare the 64-bit uniform number, and the halo's choice of a leaf
 compares that number rounded to the nearest `Float32`. A 32-bit JAX module
 draws the uniform numbers cut to `Float32`, which decides a leaf and a
-doubling as Julia does and can decide the halo's leaf differently, about once
+doubling as Julia does and can decide the halo's leaf differently, at most once
 in 2^25 leaves. The draws are not those of `:native`.
 
 `fixed_dense_method` takes two keys for a chain, `key` for its warm-up and

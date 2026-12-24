@@ -162,6 +162,9 @@ def stream_fold(key, data):
     integer. A dense chain's second key is ``stream_fold(key, 0)``
     (``warmuphmc_state``). Needs JAX's 64-bit mode.
     """
+    # A second text of ReactiveKernels' definition, which has no function for
+    # Python: an emitted module holds it under a private name. The test
+    # `test/warmup_draws.jl` holds this one to Julia's numbers.
     from jax.extend.random import threefry_2x32
     k = jax.lax.bitcast_convert_type(stream_key(key), jnp.uint64)
     c = jax.lax.bitcast_convert_type(stream_key(data), jnp.uint64)

@@ -245,7 +245,8 @@ this file. An entry that breaks something a dependant relies on says
   - A method whose chain has one key refuses `sampling_key`.
   - `test/warmup_draws.py` builds the dense chain through the builder and
     holds its two keys to those of Julia's state, `stream_fold` to
-    `random_fold`, and the refusal of a chain from one key.
+    `random_fold` at 18 keys and counters, and the refusal of a chain from
+    one key.
 - **Breaking, and fixed: a dense chain with JAX keys needs its second key
   too.** The default mode had the same fault, and is older: since 0.1.78
   `rkm_warmuphmc.warmuphmc_state` gave a dense chain without `sampling_key`
@@ -324,9 +325,9 @@ this file. An entry that breaks something a dependant relies on says
   the docstring of `warmuphmc_randomness` said that a `Float32` chain in
   Julia "compares the 64-bit uniform numbers". The choices of a leaf and of
   a doubling do. The halo's choice of a leaf compares the number rounded to
-  the nearest `Float32`, so a `Float32` chain in Julia and a 32-bit JAX
-  module can take another leaf for the halo about once in 2^25 leaves. Both
-  texts now say so. No code changes, and no draw.
+  the nearest `Float32`, and a 32-bit JAX module compares it cut to
+  `Float32`, so the two can take another leaf for the halo, at most once in
+  2^25 leaves. Both texts now say so. No code changes, and no draw.
 - **Not known yet: a `Float32` warm-up with a stream as a JAX module.** By
   reading, the state that Python's builder gives does not fit such a module,
   which holds the keys that a round computes as typed JAX keys.

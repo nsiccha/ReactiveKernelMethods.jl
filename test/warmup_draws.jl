@@ -299,9 +299,13 @@ native_spec(warmup) = (case = warmup(; mode=:native); warmuphmc_state_spec(case.
 # at the prototype's. `folds` are keys that Python's `stream_fold` must give.
 # A key from 2^63 is the key with its bits on both sides, so `bits` is what
 # Python's `stream_key` must give for it. Such a key is written in decimal
-# digits as a string, which every JSON reader takes as it stands.
+# digits as a string, which every JSON reader takes as it stands. The later
+# places have a key, a counter or both beyond 32 bits, so that each of the four
+# words that the block takes has a value of its own.
 const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17, -1),
-    (typemax(UInt64), 0), (UInt64(2)^63, 7), (UInt64(2)^63 + 17, 1), (17, typemax(UInt64))]
+    (typemax(UInt64), 0), (UInt64(2)^63, 7), (UInt64(2)^63 + 17, 1), (17, typemax(UInt64)),
+    (0, 0), (17, 2^32 - 1), (17, 2^32), (2^32, 17), (3 * 2^32 + 5, 7 * 2^32 + 11), (typemin(Int64), typemax(Int64)),
+    (random_fold(-5, 3), random_fold(17, 2)), (random_fold(17, 2), random_fold(-5, 3))]
 dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => random_fold(17, 0),
     "inverse_mass" => [METRIC[i, :] for i in axes(METRIC, 1)], "step_size" => 0.4,
     "folds" => [Dict{String,Any}("key" => string(key), "data" => string(data), "bits" => key % Int64,
