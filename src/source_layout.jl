@@ -111,23 +111,38 @@ function _same_type!(s, to::Symbol, from::Symbol)
     nothing
 end
 # The next of the names `among` that takes its spare example, where no rule can go on. It has no layout in `found`, and
-# neither it nor another name of the same value is given by a rule that only waits for a layout (`waiting`): that rule
-# says what the value is, and what it waits for comes with a later equation or is refused. Both the build, which decides
-# by such an example while the bodies are built (`_layout_found`), and the end (`_resolve_layouts!`) choose here.
+# none of the `waiting` rules can still say what its value is (`_can_still_come`). Both the build, which decides by such
+# an example while the bodies are built (`_layout_found`), and the end (`_resolve_layouts!`) choose here.
 function _next_spare(s, among, found::Dict{Symbol,Any}, waiting)
     spares = s.layouts.spares
     isempty(spares) && return nothing
     left = Symbol[n for n in keys(spares) if n in among && !haskey(found, n)]
     isempty(left) && return nothing
     sort!(left; by=n -> (get(s.index, n, typemax(Int)), n))
-    given = Set{Symbol}(n for rule in waiting if rule.infer !== only for n in rule.outputs)
+    rules = collect(_LayoutRule, waiting)
     for n in left
         names = _names_of_value(s, n, found)
-        isdisjoint(names, given) || continue
+        _can_still_come(names, rules, found) && continue
         _check_one_example(s, n, (m for m in left if m in names))
         return n
     end
     nothing
+end
+# Whether one of the waiting `rules` can still give the value with these `names` a layout: what it waits for comes with a
+# later equation, or from such a rule. A rule that waits for the value itself never can, as that of the second line in
+# `noise = f(x); noise = 2 .* noise`, also where other values stand between the two.
+function _can_still_come(names::Set{Symbol}, rules::Vector{_LayoutRule}, found::Dict{Symbol,Any})
+    given, reached = Set{Symbol}(n for rule in rules for n in rule.outputs), Set{Symbol}()
+    comes(n) = haskey(found, n) || (n ∉ names && (n ∉ given || n in reached))
+    while true
+        before = length(reached)
+        for rule in rules
+            all(comes, rule.inputs) || continue
+            isdisjoint(rule.outputs, names) || return true
+            union!(reached, rule.outputs)
+        end
+        length(reached) == before && return false
+    end
 end
 # The names that the value of `name` has by the copies of the text (`_source_copy`), as far as they have no layout yet.
 function _names_of_value(s, name::Symbol, found::Dict{Symbol,Any})

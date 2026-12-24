@@ -885,6 +885,28 @@ end
     end
 end
 
+# `noise` is a value of these updates, and the state has an input of that name. Its second assignment reads it, at once
+# or through a value between, so that line cannot say what the first one gives.
+@kernel scaled_draw!(t, v) = begin
+    noise = opaque(v)
+    noise = 2 .* noise
+    t.x = sum(noise)
+end
+@kernel shared_draw!(t, v) = begin
+    noise = opaque(v)
+    total = sum(noise)
+    noise = noise ./ total
+    t.x = sum(noise) + total
+end
+@kernel redrawn(noise, v, x) = begin
+    scaled!() = begin
+        scaled_draw!(__self__, v)
+    end
+    shared!() = begin
+        shared_draw!(__self__, v)
+    end
+end
+
 # The same without an input that has such a name.
 @kernel unnamed_picks(v, x) = begin
     picked(u) = opaque(u)
@@ -3272,6 +3294,11 @@ end
     # An input's example still gives a layout to a value of the lowering's that no equation gives one, as before.
     alike = (; inputs..., result=[0.0, 0.0], value=[0.0, 0.0])
     @test only(values(run!(build(:unseen!; given=alike, bindings=(; opaque=u -> 2 .* u))))) == 6.0
+    for (name, expected) in ((:scaled!, 12.0), (:shared!, 7.0))
+        s = compile_state_transition(UpdateSyntax.redrawn, name, (; noise=[0.0, 0.0], v=[1.0, 2.0], x=0.0);
+            outputs=(:x,), bindings=(; opaque=u -> 2 .* u))
+        @test only(values(run!(s))) == expected
+    end
     # Without such an example the layout is not known.
     @test_throws "cannot infer sampler layout" compile_state_transition(UpdateSyntax.unnamed_picks, :unseen!, (; v=[1.0, 2.0], x=0.0);
         outputs=(:x,), bindings=(; opaque=u -> 2 .* u))
