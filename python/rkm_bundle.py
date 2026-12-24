@@ -54,6 +54,11 @@ class _ExportedModel:
         self.sources = {name: file_digest(self.directory / name) for name in names}
         self.model = load_module(self.directory / "model.py")
         self.module = load_module(self.directory / "method.py")
+        # Such a module's `bind` would ignore the model, and a fit would sample
+        # the target that the module has inside.
+        if getattr(self.module, "TARGET_BINDING", "value_and_gradient") is None:
+            raise ValueError("method.py has its own target, a kernel, so a fit would not sample model.py. "
+                             "Export a method whose value_and_gradient is a BlackBoxKernel")
         self.maps = load_module(self.directory / "centering.py") if centering else None
         # The method says how the bundle's programs report a failed runtime
         # check; every driver maps and compiles them through `checks`.
