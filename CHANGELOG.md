@@ -570,8 +570,10 @@ this file. An entry that breaks something a dependant relies on says
   Julia, and an emitted JAX module that runs under `jit` without `checkify`
   dropped it. This holds for the text of a state that a caller transitions
   as well as for an observer's. An example in `hints` does not make a name a
-  length. What to write: a state of one's own and a chain take the computed
-  length as an input; a NUTS state follows the depth and `2^depth` alone.
+  length. Before, the array had as many entries as the example said, whatever
+  number the run then computed. What to write: a state of one's own and a
+  chain take the computed length as an input; a NUTS state follows the depth
+  and `2^depth` alone.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also
