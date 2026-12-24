@@ -9,6 +9,30 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### More than eight results of a kernel under one name
+
+- **Fixed: a method that keeps more than eight results of a kernel under one
+  name and reads that name as one value is built again.** 0.1.93 to 0.1.95
+  refused it ("keeps at most 8 results of a kernel under one name that is
+  read as a whole"), where 0.1.92 built it. `resolved_procedure`,
+  `resolved_kernel`, `cpp_source` and every other entry that takes a method
+  as one kernel now build it for any number of results. This takes back the
+  entry of 0.1.93 "**Breaking:** more than eight results of a kernel under
+  one name that is read as one value are refused".
+- **Which texts met the refusal.** An update that keeps the results of a
+  function of `bindings` under one name and reads them by position,
+  `r = f(x)` and then `y = r[1] + r[2]`. Such a statement is one kernel that
+  takes `r` as one value, so the method was refused although its text reads
+  fields, and the refusal's first advice, "read the results through their
+  fields", could not be followed from a text. Its second advice could, then
+  as now: `a1, a2, ..., a9 = f(x)` is one call with nine results and builds
+  no tuple.
+- No stored program's text changes. The tuple of two to eight values is
+  built by the kernels the package had; the kernel for more values is made
+  where the first method of a session needs it.
+
 ## 0.1.95
 
 ### What changes for a text that built before

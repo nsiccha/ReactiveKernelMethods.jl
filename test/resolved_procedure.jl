@@ -59,6 +59,38 @@ end
     a8 = x + 8
     a9 = x + 9
 end
+# Twenty-four results: three times as many as the package has a tuple kernel of its own for.
+@eval @kernel form_many(x) = begin
+    $((:($(Symbol(:b, i)) = x + $i) for i in 1:24)...)
+end
+# Kernels that take several results as one value and read two of them, as a
+# statement `y = r[1] + r[2]` of a method text does.
+@kernel form_two_of(r) = begin
+    result = r[1] + r[2]
+end
+@kernel form_ends_of(r) = begin
+    result = r[1] + r[24]
+end
+# A state, and two updates that keep the results of a function of `bindings`
+# under one name and read them by position.
+@kernel form_place(x) = begin
+    twice = 2.0 * x
+end
+@kernel form_reads!(s) = begin
+    r = results(s.x)
+    y = r[1] + r[2]
+    return y
+end
+@kernel form_reads_either!(s, direct) = begin
+    if direct
+        r = results(s.x)
+    else
+        r = results(s.twice)
+    end
+    y = r[2]
+    z = r[1]
+    return y, z
+end
 @kernel form_entry(row, i) = begin
     result = row[i]
 end
@@ -85,6 +117,10 @@ function agrees(program, proto, args...)
     isequal(by_form(resolved_procedure(program, proto), args...), expected) &&
         isequal(by_kernel(program, proto, args...), expected)
 end
+
+# The form of a transition on the values given by name, in the order of its inputs.
+by_form_of(transition, given) = (lowered = resolved_procedure(transition);
+    by_form(lowered, map(n -> getproperty(given, n), lowered.procedure.inputs)...))
 
 # Whether a block says where storage is reused. `cut_at` and `batched` take
 # only a procedure that does not.
@@ -310,8 +346,7 @@ end
     @test run_resolved(filled, [1.0, 2.0], 2) == ([0.0 1.0; 0.0 2.0], 2)
     @test agrees(filled, columns, [1.0, 2.0], 2)
     # Nine results under one name: read through their fields they are nine
-    # names, the ninth as the others. Kept as one value they would be a tuple,
-    # which is built for at most eight.
+    # names, the ninth as the others.
     nine = pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9))
     wide = graph(:x, :joint, :first, :eighth)
     through = RKM.ResolvedMethod(wide, (:x,), (:first, :eighth),
@@ -324,9 +359,56 @@ end
     ninth = resolved_procedure(past, example(x=0.0))
     @test map(typeof, ninth.procedure.body) == [Procedures.Call, Procedures.Assign]
     @test by_form(ninth, 1.0) == (10.0,)
+    # Kept as one value they are a tuple, whatever their number. The package
+    # has a kernel that builds the tuple of two to eight values, and one for
+    # more values is made where a method needs it.
     whole = RKM.ResolvedMethod(wide, (:x,), (:joint,), seq(call((:joint,), nine, (:x,))))
-    @test_throws "keeps at most 8 results of a kernel under one name that is read as a whole, not 9" resolved_procedure(
-        whole, example(x=0.0))
+    as_tuple = resolved_procedure(whole, example(x=0.0)).procedure
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(as_tuple))
+    @test Procedures.type_of(as_tuple, :joint) === NTuple{9,Float64}
+    @test run_resolved(whole, 1.0) == (ntuple(i -> 1.0 + i, 9),)
+    @test agrees(whole, example(x=0.0), 1.0)
+    # A statement of a method text that reads `r[1] + r[2]` is one kernel that
+    # takes the nine results as one value. The tuple is built for it, and C++
+    # takes the method.
+    summed = RKM.ResolvedMethod(graph(:x, :joint, :sum), (:x,), (:sum,),
+        seq(call((:joint,), nine, (:x,)), call((:sum,), pure(form_two_of, (:r,)), (:joint,))))
+    @test run_resolved(summed, 1.0) == (5.0,)
+    @test agrees(summed, example(x=0.0), 1.0)
+    @test compiles(ReactiveKernelMethods.cpp_source(summed, example(x=0.0); name=:nine_under_one_name))
+    # Twenty-four results: kept as one value, and the first and the last read.
+    many = pure(form_many, (:x,); want=ntuple(i -> Symbol(:b, i), 24))
+    all_kept = RKM.ResolvedMethod(graph(:x, :joint), (:x,), (:joint,), seq(call((:joint,), many, (:x,))))
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_24,
+        Procedures.callees(resolved_procedure(all_kept, example(x=0.0)).procedure))
+    @test run_resolved(all_kept, 1.0) == (ntuple(i -> 1.0 + i, 24),)
+    @test agrees(all_kept, example(x=0.0), 1.0)
+    first_and_last = RKM.ResolvedMethod(graph(:x, :joint, :sum), (:x,), (:sum,),
+        seq(call((:joint,), many, (:x,)), call((:sum,), pure(form_ends_of, (:r,)), (:joint,))))
+    @test run_resolved(first_and_last, 1.0) == (27.0,)
+    @test agrees(first_and_last, example(x=0.0), 1.0)
+    @test compiles(ReactiveKernelMethods.cpp_source(first_and_last, example(x=0.0); name=:many_under_one_name))
+end
+
+@testset "an update reads more than eight results of a function by position" begin
+    # The text keeps the nine results under the name `r`. `y = r[1] + r[2]` is
+    # one kernel that takes `r` as one value, so the form builds the tuple of
+    # nine, and C++ takes the method.
+    bindings = (; results=pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9)))
+    nine = ntuple(_ -> 0.0, 9)
+    s = compile_state_transition(form_place, form_reads!, (; x=1.0); bindings, outputs=(:y,),
+        hints=(; r=nine, y=0.0))
+    @test transition!(prepare_julia(s); x=1.0).y == 5.0
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(resolved_procedure(s).procedure))
+    @test by_form_of(s, (; x=1.0)) == (5.0,)
+    @test compiles(cpp_source(s))
+    # The same with the name assigned in both arms of a branch.
+    s = compile_state_transition(form_place, form_reads_either!, (; x=1.0, direct=true); bindings,
+        outputs=(:y, :z), hints=(; r=nine, y=0.0, z=0.0))
+    done = transition!(prepare_julia(s); x=1.0, direct=true)
+    @test (done.y, done.z) == (3.0, 2.0)
+    @test by_form_of(s, (; x=1.0, direct=true)) == (3.0, 2.0)
+    @test compiles(cpp_source(s))
 end
 
 @testset "a kernel's own value does not replace a value of the method with its name" begin
