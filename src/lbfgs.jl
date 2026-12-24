@@ -135,9 +135,10 @@ end
     # The pair (s, y) of the last step takes the place of the oldest one, and the first inverse Hessian diag(α) is
     # fitted to it. With a = yᵀdiag(α)y, b = sᵀy and c = sᵀdiag(α)⁻¹s the diagonal rule is
     # 1 / α⁺ₙ = a / (b αₙ) + yₙ² / b - a sₙ² / (b c αₙ²): the diagonal of the BFGS update of the matrix
-    # (a / b) diag(α)⁻¹. The scalar rule is α⁺ₙ = γ = sᵀy / yᵀy in every coordinate. A pair with sᵀy ≤ 10⁻¹² yᵀy is
-    # not kept (Zhang et al., Algorithm 3): with sᵀy ≤ 0 it would make H indefinite, and with a small positive
-    # sᵀy badly scaled.
+    # (a / b) diag(α)⁻¹. Its first and last terms are a / (b αₙ) (1 - sₙ² / (c αₙ)), where sₙ² ≤ c αₙ. Rounding can
+    # leave less than zero, whose logarithm Pathfinder takes, so the difference is held at zero. The scalar rule is
+    # α⁺ₙ = γ = sᵀy / yᵀy in every coordinate. A pair with sᵀy ≤ 10⁻¹² yᵀy is not kept (Zhang et al., Algorithm 3):
+    # with sᵀy ≤ 0 it would make H indefinite, and with a small positive sᵀy badly scaled.
     remember!() = begin
         curve = dot(shift, drop)
         bend = dot(drop, drop)
@@ -145,8 +146,8 @@ end
             if diagonal
                 a = dot(drop, scale .* drop)
                 c = dot(shift, shift ./ scale)
-                scale = 1 ./ (a ./ (curve .* scale) .+ drop .* drop ./ curve .-
-                    a .* shift .* shift ./ (curve .* c .* scale .* scale))
+                scale = 1 ./ (a ./ (curve .* scale) .* max.(1 .- shift .* shift ./ (c .* scale), 0) .+
+                    drop .* drop ./ curve)
             else
                 scale = zero(scale) .+ curve / bend
             end
@@ -157,6 +158,13 @@ end
             newest = ifelse(newest == history_length, 1, newest + 1)
             stored = min(stored + 1, history_length)
             history[newest] = (; shift, drop, rate)
+            if chain_start
+                since_dropped += 1
+            end
+        else
+            if chain_start
+                note_dropped!()
+            end
         end
     end
 
@@ -229,6 +237,12 @@ function _check_settings(x::NamedTuple)
     end
     if haskey(x, :n_draws_elbo) && x.n_draws_elbo isa Real
         x.n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
+    end
+    if haskey(x, :n_paths) && x.n_paths isa Real
+        x.n_paths >= 1 || throw(ArgumentError("n_paths must be at least one"))
+    end
+    if haskey(x, :max_batches) && x.max_batches isa Real
+        x.max_batches >= 1 || throw(ArgumentError("max_batches must be at least one"))
     end
     nothing
 end
@@ -348,7 +362,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
         (; position=q, control, settings..., start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false,
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, chain_start=false,
             history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :tries, :rng) : _LBFGS_OUTPUTS)

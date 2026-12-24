@@ -60,7 +60,7 @@ samplers = [
 ]
 
 # No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
-optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
+optimization = ["lbfgs_method.jl", "pathfinder_method.jl", "pathfinder_start.jl"]
 
 # No seconds yet: the commit that names the two files ran neither of them.
 mclmc = ["splitting.jl", "mclmc.jl"]

@@ -9,6 +9,42 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### A chain's start from Pathfinder is a method of this package
+
+- **Added: `pathfinder_start_method`.** It gives a chain its first point and
+  its first diagonal metric, by the rules of WarmupHMC's default start: four
+  paths of Pathfinder from uniform points, of which the one with the largest
+  ELBO is taken, and up to ten batches of them where none gives a start. The
+  point is the draw that the ELBO was taken from, and the metric is the
+  diagonal of that Gaussian's covariance. One text runs in Julia, JAX and C++,
+  for `Float64` and `Float32` positions.
+- **Every outcome is a result, and none is a raise.** `usable` is false where no
+  path gave a start. The method computes no importance weights, whose refusal
+  ends a call of `pathfinder_method`.
+- **Two checks refuse a Gaussian that is far too wide.** The log density at the
+  draw may lie at most `10 * (length(position) + 10)` below the one at the
+  path's iterate, and the Gaussian's variance along a change of the gradient
+  may be at most `1e8` times the one that a step of the path measured there.
+- **From a given point** (`init_radius = nothing`) one path runs. A maximum gives
+  no path, so the next ones start from the point moved by 0.05 and then by 1 in
+  each coordinate, times a standard normal number; the last resort is the point
+  itself with a unit metric.
+- Differences from WarmupHMC: a first point is drawn again up to 100 times until
+  the density is finite there (`max_tries`), where WarmupHMC gives the path up
+  after one. And of the pairs that a path dropped for their curvature, the check
+  asks one: the one with the largest `yᵀdiag(α)y / sᵀy`.
+
+### The L-BFGS methods take no root and no logarithm of a negative number
+
+- **Fixed: rounding could make an entry of the diagonal first inverse Hessian
+  negative,** and `pathfinder_method` then raised a `DomainError` from its
+  logarithm. In a search over eleven million pairs of badly scaled quadratics it
+  happened in 2693. The rule is now written so that no term is negative, and so
+  is the number under the root in the factors of Pathfinder's Gaussians.
+- The last digits of `lbfgs_method` and `pathfinder_method` change with it.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

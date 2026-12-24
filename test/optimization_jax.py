@@ -1,6 +1,6 @@
-"""Run the JAX modules of test/pathfinder_method.jl once each and hold them to what Julia returned.
+"""Run the JAX modules of an optimizer test once each and hold them to what Julia returned.
 
-Usage: python test/optimization_jax.py <directory written by test/pathfinder_method.jl>
+Usage: python test/optimization_jax.py <directory written by `holds_jax_values` of test/optimization_targets.jl>
 
 The directory holds `optimization_cases.py` and one module `<name>.py` for each of its cases. A case is the
 module's name, the inputs of one call by name and the outputs Julia returned for them, or a tuple of calls with the
