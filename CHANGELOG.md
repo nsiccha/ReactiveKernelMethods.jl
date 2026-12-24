@@ -969,7 +969,9 @@ this file. An entry that breaks something a dependant relies on says
   `gap = gap_of((; low, high), scale)`: an earlier line starts the name,
   `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
 - `a, b = widened(ends, by)`, which takes such a result by position, is not
-  built, as before. The build now says to take the numbers by name.
+  built where `a` or `b` is a new name, as before. The build now says to take
+  the numbers by name. Where both names have a shape already, the text is
+  built as in 0.1.95.
 - An equation of a state can have such an argument too,
   `width = gap_of((; low, high), scale)`. It needs such an example,
   `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
