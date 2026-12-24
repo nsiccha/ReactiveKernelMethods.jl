@@ -104,13 +104,22 @@ end
 _same_end(@nospecialize(a), @nospecialize(b)) = a === missing ? b : b === missing || a === b ? a : nothing
 
 # The end of the value at `path`, the fields read of it, in the quantity `n`.
-# `open` has the names on the way here, each with the path it was asked for.
-function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Dict{Symbol,Tuple}=Dict{Symbol,Tuple}())
-    haskey(open, n) && return open[n] === path ? missing : nothing
+# `open` has the names on the way here, each followed by the path it was asked
+# for: a name is put at its end on the way in and taken off on the way out. It
+# is a `Vector{Any}` and no dictionary with values of the type `Tuple`: the
+# `delete!` of such a dictionary is compiled with this package and holds a call
+# of `convert` on a value of no known type, so another package's `convert`
+# method drops it from the package image, and this function with it
+# (`test/image_invalidation.jl`).
+function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Vector{Any}=Any[])
+    for k in 1:2:length(open)
+        open[k] === n && return open[k+1] === path ? missing : nothing
+    end
     i = get(t.source.index, n, 0)
     derived = i != 0 && !isnothing(t.source.quantities[i].kernel)
     n in t.entries || derived || haskey(t.writes, n) || return nothing
-    open[n] = path
+    push!(open, n)
+    push!(open, path)
     found::Any = n in t.entries ? _entry_end(t.source, n, path) : missing
     if derived
         q = t.source.quantities[i]
@@ -121,7 +130,8 @@ function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Dict{Symbol,
             how isa Int ? (isempty(path) ? (how,) : nothing) :
             how isa _NumberEquation ? _equation_end(t, how, path, open) : nothing)
     end
-    delete!(open, n)
+    pop!(open)
+    pop!(open)
     found
 end
 
@@ -140,7 +150,7 @@ end
 
 # The end of the value at `path` in what an equation gives. Its ports and its
 # results are told by their places, so there is none where the counts differ.
-function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::Dict{Symbol,Tuple})
+function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::Vector{Any})
     kernel, place = x.kernel, x.place
     kernel isa PureKernel || return nothing
     part = _part_index(kernel)
@@ -171,7 +181,7 @@ end
 # The end of one value in the graph of `spec`: an input, or what the source of
 # the one recipe that makes it says.
 Base.@nospecializeinfer function _value_end(t::_LengthTrace, @nospecialize(spec::ReactiveKernels.KernelSpec),
-        given::Dict{ReactiveKernels.ValueId,Symbol}, id::ReactiveKernels.ValueId, path::Tuple, open::Dict{Symbol,Tuple})
+        given::Dict{ReactiveKernels.ValueId,Symbol}, id::ReactiveKernels.ValueId, path::Tuple, open::Vector{Any})
     haskey(given, id) && return _length_end(t, given[id], path, open)
     made(v) = _field_id(spec, v) == id
     makers = [r for r in getfield(spec, :graph).recipes if any(made, r.outputs)]

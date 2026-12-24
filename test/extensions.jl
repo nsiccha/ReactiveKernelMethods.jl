@@ -42,13 +42,13 @@ standard_constants(rule; record) = R._nuts_constants(rule, :diagonal; record, ob
 # own outputs: a field of an observer that the method writes in a loop alone is
 # read at entry where it is returned, and stands only in the list for it.
 
-# A resolve with the list of `entry_for` takes the schedule that the list was
+# A resolve with the list for `outputs` takes the schedule that the list was
 # read off (`_KeptSchedule`, src/resolve_method.jl), as every resolve of this
 # file with such a list does. Whether the list is kept with a schedule, and
 # whether the program of that resolve is, as text, the program of a schedule
 # made for the list.
 function kept_and_anew(method, outputs)
-    valid = entry_for(method, outputs)
+    valid = nuts_inputs(method; outputs)
     kept = R._kept_schedule(method, valid, outputs) isa R._KeptSchedule
     anew = R._resolve_program(method, valid, outputs, :static, (), R._Scheduling())
     (; kept, same=program_text(resolve_method(method; valid, outputs)) == program_text(anew))
@@ -3116,24 +3116,27 @@ end
     end
 end
 # Dual averaging once more, word for word and under its own names. Bound
-# through the door it gives the standard method.
+# through the door it gives the standard method. The copy follows the text of
+# the package's state (`dual_averaging`, src/adaptation.jl): where that text
+# changes, this one changes with it, or the two methods are two texts.
 @kernel averaging_copy(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
     average = exp(log_step_bar)
     restart!(step_size) = begin
-        mu = log(oftype(step_size, 10)) + log(step_size)
-        m = 1
-        hbar = zero(step_size)
-        log_step = log(step_size)
-        log_step_bar = zero(step_size)
+        (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
     end
     fit!(acceptance) = begin
-        m += 1
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
         t = oftype(hbar, m)
-        hbar += (target - acceptance - hbar) / (t + t0)
-        log_step = mu - sqrt(t) / gamma * hbar
-        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
+    end
+    fit_used!(acceptance) = begin
+        t = oftype(hbar, m)
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
     end
 end
 
@@ -4055,7 +4058,7 @@ end
     # of two inputs moves the next one, so there the equation says nothing of a length.
     pairs_up = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
     trace = R._LengthTrace(R.MethodSource(; inputs=(; a=1, b=2, n=3)), Set([:a, :b, :n]), Dict{Symbol,Vector{Any}}())
-    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Dict{Symbol,Tuple}())
+    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Any[])
     @test end_of((:a, :n)) === (:n,)
     @test end_of((:a, :b, :n)) === nothing
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
