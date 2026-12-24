@@ -599,9 +599,10 @@ this file. An entry that breaks something a dependant relies on says
   and the docstrings say it: the interpreter walks the row it is given, and
   compiled Julia refuses one whose number of stages is not the build's, with
   a `DimensionMismatch` that names `kicks`. Name the scheme where the method
-  is built, with `splitting`. The same holds for a `control` of another size,
-  which compiled Julia takes where `prepare_julia(method; data=(:control,))`
-  names it.
+  is built, with `splitting`. A step that is prepared with
+  `prepare_julia(method; data=(:kicks, :drifts))` takes a row of any number of
+  stages. The same holds for a `control` of another size, which compiled Julia
+  takes where `prepare_julia(method; data=(:control,))` names it.
 - **A number of a call is converted as the constructor converts it,** as for
   `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
   size one. Compiled Julia refused it with "expected a scalar of type
@@ -616,10 +617,11 @@ this file. An entry that breaks something a dependant relies on says
 - A Julia generator together with `rng = random_stream(key)` in one call is
   refused, as for every method of `draws_from` (its own entry, above).
 - Tests: `test/mclmc.jl`, "a call is refused what the constructor refuses, in
-  the same words", "a call with a row of another number of stages" and "a step
-  with a cached target is given the target with the position".
+  the same words", "a call with a row of another number of stages", "a step
+  with a cached target is given the target with the position" and, for a row
+  that `data` names, "a step whose energy error is not finite is not taken".
 
-### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken
+### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken and sets no scale from a few positions
 
 - **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
   the position, the log density or its gradient is not finite.** From such a
@@ -635,10 +637,12 @@ this file. An entry that breaks something a dependant relies on says
     position is refused where the method runs, before its first step: "the log
     density at the start is not finite, ..." or "the gradient at the start is
     not finite, ...". This holds in every form. It is an `ArgumentError` in
-    Julia; the JAX module raises it as its runtime checks do, and with the
-    default `runtime_checks = :raise` a raise in one lane of `jax.vmap` ends
-    the call for every lane; the C++ function returns the status 1 and no
-    message.
+    Julia; the JAX module raises it as its runtime checks do; the C++ function
+    returns the status 1 and no message.
+  - In a batch of chains in JAX one such start ends the call for every chain,
+    with `runtime_checks = :raise` and with `:checkify`, and the words do not
+    say which chain it was. Evaluate the target at every start before the
+    call, or draw the starts with `finite_start_method`.
 - **The tuning returns three more outputs,** `n_step_size_failed`,
   `n_scale_failed` and `n_length_failed`: the numbers of steps of its three
   stages that were not taken, because their energy error was not finite.
@@ -646,10 +650,37 @@ this file. An entry that breaks something a dependant relies on says
   other. They stand after `rng`. **Breaking for Python callers of the JAX
   module that unpack its results into eight names:** there are eleven now;
   take them by name from `OUTPUTS`.
+- **Breaking: a second stage of fewer than ten positions leaves the scale**
+  that the tuning was given, as a stage of one position did. In 0.1.95 two
+  positions set it: each coordinate got half of its move from the one to the
+  other, which is near zero where the direction hardly pointed, and such a
+  coordinate hardly moved again. A step that was not taken gives no position.
+  The docstring says how long the stage should be; ten is where it begins to
+  estimate. A stage of ten positions or more gives the scale it gave.
+- **Documented: what the returned step size is after a short third stage.**
+  The numbers are not changed. With `n_length = 0` it is the size carried over
+  from the second stage, with no step taken at the new scale, and where the
+  scales of a few coordinates changed most it is far too small, by about 40
+  times on a Gaussian with one standard deviation of 100 among ones. After a
+  stage shorter than `n_averaged` it is the average over that stage's few
+  estimates. Give the third stage more steps than `n_averaged`, also where you
+  sample with the length `sqrt(d)`.
+- **Corrected in the entry of 0.1.95 below:** it said that a test holds the
+  tuned step size's energy error variance per dimension "at its target". The
+  test holds it between a quarter of the target and four times it, which is
+  within 26% in the step size, after stages of 2000, 20,000 and 5000 steps.
 - Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
-  counts the steps it did not take, for each stage", "a step of the third
-  stage that is not taken adds no distance" and the sets of the JAX modules
-  and of the compiled C++.
+  counts the steps it did not take, for each stage", "a second stage of fewer
+  than ten positions leaves the scale", "a step of the third stage that is not
+  taken adds no distance" and the sets of the JAX modules and of the compiled
+  C++.
+- **Tests alone: steps that are not taken, in every form.** Until now only the
+  interpreter ran one. Compiled Julia is held to the interpreter on a target
+  with a wall, for the step and for a tuning whose later stages have steps of
+  both kinds; the JAX modules and the tuning's C++ are held to compiled Julia
+  on such calls. "a step has one half of its refresh before the splitting's
+  step and the other after it" fails for a step that loses either half, which
+  no test did.
 
 ### A warm-up takes a target that is a kernel
 
@@ -2282,9 +2313,10 @@ row's kicks and drifts called one by one; the energy conserved to the order
 of the row with the refresh off, and a step that goes back the way it came; a
 correlated Gaussian's mean and covariance, with tolerances stated in standard
 errors; a variance bias that falls with the energy error target; the tuned
-step size's energy error variance per dimension at its target; the step size
-that one estimate of the rule proposes, at the exponent of order two and of
-order four; the step size carried into the scale's unit at the end of the
+step size's energy error variance per dimension between a quarter of its
+target and four times it, after stages of 2000, 20,000 and 5000 steps; the
+step size that one estimate of the rule proposes, at the exponent of order
+two and of order four; the step size carried into the scale's unit at the end of the
 second stage; the decoherence length of the third stage as 0.4 of the distance
 of the mean of `n / n_eff`, from that stage's own positions and step sizes and
 the package's estimator, with coordinates of unequal sizes and one that does
