@@ -27,6 +27,8 @@ const _STANDIN_PARTS = (
     "indexed.jl" => :all,
     "state.jl" => :all,
     "program.jl" => :all,
+    # The copy that an interpreter keeps of the arrays a black box returns (`_kept`, state.jl).
+    "mapped.jl" => (:_mapped_own,),
     # `_each_write` has a method for each mark that a copy leaves in a body while a method is built. The stand-in
     # builds no such method, and takes the two types so that those methods can be defined.
     "kernel_records.jl" => (:_copies_records, :_local_name, :_each_write, :_KnownAgain, :_LeftOut),
