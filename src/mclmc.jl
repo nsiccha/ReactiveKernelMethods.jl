@@ -234,6 +234,10 @@ end
 # (n + 1) / 2 together, and only equal deviations reach it. Counted, such a
 # coordinate would be the slowest of all, with every step of the stage for
 # one effective draw, and would lengthen the result.
+#
+# Positions that differ in their last places only are counted, and rounding
+# sets their size as well: of sixty copies of 0.3 with one a last place up it
+# is 1.0003. It takes steps at the sixteenth digit of a position to get there.
 @traceable function mean_inverse_effective_sample_size(draws, n)
     V = zeros(size(draws, 2))
     total = 0.0
@@ -257,10 +261,22 @@ end
 end
 
 # Stage 3: `n` more steps, whose positions are stored in the columns of
-# `trace`, at most as many as it has. A coordinate with the effective sample
-# size n_eff takes n / n_eff steps for one effective draw. The chain forgets
-# its position over the distance of the mean of these numbers over the
-# coordinates, and the decoherence length is 0.4 of it:
+# `positions`, at most as many as it has. The stage makes that matrix before
+# its first step, of zeros and of the size of `trace`. The method's `trace`
+# is read for its size alone and is never written: it is an input so that the
+# build fixes the size of the storage.
+#
+# The stage does not fill `trace` itself. A value that an update is told is
+# held across the call where the update writes it, and the hold is an
+# assignment. The form that C++ and wasm are printed from copies an array at
+# every write of a column when an assignment names it, so a stage that filled
+# `trace` would copy the whole matrix at each step there. An array that a
+# call makes inside the update has no such name and is written in place.
+#
+# A coordinate with the effective sample size n_eff takes n / n_eff steps for
+# one effective draw. The chain forgets its position over the distance of the
+# mean of these numbers over the coordinates, and the decoherence length is
+# 0.4 of it:
 #
 #     L = 0.4 (time passed) mean(1 / n_eff).
 #
@@ -274,14 +290,15 @@ end
 # it is.
 @kernel tune_length!(z, rule; rng, n, trace, step_size, decoherence_length, kicks, drifts) = begin
     stored = min(n, size(trace, 2))
+    positions = zero(trace)
     elapsed = zero(step_size)
     for t in 1:stored
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
         elapsed += ifelse(isfinite(energy_error), step_size, zero(step_size))
-        trace[:, t] = z.position
+        positions[:, t] = z.position
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
-    inverse_ess = mean_inverse_effective_sample_size(trace, stored)
+    inverse_ess = mean_inverse_effective_sample_size(positions, stored)
     measured = isfinite(inverse_ess) & (inverse_ess > 0)
     decoherence_length = ifelse(measured, oftype(step_size, 0.4) * elapsed * inverse_ess, decoherence_length)
     return step_size, decoherence_length
@@ -474,8 +491,9 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    its positions do not set: the estimator gives `n` positions at most the
    size `n log10(n)`, which is below `n` for fewer than ten, and two, three
    or four positions of a coordinate that moved get that bound whatever they
-   are. The length is then 0.66, 0.28 or 0.17 of the distance of the stage's
-   steps, whatever the target. From five steps on the positions can set it.
+   are, unless they differ in their last places only. The length is then
+   0.66, 0.28 or 0.17 of the distance of the stage's steps, whatever the
+   target. From five steps on the positions can set it.
 
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
