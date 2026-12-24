@@ -82,7 +82,7 @@ end
 @testset "a correlated Gaussian: the ratios of the draws give its integral, mean and covariance" begin
     # Whatever Gaussian q the path ends with, draws φ from it with the ratios r = ℓ(φ) - log q(φ) satisfy
     # E exp r = ∫ exp ℓ, and weighted by exp r they have the target's mean and covariance. The mean of r is the
-    # ELBO, which is below the log of the integral by KL(q ‖ p): small where q is close to the target.
+    # ELBO, which is below the log of the integral by KL(q ‖ p).
     P = Matrix(correlated(N))
     covariance = inv(P)
     control = model(P, MODE)
@@ -98,7 +98,12 @@ end
         @test average(ratios) <= log_integral + 5 * noise / sqrt(DRAWS)
         @test out.elbo <= log_integral + 10 * noise / sqrt(elbo_draws)
         @test out.elbo >= average(ratios) - 10 * noise * sqrt(1 / DRAWS + 1 / elbo_draws)
-        @test log_integral - average(ratios) < 0.1
+        # The Gaussian that is kept is none of the first three of the path. A rule that kept the smallest ELBO would
+        # return the first. The path has 26 iterates, and by the closed form KL(q ‖ p) is 7.7, 5.8 and 2.1 at the
+        # first three and below 0.63 at every later one. The bound is no closer than that: 25 draws do not tell the
+        # later Gaussians apart, and over 20,000 streams the difference was above 0.1 for one in four and below 0.71
+        # for all.
+        @test log_integral - average(ratios) < 1
         # The integral.
         weights = exp.(ratios .- log_integral)
         @test abs(average(weights) - 1) < 5 * deviation(weights) / sqrt(DRAWS)

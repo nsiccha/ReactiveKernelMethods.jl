@@ -427,6 +427,12 @@ model for more than its value and gradient.
   `psis_log_weights`, their Pareto shape, `kish_effective_size`, and the draws
   that systematic resampling with one uniform number takes.
 
+The Pareto smoothing runs twice in a call of `pathfinder_method` and of
+`importance_resampling_method`, once for the weights and once for their
+Pareto shape, and each time gives what one run gives: ReactiveKernels 0.2.267
+prepares no kernel for compiled Julia that takes two results from one call,
+so each of the two comes from a function of its own.
+
 A count is spelled as the package spells it, `n_draws` and `n_draws_elbo`
 (the bundle's Pathfinder start writes `ndraws_elbo`); `history_length` and
 `init_radius` are the bundle's names. A keyword that is an input of a call has
@@ -454,13 +460,15 @@ returns. No test compiles the C++ source.
 
 `compile_state_transition((state, more...), :method!, inputs; ...)` takes a
 tuple of states with their own methods in place of the one. The states are one
-scope: a name is the same field in each, a method of one calls a method of
-another by its name, and a bank that one declares is the other's too. A text
-that several methods use is then written once, as a state of its own, and each
-method gives it with the state that holds its entry. Every state needs its
-inputs, and two methods of one name are refused. The call with one state is
-unchanged. `test/states_together.jl` holds it on the interpreter and as
-compiled Julia.
+scope: a name is the same field in each, a bank that one declares is the
+other's too, and a method of one calls a method of another by its name where
+the name ends in `!`. A text that several methods use is then written once, as
+a state of its own, and each method gives it with the state that holds its
+entry. A function without `!` that a state's text defines is a name of that
+text alone: a function that several states share is a function of their
+module, marked `@traceable` for JAX and C++. Every state needs its inputs, and
+two methods of one name are refused. The call with one state is unchanged.
+`test/states_together.jl` holds it on the interpreter and as compiled Julia.
 
 ### NUTS: a guard that only saves work, kept velocities, and input lists that name what is read at entry
 
