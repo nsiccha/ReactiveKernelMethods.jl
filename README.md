@@ -1549,7 +1549,8 @@ python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e '
 
 `RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
 interpreter is configured. The tests compare fresh source trees before and
-after imports and include a control that demonstrates bytecode writes.
+after imports and include a control that demonstrates bytecode writes. It also
+includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 
 `test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC
 0.3.14 against WarmupHMC's own code: it drives its window code with the method's

@@ -18,10 +18,10 @@
 # on a busy machine), so a file that starts a group pays here for compilation
 # that an earlier file paid for there. They were taken before
 # builder_specializations.jl went to the front of the runner and before
-# nuts_cpp.jl, nuts_segment.jl, sampler_forms.jl and the wasm32 sets of
-# diagnostics.jl (diagnostics_wasm.jl) went under [local]: `nuts` and `claims`
-# hold less than their seconds say, and the group `rest` (seven files at
-# 0.1.94) has no seconds yet.
+# nuts_cpp.jl, nuts_segment.jl and the wasm32 sets of diagnostics.jl
+# (diagnostics_wasm.jl) went under [local] and sampler_forms.jl into a group of
+# its own: `nuts` and `claims` hold less than their seconds say, and the group
+# `rest` (seven files at 0.1.94) has no seconds yet.
 #
 # The Python checks under test/ (`*.py`) run in no group either. Most read what
 # a Julia script of [local] wrote, and they run on our hosts after it.
@@ -71,6 +71,11 @@ nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl", "extensions.
 # 735 s with sampler_forms.jl
 claims = ["wasm_sources.jl", "diagnostics.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
 
+# 1,035 s with its SVI row, in a process with three other files before it
+# (24 December, one thread). That row runs with RKM_PYTHON_TESTS set, as it is
+# in every hosted job; without it the file skips the row.
+forms = ["sampler_forms.jl"]
+
 # 978 s, in a process of its own. Outside test/runtests.jl.
 brm = ["brm_centering.jl"]
 
@@ -93,9 +98,6 @@ svi-iteration = ["brm_svi_iteration.jl"]
 # The card.
 "brm_gpu_svi.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
-
-# A switch that no hosted job sets. The file needs no card.
-"sampler_forms.jl" = "its SVI row runs only with RKM_GPU_TESTS set; without it the file skips that row"
 
 # Enzyme built for clang, and wasm32.
 "nuts_cpp.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
