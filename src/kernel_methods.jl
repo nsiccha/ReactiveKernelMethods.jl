@@ -847,15 +847,17 @@ Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(
 end
 # What to write in place of the statement `name(x)` of an ordinary Julia function. A function whose name ends
 # in `!` writes its argument: `x = name(x)` would write the array that the method was given, and so would
-# `x = name(copy(x))` in ReactiveKernels' reading, which takes the copy as a value of its own.
+# `x = name(copy(x))` in ReactiveKernels' reading, which takes the copy as a value of its own. The name
+# without `!` is no advice by itself: `sort` does the work of `sort!` on a copy, `fill` and `rand` do not do
+# that of `fill!` and `rand!`.
 function _ordinary_function_text(name::Symbol)
     text = "`$name` is an ordinary Julia function, which cannot write a field. Assign the value of a function " *
         "that returns a new value and leaves its argument as it is"
     endswith(String(name), "!") || return text
-    pure = chopsuffix(String(name), "!")
-    text * ": `x = $pure(x)` where Julia has a function of that name, or a function of your own, " *
-        "`g(x) = $name(copy(x))` with `x = g(x)`. `x = $name(x)` is no such form: it writes the array that " *
-        "the method was given"
+    text * ": a function of your own that calls `$name` on a copy, as in `g(x) = $name(copy(x))` with " *
+        "`x = g(x)`, or a function of Julia that does the same work on a copy, as `sort` does for `sort!`. " *
+        "The name without `!` is not always that function: `fill(x)` and `rand(x)` do other work than " *
+        "`fill!` and `rand!`. `x = $name(x)` is no such form: it writes the array that the method was given"
 end
 Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize(outer))
     actual = _kernel_ref(s, name)

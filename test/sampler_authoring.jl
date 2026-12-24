@@ -139,8 +139,11 @@ end
     @test err isa ArgumentError
     text = sprint(showerror, err)
     @test occursin("`sort!` is an ordinary Julia function, which cannot write a field", text)
-    @test occursin("`x = sort(x)` where Julia has a function of that name", text)
-    @test occursin("`g(x) = sort!(copy(x))` with `x = g(x)`", text)
+    @test occursin("a function of your own that calls `sort!` on a copy, as in `g(x) = sort!(copy(x))` with `x = g(x)`", text)
+    @test occursin("a function of Julia that does the same work on a copy, as `sort` does for `sort!`", text)
+    # The name without `!` is no advice by itself: `fill(x)` is an array that holds `x`.
+    @test occursin("`fill(x)` and `rand(x)` do other work than `fill!` and `rand!`", text)
+    @test !occursin("where Julia has a function of that name", text)
     @test occursin("`x = sort!(x)` is no such form: it writes the array that the method was given", text)
     @test !occursin("assign the value it returns", text)
     # Both forms that the text names build, give the sorted array and leave the caller's array as it was.

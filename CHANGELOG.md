@@ -37,8 +37,9 @@ this file. An entry that breaks something a dependant relies on says
   generator among the values of a state has still drawn what the failed
   call drew. A state is put back by a copy of its table of values, of one
   reference for each name, made at the start of every `run!` and of every
-  round of `advance!`. `run!` on a sampler and `transition!` kept the
-  previous result before, and do so now.
+  round of `advance!`. `quorum_state`, which judges the chains once, leaves
+  them as they were given if that judging throws. `run!` on a sampler and
+  `transition!` kept the previous result before, and do so now.
 - **Fixed: a target that fills and returns the same array at every call
   gives the right result under `run!`.** `run!` kept the array that a bound
   function returned, and no copy of it. A function that reuses its result
@@ -49,8 +50,14 @@ this file. An entry that breaks something a dependant relies on says
   one `run!` changed with the next `run!`. `transition!` was right. `run!`
   keeps its own copy now of each array that such a function returns, as
   `transition!` does, at the cost of that copy for every call of the
-  function. That a bound function may reuse its result arrays, and that it
-  writes none of its arguments, stood nowhere a user of
+  function. The copy is made of a result that is an array, of the arrays in
+  a tuple or a named tuple, and of the factors of a `Cholesky`. An array
+  inside another struct or inside an array is kept as the function returned
+  it. An array that the function was given and hands back is one the state
+  holds already, and is kept without a copy: the refresh of a dense
+  warm-up's factor, which hands the factor back while the metric has not
+  changed, copies nothing. That a bound function may reuse its result
+  arrays, and that it writes none of its arguments, stood nowhere a user of
   `hamiltonian_monte_carlo` reads; its docstring and the one of
   `BlackBoxKernel` say it now.
 - **Changed text of a refusal: the statement of an ordinary function in an
@@ -59,12 +66,14 @@ this file. An entry that breaks something a dependant relies on says
   which leads to `s.x = sort!(s.x)`. With ReactiveKernels 0.2.298 that
   form sorts the array that the caller gave; ReactiveKernels 0.2.307
   refuses it where the update is defined. The text names two forms that
-  leave the caller's array as it is: `x = sort(x)` where Julia has a
-  function of that name, and a function of one's own,
-  `g(x) = sort!(copy(x))` with `x = g(x)`. A function of one's own that
-  writes its argument and has no `!` in its name is still taken as it is
-  written, and writes the caller's array: nothing in a method can tell it
-  from a function that does not.
+  leave the caller's array as it is: a function of one's own that calls
+  the function on a copy, as in `g(x) = sort!(copy(x))` with `x = g(x)`,
+  and a function of Julia that does the same work on a copy, as `sort`
+  does for `sort!`. It says that the name without `!` is not always that
+  function: `fill(x)` and `rand(x)` do other work than `fill!` and
+  `rand!`. A function of one's own that writes its argument and has no `!`
+  in its name is still taken as it is written, and writes the caller's
+  array: nothing in a method can tell it from a function that does not.
 
 ## 0.1.96
 

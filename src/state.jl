@@ -251,12 +251,13 @@ isvalid(state::MethodState, name::Symbol) = state.valid[state.graph.index[name]]
 # else: one that fills and returns the same array at every call, as a kernel made by `prepare_nonallocating`
 # does, would change what the state already holds, the gradient that a step saved for a rejection for one.
 # So the state keeps its own copy of each array a black box returns (`_mapped_own`, mapped.jl), as the Julia
-# driver copies every result into storage of its own.
-_kept(@nospecialize(kernel), @nospecialize(value)) = value
-_kept(::BlackBoxKernel, @nospecialize(value)) = _mapped_own(value)
+# driver copies every result into storage of its own. `given` are the arguments of the call: an array that
+# the black box was given and hands back is one the state holds already, and is kept as it is.
+_kept(@nospecialize(kernel), @nospecialize(value), @nospecialize(given)) = value
+_kept(::BlackBoxKernel, @nospecialize(value), @nospecialize(given)) = _mapped_own(value, given)
 
 # What a state held when a call began, and the state as it was then. With the rule above the two vectors are
-# the whole state: a call that throws puts them back (`run!`, `advance!`), so the state is never left between
+# the whole state: a call that throws puts them back (`_or_as_it_was`), so the state is never left between
 # two steps. A Julia generator among the values has still drawn what the failed call drew from it.
 _saved(state::MethodState) = (copy(state.values), copy(state.valid))
 function _restore!(state::MethodState, saved)
@@ -265,13 +266,25 @@ function _restore!(state::MethodState, saved)
     state
 end
 
+# `f()` on a state or on a quorum (`_saved` and `_restore!` of each). If `f` throws, by an error or by an
+# interrupt, what is held is put back as it was before `f`, and then the error goes on.
+function _or_as_it_was(f, held)
+    saved = _saved(held)
+    try
+        f()
+    catch
+        _restore!(held, saved)
+        rethrow()
+    end
+end
+
 function read!(state::MethodState, name::Symbol)
     i = state.graph.index[name]
     if !state.valid[i]
         q = state.graph.quantities[i]
         q.kernel === nothing && throw(ArgumentError("uninitialized source $name"))
         args = map(dep -> read!(state, dep), q.dependencies)
-        value = _kept(q.kernel, invoke_kernel(q.kernel, args...))
+        value = _kept(q.kernel, invoke_kernel(q.kernel, args...), args)
         state.values[i] = value
         state.valid[i] = true
     end

@@ -128,7 +128,7 @@ _run!(s, x::Materialize) = (read!(s, x.quantity); s)
 _run!(s, x::Assign) = (assign!(s, x.destination, read!(s, x.source)); s)
 function _run!(s, x::Transition)
     args = map(n -> read!(s, n), x.inputs)
-    result = _kept(x.kernel, invoke_kernel(x.kernel, args...))
+    result = _kept(x.kernel, invoke_kernel(x.kernel, args...), args)
     values = length(x.outputs) == 1 ? (result,) : result
     assign!(s, x.outputs, values)
     s
@@ -189,11 +189,5 @@ function run!(state::MethodState, method::MethodSpec)
     state.graph === method.graph || throw(ArgumentError("state belongs to a different method graph"))
     conditions = method.graph.conditions
     isempty(conditions) || _check_entry(conditions, name -> state.values[state.graph.index[name]])
-    saved = _saved(state)
-    try
-        _run!(state, method.body)
-    catch
-        _restore!(state, saved)
-        rethrow()
-    end
+    _or_as_it_was(() -> _run!(state, method.body), state)
 end

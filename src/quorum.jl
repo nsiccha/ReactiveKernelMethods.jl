@@ -126,7 +126,7 @@ end
 """Start a quorum with the same keywords as `run!`, judging its initial state once.
 
 Each chain needs a distinct `MethodState`. Separate chains may use identical
-inputs and keys.
+inputs and keys. If the judging throws, the chains are as they were given.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states),
@@ -147,7 +147,8 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction,
         max_admitted_log_mass_gap, log_mass_gap_standard_errors, warmup_stepsize_margin, running_reference)
     carry = QuorumState(collect(states), q, min_completed, thresholds, 0, true, false, 0)
-    _settle!(_judge!(carry, false))
+    # The judging writes a verdict to every chain. If it throws, the chains are as the caller gave them.
+    _or_as_it_was(() -> _settle!(_judge!(carry, false)), carry)
 end
 
 """Advance by at most `max_rounds` complete rounds (default: run to completion).
@@ -164,23 +165,19 @@ function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     conditions = carry.method.method.graph.conditions
     for _ in 1:max_rounds
         carry.finished && break
-        saved = _saved(carry)
-        try
+        _or_as_it_was(carry) do
             # A branch that the build decided by a size or a type: what each chain
             # holds at the start of a round decides it the same way, as `run!` tests it.
             isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
             foreach(s -> _run!(s, carry.method.method.body), carry.states)
             foreach(s -> _between!(s, carry.method), carry.states)
             _finish_round!(carry)
-        catch
-            _restore!(carry, saved)
-            rethrow()
         end
     end
     carry
 end
 
-# The carry and its chains at the start of a round (`_saved` of a state, state.jl).
+# The carry and its chains as they are now (`_saved` of a state, state.jl).
 _saved(carry::QuorumState) = (map(_saved, carry.states), carry.admitted, carry.active, carry.finished, carry.rounds)
 function _restore!(carry::QuorumState, saved)
     states, carry.admitted, carry.active, carry.finished, carry.rounds = saved

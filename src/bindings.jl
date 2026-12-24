@@ -78,7 +78,11 @@ Declare one positional interface with one implementation for each target.
 Bindings own their algorithms; the method layer only calls the interface.
 Inputs and published outputs must not be mutated by a binding. The arrays of
 its own result are another matter: a native binding may fill and return the
-same arrays at every call, since a method keeps its own copy of them.
+same arrays at every call, since a method keeps its own copy of them. That
+holds for a result that is an array, for the arrays in a tuple or a named
+tuple, and for the factors of a `Cholesky`. An array inside another struct or
+inside an array is kept as the binding returned it, so such a result must be
+new at every call.
 Omit `jax` when the Python consumer supplies that callback with
 `module.bind(name=callable)`. Its implementation is required when reached.
 """
