@@ -164,9 +164,10 @@ mutable struct _BuildFacts
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
+    held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}())
+    Set{Symbol}(), Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -215,6 +216,14 @@ function _kernel_ref(s, n::Symbol)
     haskey(s.arguments, n) && return s.arguments[n]
     # A name that the lowering of an equation made (`_kernel_scratch!`) is no name of the text, so the reader is not asked.
     isnothing(s.reader) || _kernel_is_scratch(s, n) || _kernel_reads(s, n)
+    _kernel_named(s, n)
+end
+# What a name of the state stands for, past the arguments of the update that is being built: a record of
+# the state, which is also where an equation fixed the name (`_kernel_bind!`), a state that it holds, or
+# the quantity that `groups` gives the name. In a state that another holds, `groups` is that state's
+# record, so the quantity is the held state's own. The name alone comes here after the arguments
+# (`_kernel_ref`), and a field named through the receiver comes here at once (`_kernel_own`).
+function _kernel_named(s, n::Symbol)
     haskey(s.records, n) && return s.records[n]
     haskey(s.members, n) && return s.members[n].record
     _record_get(s.groups, n, n === :__self__ ? :self : n)

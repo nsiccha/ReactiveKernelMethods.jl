@@ -437,6 +437,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             "give one of the two states another name"))
     end
     s.members[name] = _KernelMember(scope, state, record, own)
+    # A text that is handed the record finds the state by it, and asks that state's own scope what the
+    # build knows of a field (`_kernel_held`).
+    push!(ctx.build.held_states, name => s.members[name])
     Sequence()
 end
 

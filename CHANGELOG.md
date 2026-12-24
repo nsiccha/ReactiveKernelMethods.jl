@@ -20,6 +20,68 @@ this file. An entry that breaks something a dependant relies on says
   ran, up to 0.1.94, with no word from the build. Both are refused now where
   the text is read, also inside a branch. Write the call or the loop inside
   an update of the state.
+- **Fixed, and a text can meet the refusal: a write through a state that
+  another state holds, to a field that the build knows.** The entry of
+  0.1.94 says of it "One such write is still taken in this version". A free
+  update that is given a state which another state holds assigned a field
+  that an equation of the held state fixed, or a field that stands for a
+  name of `constants` which the held state was given. The write was taken,
+  and the updates of the held state kept the arm that the build had chosen,
+  whatever was written. It is refused now where the method is built, as the
+  same write to the state itself is: the held state is asked what the build
+  knows of the field. The refusal names the field as its holder does, as in
+  `inner.centering`. No text of the package or of its tests had the form.
+  The other point that 0.1.94 leaves open is still open: a field that a
+  table of `constants` fixes holds for every call, and a call that gives
+  another value there is not refused.
+- **Not a change, and stated here for the first time: an equation of a state
+  under a name that `constants` gives too.** The entry of 0.1.94 says what an
+  update meets that assigns a name of `constants`. It does not say what an
+  equation of a state meets. This is what 0.1.94 does, and this version does
+  the same.
+  - **A value of the run on its right: refused.** `fast = a > 0` among the
+    equations of a state that is built with `constants=(; fast=true)` is
+    refused where the method is built, in the words for an update: "`fast`
+    takes a value of the run here, and `constants` gives it as true, fixed
+    when the method is built: the build decides by that value, so no update
+    assigns the name. Give the value of the run another name".
+  - **A value that the build fixes on its right: built, and the equation
+    holds.** `fast = nothing`, and `fast = other` where the build fixed
+    `other`, are built, and the build says nothing of `constants`. From that
+    equation on the name is what the equation says: in the equations after
+    it, and in every update of the state and of the states that are built
+    with it into one method. With `fast = nothing`, `isnothing(fast)` is
+    decided as true, and `if fast` is refused, since `nothing` is no `Bool`.
+    The value that `constants` gives for the name decides only a branch of
+    an equation that stands before this one.
+  - 0.1.93 refused neither. It read the equation as any other, with a
+    quantity for the name, and a branch on the name was decided by
+    `constants`, so the name had two meanings in one text.
+
+  No text of the package or of its tests has either form.
+- **Fixed: a field named through the receiver is what the name alone is.**
+  `self.field` in a method of a state, and `t.field` in a free update that
+  is given the state whole (`__self__`), name the state's own value of
+  `field`, past the arguments of the update. Up to 0.1.94 they named a
+  quantity by the bare spelling of the field. Two things follow.
+  - In a state that another state holds, `self.seen += 1` read and wrote
+    the holder's `seen`, or a quantity that nothing else read, where
+    `seen += 1` wrote the held state's own. Both write the held state's own
+    now.
+  - `isnothing(self.mode)` was not decided where an equation of the state
+    had fixed `mode`, as in `mode = isnothing(prior) ? nothing : prior.shift`
+    where `prior` is `nothing`, though the build decides `isnothing(mode)`.
+    It is decided now, and a record or a held state of that name is read
+    through the receiver as by its name.
+
+  No text of the package had either form, and none of its tests outside
+  those of extensions.
+- **Fixed: a state that another state holds is not refused a write for the
+  spelling of a quantity.** A held state that fixed a name by its equation,
+  `mode` say, and was given its holder's quantity `mode` as another of its
+  inputs, was refused where its update assigned that input, in the words
+  for a write to what the build fixed. What an equation fixed is now asked
+  by the state's name, and no longer by the spelling of the quantity.
 
 ### The random draws of the warm-ups as kernels, `warmuphmc_randomness(:stream)`, and a stream with a `Float32` position in two steps
 
