@@ -1,4 +1,8 @@
-"""Agreement of the admitted chains' final epochs, in exported model coordinates."""
+"""Agreement of a fit's chains, in exported model coordinates.
+
+R-hat and the ESS are those of the admitted chains' final epochs. A chain that
+the quorum left out unfinished is compared with them by its own draws.
+"""
 import numpy as np
 
 from rkm_trace import retained_trace
@@ -60,8 +64,99 @@ def agreement(trace, names, threshold, *, on_block=None):
     return dict(report, status="unavailable" if "undefined" in report else "ok")
 
 
+# When an unfinished chain disagrees with the admitted ones (`compare`). A
+# coordinate is judged where the chain's scores have an ESS of at least 25: the
+# mean of 25 independent standard normal scores has a standard error of 0.2, so
+# a shift of more than 1 is more than five of them.
+_LARGEST_SHIFT = 1.0
+_SMALLEST_ESS = 25.0
+_FEWEST_DRAWS = 8
+
+
+def _normal_scores(admitted, values):
+    """Normal scores of ``values`` (coordinates × draws) by their ranks among ``admitted``.
+
+    A standard normal sample where both have one distribution. A tie counts half.
+    """
+    from scipy.special import ndtri
+    twice = np.stack([np.searchsorted(a, v, "left") + np.searchsorted(a, v, "right")
+                      for a, v in zip(np.sort(admitted, axis=1), values)])
+    return ndtri((twice + 1) / (2 * (admitted.shape[1] + 1)))
+
+
+def _shifts(admitted, values):
+    """How far ``values`` lie from ``admitted`` in location and in spread, and the ESS of either: (2, coordinates).
+
+    The location's shift is the mean normal score of the values, the spread's
+    that of their distances from the admitted draws' median. The scores are
+    bounded, so a heavy tail does not decide them.
+    """
+    from arviz_stats.base import array_stats
+    median = np.median(admitted, axis=1)[:, None]
+    shifts, sizes = [], []
+    for a, v in ((admitted, values), (np.abs(admitted - median), np.abs(values - median))):
+        scores = _normal_scores(a, v)
+        shifts.append(scores.mean(axis=1))
+        sizes.append(np.minimum(array_stats.ess(scores[:, None, :], chain_axis=1, draw_axis=2, method="mean"),
+                                scores.shape[1]))
+    return np.stack(shifts), np.stack(sizes)
+
+
+def compare(admitted, chain, names, *, on_block=None):
+    """Compare one chain that was left out unfinished with the admitted chains' draws.
+
+    ``admitted`` and ``chain`` hold ``draws`` (draws × coordinates) and
+    ``log_density``. The ``result`` is ``disagrees`` where a coordinate or the
+    log density is off by more than 1 in location or spread (``_shifts``) and
+    the chain's draws prove it. It is ``unchecked`` where one is off and they
+    do not, or where they settle the location of fewer than half. Else it is
+    ``agrees``. ``not_judged`` counts the others, the log density among them.
+
+    A chain that still drifts has a small ESS and is ``unchecked``. One that
+    sits still far off is read as in another mode: its draws cannot tell
+    whether it would have arrived.
+    """
+    total = len(names) + 1
+    unchecked = dict(result="unchecked", not_judged=dict(location=total, spread=total), worst=None)
+    if (len(chain["draws"]) < _FEWEST_DRAWS or not len(admitted["draws"]) or
+            not all(np.isfinite(t[k]).all() for t in (admitted, chain) for k in ("draws", "log_density"))):
+        return unchecked
+    shift, size = np.empty((2, total)), np.empty((2, total))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for start in range(0, len(names), 32):
+            stop = min(start + 32, len(names))
+            if on_block is not None:
+                on_block(start, stop)
+            shift[:, start:stop], size[:, start:stop] = _shifts(
+                np.ascontiguousarray(admitted["draws"][:, start:stop].T),
+                np.ascontiguousarray(chain["draws"][:, start:stop].T))
+        shift[:, -1:], size[:, -1:] = _shifts(admitted["log_density"][None], chain["log_density"][None])
+    judged = size >= _SMALLEST_ESS
+    off = np.abs(shift) > _LARGEST_SHIFT
+    proven = off & judged
+    location, spread = (int(n) for n in np.count_nonzero(~judged, axis=1))
+    result = "disagrees" if proven.any() else "unchecked" if off.any() or 2 * location > total else "agrees"
+    # The largest shift, of those that the draws prove where there is one.
+    among = proven if proven.any() else np.ones_like(proven)
+    measure, index = np.unravel_index(np.argmax(np.where(among, np.abs(shift), -1)), shift.shape)
+    where = dict(coordinate=names[index]) if index < len(names) else dict(quantity="log_density")
+    ess = float(size[measure, index])
+    return dict(result=result, not_judged=dict(location=location, spread=spread),
+                worst=dict(where, measure=("location", "spread")[measure], shift=float(shift[measure, index]),
+                           ess=ess if np.isfinite(ess) else None))
+
+
+def _left_out(trace, names, on_block):
+    """The report's entry for each chain that was not admitted. Only an unfinished one is compared."""
+    return [dict(dict(chain=left["chain"], status=left["status"], draws=left["draws"],
+                      divergent_percent=100 * left["divergences"] / left["draws"] if left["draws"] else None),
+                 **(dict(result=None) if left["trace"] is None else
+                    compare(trace, left["trace"], names, on_block=on_block)))
+            for left in trace["left_out"]]
+
+
 def fit_diagnostics(store, fit_id, fit, bundle):
-    """Audit all recorded epochs and summarize only admitted, retained draws."""
+    """Audit all recorded epochs, summarize the admitted chains' retained draws and compare an unfinished chain's."""
     return diagnose_retained(store, fit_id, fit, bundle.coordinates, bundle.settings["rhat_threshold"])
 
 
@@ -70,11 +165,21 @@ def diagnose_retained(store, fit_id, fit, coordinates, rhat_threshold, *, on_blo
         trace, finite, divergences = retained_trace(store, fit_id, fit, diagnostics=True)
         result = agreement(trace, coordinates, rhat_threshold, on_block=on_block)
         count = sum(trace["lengths"])
-        result.update(scope="finite over all chains and epochs; agreement and divergences over admitted final epochs",
+        left_out = _left_out(trace, coordinates, on_block)
+        result.update(scope="finite over all chains and epochs; agreement and divergences over admitted final epochs; "
+                            "left_out over each other chain's current epoch",
                       finite=finite, divergences=divergences,
-                      divergent_percent=100 * divergences / count if count else None)
+                      divergent_percent=100 * divergences / count if count else None, left_out=left_out)
+        # The admitted chains can agree because the chain in another mode was
+        # the slowest. `ok` says that no chain contradicts them.
+        found = {left["result"] for left in left_out}
         if not finite:
             result["status"] = "nonfinite"
+        elif "disagrees" in found and result["status"] in ("ok", "unavailable"):
+            result["status"] = "disagree"
+            result.pop("reason", None)
+        elif "unchecked" in found and result["status"] == "ok":
+            result["status"] = "unchecked"
         return result
     except (OSError, CompactedTraceError):
         raise

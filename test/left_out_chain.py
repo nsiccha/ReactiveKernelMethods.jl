@@ -87,14 +87,15 @@ class LeftOutChainTest(unittest.TestCase):
 
     def test_a_chain_that_agrees_leaves_the_status(self):
         report, entry = self.left_out(self.chain(700))
-        self.assertEqual((report["status"], entry["result"], entry["not_judged"]), ("ok", "agrees", 0))
+        self.assertEqual((report["status"], entry["result"]), ("ok", "agrees"))
+        self.assertEqual(entry["not_judged"], dict(location=0, spread=0))
 
     def test_a_chain_in_another_mode(self):
         q, density = self.chain(400)
         q[:, 1] += 6
         report, entry = self.left_out((q, density))
         self.assertEqual((report["status"], entry["result"]), ("disagree", "disagrees"))
-        self.assertEqual((entry["worst"]["coordinate"], entry["worst"]["quantity"]), ("x1", "location"))
+        self.assertEqual((entry["worst"]["coordinate"], entry["worst"]["measure"]), ("x1", "location"))
         self.assertGreater(entry["worst"]["shift"], 1)
 
     def test_a_chain_with_another_spread(self):
@@ -104,13 +105,13 @@ class LeftOutChainTest(unittest.TestCase):
                 q[:, 2] *= factor
                 report, entry = self.left_out((q, density))
                 self.assertEqual((report["status"], entry["result"]), ("disagree", "disagrees"))
-                self.assertEqual((entry["worst"]["coordinate"], entry["worst"]["quantity"]), ("x2", "spread"))
+                self.assertEqual((entry["worst"]["coordinate"], entry["worst"]["measure"]), ("x2", "spread"))
 
     def test_the_log_density_alone(self):
         q, density = self.chain(400)
         report, entry = self.left_out((q, density - 20))
         self.assertEqual((report["status"], entry["result"]), ("disagree", "disagrees"))
-        self.assertEqual((entry["worst"]["coordinate"], entry["worst"]["quantity"]), ("log_density", "location"))
+        self.assertEqual((entry["worst"]["quantity"], entry["worst"]["measure"]), ("log_density", "location"))
 
     def test_what_the_draws_do_not_prove_is_unchecked(self):
         # A chain that came from another mode to this one: half of its draws
@@ -118,8 +119,19 @@ class LeftOutChainTest(unittest.TestCase):
         q, density = self.chain(400)
         q[:200, 0] += 6
         report, entry = self.left_out((q, density))
-        self.assertEqual((report["status"], entry["result"], entry["not_judged"]), ("unchecked", "unchecked", 1))
-        self.assertEqual(entry["worst"]["coordinate"], "x0")
+        self.assertEqual((report["status"], entry["result"]), ("unchecked", "unchecked"))
+        self.assertEqual((entry["not_judged"]["location"], entry["worst"]["coordinate"]), (1, "x0"))
+
+    def test_draws_that_settle_the_location_alone(self):
+        # NUTS changes a coordinate's sign at nearly every draw and its size
+        # slowly, so a few dozen draws settle the location before the spread.
+        # Here the sizes go once through a normal's and back.
+        size = np.sort(np.abs(self.rng.standard_normal(100)))
+        size = np.concatenate([size[::2], size[1::2][::-1]])[:, None]
+        q = size * self.rng.choice([-1, 1], (len(size), WIDTH))
+        report, entry = self.left_out((q, self.chain(len(q))[1]))
+        self.assertEqual((report["status"], entry["result"]), ("ok", "agrees"))
+        self.assertEqual(entry["not_judged"], dict(location=0, spread=WIDTH))
 
     def test_too_few_draws_are_unchecked(self):
         for draws in (0, 3, 7, 12):

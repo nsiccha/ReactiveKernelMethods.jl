@@ -518,7 +518,13 @@ def main(bundle_dir, output):
         assert len(admitted) >= bundle.min_completed, (job.fit_id, statuses)
         diagnostics = fit["diagnostics"]
         assert diagnostics["admitted_chains"] == admitted and diagnostics["finite"]
-        assert diagnostics["status"] == ("disagree" if diagnostics["max_rhat"] > 1.02 else "ok")
+        # Every chain that was not kept is listed. An unfinished one is compared.
+        left_out = {left["chain"]: left["result"] for left in diagnostics["left_out"]}
+        assert sorted(admitted + list(left_out)) == list(range(len(outcomes)))
+        assert all((left_out[c] is not None) == (statuses[c] == "unfinished") for c in left_out)
+        assert diagnostics["status"] == (
+            "disagree" if diagnostics["max_rhat"] > 1.02 or "disagrees" in left_out.values() else
+            "unchecked" if "unchecked" in left_out.values() else "ok")
         draws = {c: [] for c in admitted}
         for reference in fit["traces"]:
             block = store.read_arrays(reference)
