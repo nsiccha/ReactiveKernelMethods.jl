@@ -32,9 +32,9 @@ this file. An entry that breaks something a dependant relies on says
     transition, in segments and one leapfrog step at a time. A number below 1
     is refused on every target, by compiled code too.
   - It takes every metric and every rule that the method takes with supplied
-    numbers. In Julia it is for `Float64` and `Float32`. A `Float32` module in
-    JAX has not run yet: `test/nuts_stream.jl` tries one transition and reports
-    whether JAX takes it.
+    numbers, for `Float64` and `Float32`. A `Float32` module for JAX is refused
+    where it is emitted, because no run has shown yet that it draws Julia's
+    numbers.
 - `jax_nuts_source`, `nuts_cpp_source` and `nuts_transition_kernel` take such
   a method. `rkm_nuts.bind_nuts` then gives
   `step(chain_key, transition, position, ...)`. The JAX module needs JAX's

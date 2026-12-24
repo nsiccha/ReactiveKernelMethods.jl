@@ -577,11 +577,11 @@ end
 # Emission to JAX needs the types of the target's arguments.
 typed_target(::Type{T}) where {T} = PureKernel(portable_gaussian; have=(:position, :control),
     want=(:logdensity, :gradient), types=(; position=Vector{T}, control=Vector{T}))
-jax_method(mode, ::Type{T}=Float64; more...) where {T} = reactive_nuts_method(; value_and_gradient=typed_target(T),
-    float_type=T, randomness=nuts_randomness(mode), more...)
+jax_method(randomness, ::Type{T}=Float64; more...) where {T} = reactive_nuts_method(;
+    value_and_gradient=typed_target(T), float_type=T, randomness, more...)
 
 @testset "the module of one transition names the chain and imports nothing of the package" begin
-    stream, tape = jax_nuts_source.(jax_method.((:stream, :injected)))
+    stream, tape = jax_nuts_source.(jax_method.(nuts_randomness.((:stream, :injected))))
     @test occursin("\nDRAWS_FROM_STREAM = True\n", stream) && !occursin("DRAWS_FROM_STREAM", tape)
     @test occursin("\ndef pack_inputs(chain_key, transition, position,", stream)
     @test occursin("\ndef pack_inputs(key, position,", tape)
@@ -602,9 +602,9 @@ by_name(x::NamedTuple) = Dict(String(name) => stored(value) for (name, value) in
 const COMPARED = (:position, :logdensity, :gradient, :depth, :n_states, :diverged, :acceptance_rate)
 
 # The module of one transition, and a chain from its first transition on.
-function write_transitions(directory, name, metric, ::Type{T}, n) where {T}
+function write_transitions(directory, name, metric, ::Type{T}, n; randomness=nuts_randomness(:stream)) where {T}
     options = entry(T, metric)
-    method = jax_method(:stream, T; metric)
+    method = jax_method(randomness, T; metric)
     write(joinpath(directory, "$name.py"), jax_nuts_source(method))
     write(joinpath(directory, "$(name)_checked.py"), jax_nuts_source(method; runtime_checks=:checkify))
     logdensity, gradient = gaussian(options.position, options.control)
@@ -629,6 +629,13 @@ end
     return result
 end
 end
+# That caller around the one-step entry `kernel`, from an example of its inputs, and the names of what the entry gives.
+function caller_step(kernel, example)
+    result = invoke_kernel(kernel, example.tree, example.draws, example.number, example.position0,
+        map(field -> example[field], kernel.have[5:end])...)
+    compile_state_transition(Caller.chain, Caller.step!, example; bindings=(; advance=kernel), hints=(; result),
+        outputs=(:result,)), keys(result)
+end
 
 # The one-step entry for a batch of chains, each with a key of its own and at
 # a transition of its own. The same chains read their variates in a second
@@ -639,13 +646,10 @@ function write_batch(directory, n)
         options.step_size, options.inverse_mass, options.control, options.max_depth, divergence_threshold=1000.0)
     function emitted(name, kernel, lanes)
         example = (; position0=options.position, first(lanes)..., same...)
-        result = invoke_kernel(kernel, example.tree, example.draws, example.number, example.position0,
-            map(field -> example[field], kernel.have[5:end])...)
-        step = compile_state_transition(Caller.chain, Caller.step!, example; bindings=(; advance=kernel),
-            hints=(; result), outputs=(:result,))
+        step, fields = caller_step(kernel, example)
         # A check that fails is one of its chain alone, as the README has it for a map over chains.
         write(joinpath(directory, "$name.py"), jax_source(step; data=(:max_depth,), runtime_checks=:checkify))
-        Dict("name" => name, "fields" => collect(String.(keys(result))),
+        Dict("name" => name, "fields" => collect(String.(fields)),
             "lanes" => [by_name(merge(example, lane)) for lane in lanes])
     end
     kernel(; draws...) = nuts_advance_kernel(; value_and_gradient=TARGET, options..., draws...)
@@ -675,15 +679,52 @@ function write_search(directory)
         "inputs" => by_name(NamedTuple{program.inputs}(map(name -> prototypes[name], program.inputs))))
 end
 
+const NO_SINGLE = "has no `Float32` module in JAX yet"
+@testset "JAX gets no `Float32` module of a chain with a stream, $T" for T in (Float32, Float64)
+    # No run has shown that such a module draws Julia's numbers. The sets above play `Float32` chains in Julia.
+    options, randomness = start(T, :diagonal), nuts_randomness(:stream)
+    single = jax_method(randomness, T)
+    search = nuts_step_size_search_method(; value_and_gradient=typed_target(T), float_type=T, randomness)
+    for (method, inputs, outputs, prototypes) in (
+            (single, nuts_inputs, nuts_outputs(single),
+                reactive_nuts_prototypes(single; options..., chain_key=KEY)),
+            (search, nuts_step_size_search_inputs, (:step_size, :momentum),
+                nuts_step_size_search_prototypes(search; search_start(T, :diagonal)..., chain_key=KEY)))
+        program = resolve_method(method; valid=inputs(method), outputs)
+        @test_throws NO_SINGLE jax_source(program; prototypes, float_type=Float32)
+        # Without `float_type` the module's own numbers are 64-bit, and a `Float32` chain keeps its type in it.
+        T === Float32 && @test_throws NO_SINGLE jax_source(program; prototypes)
+    end
+    if T === Float32
+        @test_throws NO_SINGLE jax_nuts_source(single)
+        # The one-step entry as a kernel that a method of the caller's calls.
+        kernel = nuts_advance_kernel(; value_and_gradient=TARGET, float_type=T, randomness, options...,
+            chain_key=KEY)
+        called, _ = caller_step(kernel, (; position0=options.position, draws=Int64(KEY), number=1,
+            tree=nuts_advance_state(options.position, DEPTH), options.logdensity, options.gradient,
+            options.step_size, options.inverse_mass, options.control, options.max_depth,
+            divergence_threshold=T(1000)))
+        @test_throws NO_SINGLE jax_source(called; data=(:max_depth,))
+    end
+end
+
+# The same fold as a draw of the caller's own. The refusal stands in the
+# package's draw of the key, so a method with this one shows what a `Float32`
+# module does.
+@kernel own_key(chain_key, transition) = begin
+    key = random_fold(chain_key, transition)
+end
+const OWN_KEY = merge(nuts_randomness(:stream), (; transition_key=PureKernel(own_key;
+    have=(:chain_key, :transition), want=:key, types=(; chain_key=Int64, transition=Int))))
+
 @testset "the entries in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
-            # A `Float32` chain has no run behind it, here as in the warm-ups
-            # (`test/warmup_draws.jl`): a 32-bit module holds what a fold
-            # gives as one of JAX's typed keys, and the entry takes an
+            # A `Float32` module, with the refusal set aside. It holds what a
+            # fold gives as one of JAX's typed keys, and the entry takes an
             # integer. Python tries it and the test reports what happened.
             single = try
-                write_transitions(directory, "single", :diagonal, Float32, 3)
+                write_transitions(directory, "single", :diagonal, Float32, 3; randomness=OWN_KEY)
             catch error
                 sprint(showerror, error)
             end
@@ -699,10 +740,12 @@ end
             file = joinpath(directory, "single.json")
             answer = single isa String ? Dict("outcome" => "not emitted", "words" => single) :
                 isfile(file) ? JSON.parsefile(file) : Dict("outcome" => "no answer", "words" => "")
-            println("one transition, Float32, in JAX: ", answer["outcome"], ". ", answer["words"])
-            # A refusal leaves the form open. A module that runs and gives other numbers is wrong.
             outcome = answer["outcome"]
-            @test outcome in ("agrees", "refused", "not emitted")
+            println("a Float32 chain in JAX, with the refusal set aside: ", outcome, ". ", answer["words"])
+            @test outcome in ("agrees", "differs", "refused", "not emitted")
+            @test !occursin(NO_SINGLE, answer["words"])
+            # No caller gets such a module, so this set passes whatever it does. Once it agrees, the refusal
+            # goes (`_key_of_single`, nuts_random.jl), and this set holds the numbers in its place.
             @test outcome == "agrees" broken=(outcome != "agrees")
         end
     else

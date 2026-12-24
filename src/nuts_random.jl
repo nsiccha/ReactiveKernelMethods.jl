@@ -119,6 +119,36 @@ end
         "the number given counts a chain's transitions from 1. Number 0 is the place of the chain's step-size search"))
 end
 
+# The key of a transition in a NUTS method, refused where a `Float32` module is
+# emitted for JAX. Such a module holds the key that a fold gives as one of JAX's
+# typed keys, and no run has shown yet that a chain then draws Julia's numbers.
+# The refusal stands in this draw because every entry takes it, whichever
+# function emits the module. The first kernel is that of a `Float32` chain, which
+# JAX does not get at all, and the second that of any other chain, which JAX does
+# not get in a `Float32` module. Julia and C++ read the key as it is. The refusal
+# goes when `test/nuts_stream.jl` reports that the numbers agree. A caller's own
+# draw in the place of `transition_key` is not refused.
+@traceable _key_of_single(key) = key
+@traceable _key_of_double(key) = key
+@kernel _nuts_single_key(chain_key, transition) = begin
+    key = random_fold(_key_of_single(chain_key), transition)
+end
+@kernel _nuts_double_key(chain_key, transition) = begin
+    key = random_fold(_key_of_double(chain_key), transition)
+end
+# ReactiveKernels' rule for the call of a package's own function in a module
+# (its page "JAX translations"). An `ArgumentError` reaches the caller in these
+# words alone. The emitter adds advice on data to an error of its own type,
+# which would mislead here.
+function ReactiveKernels._jax_function_call(::ReactiveKernels._JaxContext,
+        f::Union{typeof(_key_of_single),typeof(_key_of_double)}, args::Vector{ReactiveKernels._PyVal})
+    f === _key_of_single || ReactiveKernels._jax_float_type() === Float32 || return only(args)
+    throw(ArgumentError(
+        "a NUTS method that draws from a stream (`nuts_randomness(:stream)`) has no `Float32` module in JAX yet: no " *
+        "run has shown that one draws Julia's numbers. Take `Float64` for the method and for its module, or run " *
+        "the `Float32` chain in Julia"))
+end
+
 # A draw of a stream before the float type of its chain is known: the kernel's
 # text, its results, and the types of its inputs for a float type. The
 # constructor of a method knows the type and binds the typed kernel.
@@ -144,7 +174,8 @@ const _NUTS_STREAM_DRAWS = (;
 
 # The random bindings of a NUTS method for its float type and its metric: the
 # draws of a stream typed for them, with the check of the number that the caller
-# gives, and any other randomness as it is.
+# gives and the key that JAX does not get in `Float32`, and any other randomness
+# as it is.
 function _nuts_draws(randomness::NamedTuple, ::Type{T}, metric::Symbol) where {T}
     _draws_from_stream(randomness) || return randomness
     # A caller who put a draw of their own in the momentum's place keeps it.
@@ -152,6 +183,11 @@ function _nuts_draws(randomness::NamedTuple, ::Type{T}, metric::Symbol) where {T
         draw = _StreamDraw(_STREAM_MOMENTA[metric], (:momentum, :tree_key),
             T -> (; key=Int64, position=Vector{T}, inverse_mass=_nuts_metric_type(T, metric)))
         randomness = merge(randomness, (; momentum_and_tree=draw))
+    end
+    shared = _NUTS_STREAM_DRAWS.transition_key
+    if randomness.transition_key === shared
+        draw = _StreamDraw(T === Float32 ? _nuts_single_key : _nuts_double_key, shared.want, shared.types)
+        randomness = merge(randomness, (; transition_key=draw))
     end
     merge(_typed_randomness(randomness, T)::NamedTuple,
         (; counted_from_one=_typed_kernel(_nuts_counted, :counted; transition=Int)))
@@ -191,7 +227,9 @@ key for each transition: `chain_key=17, transition=1`. One integer belongs to
 one chain. The same key gives the same transitions in the interpreter, in
 compiled Julia, in an emitted module and in C++, up to the rounding of each
 target's arithmetic. The draws are those of `warmuphmc_randomness(:stream)`,
-each at the same place, and not those of `:native`.
+each at the same place, and not those of `:native`. A `Float32` module for JAX
+is refused where it is emitted, because no run has shown yet that it draws
+Julia's numbers.
 """
 function nuts_randomness(mode=:native)
     mode === :stream && return _NUTS_STREAM_DRAWS

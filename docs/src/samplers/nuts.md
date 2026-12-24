@@ -134,7 +134,7 @@ A draw is named by the transition, by its purpose and by its place, so a draw th
 | 2 | whether a new state becomes the proposal of its half, a stream for each doubling | the state's number in the half |
 | 3 | whether the proposal of the half becomes that of the trajectory, a stream for each doubling | always 0 |
 
-The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic. No test has run a `Float32` module of this mode in JAX yet: `test/nuts_stream.jl` tries one transition and reports whether JAX takes it.
+The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic. A `Float32` module of this mode for JAX is refused where it is emitted, because no run has shown yet that it draws Julia's numbers.
 
 In Python, `bind_nuts` gives a step that takes the two integers. JAX's 64-bit mode has to be on. The first number is written as an array, because JAX can compile a second time where a Python integer becomes an array:
 

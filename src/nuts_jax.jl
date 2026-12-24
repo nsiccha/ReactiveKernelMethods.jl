@@ -86,7 +86,8 @@ to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
 A method with a stream (`nuts_randomness(:stream)`) gives a step that takes
 the chain's key and the number of the transition in place of a key. Its module
-draws the random numbers itself and needs JAX's 64-bit mode.
+draws the random numbers itself and needs JAX's 64-bit mode. A `Float32` module
+of such a method is refused so far.
 `runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 """
 function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts_outputs(method))

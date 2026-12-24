@@ -150,6 +150,9 @@ const RK_PRIVATE = Dict(
     :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
     :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
     :kernel_sourceop_form => 4,
+    # src/nuts_random.jl: the rule by which JAX gets no `Float32` module of a NUTS method with a stream.
+    # The first three are the form in which ReactiveKernels documents such a rule. All four go with the refusal.
+    :_jax_function_call => 1, :_JaxContext => 1, :_PyVal => 1, :_jax_float_type => 1,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has

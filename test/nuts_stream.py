@@ -16,9 +16,9 @@ round differently).
   own transition, and their trees end at different rounds. The time of a round
   is printed, beside that of the same chains with tapes.
 - The step-size search, whose momentum is the draw under number 0.
-- A ``Float32`` module, where Julia emitted one. It is not among the cases
-  that must agree: what became of it is written to ``single.json`` for Julia's
-  test to report.
+- A ``Float32`` module, where Julia emitted one with the package's refusal set
+  aside. It is not among the cases that must agree: what became of it is
+  written to ``single.json`` for Julia's test to report.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
