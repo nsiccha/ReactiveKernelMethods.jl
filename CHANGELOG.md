@@ -987,6 +987,12 @@ this file. An entry that breaks something a dependant relies on says
   `F.L` of a Cholesky factor is computed from `F.factors`. Built as before: a
   method that reads the whole only before the write, and one that reads the
   fields alone.
+  - A copy of a whole state after such a write counts as a read of the whole,
+    also where nothing reads the value from the copy. Up to 0.1.95 that was
+    built, and was right there. The copy would hold the value of before the
+    write, and the build cannot tell a later read of one of its fields. Copy
+    what is needed by its name, as in `x = m.x`, or give the new value a name
+    of its own. No `@kernel` text of this repository has such a copy.
 - **Breaking: a result of a kernel is not read after its named tuple took a
   whole value.** With `r = f(x)` in the state's equations, for a function `f`
   of `bindings` that names its results, `r = spare` in an update and a read
