@@ -579,6 +579,8 @@ _zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :sta
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
 function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
         added=(), ruled::Bool=true)
+    # Where the extensions came from that the pieces bring: for the refusal of one that is given again.
+    held = isnothing(pieces) ? "the pieces of `rule=$(repr(rule))` hold it" : "the pieces given as `pieces=` hold it"
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
     # The kernels follow the rule's family, and the texts follow the pieces:
     # the two have to be of one family. `ruled` says that the builder has a
@@ -599,7 +601,7 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
     isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
     # The inputs that the builder's caller added for the extensions (`_check_added`).
-    _with_extensions(_pieces(pieces; added); layers, observers)
+    _with_extensions(_pieces(pieces; added); layers, observers, held)
 end
 
 """

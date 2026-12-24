@@ -1751,6 +1751,24 @@ R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJ
     end
     # A name that is no rule keeps the words it had.
     @test !occursin("a rule type", words(() -> build(rule=:walnuts)))
+
+    # An extension is in a method once. The same state a second time is refused by identity, in words that
+    # say it is there twice and where the first one came from: the pieces of the rule, the pieces that
+    # the caller gave, or the keyword.
+    text = words(() -> build(rule=CountedRule(), observers=(leaf_count,)))
+    @test occursin("the observer `leaf_count` is in this method twice: the pieces of `rule=", text)
+    @test occursin("CountedRule()` hold it, and `observers` gives it again. Give it once", text)
+    @test !occursin("another name", text)
+    text = words(() -> build(observers=(leaf_count, leaf_count)))
+    @test occursin("the observer `leaf_count` is in this method twice: `observers` gives it, and `observers` gives " *
+        "it again. Give it once", text)
+    text = words(() -> build(pieces=merge(dynamic, leaf_count), observers=(leaf_count,)))
+    @test occursin("the observer `leaf_count` is in this method twice: the pieces given as `pieces=` hold it, and " *
+        "`observers` gives it again. Give it once", text)
+    @test occursin("the observer `leaf_count` is in these pieces already: `merge` adds an extension once",
+        words(() -> merge(merge(dynamic, leaf_count), leaf_count)))
+    # Two observers are two states, whatever they do: the method that has both is built.
+    @test occursin("visited", method_text(build(rule=CountedRule(), observers=(energy_watch,))))
 end
 
 # ---- The same under the verb of a pure kernel: merge -----------------------

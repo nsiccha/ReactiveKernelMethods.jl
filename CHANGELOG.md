@@ -366,6 +366,13 @@ this file. An entry that breaks something a dependant relies on says
   refused, by the Julia entries and by the emitted JAX entry. `MethodGraph`
   has a field for it, `entry_types`, and `MethodGraph(quantities; ...)` a
   keyword of that name; a call without the keyword is as it was.
+- **The same extension given twice is refused as that.** An observer that
+  a rule type brings and that is given again as `observers=`, one that is
+  in `pieces=` and in `observers=`, and one that stands twice in
+  `observers=` were refused with the advice to rename the observer's own
+  field. The refusal now says that the observer is in the method twice and
+  where the first one came from, and `merge` refuses to add to pieces an
+  extension that they hold.
 - **A rule type without its parentheses gets a word about them.**
   `rule=StanRule` is refused as before, by every builder with a `rule`, and
   the refusal now ends "a rule type is given as a value of it,

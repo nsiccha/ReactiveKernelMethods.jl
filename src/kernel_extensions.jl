@@ -215,7 +215,15 @@ _extension_kind(state::_KernelState) = _is_layer(state) ? "layer" : "observer"
 _replaced_names(state::_KernelState) = join(("`$owner.$name`" for (name, owner) in state.replaces), ", ")
 
 """The pieces with `layers` and then `observers` behind the extensions they have."""
-function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
+# An extension is in a method once. The same state a second time is refused by identity, before any text
+# is read: read twice it would assign its own fields a second time, and the words for that
+# (`_check_assigned`) are for two states that share a name. `first` says where the first one came from.
+_refuse_twice(extension::_KernelState, first::String, again::String) = throw(ArgumentError(
+    "the $(_extension_kind(extension)) `$(extension.name)` is in this method twice: $first, and $again. Give it once"))
+
+# `held` says where the extensions came from that the pieces have already.
+function _with_extensions(pieces::_KernelPieces; layers=(), observers=(),
+        held::String="the pieces given as `pieces=` hold it")
     for layer in layers
         layer isa _KernelState && _is_layer(layer) || throw(ArgumentError(
             "a layer is a state that replaces a routine, which its text defines under the name of the state " *
@@ -228,6 +236,12 @@ function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
         _is_layer(observer) && throw(ArgumentError(
             "`$(observer.name)` replaces $(_replaced_names(observer)), so it is a layer and no observer: " *
             "an observer leaves what the method computes as it is"))
+    end
+    seen = Pair{Any,String}[extension => held for extension in pieces.extensions]
+    for (keyword, given) in (("layers", layers), ("observers", observers)), extension in given
+        at = findfirst(pair -> first(pair) === extension, seen)
+        isnothing(at) || _refuse_twice(extension, last(seen[at]), "`$keyword` gives it again")
+        push!(seen, extension => "`$keyword` gives it")
     end
     _pieces(pieces; extensions=(pieces.extensions..., layers..., observers...))
 end
@@ -252,6 +266,9 @@ function Base.merge(pieces::_KernelPieces, extension::_KernelState; replace=())
         "`replace` names `$(first(unknown))`, which `$(extension.name)` does not replace: " *
         (isempty(replaced) ? "its text replaces no routine" : "it replaces $(_replaced_names(extension))") *
         ". An extension replaces a routine by defining it as `state.$(first(unknown))(...) = ...`"))
+    any(held -> held === extension, pieces.extensions) && throw(ArgumentError(
+        "the $(_extension_kind(extension)) `$(extension.name)` is in these pieces already: `merge` adds an " *
+        "extension once"))
     _pieces(pieces; extensions=(pieces.extensions..., extension))
 end
 
