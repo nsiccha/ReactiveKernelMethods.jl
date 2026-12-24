@@ -941,6 +941,9 @@ end
     gap_short!() = begin
         scale = gap_of((; low, high), scale)
     end
+    gap_plain!() = begin
+        scale = gap_of((low=low, high=high), scale)
+    end
     # The function returns a named tuple of numbers, which has a shape as `divrem(k, 2)` has one.
     widen!() = begin
         (; low, high) = widened((; low=low, high=high), scale)
@@ -968,6 +971,12 @@ end
     end
     take_more!() = begin
         scale = width + 1
+    end
+end
+@kernel record_equation_plain(low, high, scale) = begin
+    width = gap_of((low=low, high=high), scale)
+    take!() = begin
+        scale = width
     end
 end
 
@@ -3390,7 +3399,7 @@ end
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
     @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
-            (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
+            (:gap_plain!, (; scale=5.0), (;)), (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
             (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
         s = build(name, keys(expected); kw...)
         @test values(run!(s)) == values(expected)
@@ -3400,38 +3409,61 @@ end
         :widen_by_place!, (:scale,))
     # The build knows the shape of numbers that a function returns under names, and not of one number that it
     # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
-    equation(name; kw...) = compile_state_transition(UpdateSyntax.record_equation, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
+    equation(name, state=UpdateSyntax.record_equation; kw...) =
+        compile_state_transition(state, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
     @test_throws "the build knows no shape for the result of `width = gap_of(" equation(:take_more!)
-    for (s, expected) in ((equation(:take!), 5.0), (equation(:take_more!; hints=(; width=0.0)), 6.0))
+    for (s, expected) in ((equation(:take!), 5.0), (equation(:take!, UpdateSyntax.record_equation_plain), 5.0),
+            (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
-    # What is no equation of a state, and the form without a `;`.
+    # What is no equation of a state.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
-    refused("`ends = (; low, high)`: a state cannot declare a named tuple as an equation; declare its fields, and write the named " *
-        "tuple where it is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
-            ends = (; low, high)
-            go!() = begin
-                low = ends.high
-            end
-        end))
+    for ends in (:((; low, high)), :((low=low, high=high)))
+        refused(": a state cannot declare a named tuple as an equation; declare its fields, and write the named tuple where it " *
+            "is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
+                ends = $ends
+                go!() = begin
+                    low = ends.high
+                end
+            end))
+    end
     refused("only a name takes `nothing` among the equations of a state, as in `part = nothing`", :(@kernel holder(r) = begin
             r.weight = nothing
             go!() = begin
                 r.weight = 1.0
             end
         end))
-    with_semicolon = "write a named tuple with a `;`, as in `(; low = low, high = high)`"
-    refused(with_semicolon, :(@kernel holder(low, high, scale) = begin
-            go!() = begin
-                scale = gap_of((low=low, high=high), scale)
+    # `(r=2.0, b=3.0)` is a named tuple and assigns neither `r` nor `b`: the state has no field `b`.
+    @testset "a named tuple without `;` assigns nothing" for parts in (:((r=2.0, b=3.0)), :((; r=2.0, b=3.0)))
+        state = Core.eval(UpdateSyntax, :(@kernel named_parts(y, r) = begin
+            scaled(x) = begin
+                total = x + r
+                return total * sum($parts)
+            end
+            shift!() = begin
+                y = scaled(y) + sum($parts)
             end
         end))
-    refused(with_semicolon, :(@kernel holder(low, high, scale) = begin
-            width = gap_of((low=low, high=high), scale)
-            go!() = begin
-                scale = width
-            end
-        end))
+        @test state.fields == (:total,)
+    end
+    # Wherever it stands, it gives the code that it gives with the `;`.
+    code(line) = replace(string(Base.remove_linenums!(macroexpand(UpdateSyntax, :(@kernel named_elsewhere(y, r) = begin
+        go!() = begin
+            $line
+        end
+    end); recursive=false))), r"#\d+" => "")
+    @testset "$place" for (place, line) in (
+            "a keyword's value" => parts -> :(y = shifted(y; scale=sum($parts))),
+            "a condition" => parts -> :(sum($parts) > y && (y = 1.0)),
+            "an arm" => parts -> :(y = sum(y > 1 ? $parts : (; r, b=2.0))),
+            "an anonymous function" => parts -> :(y = map(u -> u * sum($parts), y)),
+            "a generator" => parts -> :(y = sum(k * sum($parts) for k in 1:3; init=0.0)),
+            "a call that stands alone" => parts -> :(moved!(y, $parts)))
+        @test code(line(:((r=y, b=3.0)))) == code(line(:((; r=y, b=3.0))))
+    end
+    # The arguments of an anonymous function with defaults have the same form, and stay arguments.
+    plain = Base.remove_linenums!
+    @test plain(ReactiveKernelMethods._kr_semicolons(:((a=1, b=2) -> (c=a, d=b)))) == plain(:((a=1, b=2) -> (; c=a, d=b)))
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin

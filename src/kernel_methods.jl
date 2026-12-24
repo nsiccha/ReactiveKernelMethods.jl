@@ -1672,22 +1672,10 @@ function _letters_apart(a::String, b::String)
     last(row)
 end
 
-# An equation of a state gives a name a number, an array or what a function returns, and no named tuple written
-# there. And a named tuple in an equation has its `;`: without one its parts are assignments in the text, and
-# the walks over it take the names of its fields for names of the method.
-function _kr_check_records(rhs, said, derived)
-    _is_record(rhs) && derived && throw(ArgumentError("`$said`: a state cannot declare a named tuple as an equation; declare " *
-        "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
-    rhs isa Expr && rhs.head ∉ (:->,:generator,:quote) || return
-    _is_record(rhs) && !Meta.isexpr(first(rhs.args),:parameters) && throw(ArgumentError(
-        "`$rhs` in `$said`: write a named tuple with a `;`, as in " *
-        "`$(Expr(:tuple,Expr(:parameters,(Expr(:kw,a.args...) for a in rhs.args)...)))`"))
-    foreach(a -> _kr_check_records(a,said,false),rhs.args)
-end
-
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
-    _kr_check_records(rhs,said,derived)
+    derived && _is_record(rhs) && throw(ArgumentError("`$said`: a state cannot declare a named tuple as an equation; declare " *
+        "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -2539,8 +2527,9 @@ inner methods are its endpoints with `ReactiveKernels.@kernel`. Where a state
 is called as a function, or given to `PureKernel`, `invoke_kernel` or
 `bindings`, the error says so.
 """
-macro kernel(def)
-    pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,def))
+macro kernel(given)
+    pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
+    def = _kr_semicolons(given)
     _kr_method(def) || return pure()
     sig,body = def.args
     # The definition itself is `name(inputs) = ...`. A signature with a return
@@ -2604,6 +2593,17 @@ macro kernel(def)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
         _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
         QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
+end
+
+# `(r=1, b=2)` as `(; r=1, b=2)`, which is the same named tuple in Julia. Without the `;` its parts have the form of
+# assignments, and whoever collects the names that a text assigns would take `r` and `b` for two of them
+# (`_kernel_locals!`, `_state_fields`, `_assignments!`). In `(a=1, b=2) -> ...` they are arguments.
+function _kr_semicolons(x)
+    x isa Expr && x.head !== :quote || return x
+    anonymous = x.head in (:->,:function) && Meta.isexpr(first(x.args),:tuple)
+    args = Any[anonymous && i == 1 ? a : _kr_semicolons(a) for (i,a) in enumerate(x.args)]
+    x.head === :tuple && !isempty(args) && all(a -> Meta.isexpr(a,:(=),2),args) || return Expr(x.head,args...)
+    Expr(:tuple,Expr(:parameters,(Expr(:kw,a.args...) for a in args)...))
 end
 
 # `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.
