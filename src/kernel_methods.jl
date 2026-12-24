@@ -171,7 +171,7 @@ mutable struct _BuildFrame
     floor::Int                       # the branches and loops of the run that were open where the update began
     own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
-    told::Set{Symbol}                # the arguments that the call gives, and not those that take their default (`_kernel_taking`)
+    told::Set{Symbol}                # the arguments that the call gives or whose default names a named tuple (`_kernel_taking`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Set{Symbol}())

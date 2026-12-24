@@ -3131,6 +3131,16 @@ end
         rescale!(m)
         out = sum(diag(F.factors))
     end
+    # Built. `info` is another field, and the write leaves it as it was.
+    by_other_field!() = begin
+        rescale!(m)
+        out = 1.0 + F.info
+    end
+    # `L` is no field. It is computed from `factors`.
+    by_property!() = begin
+        rescale!(m)
+        out = sum(diag(F.L))
+    end
 end
 # An update that gives the name of an argument a named tuple with other fields than the one it was told.
 @kernel clears_mean(stats, out) = begin
@@ -3172,6 +3182,21 @@ end
     end
     by_default!() = begin
         widen_own!()
+    end
+end
+# The default of an argument names a phase point, and the update writes it.
+@kernel spot(at) = begin
+    height = 2 * at
+end
+@kernel holds_spot(x, out) = begin
+    here = spot(x)
+    probe!(; z=here) = begin
+        z.at = z.at + 1.0
+        out = z.height
+    end
+    go!() = begin
+        probe!()
+        out += 10 * here.height
     end
 end
 # `r` is the named tuple of the results of a kernel, which an equation computes, and `spare` another one.
@@ -3216,6 +3241,32 @@ end
     one_written!() = begin
         set_value!(m)
         out = height_of(r)
+    end
+end
+# A copy of the whole state after that takes the results and `twice` along.
+@kernel takes_whole(x, rate, spare) = begin
+    r = curve(x, rate)
+    twice = 2 * r.value
+    take!() = begin
+        r = spare
+    end
+end
+@kernel copies_results(x, rate, spare, out) = begin
+    t = takes_whole(x, rate, spare)
+    whole!() = begin
+        take!(t)
+        saved = t
+        out = height_of(saved.r)
+    end
+    unread!() = begin
+        take!(t)
+        saved = t
+        out += saved.x
+    end
+    result!() = begin
+        take!(t)
+        saved = t
+        out = saved.twice
     end
 end
 # The update is told a named tuple as `before` and changes it through `p` alone. `holds_keeps_mean` writes no field of
@@ -4015,6 +4066,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         hints=(; F_factors=zeros(2, 2)))
     results(update; flag=true) = compile_state_transition(S.takes_results, update, (; x=0.5, rate=1.5,
         spare=(; value=5.0, slope=7.0), flag, out=0.0); outputs=(:out,), bindings=(; curve))
+    copied_results(update) = compile_state_transition(S.copies_results, update, (; x=0.5, rate=1.5,
+        spare=(; value=5.0, slope=7.0), out=0.0); outputs=(:out,), bindings=(; curve))
     clears(update) = owned(S.clears_mean, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     entries(update) = owned(S.holds_entries, update, (; a=(; v=[1.0, 2.0], scale=2.0), w=[3.0, 4.0], out=0.0), (:out, :a))
     copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
@@ -4177,9 +4230,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("factor_told", () -> factor(:told!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
             ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
             ("told_same_fields", () -> clears(:same!), (0.0, (; mu=1.0, n=3))),
             # The caller's named tuple takes the whole value. In 0.1.95 `stats` stayed as it was.
             ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
+            # The phase point moves with it. In 0.1.95 a copy of it did, and `out` was 35.0.
+            ("default_names_phase_point", () -> owned(S.holds_spot, :go!, (; x=1.5, out=0.0), (:out,)), (55.0,)),
             # The named tuple of a kernel's results takes a whole value, and no result is read by itself after that.
             ("results_given_whole", () -> results(:whole!), (12.0,)),
             ("results_given_whole_in_an_arm", () -> results(:in_an_arm!), (12.0,)),
@@ -4187,6 +4243,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("results_read_before", () -> results(:read_before!), (exp(0.75),)),
             ("results_computed_again", () -> results(:computed_again!), (exp(2.25),)),
             ("results_one_written", () -> results(:one_written!), (1.0 + 1.5 * exp(0.75),)),
+            ("results_whole_from_copy", () -> copied_results(:whole!), (12.0,)),
+            ("results_copied_and_unread", () -> copied_results(:unread!), (0.5,)),
             ("own_other_fields", () -> clears(:by_default!), (7.0, (; mu=1.0, n=3))),
         ]
         s = build()
@@ -4200,9 +4258,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
-    # `out`, `size_of` or `F` would be that of the factor before the write.
+    # `out`, `size_of` or `F` would be that of the factor before the write. So it was for `by_property!` up to 0.1.95.
     @testset "a value that is no named tuple is not read whole after a write: $update, $outputs" for (update, outputs) in (
-            (:rescaled!, (:out,)), (:in_rounds!, (:out,)), (:by_field!, (:out, :size_of)), (:read_before!, (:F,)))
+            (:rescaled!, (:out,)), (:in_rounds!, (:out,)), (:by_field!, (:out, :size_of)), (:read_before!, (:F,)),
+            (:by_property!, (:out,)))
         @test_throws "only a named tuple is made of its fields again" factor(update; outputs)
     end
     # Up to 0.1.95 `replaced!` gave `out` the kernel's own result, and `one_of_whole!` that of 1.0 and the kernel's slope.
@@ -4210,6 +4269,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:replaced!, "r_value"), (:one_of_whole!, "r"))
         @test_throws "`r` takes a whole value, and `$read` is read or returned after that" results(update)
     end
+    @test_throws "takes a whole value, and `saved_twice` is read or returned after that" copied_results(:result!)
     # Up to 0.1.95 `best` stayed as it was: `fewer!` gave 1.0.
     @testset "the name of an argument takes no other fields: $update" for (update, name, fields) in (
             (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))

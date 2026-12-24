@@ -883,14 +883,16 @@ struct _GapWalk{C}
     readers::Dict{Symbol,Vector{Symbol}}     # a name => those whose equation reads it
     whole::Dict{Symbol,Symbol}               # a field of a value => that value (`_wholes`)
     others::Dict{Symbol,String}              # a value that is no named tuple => the refusal of a read of it (`_no_parts`)
+    fields::Set{Symbol}                      # the quantities that are a field of one of `others`, and no other property
     results::Dict{Symbol,Vector{Symbol}}     # a named tuple of a kernel's results => these (`_kernel_results`)
 end
-function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), results=Dict{Symbol,Vector{Symbol}}())
+function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), fields=Set{Symbol}(),
+        results=Dict{Symbol,Vector{Symbol}}())
     readers = Dict{Symbol,Vector{Symbol}}()
     for q in ctx.quantities
         isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
     end
-    _GapWalk(ctx, readers, whole, others, results)
+    _GapWalk(ctx, readers, whole, others, fields, results)
 end
 _has_equation(w::_GapWalk, n::Symbol) = _declared(w.ctx, n) && !isnothing(_quantity(w.ctx, n).kernel)
 # The field left as it was that a read of `n` comes to, by itself or through equations, or `nothing`.
@@ -904,8 +906,9 @@ function _gap_behind(w::_GapWalk, at::_Gaps, n::Symbol, seen=Set{Symbol}())
     given = Symbol[r for r in get(w.results, n, ()) if get(at.open, r, nothing) === n]
     isempty(given) || (seen = union(seen, given))
     for d in _quantity(w.ctx, n).dependencies
-        # Another field of a value of which one was written is as it was.
-        haskey(w.others, d) && get(w.whole, n, nothing) === d && continue
+        # Another field of a value of which one was written is as it was. A property that is no field, as `L` of a
+        # Cholesky factor, is computed from the fields.
+        haskey(w.others, d) && n in w.fields && continue
         found = _gap_behind(w, at, d, seen)
         isnothing(found) || return found
     end
@@ -977,10 +980,13 @@ _gaps_after!(w, at, x::Materialize) = at
 _gaps_after!(w, at, x::Assign) = (_asks!(w, at, (x.source,)); _gives!(w, at, (x.destination,)))
 _gaps_after!(w, at, x::Transition) = (_asks!(w, at, x.inputs); _gives!(w, at, x.outputs))
 _gaps_after!(w, at, x::Publish) = (_asks!(w, at, x.sources); _gives!(w, at, x.destinations))
-# A copy of a record hands on what its source has, also a field that was left as it was.
+# A copy of a record hands on what its source has, also a field that was left as it was. So whoever reads the copy is
+# asked, and not the copy itself. A value that is no named tuple is refused here: its fields would not go with it.
 function _gaps_after!(w, at, x::CopyFields)
     found = Any[_gap_behind(w, at, n) for n in x.sources]
-    isempty(w.others) && isempty(w.results) || _asks!(w, at, x.sources)
+    for gap in found
+        !isnothing(gap) && haskey(w.others, gap) && throw(ArgumentError(_gap_said(w, at, gap)))
+    end
     left = Pair{Symbol,Symbol}[d => at.open[gap] for (d, gap) in zip(x.destinations, found) if !isnothing(gap)]
     given = Symbol[d for (d, n) in zip(x.destinations, x.sources) if any(r -> haskey(at.open, r), get(w.results, n, ()))]
     _gives!(w, at, x.destinations; whole=false)
@@ -1201,10 +1207,14 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
     partly, results = _partly_written(whole, written), _kernel_results(ctx, whole, written)
     isempty(partly) && isempty(results) && return bodies
     # What is no named tuple stays as it is, and a read of it after the write is refused.
-    others = Dict{Symbol,String}()
+    others, fields = Dict{Symbol,String}(), Set{Symbol}()
     for n in partly
-        words = _no_parts(ctx, n)
-        isnothing(words) || (others[n] = words)
+        T = _no_parts(ctx, n)
+        isnothing(T) && continue
+        others[n] = _no_parts_said(n, T)
+        for ((x, field), slot) in ctx.projections
+            x === n && hasfield(T, field) && push!(fields, slot)
+        end
     end
     setdiff!(partly, keys(others))
     joined = Dict{Symbol,Symbol}()
@@ -1225,24 +1235,28 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
     end
     reads = MethodInstruction[_joining(ctx, join, body) for body in bodies]
     isempty(joined) && (reads = bodies)
-    isempty(others) && isempty(results) || _walk_gaps!(_GapWalk(ctx, whole, others, results), reads, outputs)
+    isempty(others) && isempty(results) || _walk_gaps!(_GapWalk(ctx, whole, others, fields, results), reads, outputs)
     reads
 end
 # One quantity with the fields of `x` as they are. `x` itself, where nothing says what fields it has: a source that has
 # types alone knows none of a value which the method computes, and one with examples refuses such a method
 # (`_resolve_layouts!`).
 _joined!(ctx, x::Symbol) = _pack!(ctx, _parts!(ctx, x))
-# The refusal of a value whose fields are written and that is no named tuple, as a `struct` that a function returned.
-# This is asked when the bodies are built, so every equation that can give an example of `x` is there.
+# The type of a value whose fields are written and that is no named tuple, as a `struct` that a function returned, or
+# `nothing`. This is asked when the bodies are built, so every equation that can give an example of `x` is there.
 function _no_parts(ctx, x::Symbol)
     isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) || return nothing
     found = _layout_found(ctx, x; again=true)
     isnothing(found) && return nothing
     T = typeof(something(found))
     T <: NamedTuple && return (ctx.types[x] = T; nothing)
-    "the method writes a field of `$(_local_name(x))`, and `$(_local_name(x))` is read whole after that or returned. It " *
-        "is a $T, and only a named tuple is made of its fields again. Give the new value a name of its own"
+    T
 end
+# The refusal of a read of it.
+Base.@nospecializeinfer _no_parts_said(x::Symbol, @nospecialize(T)) =
+    "the method writes a field of `$(_local_name(x))`, and `$(_local_name(x))` is read whole after that or returned, or " *
+        "a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. Give " *
+        "the new value a name of its own"
 # In the place of an output that a method cannot give (`_output_slot`).
 struct _NoOutput
     words::String

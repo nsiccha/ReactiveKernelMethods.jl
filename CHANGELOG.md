@@ -920,8 +920,8 @@ this file. An entry that breaks something a dependant relies on says
   - in a held state, a whole value for a named tuple that it was given, as in
     `a = (; mu=0.0, n=a.n)`, and `copy!(a, b)` between two named tuples of
     which the method holds one as a record.
-- **Breaking: an update with `!` that assigns the name of its argument
-  changes the named tuple that it was told.** In
+- **Breaking: an update of a state, with `!`, that assigns the name of its
+  argument changes the named tuple that it was told.** In
 
   ```julia
   settle!(p) = begin
@@ -937,6 +937,9 @@ this file. An entry that breaks something a dependant relies on says
     the same, and `stats` came back as it was. Nothing said which.
   - An update that a method without `!` calls does the same: `restart!(r)`
     there changes the caller's stream.
+  - A free update is not hit. A name that it assigns is its own, and the
+    caller's named tuple stays as it was; told a record in the call, it is
+    refused, as before, in the words that it "would name another record".
   - **What to change:** where the caller's value is to stay, give the new one
     a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number or
     an array is handed over in a copy, as before.
@@ -947,12 +950,30 @@ this file. An entry that breaks something a dependant relies on says
   the field, `r.mu = 0.0`, or give the new value a name of its own. The same
   for a named tuple with a field that a table of `constants` fixes. An
   argument that the call leaves out is the update's own, and takes any
-  fields.
+  fields, unless its default names a named tuple (see the next entry).
+  - A named tuple that a function returned in the call itself, as in
+    `clear!(moments(x))`, is refused too. Nobody else holds it, and 0.1.95
+    was right there. Give the new value a name of its own.
+  - **Three such texts are still built in 0.1.96, as in 0.1.95, and nothing
+    says that the caller's value, or a part of it, stays as it was.** A later
+    version will refuse them. Give both named tuples the same fields.
+    - Where the build holds the caller's as a record, `r = (; mu=0.0)`
+      writes `mu` and leaves `n`, and `r = (; r..., extra=1.0)` leaves out
+      `extra`.
+    - Where the caller's is a record with a field that `constants` fixes, and
+      the new one has another fixed value there or a value of the run, `r`
+      is a record of the update's own from there on. The caller's stays as
+      it was.
+    - Where a state that another state holds assigns the name of an input,
+      and was given a named tuple there that the build holds as one value
+      and that is no input of the method, a named tuple with other fields is
+      the state's own from there on. The holder's stays as it was.
 - **Breaking: a default that names a named tuple is that named tuple** where
   the update writes it, as if the call had been told it. A stream and a phase
   point count as named tuples. The argument had a copy up to 0.1.95.
   - With `restart!(; r=rng)`, a write to `r` is one to `rng`. With
-    `probe!(; z=point)`, a write to `z.position` moves `point`.
+    `probe!(; z=point)`, a write to `z.position` moves `point`. A free
+    update that assigns the name `r` itself has it to itself, as before.
   - A method without `!` that assigns such an argument or writes into it is
     refused, as it is where the call gives the argument (see the two sections
     above): `restarted(; r=rng)` with `r = (; r..., counter=0)`. Give the new
@@ -962,14 +983,17 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking: a method that writes a field of another value, and reads that
   value whole after it or returns it, is refused.** A Cholesky factor is such
   a value. Only a named tuple is made of its fields again. The method took
-  the value of before the write. Built as before: a method that reads the
-  whole only before the write, and one that reads the fields alone.
+  the value of before the write. The same for a property that is no field:
+  `F.L` of a Cholesky factor is computed from `F.factors`. Built as before: a
+  method that reads the whole only before the write, and one that reads the
+  fields alone.
 - **Breaking: a result of a kernel is not read after its named tuple took a
   whole value.** With `r = f(x)` in the state's equations, for a function `f`
   of `bindings` that names its results, `r = spare` in an update and a read
   of `r.value` after it is refused. Up to 0.1.95 `r.value` was still the one
   of `f(x)`. Give the whole value a name of its own. An update that reads
-  only the whole after that is built, as before.
+  only the whole after that is built, as before, also from a copy of the
+  state.
 - `mine = rng` is a stream of its own, and `rand(mine)` leaves `rng` where it
   is. Where the build held `rng` as one value, the draw was refused, and so
   was `(; mine..., counter=0)`. In a free update that is the method itself,

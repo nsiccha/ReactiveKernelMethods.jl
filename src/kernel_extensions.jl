@@ -780,8 +780,9 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
         "An update of a held state writes that state's own values; it does not write what it is told"
     throw(ArgumentError(
         "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
-        rule * ". An assignment to the name of an argument changes the update's copy of what it was told, and " *
-        "not the caller's value. Keep the value in a field of the state's own, under another name: " *
+        rule * ". An assignment to the name of an argument changes the caller's value where that is a named tuple " *
+        "or a random stream, and the update's copy of any other value. Keep the value in a field of the state's own, " *
+        "under another name: " *
         "`mine = $name`, and assign `mine`"))
 end
 

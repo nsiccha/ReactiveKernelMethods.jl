@@ -4285,11 +4285,11 @@ end
     @test occursin("the state `clears_told`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
     @test occursin("keeps it as its own, as `sums.delta`", text)
     # The words name the ways by which an update writes a field of the observer's own, and say what an
-    # assignment to the name of an argument does when the method runs. They promise no write by it.
+    # assignment to the name of an argument does when the method runs.
     @test occursin("and a field of the extension's own that the state was given where it is held: one of those which " *
         "the text of `sums_cleared_when_told` assigns", text)
-    @test occursin("An assignment to the name of an argument changes the update's copy of what it was told, and not " *
-        "the caller's value. Keep the value in a field of the state's own", text)
+    @test occursin("An assignment to the name of an argument changes the caller's value where that is a named tuple or a " *
+        "random stream, and the update's copy of any other value. Keep the value in a field of the state's own", text)
     # The update is handed the state that keeps the value, and assigns a field of it.
     text = refused(() -> build(observers=(sums_cleared_when_handed,)))
     @test occursin("the state `clears_handed`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
