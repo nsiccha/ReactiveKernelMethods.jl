@@ -153,7 +153,7 @@ this file. An entry that breaks something a dependant relies on says
   `(position, control)` and the results `(logdensity, gradient)`, as for the
   NUTS methods, and every form of the method has it inside: compiled Julia
   needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
-  JAX module leaves nothing to bind. `control` holds the chain's centring
+  JAX module has no target to bind. `control` holds the chain's centring
   controls, so a kernel has no input for a model's data. The manual says what
   follows from that ("Warm-up schedules").
 - **Breaking for `fixed_dense_method`: both warm-ups check such a kernel when
@@ -165,11 +165,20 @@ this file. An entry that breaks something a dependant relies on says
   does not read the declared types when it runs a round. What to change: give
   the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
   and leave `types` out.
-- **A quorum module whose target is a kernel says `TARGET_BINDING = None`,**
-  the name that a NUTS module has. Its `bind` ignores a name that the module
-  does not ask for, so a model bound to it would be left out in silence.
-  `rkm_bundle` refuses such a module when it loads an export. The text of
-  every other module is unchanged.
+- **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
+  NUTS module does, where that is not under the name `value_and_gradient`:
+  `None` for a kernel, and for a black box of another name that name. `bind`
+  ignores a name that the module does not ask for, and says nothing.
+  `rkm_bundle` binds the model under the name that the module says, and refuses
+  a module with `None`. The text of a module that takes `value_and_gradient`,
+  or has no target, is unchanged.
+- **Breaking: `rkm_bundle` refuses an export of an earlier version that does
+  not ask for the bundle's model.** That is a `fixed_dense_method` whose target
+  was a kernel, or either warm-up with a black box of another name than
+  `value_and_gradient`. A fit of the first, and of a black box with a JAX
+  function of its own, sampled that target and not the bundle's model, and
+  nothing said so. What to change: export the method again with a
+  `BlackBoxKernel` as `value_and_gradient`.
 
 ### Fits from Python: where an export with centring cells starts, a batch that stops before its first commit, and one lane on a GPU
 

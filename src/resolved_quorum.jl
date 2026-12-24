@@ -19,8 +19,8 @@ several fits on its own lanes, where `QUANTITIES` lists `carried` and
 the summary, and a chain state is `(values, valid)` with every carried value
 valid. A synchronized method also exposes synchronize(states) for one
 fit's chains and SYNC_WHEN, the index of the carried readiness flag. A module
-whose target is a kernel has nothing to bind and says so with
-`TARGET_BINDING = None`.
+that does not take its target as `value_and_gradient` says so in
+`TARGET_BINDING`, as that of `jax_source(method)` does.
 
 `runtime_checks` is `:raise` or `:checkify` (see
 `jax_source(::ResolvedMethod)`). A caller that schedules chains on its own
@@ -153,15 +153,5 @@ def summary(state):
         "between", "BETWEEN_WHEN"]
     sync === nothing || append!(names, ("synchronize", "SYNC_WHEN"))
     source = _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE, runtime_checks)
-    _jax_closed(source, !any(((_, program),) -> _calls_callback(program), programs) &&
-        (sync === nothing || !_jax_callback(sync.kernel)))
-end
-
-# Whether a program calls a function that its module leaves to the consumer.
-function _calls_callback(program::ResolvedMethod)
-    found = false
-    _each_instruction(program.body) do x
-        x isa _ResolvedCalling && (found |= _jax_callback(_resolved_call(program.graph, x).kernel))
-    end
-    found
+    _jax_target(source, graph)
 end

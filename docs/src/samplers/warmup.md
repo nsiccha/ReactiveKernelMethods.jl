@@ -71,9 +71,9 @@ value_and_gradient = PureKernel(target; have=(:position, :control), want=(:logde
 method = warmuphmc_method(; value_and_gradient, prototype)
 ```
 
-Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it leaves nothing to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them.
+Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it leaves nothing to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them.
 
-The second input holds the chain's centring controls, so a kernel has no input for a model's data. Data written into its text are compiled with it, and another dataset needs another method. A black box has no such limit: an exported bundle binds the model with the data of each fit. So `rkm_bundle` refuses a method whose target is a kernel.
+The second input holds the chain's centring controls, so a kernel has no input for a model's data. Data written into its text are compiled with it, and another dataset needs another method. A black box has no such limit: an exported bundle binds the model with the data of each fit. So `rkm_bundle` refuses a method whose target is a kernel, also one that an earlier version exported.
 
 ## The random draws
 

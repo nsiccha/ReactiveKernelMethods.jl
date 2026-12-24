@@ -1057,16 +1057,20 @@ end
 # A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
 # the method, so it is checked here: two inputs, which take a chain's position and its centring controls, and two
 # results. Names in the other order are refused, because both inputs are vectors and nothing later would tell.
+# A kernel that names its results gives them in the order it names them, as every method takes them.
 # A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
 # slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
 Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}) where {T}
     target isa PureKernel || return target
+    given = getfield(target, :want)
+    results = given isa NamedTuple ? keys(given) : given
+    _names_results(target) && (target = _by_position(target))
     have, want = getfield(target, :have), getfield(target, :want)
-    names = _symbol_names(have)
+    names, swapped = _symbol_names(have), (:gradient, :logdensity)
     !isnothing(names) && length(names) == 2 && want isa Tuple && length(want) == 2 &&
-        have != (:control, :position) && want != (:gradient, :logdensity) || throw(ArgumentError(
+        have != (:control, :position) && want != swapped && results != swapped || throw(ArgumentError(
         "a kernel given as `value_and_gradient` takes the position and the centring controls and returns the log " *
-        "density and its gradient, each in this order; this one takes $have and returns $want"))
+        "density and its gradient, each in this order; this one takes $have and returns $given"))
     V = Vector{T}
     types = NamedTuple{(names...,)}((V, V))
     declared, spec = _port_types(getfield(target, :types)), getfield(target, :spec)
