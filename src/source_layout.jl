@@ -20,6 +20,18 @@ _layout_tuple(args) = Tuple(args)
 # their right sides. It takes the keyword `again`, for the second pass below.
 abstract type _EquationLayout <: Function end
 
+# The rule of a call of the function `name` of `bindings`. `own` is the function's
+# own rule. Where the results have their examples from elsewhere, as from `hints`,
+# it is the kernel instead, and neither pass takes a shape from it. Both are asked
+# where a transposed vector is looked for (`_called_shapes`). A second producer of
+# a field has no name.
+struct _CallLayout <: _EquationLayout
+    name::Union{Symbol,Nothing}
+    own::Any
+end
+(c::_CallLayout)(args; again::Bool=false) = c.own isa _EquationLayout ? c.own(args; again) :
+    c.own isa _CallableLayout ? c.own(args) : _unknown_layout
+
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
@@ -153,6 +165,8 @@ end
 # An equation as its text has it, for a refusal; nothing for a rule that has no text of its own.
 # `inputs` and `outputs` are the quantities that it reads and gives.
 _equation_text(@nospecialize(infer), inputs, outputs) = nothing
+_equation_text(c::_CallLayout, inputs, outputs) = isnothing(c.name) ? nothing :
+    _equation_text(outputs, "$(c.name)($(all(_plain_name, inputs) ? join(inputs, ", ") : "..."))")
 # A result with a name of the build's own is shown without it.
 _equation_text(outputs, right::String) = all(_plain_name, outputs) ? "$(join(outputs, ", ")) = $right" : right
 
@@ -186,11 +200,20 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
         throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
+        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s.layouts,n)
         _record_layout!(s,n,value) || continue
         for i in get(waiting,n,())
             missing[i] -= 1
             iszero(missing[i]) && push!(ready,i)
         end
+    end
+end
+
+# Two examples of `n` do not agree. Of `e = zero(c)` and `e = r * y` with a transposed vector `r`, the second one is
+# at fault, whichever is read first, and its refusal says what to write.
+function _name_row(layouts::_SourceLayouts, n::Symbol)
+    for rule in layouts.rules
+        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(layouts, rule)
     end
 end
 
@@ -232,7 +255,7 @@ function _find_rows!(layouts::_SourceLayouts)
         rule.infer isa _EquationLayout && all(n -> haskey(values, n), rule.inputs) &&
             any(n -> _has_flat(values[n]) && !haskey(rows, n), rule.outputs) || continue
         for (n, value) in zip(rule.outputs, _shapes_asked(rule, _operands(rule, values)))
-            _has_row(value) && get!(rows, n, value)
+            _has_row(value) && get!(rows, n, _row_sized(value, values[n]))
         end
     end
 end
@@ -242,49 +265,90 @@ end
 # Julia gives an equation the same shape for both. It does for `r .* c` and for
 # `r * A`. It does not for `r * y`, a number for the row and a vector of one
 # entry for the matrix, nor for `transpose(r)`. Such an equation is refused, and
-# so is one that has a shape for one of the two alone. An equation that has a
-# shape for neither is not compared.
+# so is one that has a shape for one of the two alone, or for neither: its result
+# has an example from elsewhere, and nothing says that the targets agree on it.
 function _check_rows(layouts::_SourceLayouts)
     rules, values, rows = layouts.rules, layouts.values, layouts.rows
     asked = falses(length(rules))
     while true
-        k = findfirst(i -> !asked[i] && rules[i].infer !== _layout_back && any(n -> haskey(rows, n), rules[i].inputs) &&
-            all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
+        k = findfirst(i -> !asked[i] && _reads_row(layouts, rules[i]) && all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
         isnothing(k) && return
         asked[k] = true
-        rule = rules[k]
-        flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
-        row = try
-            _shapes_asked(rule, Any[get(rows, n, values[n]) for n in rule.inputs])
-        catch err
-            err isa Union{ArgumentError,DimensionMismatch} || rethrow()
-            map(_ -> _unknown_layout, rule.outputs)
-        end
-        for (n, value, other) in zip(rule.outputs, row, flat)
-            _layout_known(other) || _layout_known(value) || continue
-            _layout_known(value) && _layout_known(other) && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(rule, rows)
+        for (n, value) in zip(rules[k].outputs, _row_shapes(layouts, rules[k]))
             _has_row(value) && !haskey(rows, n) || continue
-            rows[n] = value
+            rows[n] = _row_sized(value, values[n])
             # What reads this name too is asked with both.
             foreach(i -> n in rules[i].inputs && (asked[i] = false), eachindex(rules))
         end
     end
 end
+_reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
+    rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
+# The results of a rule that reads a transposed vector, with Julia's own row for it.
+function _row_shapes(layouts::_SourceLayouts, rule::_LayoutRule)
+    values, rows = layouts.values, layouts.rows
+    flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
+    row = try
+        _shapes_asked(rule, Any[get(rows, n, values[n]) for n in rule.inputs])
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        map(_ -> _unknown_layout, rule.outputs)
+    end
+    for (value, other) in zip(row, flat)
+        _layout_known(value) || _layout_known(other) || _refuse_row(rule, rows, false)
+        _layout_known(value) && _layout_known(other) && _same_layout(_kept_example(value), _kept_example(other)) ||
+            _refuse_row(rule, rows, true)
+    end
+    row
+end
+# The transposed vectors of `x` with the length that the example has.
+function _row_sized(@nospecialize(x), @nospecialize(example))
+    x isa _Row && return _row_like(x, _layout_eltype(x), example isa Matrix ? size(example, 2) : length(x))
+    x isa Union{Tuple,NamedTuple} && example isa Union{Tuple,NamedTuple} && nfields(x) == nfields(example) || return x
+    fields = Tuple(Any[_row_sized(getfield(x, i), getfield(example, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
+end
+# What a called function says of its results. A function of Julia has the type of its
+# result alone, so a transposed vector has no length here (`_row_sized`).
+function _called_shapes(c::_CallLayout, args::Vector{Any})
+    own = c.own isa _EquationLayout || c.own isa _CallableLayout ? c.own : _own_layout(c.own)
+    own isa _CallableLayout && return _typed_example(Base.promote_op(own.callable, Any[typeof(a) for a in args]...))
+    own isa _EquationLayout || return _unknown_layout
+    # The results may have their examples because this refuses them.
+    try
+        own(args; again=true)
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        _unknown_layout
+    end
+end
+_row_of_type(::Type{LinearAlgebra.Transpose{T,Vector{T}}}) where {T} = _row_example(false, T, 0)
+_row_of_type(::Type{LinearAlgebra.Adjoint{T,Vector{T}}}) where {T} = _row_example(true, T, 0)
+function _typed_example(@nospecialize(T))
+    isconcretetype(T) || return _unknown_layout
+    T <: _Row && return _row_of_type(T)
+    T <: Tuple && return Tuple(Any[_typed_example(P) for P in fieldtypes(T)])
+    T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
+end
 # One example for each result of the rule, by the rules of both passes.
 function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
-    result = rule.infer(args)
-    _layout_known(result) || !(rule.infer isa _EquationLayout) || (result = _ask_again(rule, args))
+    called = rule.infer isa _CallLayout
+    result = called ? _called_shapes(rule.infer, args) : rule.infer(args)
+    called || _layout_known(result) || !(rule.infer isa _EquationLayout) || (result = _ask_again(rule, args))
     length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
 end
-function _refuse_row(rule::_LayoutRule, rows)
+# With `known`, Julia gives the two another shape. Without it the build knows the shape of neither.
+function _refuse_row(rule::_LayoutRule, rows, known::Bool)
     name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
     text = _equation_text(rule.infer, rule.inputs, rule.outputs)
     said = text isa String ? "`$text`" : "an equation that reads it"
-    throw(ArgumentError(
-        "$(_plain_name(name) ? "`$name`" : "a value of this method") is given a transposed vector. A name keeps one as a " *
-        "matrix of one row, and Julia gives $said another shape for the transposed vector than for that matrix, so the " *
-        "targets of this method would disagree. Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in " *
-        "the equation that uses it, as in `transpose(x) * y`"))
+    why = known ? "Julia gives $said another shape for the transposed vector than for that matrix, so the targets of this " *
+        "method would disagree" : "the build knows no shape for $said, so it cannot tell whether the targets of this method agree there"
+    called = rule.infer isa _CallLayout ? rule.infer.name : nothing
+    instead = called isa Symbol ? "Give `$called` the vector itself, and transpose it in that function" :
+        "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as in `transpose(x) * y`"
+    throw(ArgumentError("$(_plain_name(name) ? "`$name`" : "a value of this method") is given a transposed vector. A name keeps " *
+        "one as a matrix of one row, and $why. $instead"))
 end
 # The rule from the result of a copy back to what is copied. What is copied is
 # no transposed vector for that.

@@ -970,7 +970,7 @@ Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, a
     fields = _julia_names(fieldnames(typeof(getfield(kernel,:want))))
     flat = _by_position(kernel)
     joint = _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
-    _bound_field_layout!(ctx,joint,args,flat)
+    _bound_layout!(ctx,name,joint,args,flat)
     _source_recipe(ctx,true,joint,flat,args)
     slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
     for (i,slot) in enumerate(slots)
@@ -1029,7 +1029,7 @@ Base.@nospecializeinfer function _kernel_bound_record(s, home, @nospecialize(des
     results = Tuple(slots)
     _hint_results!(ctx,name,actual,slots,fields)
     flat = _by_position(kernel)
-    _bound_field_layout!(ctx,results,args,flat)
+    _bound_layout!(ctx,name,results,args,flat)
     _source_recipe(ctx,false,results,flat,args)
 end
 
@@ -1056,15 +1056,8 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         length(outputs) == length(examples) || throw(ArgumentError(
             "the hint for $name has $(length(examples)) values, but its call assigns $(length(outputs))"))
         foreach((n,x) -> _record_layout!(s.source,n,x),outputs,examples)
-    elseif dest isa Tuple
-        kernel isa PureKernel && _bound_field_layout!(s.source,dest,args,kernel)
-    elseif !isnothing(s.source.layouts) && !haskey(s.source.layouts.values,dest)
-        if kernel isa PureKernel
-            _bound_field_layout!(s.source,dest,args,kernel)
-        elseif kernel isa BlackBoxKernel
-            _layout_rule!(_CallableLayout(getfield(getfield(kernel,:native),:callable)),s.source,(dest,),args)
-        end
     end
+    _bound_layout!(s.source,name,dest,args,kernel)
     _source_recipe(s.source,derived,dest,kernel,args)
 end
 

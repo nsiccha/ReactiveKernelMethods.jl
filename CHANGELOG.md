@@ -41,10 +41,22 @@ this file. An entry that breaks something a dependant relies on says
     example is one.
   - What has one shape for both is built as before: `r .* c`, `r * A`,
     `sum(r)`.
-  - Two cases are built and not compared: a function of Julia returns a
-    transposed vector for a name whose example is a matrix of one row, and an
-    equation reads `r` whose shape the build does not know, while its result
-    has an example.
+  - An equation that reads `r` is refused too where the build knows no shape
+    for it and its result has an example, since nothing tells whether the
+    targets agree there. After `total = zero(c)`, the interpreter, compiled
+    Julia and JAX gave one number for `total = sum(abs2, r; init=0.0)`. For
+    the condition `if r * y isa Number` the interpreter took one arm, and
+    compiled Julia and JAX the other. C++ was refused for both where an
+    update assigns `r`. Write `transpose(x)` in the equation itself.
+  - The same for a function of `bindings` that is given `r`, also with an
+    example of its result in `hints`. It is built where the function's own
+    equations, or the type that Julia knows for its result, give one shape
+    for both, as for a function that returns a number. Otherwise give the
+    function `x`, and transpose it there.
+  - An example in `hints` for a function of Julia that returns a transposed
+    vector can be one, or a matrix of one row: both are read as the
+    transposed vector that the function returns. A function whose type of
+    result Julia does not know returns what its example is.
 - **New: `x'` and a product of more than two factors have a shape**, as in
   `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
   `cannot infer sampler layout for`, unless another equation or an example in
