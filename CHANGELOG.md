@@ -259,13 +259,21 @@ this file. An entry that breaks something a dependant relies on says
     or a field of a stream (`rng.counter = 0`), itself or through a routine
     that it calls. Up to 0.1.95 the write was made. Such a method may hand a
     record that it made to a routine with `!`.
-  - **Refused there too:** a method without `!` that assigns the name of an
-    argument which holds a stream or another named tuple, as in
-    `r = (; r..., counter=0)`. A draw before that line would move the
-    caller's stream, and one after it the new one. Give the new value a name
-    of its own: `mine = (; r..., counter=0)`, and `rand(mine)` leaves the
-    caller's stream as it is. The name of an argument that holds a number or
-    an array may be assigned, and is the method's own.
+  - **Breaking, and refused there too:** a method without `!` that assigns
+    the name of an argument which holds a stream or another named tuple, as
+    in `r = (; r..., counter=0)`, `r = other` or `r = f(r)`. A draw before
+    that line would move the caller's stream, and one after it the new one.
+    - **Up to 0.1.95 such a line did one of two things, and nothing said
+      which.** Where an update of the state draws from the stream by its
+      name, or writes a field of it, the line overwrote the caller's stream:
+      with `counter=0` the caller drew its first numbers again. Elsewhere it
+      changed a copy that the call held. The caller's stream stayed, and a
+      draw before the line did not move it either.
+    - **What to change:** give the new value a name of its own,
+      `mine = (; r..., counter=0)`. `rand(mine)` leaves the caller's stream
+      as it is.
+    - The name of an argument that holds a number or an array may be
+      assigned, and is the method's own.
   - **A draw is no such write.** A method without `!` may assign names of its
     own, and it may draw: `noise(r) = randn(r)`, called as `x += noise(rng)`,
     is built as before, since `randn(rng)` has no `!` either.
