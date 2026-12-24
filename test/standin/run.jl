@@ -24,8 +24,9 @@
 #
 # What it is not. It has no `@kernel`, no pure kernel, no emitter and no shipped
 # sampler. It is a quick way to work on the scheduler and on these tests. A
-# result from it is no test result of the package, and `test/runtests.jl` does
-# not run it.
+# result from it is no test result of the package. The suite starts it once,
+# in `test/standin_runs.jl`, and asks only that it still loads and that its two
+# files pass here.
 
 empty!(LOAD_PATH)
 push!(LOAD_PATH, @__DIR__, "@stdlib")
