@@ -297,6 +297,10 @@ this file. An entry that breaks something a dependant relies on says
     of the package writes that form, so no sampler of the package and no
     stored program of it changes.
   - A draw without a written type is as it was.
+  - The refusal of a draw that an update cannot use, such as `rand(rng, 3)`,
+    lists the calls to write instead. It left these two out, and now takes its
+    list from the calls that the package knows. A test compares it with the
+    table of `docs/src/draws.md`.
 - **A vector of draws is `Float32` where the vector is a `Float32` input of
   the method.** 0.1.95 said "as long as a `Float32` vector". The build chooses
   the draw's type where it builds the draw, and by its text it knows no type

@@ -70,8 +70,9 @@ const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)
     uniforms=Symbol("rand(rng, length(x))"), normal=Symbol("randn(rng)"),
     normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"),
     uniforms64=Symbol("rand(rng, Float64, length(x))"), normals64=Symbol("randn(rng, Float64, length(x))"))
-const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`, " *
-    "`randn(rng, length(x))` or `randexp(rng)`"
+# The names are the forms as they are written, and a refusal lists them. The
+# page on draws has the same list, which a test compares.
+const _DRAW_FORMS = join(("`$form`" for form in values(_DRAW_METHODS)), ", ", " or ")
 
 # The first argument of a draw names its generator: an argument or a local of
 # the update. `rand(Float64)` and `rand(values)` of a global draw from Julia's

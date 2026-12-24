@@ -267,6 +267,27 @@ end
     @test float32 broken=!float32
 end
 
+@testset "a refused draw lists the calls that the page on draws lists" begin
+    # The calls in the first column of the page's table.
+    page = read(joinpath(pkgdir(ReactiveKernelMethods), "docs", "src", "draws.md"), String)
+    table = first(split(last(split(page, "\n## The calls\n"; limit=2)), "\n## "; limit=2))
+    names_in(text) = [String(m[1]) for m in eachmatch(r"`([^`]+)`", text)]
+    calls = reduce(vcat, names_in(split(row, '|')[2]) for row in split(table, '\n') if startswith(row, "| `"))
+    @test length(calls) == 9 && allunique(calls)
+    refusal = try
+        macroexpand(@__MODULE__, :(@kernel three_numbers!(s; rng) = begin
+            drawn = rand(rng, 3)
+            return drawn
+        end))
+        "the text was taken"
+    catch error
+        sprint(showerror, error)
+    end
+    @test occursin("cannot use `rand(rng, 3)`; draw with ", refusal)
+    listed = names_in(last(split(refusal, "; draw with "; limit=2)))
+    @test sort(listed) == sort(calls)
+end
+
 @testset "a stream is given at construction, or the draws are" begin
     stream = random_stream(0)
     # Either a stream or the values its draws would give.
