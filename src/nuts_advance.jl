@@ -189,9 +189,10 @@ program.
 method's own outputs: a field of an observer, as in
 `outputs = (nuts_advance_outputs(method)..., :visited)`. The list is then the
 entry for those outputs. A call makes one leaf, and an observer starts its
-fields only in the call that begins a transition, so the list has the field:
-the caller gives the first call its value from the prototypes and every
-later call what the call before returned for it, as it carries the tree.
+fields only in the call that begins a transition. So the list has every
+field that a leaf builds on, as a count or a largest value: the caller gives
+the first call its value from the prototypes and every later call what the
+call before returned for it, as it carries the tree.
 """
 nuts_advance_inputs(method::MethodSpec; outputs=nuts_advance_outputs(method)) =
     (_advance_rule(method); _nuts_entry(method, Tuple(outputs), true))

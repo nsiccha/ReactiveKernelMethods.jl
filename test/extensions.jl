@@ -488,8 +488,8 @@ end
     # A helper of the observer's own meets the same refusal, which says where a helper goes.
     text = message(() -> build(helps_itself))
     @test occursin("the observer `helps_itself` defines `bump!`, which is no point of this method", text)
-    @test occursin("A helper is a routine of the module, written as `@kernel bump!(...) = begin ... end`, or an update " *
-        "of a state that the extension holds", text)
+    @test occursin("An observer defines routines under the names of points alone. A helper is a routine of the module, " *
+        "written as `@kernel bump!(...) = begin ... end`, or an update of a state that the extension holds", text)
 
     text = message(() -> build(overwrites_field))
     @test occursin("`overwrites_field` assigns `log_accept`, which belongs to `nuts_trajectory`", text)
