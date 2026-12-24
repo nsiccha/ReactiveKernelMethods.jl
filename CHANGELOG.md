@@ -574,11 +574,15 @@ this file. An entry that breaks something a dependant relies on says
   number the run then computed. What to write: a state of one's own and a
   chain take the computed length as an input; a NUTS state follows the depth
   and `2^depth` alone.
-- **New: a vector times a matrix of one row has a shape.** The method of a
-  text such as `outer = zero(x * transpose(x))` was refused with `cannot
-  infer sampler layout for outer`. The build now gives the product its
-  shape. It asks for it only where a value would be left without one, so a
-  method that was built before keeps its shapes and its refusals.
+- **New: two more forms of an equation have a shape.** A method with one of
+  them was refused with `cannot infer sampler layout for`, unless another
+  equation or an example in `hints` gave the shape. The build asks for them
+  only where a value would be left without one, so a method that was built
+  before keeps its shapes.
+  - A vector times a matrix of one row, as in `zero(x * transpose(x))`.
+  - Several numbers that a function of Julia returns together, as in
+    `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
+    `minmax` and `sincos` are.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also

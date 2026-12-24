@@ -1004,10 +1004,9 @@ end
         noted = joined ./ at
     end
 end
-# Two results of one call, in an observer and in a state alone. An extension
-# calls no function of `bindings`, so the call is of a function of Julia. In
-# this version the build knows no shape for the two results of such a call, and
-# the test's own source gives an example of each (`hints`, in the test set).
+# Two results of one call, in an observer, in an equation of a state and in a
+# statement of its update. An extension calls no function of `bindings`, so the
+# call is of a function of Julia, whose results are numbers.
 @kernel splits(k) = begin
     half, rest = divrem(k, 2)
     after_pace!(; at) = begin
@@ -1018,6 +1017,17 @@ end
     half, rest = divrem(k, 2)
     go!() = begin
         folded = 100 * half + 10 * rest
+    end
+end
+@kernel splits_inside(k) = begin
+    go!() = begin
+        half, rest = divrem(k, 2)
+        folded = 100 * half + 10 * rest
+    end
+end
+@kernel turns_inside(x) = begin
+    go!() = begin
+        up, along = sincos(x)
     end
 end
 # A vector times a matrix of one row: as the start of a field, and as the indices of a read. The build gives
@@ -1081,8 +1091,8 @@ end
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
     pieces = R._KernelPieces((paces,); points=(:after_pace!,))
-    built(inputs, observer, outputs; hints=(;)) = begin
-        ctx = R.MethodSource(; inputs, hints)
+    built(inputs, observer, outputs) = begin
+        ctx = R.MethodSource(; inputs)
         method = R.kernel_method(ctx, merge(pieces, observer), :pace!)
         (; ctx, out=R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs)))
     end
@@ -1104,22 +1114,27 @@ end
     @test entries.out.at == 3
     @test entries.out.noted ≈ [7.0, 43.0] ./ 3
 
-    # A joint result. The build knows no shape for two results of a function of
-    # Julia in this version, and refuses with `cannot infer sampler layout for
-    # ..., half, rest, folded`. Each source here is therefore given an example
-    # of both results. A source of the test's own takes one. A caller of a
-    # builder of the package cannot give one: no builder that takes observers
-    # hands a caller's `hints` to its source.
-    # First in a state alone, which no reader checks: if this line fails, an
-    # equation does not take two results of a function of Julia at all, and the
-    # case below says nothing about an extension.
-    hints = (; half=0, rest=0)
-    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,), hints)
+    # A joint result. First in a state alone, which no reader checks: if this
+    # line fails, an equation does not take two results of a function of Julia at
+    # all, and the case below says nothing about an extension.
+    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,))
     @test only(values(run!(alone))) == 210
-    joint = built((; k=5), splits, (:at, :folded); hints)
+    joint = built((; k=5), splits, (:at, :folded))
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
+# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
+# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
+# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
+# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
+# the logger prints a longer value with its middle left out.
+ext_probe(f) = try
+    f()
+catch err
+    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
 end
 
 # How many equations the builds in `f` asked a second time for the shape of their result.
@@ -1154,6 +1169,25 @@ end
     # A transition whose shapes the first pass knows asks nothing again.
     @test asked_again(() -> compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,),
         hints=(; half=0, rest=0))) == 0
+end
+
+@testset "several numbers that a function of Julia returns together have a shape" begin
+    # The shape is that of the results, and the function is not run. A function that is not pure, one of an
+    # array and one that returns an array have none.
+    @test R._joint_example(divrem, Any[5, 2]) === (0, 0)
+    @test R._joint_example(frexp, Any[8.0]) === (0.0, 0)
+    @test all(x -> x === R._unknown_layout, (R._joint_example(x -> (x, rand()), Any[1.0]),
+        R._joint_example(extrema, Any[[1.0, 2.0]]), R._joint_example(x -> (x, [x]), Any[1.0]), R._joint_example(sin, Any[1.0])))
+    splits_five = compile_state_transition(splits_inside, :go!, (; k=5); outputs=(:folded,))
+    @test only(values(run!(splits_five))) == 210
+    turns = compile_state_transition(turns_inside, :go!, (; x=0.3); outputs=(:up, :along))
+    @test all(isapprox.(Tuple(values(run!(turns))), (sin(0.3), cos(0.3))))
+    # A probe, nothing asserted: whether the package writes a JAX module that calls the two functions. The
+    # package has no translation of its own for either, and no page says what a caller meets.
+    integers = ext_probe(() -> (jax_source(splits_five); "written"))
+    angles = ext_probe(() -> (jax_source(turns); "written"))
+    @info "probe: two results of a function of Julia, as text of a JAX module" divrem = integers sincos = angles
+    @test integers isa String && angles isa String
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin
@@ -1218,18 +1252,6 @@ end
         held = copy(z)
         seen = held.logdensity
     end
-end
-
-# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
-# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
-# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
-# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
-# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
-# the logger prints a longer value with its middle left out.
-ext_probe(f) = try
-    f()
-catch err
-    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
 end
 
 @testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin

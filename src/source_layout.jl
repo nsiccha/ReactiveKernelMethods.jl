@@ -386,8 +386,9 @@ end
 # It is asked where `_layout_call` has no answer.
 function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
-    !broadcasted && fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
-    _unknown_layout
+    broadcasted && return _unknown_layout
+    fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
+    fn isa Function ? _joint_example(fn, args) : _unknown_layout
 end
 
 # A vector times a matrix of one row, as `x * transpose(y)`. An example of
@@ -402,6 +403,18 @@ function _outer_example(@nospecialize(a), @nospecialize(b))
     product = Base.promote_op(*, typeof(a), typeof(b))
     !isnothing(T) && product === Matrix{T} || return _unknown_layout
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
+end
+
+# Several numbers that a function of Julia returns together, as `divrem(k, 2)`.
+# As for one number, inference reads the function's code and never runs it, and
+# only a pure function has a layout.
+function _joint_example(@nospecialize(fn), args::Vector{Any})
+    all(a -> a isa Number, args) || return _unknown_layout
+    T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
+    !isnothing(T) && T <: Tuple && isbitstype(T) || return _unknown_layout
+    parts = Any[fieldtypes(T)...]
+    !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
+    Tuple(Any[zero(t) for t in parts])
 end
 
 # A call with keywords on numbers, or entry by entry over arrays when dotted.
