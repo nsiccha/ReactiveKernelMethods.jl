@@ -202,6 +202,15 @@ end
 # a `Vector{Bool}`, and the form that C++ and wasm are printed from refuses a
 # name with two types. Asked inside, no array of Booleans is a value of the
 # method, and the scale that the line gives is the same.
+#
+# The root is taken of the variance's size. It is computed for every entry,
+# also where the test fails, and Julia raises an error for the root of a
+# number below zero, as the C++ form does. A spread can be below zero by a
+# last place: where the weights so far are less than 2^-53 of a new one, the
+# mean's update can pass the position, and the term that the spread takes is
+# then below zero. That needs a step size that grows by sixteen digits in one
+# step, which the rule of the step size does not forbid. For a variance that
+# is taken, its size is the variance, so no scale changes.
 @kernel tune_scale!(z, rule, moments; rng, n, step_size, decoherence_length, kicks, drifts) = begin
     moments.weight = zero(moments.weight)
     moments.spread = zero(moments.spread)
@@ -213,7 +222,7 @@ end
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
     variance = moments.spread ./ moments.weight
-    new_scale = ifelse.((variance .> 0) .& isfinite.(variance), sqrt.(variance), z.scale)
+    new_scale = ifelse.((variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
     ratio = new_scale ./ z.scale
     stretch = sqrt(dot(ratio, ratio) / length(z.position))
     z.scale = new_scale
@@ -324,9 +333,10 @@ end
 # here, both are at hand at the head of each stage's loop on every path, on
 # entry as after a round, so the scheduled program holds a step once for each
 # stage. Without the read of the gradient the entry has none where a round
-# ends with one, and the first round of a loop is set apart, with a copy of
-# all that follows. The read of the log density does not stand in for it: the
-# two are parts of the target's one result, and each is a quantity of its own.
+# ends with one. The first round of the first stage's loop is then set apart,
+# and the stages after it are copied into both exits of that loop. The read of
+# the log density does not stand in for it: the two are parts of the target's
+# one result, and each is a quantity of its own.
 # With that read alone the program called the target at 19 places, which is
 # nine steps for the three of this text (test/mclmc.jl counts the places).
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
