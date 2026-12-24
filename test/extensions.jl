@@ -2779,9 +2779,12 @@ end
     end
 end
 # The sums of the leaves' positions and of their squares, less the start.
+# Whoever holds the sums counts their values (`shifted_sums`): the observer counts its leaves, here and
+# in the observers below that hold the sums.
 @kernel leaf_sums() = begin
-    sums = shifted_sums(sum_from, sum_total, sum_squares)
+    sums = shifted_sums(sum_from, sum_total, sum_squares; count=sum_count)
     observe_initial!(; z) = begin
+        sum_count = 0
         sum_from = zero(z.position)
         sum_total = zero(z.position)
         sum_squares = zero(z.position)
@@ -2789,13 +2792,15 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        sum_count += 1
     end
 end
 # `leaf_sums` with the sums held twice in the same three fields: every leaf would be added twice.
 @kernel sums_twice() = begin
-    sums = shifted_sums(twin_from, twin_total, twin_squares)
-    again = shifted_sums(twin_from, twin_total, twin_squares)
+    sums = shifted_sums(twin_from, twin_total, twin_squares; count=twin_count)
+    again = shifted_sums(twin_from, twin_total, twin_squares; count=twin_count)
     observe_initial!(; z) = begin
+        twin_count = 0
         twin_from = zero(z.position)
         twin_total = zero(z.position)
         twin_squares = zero(z.position)
@@ -2803,14 +2808,16 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        twin_count += 1
         add!(again, z.position)
     end
 end
 # Two sums less one start. Both states are given `pair_from`: the first sets it and the second reads it.
 @kernel sums_from_one_start() = begin
-    pair_sums = shifted_sums(pair_from, pair_total, pair_squares)
-    pair_more = shifted_sums(pair_from, more_total, more_squares)
+    pair_sums = shifted_sums(pair_from, pair_total, pair_squares; count=pair_count)
+    pair_more = shifted_sums(pair_from, more_total, more_squares; count=pair_count)
     observe_initial!(; z) = begin
+        pair_count = 0
         pair_from = zero(z.position)
         pair_total = zero(z.position)
         pair_squares = zero(z.position)
@@ -2820,6 +2827,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(pair_sums, z.position)
+        pair_count += 1
         add!(pair_more, z.position)
     end
 end
@@ -2827,9 +2835,10 @@ end
 # less the start, which the sums keep as their own. Both would write it: the sums at each leaf, and the
 # second state where its update clears what it was given.
 @kernel sums_cleared_by_another() = begin
-    sums = shifted_sums(mark_from, mark_total, mark_squares)
+    sums = shifted_sums(mark_from, mark_total, mark_squares; count=mark_count)
     other = resets(sums.delta)
     observe_initial!(; z) = begin
+        mark_count = 0
         mark_from = zero(z.position)
         mark_total = zero(z.position)
         mark_squares = zero(z.position)
@@ -2837,6 +2846,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        mark_count += 1
         clear!(other)
     end
 end
@@ -2849,9 +2859,10 @@ end
 # The same giving, to a state that only reads `sums.delta`: it adds each one to a field of the observer's own.
 # One state writes the value, so this is built, and the second sum is the first.
 @kernel sums_read_by_another() = begin
-    sums = shifted_sums(read_from, read_total, read_squares)
+    sums = shifted_sums(read_from, read_total, read_squares; count=read_count)
     other = gathers(sums.delta, read_again)
     observe_initial!(; z) = begin
+        read_count = 0
         read_from = zero(z.position)
         read_total = zero(z.position)
         read_squares = zero(z.position)
@@ -2860,6 +2871,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        read_count += 1
         note!(other)
     end
 end
@@ -2877,9 +2889,10 @@ end
 # `sums_read_by_another` with `sums.delta` told at the call, `note!(other, sums.delta)`. The update reads
 # what it is told and writes a field of the observer's own and a count of the state's own, so this is built.
 @kernel sums_told_to_another() = begin
-    sums = shifted_sums(heard_from, heard_total, heard_squares)
+    sums = shifted_sums(heard_from, heard_total, heard_squares; count=heard_count)
     other = gathers_told(heard_again)
     observe_initial!(; z) = begin
+        heard_count = 0
         heard_from = zero(z.position)
         heard_total = zero(z.position)
         heard_squares = zero(z.position)
@@ -2889,15 +2902,17 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        heard_count += 1
         note!(other, sums.delta)
     end
 end
 # `sums_cleared_by_another` with the value told at the call: the second state is given nothing where it is
 # held, and its update assigns the name it is told (`clears_told`), which stands for `sums.delta` there.
 @kernel sums_cleared_when_told() = begin
-    sums = shifted_sums(said_from, said_total, said_squares)
+    sums = shifted_sums(said_from, said_total, said_squares; count=said_count)
     cleaner = clears_told()
     observe_initial!(; z) = begin
+        said_count = 0
         said_from = zero(z.position)
         said_total = zero(z.position)
         said_squares = zero(z.position)
@@ -2905,6 +2920,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        said_count += 1
         clear!(cleaner, sums.delta)
     end
 end
@@ -2917,9 +2933,10 @@ end
     end
 end
 @kernel sums_cleared_when_handed() = begin
-    sums = shifted_sums(hand_from, hand_total, hand_squares)
+    sums = shifted_sums(hand_from, hand_total, hand_squares; count=hand_count)
     cleaner = clears_handed()
     observe_initial!(; z) = begin
+        hand_count = 0
         hand_from = zero(z.position)
         hand_total = zero(z.position)
         hand_squares = zero(z.position)
@@ -2927,6 +2944,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        hand_count += 1
         clear!(cleaner, sums)
     end
 end
