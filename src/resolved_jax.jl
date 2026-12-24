@@ -107,8 +107,8 @@ mutable struct _ResolvedJAX
     # Run-fixed data (`jax_source(...; data)`): the entry inputs declared data,
     # the quantities computed from them alone, each with its one producing call
     # (`_jax_run_fixed`), the quantities that copy a declared input (`x = s.k`)
-    # with the input (`_jax_data_aliases`), and the prepared data of the calls
-    # that read them.
+    # and are no entry inputs themselves, with the input (`_jax_data_aliases`),
+    # and the prepared data of the calls that read them.
     program::Union{Nothing, ResolvedMethod}
     data::Tuple{Vararg{Symbol}}
     fixed::Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
@@ -408,12 +408,19 @@ end
 # Each quantity whose every write copies a declared input, directly or through
 # another such copy (`carried = s.control`), with that input: a call reads it
 # as the input's prepared data.
-function _jax_data_aliases(writes, data)
+#
+# An entry input is none of them, whatever its writes are, and no copy of one
+# is. Until the copy into it runs it holds what the caller gave, and that is
+# what a call reads which stands before the copy, or after a branch whose arm
+# with the copy was not taken. The table holds for the whole program and
+# cannot tell such a read from one after the copy, so it has no entry input.
+# `_jax_fixed!` leaves the entry inputs out in the same way.
+function _jax_data_aliases(writes, inputs, data)
     aliases = Dict{Symbol, Symbol}()
     isempty(data) && return aliases
     function source(name, seen)
         name in data && return name
-        name in seen && return nothing
+        (name in inputs || name in seen) && return nothing
         how = _jax_one_write(get(writes, name, Any[]))
         how isa _JAXAlias ? source(how.source, push!(seen, name)) : nothing
     end
@@ -1169,8 +1176,13 @@ and new values trace again. Their arrays and records keep their values on the
 device. A pure record constructor may combine them with per-call state: a
 consumer needing their fixed sizes composes that constructor through RK.
 Nested records, local copies and equivalent constructors on both arms of an
-`if` retain the data, with state arguments captured at construction. Sizes
-depending on changing state remain dynamic and are refused.
+`if` retain the data, with state arguments captured at construction. A copy
+of a declared input into another entry input does not: that input is read as
+the method reads it, with the caller's value until the copy has run, and a
+size that it sets is not known while JAX traces. Sizes
+depending on changing state remain dynamic and are refused. The method may
+not assign a declared input: a method with an instruction that writes one is
+refused, as `prepare_julia(...; data)` refuses it.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a
@@ -1286,10 +1298,16 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
+    # No instruction writes a declared input, which is the rule of the Julia
+    # driver and its check. What follows takes a declared input for the value
+    # the run was prepared with wherever the program reads it.
+    isempty(data) || _refuse_assigned_data(program, _name_set(data),
+        _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), graph, program.body))
     writes = _jax_program_writes(program, graph)
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,
-        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data), runtime_checks)
+        fixed=_jax_run_fixed(program, writes, data),
+        aliases=_jax_data_aliases(writes, program.inputs, data), runtime_checks)
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),
