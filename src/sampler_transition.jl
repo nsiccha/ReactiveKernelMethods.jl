@@ -183,6 +183,13 @@ function _checks_entry(s::SamplerTransition{Names}, settings=_any_settings;
         s.draw, s.random_inputs, check)
 end
 
+# What a transition of `_checks_entry` asks of the names that a call gave, `updates`, where its entry alone cannot
+# say it: that two inputs come together. The settings of the transition say it, by a method of this function for
+# their type, and a transition without one is asked nothing. It is asked after the entry is checked and before a
+# key is taken from a generator.
+@inline _holds_given(check, entry, updates) = nothing
+@inline _holds_given(check::_EntryCheck, entry, updates) = _holds_given(check.settings, entry, updates)
+
 function _sampler_vector(position, name, value)
     value isa AbstractVector && length(value) == length(position) ||
         throw(DimensionMismatch("$name must be a vector matching position"))
@@ -262,6 +269,7 @@ end
     rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? _one_stream(s.draw, updates, rng) :
         _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
+    _holds_given(s.check, entry, updates)
     # Validate the layout and buffer disjointness with the variate placeholders.
     # Fresh draws replace only those slots and cannot alias a destination.
     if !isnothing(prepared)
@@ -289,13 +297,7 @@ function _standard_sampler_inputs(s, entry, updates, replay)
     vectors = _variate_vectors(s.random_inputs)
     replay && !isempty(vectors) && _sampler_vector(q, only(vectors), entry[only(vectors)])
     haskey(entry, :gradient) && _sampler_vector(q, :gradient, entry.gradient)
-    if haskey(entry, :gradient) && xor(haskey(updates, :logdensity), haskey(updates, :gradient))
-        throw(ArgumentError("supply cached logdensity and gradient together"))
-    end
-    if haskey(updates, :position) || haskey(updates, :control)
-        haskey(entry, :logdensity) && !haskey(updates, :logdensity) &&
-            throw(ArgumentError("supply the cached target for the updated position or control"))
-    end
+    _cached_target_given(entry, updates)
     haskey(updates, :uniform) && _sampler_uniform(updates.uniform)
     haskey(updates, :n_steps) && _repeat_count(updates.n_steps)
     if haskey(updates, :step_size)
@@ -317,6 +319,21 @@ function _standard_sampler_inputs(s, entry, updates, replay)
     end
     haskey(updates, :tolerance) && _check_solver_tolerance(updates.tolerance)
     haskey(updates, :reverse_tolerance) && _check_solver_tolerance(updates.reverse_tolerance)
+    nothing
+end
+
+# What a call of a step with a cached target gives together. The step never evaluates the target at the position it
+# is given: it takes the entry's `logdensity` and `gradient` as that position's. So a call that gives a position or
+# a control gives both of them too, and a call that gives one of the two gives the other. This is asked of the
+# names that the call gave, `updates`, and the entry alone cannot say it.
+@inline function _cached_target_given(entry, updates)
+    if haskey(entry, :gradient) && xor(haskey(updates, :logdensity), haskey(updates, :gradient))
+        throw(ArgumentError("supply cached logdensity and gradient together"))
+    end
+    if haskey(updates, :position) || haskey(updates, :control)
+        haskey(entry, :logdensity) && !haskey(updates, :logdensity) &&
+            throw(ArgumentError("supply the cached target for the updated position or control"))
+    end
     nothing
 end
 
