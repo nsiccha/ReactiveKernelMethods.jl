@@ -9,6 +9,33 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### A resolved method for many chains at once on a device
+
+- **New: `prepare_device(program, prototypes; chains, ...)`** compiles a method
+  from `resolve_method` into one kernel of ReactiveKernels' device form
+  (`ReactiveKernels.ProceduresDevice`) and sets aside the storage of every
+  chain. `transition!(device, results, inputs)` runs it once for all chains, on
+  a graphics card or on the CPU, with named tuples under the method's own names
+  and the chains on the last axis of every array. It is a method of
+  ReactiveKernels' function of that name, which this package exports now.
+  - `shared` names the inputs that all chains read from one value. `keep` names
+    values that stay on the device between calls: this package adds methods to
+    `ReactiveKernels.ProceduresDevice.keep!` and `kept`, which set and read
+    them, and exports neither.
+  - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
+    inside the kernel, by a `PureKernel` that is inlined or by a function. A
+    black box without an answer is refused where the method is prepared.
+  - `backend`, `to` and `storage` choose where the kernel runs and how much
+    storage a chain gets. The package depends on no back end: load
+    KernelAbstractions for one.
+- **New: `device_failure(device, number)`** says what the number means that
+  `transition!` returns for a chain that failed. A kernel cannot throw, so look
+  at the numbers after every call.
+- **Needs ReactiveKernels 0.2.289 or later**, the first version with values that
+  stay on the device, a storage bound and a launch on a named back end.
+
 ## 0.1.95
 
 ### What changes for a text that built before

@@ -623,6 +623,54 @@ dead arrays. Peak memory of one call therefore grows with the tree depth, by
 longer with the number of visited leaves. Each leaf still makes 34 to 40
 short-lived allocations.
 
+## Many chains on a device
+
+`prepare_device` compiles a resolved method into one kernel of ReactiveKernels'
+device form and runs it for many chains at once, on a graphics card or on the
+CPU. It is used as `prepare_julia` is for one chain, with every value under the
+method's own name:
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using ReactiveKernels.ProceduresDevice: keep!, kept
+using KernelAbstractions: CPU
+
+@kernel pulled(x, centre, rate) = begin
+    moved = x .+ rate .* (centre .- x)
+end
+pull = PureKernel(pulled; have=(:x, :centre, :rate), want=:moved)
+graph = MethodGraph([Quantity(:x), Quantity(:centre), Quantity(:rate), Quantity(:steps)])
+method = MethodSpec(graph, Repeat(:steps, Transition(:x, pull, (:x, :centre, :rate))))
+program = resolve_method(method; valid=(:x, :centre, :rate, :steps), outputs=(:x,))
+
+device = prepare_device(program, (; x=zeros(2), centre=ones(2), rate=0.1, steps=5);
+    chains=4, shared=:centre, keep=:x, backend=CPU())
+keep!(device, :x, [0.0 1.0 2.0 3.0; 3.0 2.0 1.0 0.0])
+failures = transition!(device, (;), (; centre=ones(2), rate=[0.1, 0.2, 0.3, 0.4], steps=[5, 3, 1, 0]))
+all(iszero, failures) || error(device_failure(device, first(filter(!iszero, failures))))
+kept(device, :x)
+```
+
+An array has the chains on its last axis. `shared` names the inputs that are the
+same for all chains, and `keep` the values that stay on the device from one call
+to the next. Every chain takes its own number of passes and its own branches.
+
+A kernel cannot throw, so `transition!` returns a number for each chain, 0 where
+it succeeded. Look at it after every call: a chain that failed has written no
+result. `device_failure` says what a number means.
+
+A target or another black box has to be answered inside the kernel:
+`gradient = :eval => kernel` inlines a `PureKernel`, and
+`bindings = (; eval = f)` calls a function that returns the value and the
+gradient. `prepare_device` refuses a method with a black box that nothing
+answers. One call is one launch, and the host waits for it, so resolve the
+method to a whole transition, a segment or a round and not to one leapfrog step.
+
+For a graphics card, load its package, pass `to = CuArray` or its like, and give
+arrays of that device. This package depends on no back end. `prepare_device`
+needs ReactiveKernels 0.2.289 or later.
+
 ## Convergence diagnostics and PSIS
 
 Bulk and tail effective sample size (ESS), rank-normalized split R-hat and
