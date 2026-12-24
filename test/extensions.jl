@@ -4055,7 +4055,7 @@ end
     # of two inputs moves the next one, so there the equation says nothing of a length.
     pairs_up = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
     trace = R._LengthTrace(R.MethodSource(; inputs=(; a=1, b=2, n=3)), Set([:a, :b, :n]), Dict{Symbol,Vector{Any}}())
-    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Dict{Symbol,Tuple}())
+    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Any[])
     @test end_of((:a, :n)) === (:n,)
     @test end_of((:a, :b, :n)) === nothing
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
