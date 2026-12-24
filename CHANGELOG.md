@@ -2053,18 +2053,16 @@ this file. An entry that breaks something a dependant relies on says
   of their regions looks for `:repeat` too, and one that compares a number of
   places takes the new number. `program_text` shows the same change. The
   package's own programs, with a target that is a Julia function:
-  - A step of MCLMC built with `cached` had two, under `:body` and `:finish`
-    of its row. It has two, under `:first` and `:body`.
-  - A step of MCLMC built without `cached` had three: one outside every loop
-    and the same two. It has two: one outside every loop and one under
-    `:repeat`.
-  - The tuning of MCLMC had seven: one outside every loop, and in each stage
-    one under `:body` and one under `:finish` of the row. It has seven, those
-    of the row under `:first` and `:body`.
-  - The NUTS segment without cached values, under BlackJAX's rule, has two:
-    one outside every loop and one under `:repeat`. Its first transition
-    stood apart in 0.1.95. Under DynamicHMC's and Stan's rule it keeps the
-    four places it had: two under `:first`, one under `:body` and one under
+  - A step of MCLMC built with `cached` has two, under `:first` and `:body`
+    of its row.
+  - A step of MCLMC built without `cached` has two: one outside every loop
+    and one under `:repeat`.
+  - The tuning of MCLMC has seven, as many as in 0.1.95: one outside every
+    loop, and in each stage one under `:first` and one under `:body` of the
+    row.
+  - The NUTS segment without cached values has two under BlackJAX's rule: one
+    outside every loop and one under `:repeat`. Under DynamicHMC's and Stan's
+    rule it has four: two under `:first`, one under `:body` and one under
     `:empty`. The point on it below says why.
 - On every path that returns, each kernel is called with the same arguments
   and as often as `run!` calls it: the computation at the end of a round is
@@ -2087,10 +2085,8 @@ this file. An entry that breaks something a dependant relies on says
   - a method that the scheduler's pass that avoids copies cannot schedule.
     Only that pass computes a quantity before a loop and at the end of a
     round. Where it is refused, the method is scheduled with copies alone,
-    as 0.1.91 does, and there the first round of such a loop stands apart.
-- Three of the package's own programs change. Each calls its kernels as often
-  as before on every path and with the same arguments, so no number of a run
-  differs. Only the places move.
+    and there the first round of such a loop stands apart.
+- Three of the package's own programs have such a loop.
   - **The NUTS segment without cached values under BlackJAX's rule**
     (`nuts_segment_inputs(method; cached=false)`, and `nuts_segment_kernel`
     and the C++ source with `cached=false`, of a method built with
@@ -2098,30 +2094,27 @@ this file. An entry that breaks something a dependant relies on says
     before it writes the position, and the outputs read both after the loop.
     Both are computed once before the loop of transitions, and the
     transitions are one loop. That holds for a segment of no transitions
-    too.
+    too. The target is called once more than in the segment with cached
+    values, and the outputs are the same.
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
-    step's row of kicks and drifts. In 0.1.95 it was computed at the start of
-    each round after the first, and before the last kick. Built with
-    `cached`, the step still has the first round of its row set apart, for
-    the log density, which is read after the row and in no round. Built
-    without it, the row is one loop: the log density is read off the target's
-    last result after the row.
+    step's row of kicks and drifts. Built with `cached`, the step has the
+    first round of its row set apart, for the log density, which is read
+    after the row and in no round. Built without it, the row is one loop: the
+    log density is read off the target's last result after the row.
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
     hold a step with the first round of its row set apart. The target stands
-    at seven places as before, one of them before the first stage.
+    at seven places as in 0.1.95, one of them before the first stage, and is
+    called as often.
 - **The NUTS segment without cached values under DynamicHMC's and Stan's
-  rule** is scheduled as in 0.1.95. DynamicHMC's rule is the one a segment
-  has where `rule` is left out. Its first transition stands apart, and the
-  target is called where that transition starts, in its tree, in the tree of
-  the later transitions, and after a loop of no transition. Its transitions
-  and its outputs read the log density and the gradient as they do under
-  BlackJAX's rule. The loop stays as it was all the same, because the pass
-  that avoids copies does not make this program: under these two rules the
-  scheduler refuses that pass for the method and schedules the whole of it,
-  its loop of transitions included, with copies alone. 0.1.95 has that
-  refusal for NUTS under DynamicHMC's rule ("`resolve_method` does not make
-  the same schedule twice").
+  rule** has no such loop. DynamicHMC's rule is the one a segment has where
+  `rule` is left out. Its first transition stands apart, and the target is
+  called where that transition starts, in its tree, in the tree of the later
+  transitions, and after a loop of no transition. Its transitions and its
+  outputs read the log density and the gradient as they do under BlackJAX's
+  rule. The first transition stands apart all the same, because the pass that
+  avoids copies does not make this program: under these two rules the method
+  is scheduled, its loop of transitions included, with copies alone.
 - Unchanged are the NUTS segment with cached values, which is the default,
   every stored program of `generated/samplers/programs`, and the rounds of the
   two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a
