@@ -1856,6 +1856,54 @@ end
         out = m.inner.total
     end
 end
+# The same for a record that the equations of a held state make under a name of its own, as a phase point is:
+# `m.reach` is that record for the text that holds `m`, and a copy of the whole of `m` copies its values.
+@kernel span(lo, hi) = begin
+    width = hi - lo
+end
+@kernel stretch!(r, x) = begin
+    r.hi = r.hi + x
+end
+@traceable width_of(s) = s.reach.width
+@kernel keeps_span(a, b) = begin
+    reach = span(a, b)
+    wide = reach.hi - reach.lo
+    widen!(x) = begin
+        stretch!(reach, x)
+    end
+end
+@kernel holds_spans(a, b, x, out) = begin
+    m = keeps_span(a, b)
+    other = keeps_span(a, b)
+    read!() = begin
+        widen!(m, x)
+        out = m.reach.width
+    end
+    write!() = begin
+        m.reach.hi = x
+        out = m.reach.width
+    end
+    handed!() = begin
+        stretch!(m.reach, x)
+        out = m.wide
+    end
+    function_of!() = begin
+        widen!(m, x)
+        out = width_of(m)
+    end
+    copied!() = begin
+        widen!(other, x)
+        copy!(m, other)
+        widen!(m, x)
+        out = m.wide
+    end
+    named!() = begin
+        widen!(other, x)
+        m = other
+        widen!(m, x)
+        out = m.wide
+    end
+end
 # The write two dots deep is asked as the write one dot deep is: `centring` of `centre` is fixed by its
 # equation where `prior` is `nothing`.
 @kernel holds_centre(a, prior) = begin
@@ -2466,6 +2514,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     reaches(update) = owned(S.reaches_in, update,
         (; x=3.0, out=0.0, m_inner_n=0.0, m_inner_total=1.0, other_inner_n=0.0, other_inner_total=10.0),
         (:out, :m_inner_n, :m_inner_total))
+    spans(update) = owned(S.holds_spans, update, (; a=1.0, b=3.0, x=2.0, out=0.0), (:out,))
     copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
         outputs=(:a, :flag), constants=(; fast=true))
     @testset "$name" for (name, build, expected) in [
@@ -2514,6 +2563,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("two_dots_call", () -> reaches(:call!), (1.0, 1.0, 4.0)),
             # A copy of the whole of a state that holds a state copies the inner state's values with it.
             ("two_dots_copy", () -> reaches(:copied!), (13.0, 1.0, 13.0)),
+            # A record that the equations of a held state make. The first four were not built up to 0.1.95:
+            # `m.reach` was a bare name that no quantity has. The two copies were, and left the record's
+            # values out without a word: `m.reach.hi` stayed 3.0, and each gave 4.0.
+            ("held_record_read", () -> spans(:read!), (4.0,)),
+            ("held_record_write", () -> spans(:write!), (1.0,)),
+            ("held_record_handed", () -> spans(:handed!), (4.0,)),
+            ("held_record_in_function", () -> spans(:function_of!), (4.0,)),
+            ("held_record_copied", () -> spans(:copied!), (6.0,)),
+            ("held_record_assigned", () -> spans(:named!), (6.0,)),
         ]
         s = build()
         native = prepare_julia(s)

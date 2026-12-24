@@ -171,13 +171,29 @@ this file. An entry that breaks something a dependant relies on says
     which no quantity stands for, so the inner states' values were left out
     of the copy without a word. They are copied now with the rest, and
     asked as the copy in the point above is.
+  - **The same for a record that the equations of a held state make,** such
+    as a phase point `init = point(q)` in the text of the state held as `m`.
+    `m.init.q` was a field of a quantity `m_init` that the method does not
+    have, and it is the record's `q` now, by a read and by a write. The
+    result that changes is again the copy of the whole state, `copy!(m,
+    other)` or `m = other`: the values of the record were left out without a
+    word, and `m` went on from its own. They are copied now.
+    - A function that takes the held state whole has the record as a field
+      now. Every value of the record is computed for such a call, also a
+      gradient.
+    - A copy between two states that hold records of different fields under
+      one name was built without them, and is refused now: "incompatible
+      reactive fields".
+    - A record that only an update of the held state makes, as in
+      `run = (; first, last)`, is not reached so: a copy still leaves it out.
 
   The package has one state inside a held state: the chain of a warm-up
   holds the recorder of its leaves, `halo`, which holds three states. Its
   tests had two, `holder_of_holder` and `leaf_pacing`. By reading, no result
   of these changes: each calls the updates of a state by its name, and none
-  reads two dots deep or copies such a state whole. For the packages that
-  use this one, the reading is the one above.
+  reads two dots deep or copies such a state whole. No state that the package
+  holds makes a record by an equation. For the packages that use this one,
+  the reading is the one above.
 - **Fixed, in the words of a refusal: `a += 1` among the equations of a
   state.** Among the equations nothing runs, and `a += 1` there is
   `a = a + 1`: an equation that gives the name its value from the name

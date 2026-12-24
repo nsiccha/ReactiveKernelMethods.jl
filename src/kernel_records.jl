@@ -411,7 +411,10 @@ A state that the instance holds in turn, `inner = other()` in its text, is
 that state through the instance: `name.inner.field` reads and writes its
 field, held as `name_inner_field`, and `fit!(name.inner, x)` calls its
 update. In a text that is read as an extension's, an update is called on a
-state by the name under which that text holds it.
+state by the name under which that text holds it. The same for a record that
+the instance's equations make, such as a phase point `init = point(q)`:
+`name.init.q` is its field. A record that only an update of the instance
+makes has no name there.
 
 The enclosing state itself can be given whole, `inner = part(__self__)`: a
 field of that input, `owner.n` in the text of `part`, is the enclosing state's
@@ -474,15 +477,32 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # asked as a write one dot deep (`_kernel_whole`), `update!(name.inner)` finds the inner state
     # (`_kernel_member`), and a copy of the whole of this state copies the inner state's values with it.
     # Read by the bare name, `name.inner.total` was a field of a quantity `name_inner` that nothing has.
+    # The same for a record that the state's equations made under one of its names, such as a phase point
+    # `init = point(q)`: `name.init.q` is that record's `q`, and a copy of the whole of this state copies
+    # the record's values with it (`_kernel_outward`).
     # The state's own scope keeps the record it was set up with: there the inner state is found first.
-    outward = isempty(scope.members) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
-        haskey(scope.members, n) && getfield(record, n) isa Symbol ? scope.members[n].record : getfield(record, n)
-        for n in names]))
+    outward = isempty(scope.members) && isempty(scope.records) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
+        _kernel_outward(scope, actual, n, getfield(record, n)) for n in names]))
     s.members[name] = _KernelMember(scope, state, outward, own)
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
     push!(ctx.build.held_states, name => s.members[name])
     Sequence()
+end
+
+# What the text that holds a state has under the name `n` of that state, whose record has `slot` there.
+# A state that it holds in turn is that state's record. A record that its equations made under a name of
+# its own is that record: the bare name in the state's record is the stem of nothing that a quantity has,
+# so a copy of the whole state paired two such names and left the record's values out without a word
+# (`_record_lanes`). A name that the holder gave is the holder's, and what an equation of the state fixed
+# (`_Built`) stays with the state's own scope, which is asked for it (`_kernel_whole`).
+# A record that an update of the state makes later is not known where the state is set up.
+Base.@nospecializeinfer function _kernel_outward(scope, actual::Dict{Symbol,Any}, n::Symbol, @nospecialize(slot))
+    slot isa Symbol || return slot
+    haskey(scope.members, n) && return scope.members[n].record
+    haskey(actual, n) && return slot
+    made = get(scope.records, n, nothing)
+    made isa NamedTuple ? made : slot
 end
 
 function _phase_record(spec, names, bound)
