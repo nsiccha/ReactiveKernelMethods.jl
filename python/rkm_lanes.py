@@ -76,6 +76,24 @@ def shared_leaves(trees):
     return tuple(equal(column) for column in zip(*(jax.tree.leaves(tree) for tree in trees)))
 
 
+def shared_inputs(tree, shared):
+    """The names of the inputs that a batch is given once, for its manifest, in sorted order.
+
+    `tree` holds the prepared inputs of one of its fits and `shared` is
+    `shared_leaves` of them all. A leaf need not be one input: a model that
+    ReactiveKernels wrote keeps its prepared numbers in one array for each
+    type (`PreparedData`), and such an array is shared or stacked whole. So
+    the flags are read by name, as the model reads its data. An input is
+    named when every number of it is in a shared leaf. A static value, which
+    is part of the tree's structure, is not named.
+    """
+    leaves, structure = jax.tree.flatten(tree)
+    flags = jax.tree.unflatten(structure, [np.broadcast_to(np.bool_(once), np.shape(leaf))
+                                           for once, leaf in zip(shared, leaves)])
+    entries = {name: jax.tree.leaves(flags[name]) for name in flags}
+    return sorted(name for name, parts in entries.items() if parts and all(np.all(part) for part in parts))
+
+
 def mapped_leaves(function, stacked, shared):
     """`stacked` with `function` at its leaves that have a row for each fit or lane.
 
@@ -434,7 +452,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     the fits and each lane takes its fit's row.
 
     `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
-    root keys. Returns per-fit traces (block references), outcomes and timing.
+    root keys. Returns per-fit traces (block references), outcomes and timing,
+    and in `shared_inputs` the names of the inputs that were passed once.
 
     `timing` is in seconds: `device` for the rounds and the steps between them,
     `judge` for reading every chain's summary row off the device, `admission`
@@ -672,7 +691,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         alias_bytes=memory.alias_size_in_bytes)
     # `lanes` counts the lanes that chains ran on, not the rows of the round.
     return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=used,
-                allocation=allocation, reused=reused, compilations=compilations)
+                allocation=allocation, reused=reused, compilations=compilations,
+                shared_inputs=shared_inputs(prepared[ids[0]], shared))
 
 
 def _reference(v):

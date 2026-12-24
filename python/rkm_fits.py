@@ -117,6 +117,8 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     (lanes >= chains) to share tuning. For GPU replica exchange, ``lanes`` bounds physical
     concurrency. The group
     manifest's ``lane_plan`` records the chosen width and allocator budget.
+    The manifest's ``shared_inputs`` names the prepared inputs that the batch
+    was given once because they are equal in all its fits.
     """
     return _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize=True)
 
@@ -452,5 +454,6 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         manifest.update(allocation=result["allocation"], reused=result["reused"])
         if result.get("compilations"):
             manifest["compilations"] = result["compilations"]
-    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"])
+    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"],
+                    shared_inputs=result["shared_inputs"])
     return manifest

@@ -13,7 +13,8 @@ from rkm_bundle import WarmupHMCBundle
 from rkm_checks import unchecked
 from rkm_jax import load_module
 from rkm_lanes import (COMMAND_BUFFER_ROWS, Commits, LaneExecutables, lane_axes, mapped_leaves, settle_quorums,
-                       shared_leaves, stack_prepared, _WAITING, _reference, _round_blocks, _verdict_report)
+                       shared_inputs, shared_leaves, stack_prepared, _WAITING, _reference, _round_blocks,
+                       _verdict_report)
 from rkm_nuts_random import momentum_and_tree
 from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import carry_arrays, carry_from_arrays, file_digest
@@ -376,7 +377,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
     settled = np.zeros(len(ids), bool)
     timing = dict(warmup=0., sampling=0., checkpoint=0.)
     if not ids:
-        return dict(traces=traces, outcomes=reports, rounds=0, timing=timing)
+        return dict(traces=traces, outcomes=reports, rounds=0, timing=timing, shared_inputs=[])
     shared, warmup, sample = _batch_operations(bundle, [prepared[i] for i in ids], segment_draws)
     plan = replica_lane_plan(bundle, warmup, sample, prepared[ids[0]], initials[ids[0]], keys[ids[0]][0],
                              lanes, len(ids), segment_draws, shared=shared)
@@ -596,4 +597,5 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         for c, report in enumerate(reports[i]):
             if report["started"]:
                 report.update(_verdict_report(bundle.module, verdicts[f, c]))
-    return dict(traces=traces, outcomes=reports, rounds=count_rounds, timing=timing)
+    return dict(traces=traces, outcomes=reports, rounds=count_rounds, timing=timing,
+                shared_inputs=shared_inputs(prepared[ids[0]], shared))

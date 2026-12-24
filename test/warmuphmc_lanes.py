@@ -479,6 +479,9 @@ def check_shared_inputs(bundle_dir, output):
         stacked = Path(f"{output}-shared-leaf-stacked")
         reference = run_fits(one(), same, stacked, **options)
     (shared_run, shared_draws), (stacked_run, stacked_draws) = committed(once, ledger), committed(stacked, reference)
+    # The manifest says which layout ran.
+    named = shared_run["shared_inputs"], stacked_run["shared_inputs"]
+    assert named == (["scales"], []), named
     print(f"three fits with one shared leaf, {shared_run['rounds']} rounds: each fit complete with finite draws of "
           "the shared scales, with the leaf passed once and with it stacked over the fits; the first run against "
           "the second,", compared(shared_run, shared_draws, stacked_run, stacked_draws))
@@ -550,6 +553,8 @@ def centring(bundle, output):
     manifest = store.manifest()
     print("rounds", manifest["rounds"], "lanes", manifest["lanes"], "timing",
           {k: round(v, 1) for k, v in manifest["timing"].items()})
+    # Every fit has the same `y` and its own `sigma`.
+    assert manifest["shared_inputs"] == ["y"], manifest["shared_inputs"]
     updates = 0
     for job in jobs:
         outcomes = manifest["fits"][job.fit_id]["outcomes"]

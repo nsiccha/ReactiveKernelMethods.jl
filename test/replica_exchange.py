@@ -402,6 +402,11 @@ def check_shared_inputs(gaussian, methods, output):
     def manifests(name, arm):
         return [Store(output / name / arm["attempts"][job.fit_id]["group"]).manifest() for job in same]
 
+    # Each manifest says which layout ran.
+    for name, arm, names in (("shared", ledger, ["separation"]), ("shared-stacked", stacked, []),
+                             ("not-shared", differing, [])):
+        named = [manifest["shared_inputs"] for manifest in manifests(name, arm)]
+        assert named == [names] * len(same), (name, named)
     equal = all(once["fits"] == each["fits"] and once["rounds"] == each["rounds"]
                 for once, each in zip(manifests("shared", ledger), manifests("shared-stacked", stacked)))
     print("two fits with one prepared input: the batch was given it once and both fits completed; against the "

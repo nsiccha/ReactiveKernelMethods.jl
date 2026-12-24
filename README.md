@@ -1160,13 +1160,31 @@ policy remain with the consumer. Preparation runs once per fit. Compatible
 prepared shapes, dtypes and static values are grouped, sorted by fit ID and
 batched as fits × chains. Each fit owns its quorum and tuning. No padding is
 used; a final smaller batch compiles at its actual size. Duplicate IDs fail.
-A prepared input that is equal in every fit of a batch, bit for bit, is passed
-to the compiled round once, without a row for each fit: an index array that
-every fit shares then indexes as in a single fit. Inputs that differ are stacked
-over the fits. Batches with the same prepared shapes and length, and the same
-inputs shared, share one compilation. The
-bundle keeps it for later `run_fits` calls in the same process, so a study that
-calls the runner repeatedly should reuse one bundle object.
+Prepared data that is equal in every fit of a batch is passed to the compiled
+round once, without a row for each fit: an index array that every fit shares
+then indexes as in a single fit. Data that differs is stacked over the fits. A
+batch of one fit shares everything. The two layouts are two programs, so the
+draws for the same seeds can differ between them. The batch manifest's
+`shared_inputs` names the inputs that were passed once.
+
+What is compared is each array that `prepare_data` returns, after the cast to
+the export's precision, by its type, shape and bytes. There is no tolerance,
+and the arrays need not be one object. `0.0` beside `-0.0`, or a NaN with other
+bits, counts as different; the array is then stacked and only the saving is
+lost. A `model.py` that ReactiveKernels wrote, as in every export of
+`export_brm_method`, keeps its prepared numbers in one array for each type.
+There all inputs of a type are shared or none is. With an outcome of reals that
+differs between the fits, the index arrays are passed once and the covariates
+are stacked; with an outcome of counts, held in the type of the indices, the
+index arrays are stacked too. A `prepare_data` that returns a dict of arrays has
+each compared by itself.
+
+Batches with the same prepared shapes and length use one compilation if the same
+arrays are shared in each. A study whose batches differ in whether an array
+happens to be equal compiles one round for each case, and no setting turns the
+rule off. The bundle keeps a compiled round for later `run_fits` calls in the
+same process, so a study that calls the runner repeatedly should reuse one
+bundle object.
 
 `fixed_dense_method` advances every active chain by one leapfrog evaluation
 at a time using RKM's BlackJAX NUTS rule. A tree can cross a round boundary.
@@ -1434,14 +1452,14 @@ commit follows the sizing of its lanes. A batch that stops before it, as when th
 sizing finds no room on the card for one ladder, leaves no manifest: `resume=True`
 starts it again in the same folder and goes on to the batches after it.
 
-A prepared input that is equal in every fit of a replica batch is passed once
-here too: the warm-up's lanes, the ladders of a sampling segment and the sizing
-of the lanes take it without a lane axis. The sizing counts it once where it
-counted it for every lane, so on a card a batch can be given more physical
-lanes than before, and with them another order of its temperatures. The
-manifest's `lane_plan` has the bytes of a lane's own inputs as
-`prepared_bytes_per_lane` and those of the shared inputs as
-`shared_prepared_bytes`.
+Prepared data that is equal in every fit of a replica batch is passed once
+here too, by the same rule, and named in the manifest's `shared_inputs`: the
+warm-up's lanes, the ladders of a sampling segment and the sizing of the lanes
+take it without a lane axis. The sizing counts it once where it counted it for
+every lane, so on a card a batch can be given more physical lanes than before,
+and with them another order of its temperatures. The manifest's `lane_plan` has
+the bytes of a lane's own inputs as `prepared_bytes_per_lane` and those of the
+shared inputs as `shared_prepared_bytes`.
 
 ## Development
 

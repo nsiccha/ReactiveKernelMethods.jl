@@ -1,4 +1,4 @@
-"""Time a round of `run_lanes` with equal prepared inputs passed once, and with a row for each fit.
+"""Time a round of `run_lanes` with equal prepared arrays passed once, and with a row for each fit.
 
 Usage: python round_seconds.py <warmuphmc export> <new output folder> [fits=8] [lanes=4] [rounds=60] [vary=y]
 (PYTHONPATH must hold the package's ``python`` directory and the ``python``
@@ -10,19 +10,23 @@ in `export.json`. A model with several index arrays is the case to measure:
 56 coordinates, six arrays of indices and covariates).
 
 The batch is `fits` fits of that export on `lanes` lanes. Every fit has the
-export's inputs; the input named by `vary` is shifted by 0.01 for each fit, so
-that the fits share everything but their data, as the fits of one model to
-many data sets do. The two arms are one process, one bundle object and the
-same jobs, keys and starts:
+export's inputs; the input named by `vary` is shifted by 0.01 for each fit, as
+the fits of one model to many data sets differ in their outcome. The export's
+model keeps its prepared numbers in one array for each type, and the runner
+shares or stacks such an array whole. So the fits share every array of
+indices, and the covariates are stacked with the outcome that is shifted. The
+two arms are one process, one bundle object and the same jobs, keys and starts:
 
-- `once`: the runner as it is. A prepared input that is equal in every fit is
+- `once`: the runner as it is. A prepared array that is equal in every fit is
   passed to the compiled round once (`rkm_lanes.shared_leaves`).
-- `stacked`: every prepared input has a row for each fit, as before that rule.
+- `stacked`: every prepared array has a row for each fit, as before that rule.
 
 Each run does `rounds` rounds from the start of the batch and is then stopped;
 it does not run the fits to their end. A round is timed from the end of the
 one before it to its own end, as `run_lanes` reports it: the device's round,
-the reads for the quorum, the admission and the writing of draws. A run's
+the reads for the quorum, the admission and the writing of draws. The host's
+part of a round is the same work in both arms, so the ratio of the two arms'
+seconds is nearer to 1 than the ratio of the device's seconds alone. A run's
 first round is not among its timed rounds: it is in the seconds from the call
 to that round's end, with the compilation of the round, the judge and the
 admission. Of an arm's first run the two rounds after it are left out as
@@ -33,7 +37,8 @@ compilation cost.
 
 Prints one JSON line for each run and one with the two arms beside each other:
 the median and the least seconds a round, and the ratio of the medians,
-stacked over once. Above 1, passing equal inputs once is faster.
+stacked over once. Above 1, passing equal arrays once is faster. The first line
+names the inputs that the fits share.
 
 No receipt is beside this script yet: it has not run.
 """
@@ -78,12 +83,13 @@ def main(directory, output, fits=8, lanes=4, rounds=60, vary="y"):
         backend=jax.default_backend(), devices=[str(d) for d in jax.devices()], jax=jax.__version__,
         export=directory.name, coordinates=len(bundle.coordinates), fits=fits, chains=bundle.chains, lanes=lanes,
         rounds=rounds, evaluations_per_round=int(bundle.segment_evaluations), varied=vary,
-        prepared_inputs=len(leaves), shared_inputs=int(sum(shared)),
+        prepared_arrays=len(leaves), shared_arrays=int(sum(shared)),
+        shared_inputs=rkm_lanes.shared_inputs(trees[0], shared),
         shared_bytes=int(sum(leaf.nbytes for once, leaf in zip(shared, leaves) if once)),
         bytes_per_fit_of_the_others=int(sum(leaf.nbytes for once, leaf in zip(shared, leaves) if not once)))),
         flush=True)
     if not any(shared):
-        raise SystemExit("no prepared input is equal in every fit: the two arms would be one program")
+        raise SystemExit("no prepared array is equal in every fit: the two arms would be one program")
 
     def run(arm, index):
         stamps = [time.perf_counter()]
