@@ -23,11 +23,13 @@ this file. An entry that breaks something a dependant relies on says
   for a scalar inside a tuple control, as the C and C++ entries hand a target
   one. The value is converted as `convert` converts it, so for a prototype of
   a float it is rounded to that type: a `Float64` to the nearest `Float32`, a
-  large integer to the nearest float. A value that `convert` refuses, 0.5 for
-  a prototype of `Int`, is refused before the target is called, with the
-  quantity's name, the value and both types. **What to change:** nothing where the target takes a number
-  of either type. Where it tells them apart, give the prototype the type the
-  method makes, or write the constant in the prototype's type.
+  large integer to the nearest float. No number is refused there for its size:
+  a `Float64` beyond the range of `Float32` reaches the target as `Inf32`. A
+  value that `convert` refuses, 0.5 for a prototype of `Int`, is refused
+  before the target is called, with the quantity's name, the value and both
+  types. **What to change:** nothing where the target takes a number of either
+  type. Where it tells them apart, give the prototype the type the method
+  makes, or write the constant in the prototype's type.
 - **Fixed: a bound target ran into a `TypeError` in such a method.** The
   handle of `bind_julia_oracle` was refused, by a `TypeError` that named
   neither the argument nor the quantity, where the same function handed over
@@ -38,9 +40,12 @@ this file. An entry that breaks something a dependant relies on says
   its values. The function was never called, and nothing said so. It is now
   refused, in the words `bind_julia_oracle` always had: `no reachable gradient
   call in this workspace`. `prepare_julia(program, prototypes; gradient=:name)`
-  refuses a name that no call of the method has, by the name. **What to
-  change:** name the kernel in `gradient=`, or pass `nothing`, which stays
-  the call for a workspace without a gradient call.
+  refuses a name that no call of the method has, by the name. It refuses the
+  right name too, for an entry that never calls the target: a package that
+  prepares several entries of one method with one `gradient=` meets this at
+  such an entry. **What to change:** name the kernel in `gradient=`. For an
+  entry that calls no target, leave `gradient=` out and pass `nothing`, which
+  stays the call for a workspace without a gradient call.
 - **Fixed: a handle bound a second time.**
   `bind_julia_oracle(workspace, bind_julia_oracle(workspace, f))` returned a
   handle around a handle, and the first transition failed with a `MethodError`

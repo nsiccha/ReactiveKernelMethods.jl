@@ -1291,8 +1291,10 @@ the type of its prototype, also inside a tuple control, and returns a scalar of
 the prepared type. A scalar that the method made in another type is converted
 as `convert` converts it. For a prototype of a float it is rounded to that
 type: a `Float64` to the nearest `Float32`, a large integer to the nearest
-float. A value that `convert` refuses, 0.5 for a prototype of `Int`, is refused
-before the target is called, by an `ArgumentError` that names the quantity.
+float. No number is refused there for its size: a `Float64` beyond the range of
+`Float32` reaches the target as `Inf32`. A value that `convert` refuses, 0.5
+for a prototype of `Int`, is refused before the target is called, by an
+`ArgumentError` that names the quantity.
 
 A warm transition allocates nothing, whichever callable it is handed, where
 the arrays it is called with are of the prepared types. The workspace keeps
