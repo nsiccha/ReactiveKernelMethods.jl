@@ -623,20 +623,55 @@ _each_observer(f, x::_SplitRepeat) = foreach(i -> _each_observer(f, i), (x.loop,
 _each_observer(f, x::_ResidualWhile) = _each_observer(f, x.loop)
 _each_observer(f, ::MethodInstruction) = nothing
 
-# The instructions that stand directly inside `x`.
-_inner(x::Sequence) = x.instructions
-_inner(x::Choose) = (x.yes, x.no)
-_inner(x::Repeat) = (x.body,)
-_inner(x::While) = isnothing(x.test) ? (x.body,) : (x.test, x.body)
-_inner(x::_SplitRepeat) = (x.loop, x.empty, x.finish)
-_inner(x::_ResidualWhile) = (x.loop,)
-_inner(::MethodInstruction) = ()
-# The names an instruction copies between, destination first. A path that knows
-# the value of a source knows the destination's (`_learn!`).
-_copied(x::Union{Publish,CopyFields}) = zip(x.destinations, x.sources)
-_copied(x::Assign) = ((x.destination, x.source),)
-_copied(x::Supply) = ((x.quantity, x.second),)
-_copied(::MethodInstruction) = ()
+# The two walks below meet every instruction of a method, and a method has
+# instructions of a dozen types whose tuples of names have every length. So
+# each walk is one method for all of them, by the rule at the head of
+# bindings.jl: the instruction is `@nospecialize`, its kind is asked with
+# `isa`, no closure and no tuple takes its type, and names are read by index,
+# because a tuple's type holds its length. Written as a method for each kind
+# with a `zip` of the names, a first resolve of a NUTS method compiled 31
+# methods for the two walks, 29 of them for one type of instruction or one
+# count of names each, and more with every new count.
+#
+# The instructions that stand directly inside `x`, pushed onto `inner` in the
+# order of the text.
+Base.@nospecializeinfer function _inner!(inner::Vector{MethodInstruction}, @nospecialize(x::MethodInstruction))
+    if x isa Sequence
+        append!(inner, x.instructions)
+    elseif x isa Choose
+        push!(inner, x.yes)
+        push!(inner, x.no)
+    elseif x isa Repeat
+        push!(inner, x.body)
+    elseif x isa While
+        test = x.test
+        isnothing(test) || push!(inner, test)
+        push!(inner, x.body)
+    elseif x isa _SplitRepeat
+        push!(inner, x.loop)
+        push!(inner, x.empty)
+        push!(inner, x.finish)
+    elseif x isa _ResidualWhile
+        push!(inner, x.loop)
+    end
+    inner
+end
+# The names an instruction copies between, destination first, pushed onto
+# `pairs`. A path that knows the value of a source knows the destination's
+# (`_learn!`).
+Base.@nospecializeinfer function _copied!(pairs::Vector{Tuple{Symbol,Symbol}}, @nospecialize(x::MethodInstruction))
+    if x isa Union{Publish,CopyFields}
+        destinations, sources = x.destinations, x.sources
+        for k in 1:min(nfields(destinations), nfields(sources))
+            push!(pairs, (getfield(destinations, k)::Symbol, getfield(sources, k)::Symbol))
+        end
+    elseif x isa Assign
+        push!(pairs, (x.destination, x.source))
+    elseif x isa Supply
+        push!(pairs, (x.quantity, x.second))
+    end
+    pairs
+end
 
 function _Course(invocation::MethodInstruction, path_groups::Int, scheduled::Base.RefValue{Int})
     tested, copies = Set{Symbol}(), Tuple{Symbol,Symbol}[]
@@ -644,8 +679,8 @@ function _Course(invocation::MethodInstruction, path_groups::Int, scheduled::Bas
     while !isempty(pending)
         x = pop!(pending)
         x isa Union{Choose,While} && push!(tested, x.condition)
-        append!(copies, _copied(x))
-        append!(pending, _inner(x))
+        _copied!(copies, x)
+        _inner!(pending, x)
     end
     grew = true
     while grew
@@ -659,15 +694,19 @@ end
 
 # The Booleans that `x` can test: the condition of every branch and loop in it,
 # and every source that it copies to a Boolean that is tested somewhere.
-function _tests(course::_Course, x::MethodInstruction)
-    haskey(course.tests, x) && return course.tests[x]
+Base.@nospecializeinfer function _tests(course::_Course, @nospecialize(x::MethodInstruction))
+    known = get(course.tests, x, nothing)
+    isnothing(known) || return known
     found = Set{Symbol}()
     x isa Union{Choose,While} && push!(found, x.condition)
-    for (d, n) in _copied(x)
+    for (d, n) in _copied!(Tuple{Symbol,Symbol}[], x)
         d in course.tested && push!(found, n)
     end
-    foreach(i -> union!(found, _tests(course, i)), _inner(x))
+    for i in _inner!(MethodInstruction[], x)
+        union!(found, _tests(course, i))
+    end
     course.tests[x] = found
+    found
 end
 
 # The Booleans that what is still to run can test, where the innermost block
