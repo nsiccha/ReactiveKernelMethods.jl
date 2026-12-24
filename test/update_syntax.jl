@@ -1651,6 +1651,27 @@ end
         raise!(inner)
     end
 end
+# An equation of a state under a name that `constants` gives too, here `fast`. With a value of the run on
+# its right the equation is refused, as an update that assigns the name is. With `nothing` on its right it
+# is built: from that equation on the name is `nothing`, so the update's `isnothing(fast)` is decided as
+# true, and the equation before it, which is built first, has the arm that `constants` chooses.
+@kernel constant_named_by_run(a) = begin
+    fast = a > 0
+    add!() = begin
+        a += 1
+    end
+end
+@kernel constant_named_by_build(a, b) = begin
+    gain = fast ? 2 * b : 3 * b
+    fast = nothing
+    add!() = begin
+        if isnothing(fast)
+            a += gain
+        else
+            a += 100
+        end
+    end
+end
 # A size that no array of an entry gives: it follows from the number `n`.
 @kernel counted(a, x, n) = begin
     from_number!() = begin
@@ -1827,6 +1848,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         values=(; log_scale=[1.0, 3.0], other=[5.0]), prior=nothing, n=2)
     with = (; without..., prior=(; shift=4.0))
     part(update, inputs=without; constants=fixed) = compile_state_transition(S.parts, update, inputs; outputs=(:a,), constants)
+    under(fast) = compile_state_transition(S.constant_named_by_build, :add!, (; a=1.0, b=5.0); outputs=(:a,), constants=(; fast))
     decided = [
         "build_constant" => (build(:constant!), (2.0,), 0),
         "build_constant_value" => (build(:constant_value!), (2.0,), 0),
@@ -1846,6 +1868,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_equation_value" => (part(:equation!, with), (5.0,), 0),
         "build_equation_receiver" => (part(:equation_receiver!), (2.0,), 0),
         "build_equation_receiver_value" => (part(:equation_receiver!, with), (5.0,), 0),
+        # `fast = nothing` among the equations, where `constants` gives `fast` too: the equation before it
+        # takes the arm that `constants` chooses, `2 * b` or `3 * b`, and the update has `nothing` for the name.
+        "build_equation_under_constant" => (under(true), (11.0,), 0),
+        "build_equation_under_constant_false" => (under(false), (16.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
     ]
@@ -2623,6 +2649,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test_throws no_write("fast", "it") writes(update)
         end
         @test_throws no_write("flag", "`fast`, which it stands for here,") writes(:handed!)
+        # An equation of a state for the name, with a value of the run on its right, meets the same words.
+        @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),
+            constants=(; fast=true))
         # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
         listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
         @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *
