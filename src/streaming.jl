@@ -457,9 +457,12 @@ the call completed are put back with the round that threw: nothing has moved
 past a draw that the caller did not get, and the same call again streams
 every draw again.
 """
-advance_streaming!(carry::QuorumState; stop=carry -> false) =
+function advance_streaming!(carry::QuorumState; stop=carry -> false)
     _or_as_it_was(() -> _advance_streaming!(carry, stop), carry)
+end
 
+# The rounds of `advance_streaming!`. test/streaming_host_isolated.jl loads this file from the line of that
+# function on, by its text, and runs both functions on a carry of its own.
 function _advance_streaming!(carry::QuorumState, stop)
     states = carry.states
     T = eltype(read!(first(states), :draws))

@@ -49,8 +49,9 @@ this file. An entry that breaks something a dependant relies on says
   `run!` on a sampler and `transition!` kept the previous result before,
   and do so now.
 - **Fixed: a target that fills and returns the same array at every call
-  gives the right result under `run!` and `run_resolved`.** `run!` kept the array that a bound
-  function returned, and no copy of it. A function that reuses its result
+  gives the right result under `run!` and `run_resolved`.** `run!` kept
+  the array that a bound function returned, and no copy of it. A function
+  that reuses its result
   array, as a kernel made by `prepare_nonallocating` does, changed with its
   next call what a state had kept from an earlier one.
   `hamiltonian_monte_carlo` returned, after a rejected step, the position

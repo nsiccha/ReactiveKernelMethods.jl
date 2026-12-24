@@ -30,6 +30,25 @@ function _finish_round!(carry)
     carry
 end
 
+# The driver puts its carry back when a call throws (`_or_as_it_was`, src/state.jl). The carry of this file
+# is put back by a copy of each chain's table and of its own fields.
+_saved(carry::QuorumState) = (map(copy, carry.states), carry.rounds, carry.finished, carry.admitted, length(carry.events))
+function _restore!(carry::QuorumState, saved)
+    states, carry.rounds, carry.finished, carry.admitted, events = saved
+    foreach((state, was) -> merge!(empty!(state), was), carry.states, states)
+    resize!(carry.events, events)
+    carry
+end
+function _or_as_it_was(f, held)
+    saved = _saved(held)
+    try
+        f()
+    catch
+        _restore!(held, saved)
+        rethrow()
+    end
+end
+
 const source_path = joinpath(@__DIR__, "..", "src", "streaming.jl")
 source = read(source_path, String)
 firstline = findfirst("function advance_streaming!(carry::QuorumState;", source)
@@ -100,6 +119,11 @@ end
     @test carry.finished
     @test all(isempty, advance_streaming!(carry; stop=_ -> error("finished callback")))
     @test_throws ArgumentError advance_streaming!(host_carry(widths=(2,), malformed=true))
+    # A call that throws is put back whole: the round before the malformed one too.
+    broken = host_carry(widths=(2,), malformed=true)
+    @test_throws ArgumentError advance_streaming!(broken)
+    @test broken.rounds == 0 && isempty(broken.events)
+    @test all(s -> s[:round] == 0 && s[:between] == 0 && s[:draw_index] == 0, broken.states)
     mismatched = host_carry(widths=(2,), resize=true)
     callbacks = Int[]
     error = try
