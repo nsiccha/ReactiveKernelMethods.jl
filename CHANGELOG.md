@@ -645,7 +645,11 @@ every other method are as they were.
   `mclmc_method`. The lengths of the stages are the keywords `n_step_size`,
   `n_scale` and `n_length`, and inputs of a call under the same names, so one
   built tuning serves other lengths; the third stage stores its positions and
-  runs at most `capacity` steps, a size of the build. `n_averaged = 50` is the
+  runs at most `capacity` steps, a size of the build. It stores them in a
+  matrix of that size which it makes at each call; the input `trace` gives the
+  size and is not written. It is not known whether compiled Julia fills
+  storage that it holds there or makes a new array, once for a tuning: no test
+  measures it. `n_averaged = 50` is the
   number of steps the rule of the step size averages over (BlackJAX's
   `num_effective_samples`), and `trust = 1.5` the width of the weight the rule
   gives an estimate; both are inputs of a call under their keywords' names, as
@@ -689,7 +693,9 @@ second stage; the decoherence length of the third stage as 0.4 of the distance
 of the mean of `n / n_eff`, from that stage's own positions and step sizes and
 the package's estimator, with coordinates of unequal sizes and one that does
 not move; a step that is not taken where the energy error is not finite,
-and the rule's half step size after it; a compiled step that allocates
+and the rule's half step size after it; a third stage whose first four steps
+are not taken, which add no distance to its length, with the step size after
+two that failed; a compiled step that allocates
 nothing; and the number of times a step and a tuning call a target that is a
 Julia function, with the number of places that the tuning's scheduled program
 calls it from.
@@ -702,6 +708,10 @@ must be the same and every other output agree to nine digits. The tuning's
 C++ source is compiled and run against compiled Julia, the stream the same
 and every other output within 1e-9, with the helper of the package's other
 compiled checks; the step's C++ source is emitted and not compiled by itself.
+A test holds that the form which the C++ is printed from keeps no copy for a
+write of a column of the third stage's positions (`Procedures.slice_copies`
+names no array). It would name an array that an update is told and fills, so
+the stage fills one that it makes.
 Both run the tuning twice:
 with stages of 2, 1 and 1 steps, which holds the stream and the step size,
 and with second and third stages long enough that the scale and the
