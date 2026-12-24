@@ -159,6 +159,15 @@ end
 struct _NoUpdate
     name::Symbol
 end
+# A name that ends in `!`, as a state's equations give it to a phase point or to
+# another state, with what the module of the text has under it. The input that
+# takes it says what it is: an update where that input's own name ends in `!`
+# (`_given_update`), and a function or a quantity, as every other name, where it
+# does not (`_given_value`), as in `z = point(oracle!, position)`.
+struct _GivenName
+    name::Symbol
+    outer::Any
+end
 
 # What the text of an extension may name while it is built: its arguments, its
 # own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
@@ -309,27 +318,39 @@ end
 # `path.right.position` after an update of `path` assigned `right`.
 function _member_record(m::_KernelMember)
     record = m.record
-    for (n, fields) in m.scope.records
-        fields isa _NamedQuantities && (fields = fields.fields)
-        fields isa NamedTuple && isdefined(record, n) && (record = merge(record, NamedTuple{(n,)}((fields,))))
+    for n in keys(m.scope.records)
+        made = _made_record(m, n)
+        isnothing(made) || !isdefined(record, n) || (record = merge(record, NamedTuple{(n,)}((made,))))
     end
     record
 end
-# The state inside this one that `actual` was read from. It is known by the
-# slots of its inputs and fields; a field that has become a record since
-# still names the same state.
+# The record that the state has made under its name `n` so far, or `nothing`.
+function _made_record(m::_KernelMember, n::Symbol)
+    made = get(m.scope.records, n, nothing)
+    made isa _NamedQuantities && (made = made.fields)
+    made isa NamedTuple ? made : nothing
+end
+# The state inside this one that `actual` was read from.
 Base.@nospecializeinfer function _member_of(s, @nospecialize(actual))
     actual isa NamedTuple && !isempty(s.members) || return nothing
     for member in values(s.members)
-        _reads_member(member.record, actual) && return member
+        _reads_member(member, actual) && return member
     end
     nothing
 end
-Base.@nospecializeinfer function _reads_member(@nospecialize(record::NamedTuple), @nospecialize(actual::NamedTuple))
+# Whether `actual` is what `_member_record(member)` gives, or gave before. A name
+# of the state stands for its quantity until the state makes a record under it,
+# and for that record from then on: an assignment after the first one writes the
+# record's fields (`_kernel_store!`). So `actual`, which may have been read before
+# the state made a record, has the one or the other for each name. A second state
+# of the same text has quantities of its own, and so do the records it makes.
+Base.@nospecializeinfer function _reads_member(member::_KernelMember, @nospecialize(actual::NamedTuple))
+    record = member.record
     fieldnames(typeof(record)) === fieldnames(typeof(actual)) || return false
     for i in 1:nfields(record)
-        slot, read = getfield(record, i), getfield(actual, i)
-        slot === read || (slot isa Symbol && read isa NamedTuple) || return false
+        read = getfield(actual, i)
+        read === getfield(record, i) ||
+            read isa NamedTuple && read === _made_record(member, fieldname(typeof(record), i)) || return false
     end
     true
 end
@@ -698,6 +719,20 @@ Base.@nospecializeinfer function _kernel_given(s, name::Symbol, @nospecialize(ou
     actual isa _KernelRoutine && return _GivenMethod(s, actual)
     throw(ArgumentError("no update `$name` is defined here to give to a state; define it as an update of this state, " *
         "or with `@kernel $name(...) = begin ... end` before it"))
+end
+# What an input takes from `x` (`_GivenName`): an update's input, and any other input `input` of `holder`.
+_given_update(s, x::_GivenName) = _kernel_given(s, x.name, x.outer)
+Base.@nospecializeinfer _given_update(s, @nospecialize(x)) = x
+Base.@nospecializeinfer _given_value(s, holder::Symbol, input::Symbol, @nospecialize(x)) = x
+function _given_value(s, holder::Symbol, input::Symbol, x::_GivenName)
+    value = _kernel_ref(s, x.name)
+    value isa Symbol || return value
+    # A function of `bindings`, a quantity and a function of the module come before an update of the state.
+    found = isdefined(s.bindings, value) ? getfield(s.bindings, value) : _declared(s.source, value) ? value :
+        isnothing(x.outer) && isdefined(s.methods, x.name) ? getfield(s.methods, x.name) : x.outer
+    found isa Union{_KernelRoutine,_GivenMethod,_NoUpdate} && throw(ArgumentError(
+        "the input $input of $holder is a value, and an update was given for it"))
+    value
 end
 Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,_MemberMethod,_GivenMethod}), @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s,f,args,kws))
@@ -1720,8 +1755,9 @@ function _kr_instance(lhs, rhs, env, line, caller)
     lhs isa Symbol && Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return nothing
     f = first(rhs.args)
     isdefined(caller,f) && getglobal(caller,f) isa Union{ReactiveKernels.KernelSpec,_KernelState} || return nothing
-    # `observe! = see!` gives the state an update; every other value is a quantity.
-    value(v) = v isa Symbol && _names_update(v) ? _kr_call(:_kernel_given,env,QuoteNode(v),_kr_outer(v,caller)) :
+    # `observe! = see!` gives the state an update, and `point(oracle!, q)` gives a phase point a function:
+    # the inputs are known where the method is built.
+    value(v) = v isa Symbol && _names_update(v) ? _kr_call(:_GivenName,QuoteNode(v),_kr_outer(v,caller)) :
         _kr_member(v,env)
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]

@@ -614,7 +614,7 @@ Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTupl
     for held in s.source.build.held_states
         # A holder hands the record on with the records that the state has made so far in the place of
         # their fields (`_member_record`), and it is still that state's (`_reads_member`).
-        _reads_member(last(held).record, record) && return held
+        _reads_member(last(held), record) && return held
     end
     nothing
 end

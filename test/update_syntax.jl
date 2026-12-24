@@ -955,6 +955,52 @@ end
         width = p.right.x - p.left.x
     end
 end
+# Two states of one text, which both make a record under the same name before one of them is handed on.
+@kernel end_of(x) = begin
+    seed!() = begin
+        left = (; x)
+    end
+    grow!() = begin
+        left = (; x=left.x + 1)
+        x = left.x
+    end
+end
+@kernel two_ends(x) = begin
+    one = end_of(x)
+    two = end_of(x)
+    grow_it!(p) = begin
+        grow!(p)
+    end
+    run!() = begin
+        seed!(one)
+        x = x + 10
+        seed!(two)
+        grow_it!(one)
+    end
+    # The second one, handed on before it has made its record.
+    run_second!() = begin
+        seed!(one)
+        x = x + 10
+        seed_and_grow!(two)
+    end
+    seed_and_grow!(p) = begin
+        seed!(p)
+        grow!(p)
+        reached = p.left.x
+    end
+end
+# A named tuple of the holder's that only the held state writes.
+@kernel shifted_mean(a) = begin
+    push_mean!() = begin
+        a.mu += 1.0
+    end
+end
+@kernel holds_shifted_mean(stats) = begin
+    held = shifted_mean(stats)
+    go!() = begin
+        push_mean!(held)
+    end
+end
 # A state that is held keeps its bank in the storage of its holder's transition.
 @kernel holds_bank(a, x, v, depth, heights) = begin
     held = banked(a, x, v, depth, heights)
@@ -1215,6 +1261,52 @@ end
         else
             rows = zero(rows)
         end
+    end
+    # Refused too: a row on one path and a column on the other, and a condition and a loop count that are
+    # computed from the array after the write.
+    two_axes!() = begin
+        if picked
+            row = draws[slot, :]
+            draws[slot, :] = row
+        else
+            draws[:, slot] = x
+        end
+    end
+    condition_after!() = begin
+        if picked
+            rows[slot] = x
+            if rows[1, 1] > 0
+                slot = 1
+            end
+        end
+    end
+    count_after!() = begin
+        if picked
+            rows[slot] = x
+            for k in 1:round(Int, rows[1, 1])
+                slot = k
+            end
+        end
+    end
+end
+# A function under a name that ends in `!`, given to a phase point: a function of the module, by position
+# and by keyword, and one of `bindings`. An update of the state is no function.
+@kernel measured_point(measure, q) = begin
+    value = measure(q)
+end
+double_it!(q) = 2q
+@kernel measures(x) = begin
+    first_point = measured_point(double_it!, x)
+    second_point = measured_point(; q=x, measure=double_it!)
+    third_point = measured_point(triple_it!, x)
+    look!() = begin
+        seen = first_point.value + second_point.value + third_point.value
+    end
+end
+@kernel measures_by_update(x) = begin
+    by_update = measured_point(look!, x)
+    look!() = begin
+        seen = by_update.value
     end
 end
 
@@ -2590,6 +2682,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
         "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
             ((; x=[1.5, 1.0], v=[0.5, -1.0]), [0.5, -1.0]), 0),
+        # `one` starts at 0 and grows by one. `two` starts at 10.
+        "member_two_of_one_text" => (owned(S.two_ends, :run!, (; x=0.0), (:x, :one_left, :two_left)),
+            (1.0, (; x=1.0), (; x=10.0)), 0),
+        "member_second_of_one_text" => (owned(S.two_ends, :run_second!, (; x=0.0), (:x, :one_left, :reached)),
+            (11.0, (; x=0.0), 11.0), 0),
+        "member_writes_given_tuple" => (owned(S.holds_shifted_mean, :go!, (; stats=(; n=2.0, mu=1.0)), (:stats,)),
+            ((; n=2.0, mu=2.0),), 0),
         "member_bank" => (owned(S.holds_bank, :run!, bank, (:root, :held_root_moment)), Tuple(P.tree(xs, q)), 0),
         "member_record_carried" => (owned(S.summarized, :take!, (; x=3.0, stats_a=(; n=1.0, mu=1.0, var=0.5)),
             (:stats_a, :spread, :center)), ((; n=2.0, mu=2.0, var=2.25), 1.5, 2.0), 0),
@@ -2769,6 +2868,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
     @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
         "@kernel named_twice(x; observe!) = begin\n observe!() = begin\n x += 1\n end\nend")
+    # Also under a name without `!`, which 0.1.95 took: the value where it is read, the update where it is called.
+    @test_throws "`rate` is an input of `named_twice` and one of its updates; give one of the two another name" expanded(
+        "@kernel named_twice(x, rate) = begin\n rate(v) = begin\n x += v * rate\n end\nend")
+    @testset "a phase point is given a function whose name ends in `!`" begin
+        s = compile_state_transition(S.measures, :look!, (; x=1.5); outputs=(:seen,),
+            bindings=(; triple_it! = q -> 3q))
+        @test only(values(run!(s))) == 10.5
+        @test only(values(transition!(prepare_julia(s)))) == 10.5
+        @test_throws "the input measure of by_update is a value, and an update was given for it" owned(
+            S.measures_by_update, :look!, (; x=1.5), (:seen,))
+    end
     @test_throws "the record `mark` in a state's equations names quantities" expanded(
         "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
     @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
@@ -3219,10 +3329,19 @@ end
                 "the write of `x` to `rows` at index `count`"),
             (:read_after!, "the statement that assigns `x` reads `rows` before that"),
             (:loop_inside!, "the write of `x` to `rows` at index `k` is in a loop inside the branch"),
-            (:whole!, "the branch also assigns `rows` as a whole"))
+            (:whole!, "the branch also assigns `rows` as a whole"),
+            (:condition_after!, "reads `rows` before that"),
+            (:count_after!, "reads `rows` before that"))
         @test build(update, :rows) isa SamplerTransition
         @test_throws message build(update, :rows; stored_outside=(:rows, :draws))
     end
+    @testset "two_axes! is refused" begin
+        @test build(:two_axes!, :draws) isa SamplerTransition
+        @test_throws "the branch writes it along two different axes or from two different first indices" build(
+            :two_axes!, :draws; stored_outside=(:draws,))
+    end
+    # A name that no branch writes by index is taken without a word: there is nothing to move.
+    @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
     @test_throws "`stored_outside` names `absent`, which is no quantity of this method" build(:keep!, :rows;
         stored_outside=(:absent,))
 end
