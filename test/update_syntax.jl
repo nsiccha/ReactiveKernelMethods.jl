@@ -789,6 +789,18 @@ end
 @kernel bump!(t, x) = begin
     t.total += x
 end
+# The `part` of this update is a number, and that of the state that calls it an array.
+@kernel bump_half!(t, x) = begin
+    part = x / 2
+    t.total += part
+end
+@kernel named_as_a_local(part, x) = begin
+    whole = tally()
+    raise!() = begin
+        bump_half!(whole, x)
+        x += sum(part)
+    end
+end
 @kernel two_tallies(count, amount, x) = begin
     whole = tally()
     large = tally(count, amount; scale=x)
@@ -2520,6 +2532,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "member_argument_held" => (owned(S.two_tallies, :again!, (; tallies..., x=3.0), (:whole_n, :whole_total)), (1.0, 4.0), 0),
         "member_given_default" => (owned(S.two_tallies, :again!, (; tallies..., x=3.0, whole_scale=3.0),
             (:whole_n, :whole_total)), (1.0, 6.0), 0),
+        "member_update_names_a_local" => (owned(S.named_as_a_local, :raise!, (; part=[1.0, 2.0], x=4.0, whole_n=1.0, whole_total=2.0),
+            (:whole_total, :x)), (4.0, 7.0), 0),
         "member_as_argument" => (owned(S.two_tallies, :raise!, (; tallies..., x=3.0), (:whole_n, :whole_total, :spread)),
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),

@@ -368,7 +368,9 @@ written into) is cut here to what this rule adds.
   two had other types or shapes, as an array beside a number, the build was
   refused ("inconsistent sampler layout"), and an extension with such a name
   was refused in words of its own. The same held for the names that it gives
-  to parts of an expression, as `record` or `entry`.
+  to parts of an expression, as `record` or `entry`, and for a name that a
+  free update assigns itself: `part = x / 2` in `@kernel bump_half!(t, x)`,
+  called by a state with an input `part`.
   - **In C++ an input named `result` has the field `rk_v_result`** in the
     record of inputs, in `cpp_source` and in every NUTS entry. The record of
     the results stays `rk_result`. A kernel of the method (`resolved_kernel`,
