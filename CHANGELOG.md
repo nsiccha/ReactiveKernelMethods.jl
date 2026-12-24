@@ -673,6 +673,10 @@ program it was.
     `mine = copy(pair)`, is the observer's own: a field of it that is written
     at a point holds what was written, and a field that nothing writes reads
     as the value that was copied.
+  - Still open: a field of a copy that nothing writes is no quantity of the
+    method, so an entry that is asked for it by name stops with
+    `method names unknown quantity`, which does not say why. An observer that
+    wants such a value reads it into a field of its own.
   - Still open: a field of an observer under the name of a phase point that
     no state of the method takes in its header is not refused. No method of
     the five builders has such a phase point. Each gives its method one
@@ -697,8 +701,21 @@ program it was.
     added array in this version, and so does not hold `welford`, which needs
     its input `eye` in the shape of its matrix: the state refuses such a field
     where it is built, unless the array's example happens to have a size of
-    the method's own example, and then the field follows that size of the
-    state without a word; a chain, built at its prototype, holds it.
+    the method's own example; a chain, built at its prototype, holds it.
+  - Still open: where the array's example has a size of the method's own
+    example, the state's example gives the field that size of the state
+    without a word. Where the observer's text starts the field from the
+    array, a run through an entry of the package (`nuts_transition_kernel`,
+    `nuts_cpp_source`, `jax_nuts_source`, `nuts_segment_kernel`,
+    `nuts_segment_cpp_source`) then gives the field back with the array's own
+    size and with the numbers of the text, while `prepare_julia` at the
+    state's examples stops with a `DimensionMismatch`.
+  - Still open: a field that no run starts, and to which the leaves add the
+    array, stops every target that was run where the two sizes differ. The
+    interpreter, compiled Julia and the native entries stop with a
+    `DimensionMismatch`, the C++ entries return a status without words, and
+    the JAX entry of one transition stops at tracing with words that do not
+    name the array.
   - An update of an accumulator writes the accumulator's own values and the
     fields that the observer gave it where it is held. What the update is
     told where it is called, it reads: an assignment to the name of an
