@@ -952,6 +952,13 @@ end
         scale = given((; low=low - 1, high=2high), scale)
     end
 end
+# The same in an equation of a state.
+@kernel record_equation(low, high, scale) = begin
+    width = gap_of((; low, high), scale)
+    take!() = begin
+        scale = width
+    end
+end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
@@ -3378,6 +3385,39 @@ end
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)
     end
+    # The build knows the shape of numbers that a function returns under names, and not of one number that it
+    # makes of a named tuple. An example gives it.
+    equation(; kw...) = compile_state_transition(UpdateSyntax.record_equation, :take!, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
+    @test_throws "the build knows no shape for the result of `gap_of((; low = low, high = high), scale)`" equation()
+    s = equation(hints=(; width=0.0))
+    @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
+    # What is no equation of a state, and the form without a `;`.
+    refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
+    refused("`ends = (; low, high)`: a state cannot declare a named tuple as an equation; declare its fields, and write the named " *
+        "tuple where it is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
+            ends = (; low, high)
+            go!() = begin
+                low = ends.high
+            end
+        end))
+    refused("only a name takes `nothing` among the equations of a state, as in `part = nothing`", :(@kernel holder(r) = begin
+            r.weight = nothing
+            go!() = begin
+                r.weight = 1.0
+            end
+        end))
+    with_semicolon = "write a named tuple with a `;`, as in `(; low = low, high = high)`"
+    refused(with_semicolon, :(@kernel holder(low, high, scale) = begin
+            go!() = begin
+                scale = gap_of((low=low, high=high), scale)
+            end
+        end))
+    refused(with_semicolon, :(@kernel holder(low, high, scale) = begin
+            width = gap_of((low=low, high=high), scale)
+            go!() = begin
+                scale = width
+            end
+        end))
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin

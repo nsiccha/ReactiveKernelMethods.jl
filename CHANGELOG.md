@@ -963,6 +963,18 @@ this file. An entry that breaks something a dependant relies on says
   build knew the shape of one number and of a plain tuple of numbers, and
   only of numbers. It now knows it for named tuples too, as the argument and
   as the result. As before, the function is not run for it and has to be pure.
+- An equation of a state can have such an argument too,
+  `width = gap_of((; low, high), scale)`. The build does not know the shape
+  of one number that a function makes of a named tuple, and says so; an
+  example gives it, `hints=(; width=0.0)`.
+- **Refused in words,** where the kernel's definition is read:
+  - `ends = (; low, high)` as an equation of a state, which was the same
+    syntax error up to 0.1.95. Declare the fields, and write the named tuple
+    where it is used.
+  - **Breaking:** `gap_of((low=low, high=high), scale)`, a named tuple without
+    a `;` in the argument of a function's call. The build took the names of
+    its fields for quantities of the method, so such a text could build where
+    the method has quantities of these names. Write `(; low=low, high=high)`.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 

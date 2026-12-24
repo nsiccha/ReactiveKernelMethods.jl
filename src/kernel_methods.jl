@@ -1672,8 +1672,22 @@ function _letters_apart(a::String, b::String)
     last(row)
 end
 
+# An equation of a state gives a name a number, an array or what a function returns, and no named tuple written
+# there. And a named tuple in an equation has its `;`: without one its parts are assignments in the text, and
+# the walks over it take the names of its fields for names of the method.
+function _kr_check_records(rhs, said, derived)
+    _is_record(rhs) && derived && throw(ArgumentError("`$said`: a state cannot declare a named tuple as an equation; declare " *
+        "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
+    rhs isa Expr && rhs.head ∉ (:->,:generator,:quote) || return
+    _is_record(rhs) && !Meta.isexpr(first(rhs.args),:parameters) && throw(ArgumentError(
+        "`$rhs` in `$said`: write a named tuple with a `;`, as in " *
+        "`$(Expr(:tuple,Expr(:parameters,(Expr(:kw,a.args...) for a in rhs.args)...)))`"))
+    foreach(a -> _kr_check_records(a,said,false),rhs.args)
+end
+
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
+    _kr_check_records(rhs,said,derived)
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -1774,7 +1788,6 @@ _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,
 # Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same.
 function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     if Meta.isexpr(rhs,:kr_record)
-        derived && throw(ArgumentError("a state cannot declare a named tuple as an equation; declare its fields"))
         entries = (_kr_call(:Pair,isnothing(k) ? nothing : QuoteNode(k),_kr_member(v,env)) for (k,v) in rhs.args)
         return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...))
     end
@@ -1860,7 +1873,7 @@ function _kr_chosen(plainly, x, env, derived, tried=())
     if x.head === :(=) && rhs === :nothing
         # In the equations of a state a name takes `nothing`. An update gives it to nothing (`_kernel_bind!`).
         lhs isa Symbol || throw(ArgumentError("`$lhs = nothing`: " * (derived ?
-            "only a name takes `nothing`; write a record with a field that is not there anew, as in `r = (; r..., field=nothing)`" :
+            "only a name takes `nothing` among the equations of a state, as in `part = nothing`" :
             "an update gives no field `nothing`, and no name: that is not taken yet. A part that is not there is an input " *
             "that is `nothing`, a name that an equation of the state gives `nothing`, or a parameter with the default " *
             "`nothing` that the call leaves out")))
