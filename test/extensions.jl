@@ -3104,9 +3104,9 @@ end
     # in this version.
     # It is no refusal of every field that takes its shape from an added array. An array whose example
     # has 5, 7 or 128 entries on an axis is taken, and the field follows the dimension, the depth or the
-    # tape, whatever the array was meant to be (todo 2026-12-24T03-34-55-037-0aqnqah). `welford` needs
-    # `eye` in the shape of its matrix, so the tests hold it on a chain, which is built at its prototype
-    # (`run_moments`, in the test set of the chains below).
+    # tape, whatever the array was meant to be. Telling such an array's axes from the method's own is a
+    # piece for a later version. `welford` needs `eye` in the shape of its matrix, so the tests hold it
+    # on a chain, which is built at its prototype (`run_moments`, in the test set of the chains below).
     refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
     @test occursin("a NUTS workspace array has an axis of 2 entries at the example, which is neither its " *
         "dimension nor its depth", refusal)
