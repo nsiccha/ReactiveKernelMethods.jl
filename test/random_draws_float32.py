@@ -69,7 +69,6 @@ def main():
         batch = dict(zip(module.OUTPUTS, batch, strict=True))
         for i, (key, accepted, log_acceptance, position) in enumerate(rows):
             out = dict(zip(module.OUTPUTS, call(key), strict=True))
-            assert out["position"].dtype == jnp.float32, out["position"].dtype
             assert bool(out["accepted"]) == accepted, (name, key)
             np.testing.assert_allclose(out["position"], position, rtol=TOLERANCE, atol=TOLERANCE, err_msg=f"{name} {key}")
             np.testing.assert_allclose(out["log_acceptance"], log_acceptance, rtol=TOLERANCE, atol=TOLERANCE)

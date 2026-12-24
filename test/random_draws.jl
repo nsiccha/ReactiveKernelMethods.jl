@@ -174,9 +174,10 @@ end
         append!(went_up, Float32.(exact) .> exact)
         expected = (; uniforms=Float32.(exact, RoundToZero), normals=Float32.(random_normals(key, D, D)),
             rng=random_stream(key, 2D))
-        @test all(0 .< expected.uniforms .<= exact)
         for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
             @test actual.uniforms isa Vector{Float32} && actual.normals isa Vector{Float32}
+            # The step's uniform numbers are cut toward zero: above 0 and at most the 64-bit number.
+            @test all(0 .< actual.uniforms .<= exact)
             @test actual == expected
         end
     end

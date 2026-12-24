@@ -27,8 +27,9 @@ function diagonal(::Type{T}=Float64; mode=:stream, key=17) where {T}
     prototype = warmuphmc_prototype(T, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=24, segment_length=8, (stream ? (; key=0) : (;))...)
     method = warmuphmc_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
-    fresh() = warmuphmc_state(method, prototype; key=stream ? key : UInt64(key), position=T[0.3, -0.4, 0.2],
-        inverse_mass=T[0.5, 1.0, 1.5])
+    # A chain's first state, under the case's key or under another one.
+    fresh(; root=key) = warmuphmc_state(method, prototype; key=stream ? root : UInt64(root),
+        position=T[0.3, -0.4, 0.2], inverse_mass=T[0.5, 1.0, 1.5])
     (; method, prototype, fresh)
 end
 
@@ -40,8 +41,8 @@ function dense(::Type{T}=Float64; mode=:stream, key=17) where {T}
     prototype = fixed_dense_prototype(T, 3; warmup=40, n_draws=8, segment_evaluations=40, max_tree_depth=3,
         (stream ? (; key=0) : (;))...)
     method = fixed_dense_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
-    fresh() = fixed_dense_state(method, prototype; key=stream ? key : UInt64(key),
-        sampling_key=stream ? random_fold(key, 0) : UInt64(key + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
+    fresh(; root=key) = fixed_dense_state(method, prototype; key=stream ? root : UInt64(root),
+        sampling_key=stream ? random_fold(root, 0) : UInt64(root + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
         inverse_mass=T.(METRIC))
     (; method, prototype, fresh)
 end
@@ -77,8 +78,8 @@ deviation(a, b) = typeof(a) == typeof(b) && isequal(a, b) ? 0.0 : Inf
 tolerance(case) = sqrt(eps(eltype(case.prototype.position)))
 
 # What a chain carries after each of `rounds` rounds, in the interpreter and in compiled Julia.
-function interpreted(case, rounds)
-    carried, state = warmuphmc_carried(case.method), case.fresh()
+function interpreted(case, rounds; state=case.fresh())
+    carried = warmuphmc_carried(case.method)
     map(1:rounds) do _
         run!(state, case.method.method)
         NamedTuple{carried}(carried_values(state, carried))
@@ -111,10 +112,16 @@ const ROUNDS = (; diagonal=3, dense=6)
         @test momentum isa Vector{T}
         @test momentum == T.(random_normals(random_fold(key, 0), 0, 3)) ./ sqrt.(mass)
         @test tree_key === key
-        forward, subtree_key, choice_key = invoke_kernel(draws.doubling, tree_key, 2)
-        @test forward === random_bool(random_fold(key, 1), 2)
-        @test subtree_key === random_fold(random_fold(key, 2), 2)
-        @test choice_key === random_fold(random_fold(key, 3), 2)
+        # A doubling folds its purpose into the transition's key first and its
+        # depth second. The depth asked is none of the purposes 0 to 4, so the
+        # two places cannot be exchanged unseen: the other order is another key.
+        depth = 5
+        forward, subtree_key, choice_key = invoke_kernel(draws.doubling, tree_key, depth)
+        @test forward === random_bool(random_fold(key, 1), depth)
+        @test subtree_key === random_fold(random_fold(key, 2), depth)
+        @test choice_key === random_fold(random_fold(key, 3), depth)
+        @test subtree_key != random_fold(random_fold(key, depth), 2)
+        @test choice_key != random_fold(random_fold(key, depth), 3)
         # A probability on either side of the draw's uniform.
         leaf, choice, halo = random_uniform(subtree_key, 5), random_uniform(choice_key, 0),
             random_uniform(random_fold(key, 4), 7)
@@ -175,16 +182,21 @@ end
         @test factor isa M
         @test factor ≈ RKM._refresh_factor(metric, old, true)
         @test factor * factor' * metric ≈ I
-        @test invoke_kernel(kernel, metric, factor, false) == factor
+        # A metric that did not change keeps the factor it is given, which
+        # here is not the metric's.
+        @test old != factor
+        @test invoke_kernel(kernel, metric, old, false) == old
     end
 end
 
 @testset "a round in the interpreter and in compiled Julia" begin
+    references = Dict{String,Any}()
     for (label, case, rounds) in (("diagonal", DIAGONAL, ROUNDS.diagonal),
             ("diagonal, Float32", DIAGONAL32, ROUNDS.diagonal),
             ("dense", DENSE, ROUNDS.dense), ("dense, Float32", dense(Float32), ROUNDS.dense))
         @testset "$label" begin
             reference, result = interpreted(case, rounds), compiled(case, rounds)
+            references[label] = reference
             worst = 0.0
             for round in 1:rounds, name in keys(reference[round])
                 a, b = reference[round][name], result[round][name]
@@ -207,10 +219,23 @@ end
             end
         end
     end
-    # The interpreter gives the same chain for the same key, and another one for another key.
-    @test isequal(interpreted(DIAGONAL, 1), interpreted(DIAGONAL, 1))
-    @test !isequal(interpreted(DIAGONAL, 1), interpreted(diagonal(; key=18), 1))
-    @test !isequal(interpreted(DENSE, 1), interpreted(dense(; key=18), 1))
+    # The interpreter gives the same chain for the same key.
+    @test isequal(interpreted(DIAGONAL, 1), references["diagonal"][1:1])
+    # Another key gives another chain. A chain carries its key, so two states
+    # differ before a number is drawn. What is compared is what the draws
+    # decide, the place the chain has reached: a chain whose draws ignored its
+    # key would reach one place under 17 and under 18.
+    for (label, case, rounds) in (("diagonal", DIAGONAL, ROUNDS.diagonal), ("dense", DENSE, ROUNDS.dense))
+        ours, other = last(references[label]), last(interpreted(case, rounds; state=case.fresh(; root=18)))
+        @test (ours.chain_key, other.chain_key) == (17, 18)
+        @test other.position != ours.position
+        # The diagonal chain's running key is its own key with the count of its
+        # transitions folded in, at the end of every round. The dense chain
+        # counts the transitions of its two parts, which the next set holds.
+        label == "diagonal" || continue
+        @test all(round -> round.key === random_fold(17, round.transitions), references[label])
+        @test other.key === random_fold(18, other.transitions) && other.transitions > 0
+    end
 end
 
 @testset "the dense warm-up's two keys" begin
