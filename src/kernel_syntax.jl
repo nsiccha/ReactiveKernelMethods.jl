@@ -17,6 +17,7 @@ struct _SyntaxScope
     pure::Set{Symbol}             # those among them that write nothing
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
+    early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
 end
@@ -238,9 +239,11 @@ _in_order(args, at=eachindex(args)) = Int[Int[i for i in at if !Meta.isexpr(args
 # Can a step inside the later argument `x` overwrite what `a` reads? Before a
 # positional argument with a step every value is held. A draw writes only its
 # generator, so before a keyword that draws only what reads the generator is
-# held: a table of data is not copied, and a value that the build fixes, which
-# no name can take in an update, stays where it is.
+# held, and a table of data is not copied. A name that stands alone before the
+# `;`, as `n` and `rng.counter` in `f(n, rng.counter; k=step!(z))`, is not held
+# either: Julia (to 1.13) reads it when it makes the call, after the keywords.
 function _overwrites(s, x, a)
+    Meta.isexpr(x, :parameters) && _is_read_by_call(a) && return false
     Meta.isexpr(x, (:kw, :parameters)) || return _writes_state(s, x)
     read = _syntax_names!(Set{Symbol}(), a)
     apart(call) = first(call.args) in values(_DRAW_METHODS) && _kr_root(call.args[2]) ∉ read
@@ -248,11 +251,18 @@ function _overwrites(s, x, a)
         ((_is_method_call(s, y) && first(y.args) ∉ s.pure && !apart(y)) || any(writes, y.args))
     writes(x)
 end
+_is_read_by_call(a) = Meta.isexpr(a, :..., 1) ? _is_read_by_call(only(a.args)) :
+    _is_dotted_name(a) && (a isa Symbol || first(a.args) isa Symbol)
 # The argument `x` with the values that it reads now, under a name of their own.
+# This pass cannot tell a value that the build fixes from a quantity. The build
+# is told the name, which stands for such a value itself (`_kernel_bind!`).
 function _hold!(s, out, x)
     Meta.isexpr(x, :kw, 2) && return Expr(:kw, first(x.args), _hold!(s, out, last(x.args)))
     Meta.isexpr(x, :..., 1) && return Expr(:..., _hold!(s, out, only(x.args)))
-    _reads_quantity(s, x) && x ∉ s.fresh ? _save!(s, out, x) : x
+    _reads_quantity(s, x) && x ∉ s.fresh || return x
+    name = _save!(s, out, x)
+    push!(s.early, name)
+    name
 end
 # A number, a function, a `Symbol` and `nothing` are no quantity, and an
 # anonymous function reads its names when it is called.
@@ -1054,13 +1064,14 @@ end
 """
     _lower_method(caller, name, formals, body; methods, pure)
 
-Rewrite an update body. Returns the new body, the names it returns, and the
-private names it added. `reserved` holds names the pass must not add again:
-those of the same update's other parts, such as the defaults of its arguments.
+Rewrite an update body. Returns the new body, the names it returns, the
+private names it added, and those of them that `_hold!` made. `reserved` holds
+names the pass must not add again: those of the same update's other parts,
+such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
     body = _mark_draws(s, body)
@@ -1091,5 +1102,5 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
 end

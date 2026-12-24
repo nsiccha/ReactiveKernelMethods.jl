@@ -514,11 +514,21 @@ in the equations of a state: the name is the state's, for every method.
 An update gives no name such a value. The run would hold no quantity for it,
 so the build alone would know it, and another update, a condition or a loop of
 the run could leave the name with another value than the build decides by.
+
+The one exception is a name in which the syntax pass holds what a call reads
+before a later step (`_hold!`). The statement after it reads it and nothing
+else does, so it can stand for the value, while it stands for nothing else: a
+condition of the run that gives it two values is refused.
 """
 Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(value), derived::Bool=false)
     held = _kernel_ref(s, name)
     new = _Built(value)
     held === new && return Sequence()
+    frame = s.source.build.frame
+    if !derived && name in frame.early && held isa Symbol && name ∉ frame.set
+        s.arguments[name] = new
+        return Sequence()
+    end
     derived || throw(ArgumentError(
         "`$name` takes $(repr(value)) in an update, as a name, as an argument of a call or as a field of a named tuple, and " *
         "$(repr(value)) is fixed when the method is built: that is not taken yet. A name holds such a value where an " *
@@ -527,6 +537,12 @@ Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(va
     s.source.build.depth > 0 && _built_refusal(name, value, "takes $(repr(value))")
     s.records[name] = new
     Sequence()
+end
+
+# The build is told the names in which the syntax pass holds what a call reads before a step.
+Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple))
+    union!(s.source.build.frame.early, _julia_names(names))
+    nothing
 end
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that

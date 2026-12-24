@@ -430,13 +430,13 @@ function call_numbers(rng)
     (; numbers..., rng=random_stream(g.key, g.counter))
 end
 const CALL_STREAMS = [random_stream(key, 3) for key in KEYS]
-called(update) = compile_state_transition(RandomDraws.number, update, (; x=0., rng=random_stream(0));
-    outputs=(keys(CALLS)..., :rng))
-function same_as_julia(step)
+called(update, outputs=keys(CALLS)) = compile_state_transition(RandomDraws.number, update, (; x=0., rng=random_stream(0));
+    outputs=(outputs..., :rng))
+function same_as_julia(step, numbers, draws)
     prepared = prepare_julia(step)
     for rng in CALL_STREAMS
-        expected = call_numbers(rng)
-        @test expected.rng.counter == rng.counter + 13
+        expected = numbers(rng)
+        @test expected.rng.counter == rng.counter + draws
         @test run!(step; rng) == expected
         @test transition!(prepared; rng) == expected
     end
@@ -454,32 +454,39 @@ end
     $((:($(told(call)); $name = s.x) for (name, call) in pairs(CALLS))...)
     return $(Expr(:tuple, keys(CALLS)...))
 end
-# Both arguments are left out, and their defaults draw.
-@kernel weigh_defaults!(s, rng, a=randn(rng); k=randn(rng)) = begin
-    s.x = a + 10k
+# The arguments are left out, and their defaults draw: one signature, for an update and for Julia.
+const DEFAULTS = :(weigh_defaults!(s, rng, a=randn(rng); k=randn(rng), l=randn(rng)))
+@eval @kernel $DEFAULTS = begin
+    s.x = a + 10k + 100l
 end
 @kernel by_default!(s; rng) = begin
     weigh_defaults!(s, rng)
 end
+mutable struct Slot
+    x::Float64
+end
+@eval $(Expr(:call, :julia_defaults!, DEFAULTS.args[2:end]...)) = (s.x = a + 10k + 100l)
+function default_numbers(rng)
+    s, g = Slot(0.), StreamNumbers(rng.key, rng.counter)
+    julia_defaults!(s, g)
+    (; x=s.x, rng=random_stream(g.key, g.counter))
+end
 
 @testset "the draws of one call of an update come in Julia's order" begin
-    same_as_julia(called(by_update!))
-    step = compile_state_transition(RandomDraws.number, by_default!, (; x=0., rng=random_stream(0)); outputs=(:x, :rng))
-    prepared = prepare_julia(step)
-    for rng in CALL_STREAMS
-        expected = (; x=random_normal(rng.key, 3) + 10random_normal(rng.key, 4), rng=random_stream(rng.key, 5))
-        @test run!(step; rng) == expected
-        @test transition!(prepared; rng) == expected
-    end
+    same_as_julia(called(by_update!), call_numbers, 13)
+    same_as_julia(called(by_default!, (:x,)), default_numbers, 3)
 end
 
 @eval @kernel by_function!(s; rng) = begin
     $((:($name = $call) for (name, call) in pairs(CALLS))...)
     return $(Expr(:tuple, keys(CALLS)...))
 end
+# Each step with what Julia gives for it, for the checks of C++ and JAX.
+ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(called(by_function!), call_numbers),
+    by_default=(called(by_default!, (:x,)), default_numbers))
 
 @testset "the draws of one call of a Julia function come in Julia's order" begin
-    same_as_julia(called(by_function!))
+    same_as_julia(called(by_function!), call_numbers, 13)
     # A splat stands beside the named arguments in the order of the text, and its record is not copied.
     lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
     for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),
@@ -488,7 +495,8 @@ end
         @test [first(x.args) for x in statements if Meta.isexpr(x, :kr_call)] == [(:draw,), (:draw_2,)]
         @test last(statements) == call
     end
-    # A draw writes its generator alone, so a call with one after its `;` copies nothing else that it reads.
+    # This held before the arguments had Julia's order, and has to stay: a draw writes its generator alone, so
+    # before a keyword that only draws nothing else is copied, such as a table of data.
     @test last(lowered(:(s.x = weighed(extra.a; l=extra.b, k=randn(rng)))).args) == :(s.x = weighed(extra.a; l=extra.b, k=draw))
 end
 
@@ -676,12 +684,12 @@ function cpp_lines(step, streams, wanted)
 end
 
 @testset "compiled C++ takes the draws of one call in Julia's order" begin
-    wanted = call_numbers.(CALL_STREAMS)
-    for update in (by_update!, by_function!)
-        lines = cpp_lines(called(update), CALL_STREAMS, wanted)
+    for (step, numbers) in ordered_steps()
+        wanted = numbers.(CALL_STREAMS)
+        lines = cpp_lines(step, CALL_STREAMS, wanted)
         for (k, want) in enumerate(wanted)
             @test lines[("case", "$k")] == "status 0"
-            @test all(n -> parity(lines, k, "out.$n", want[n]), keys(CALLS))
+            @test all(n -> parity(lines, k, "out.$n", want[n]), Base.front(keys(want)))
             @test parity(lines, k, "out.rng.counter", want.rng.counter; exact=true)
         end
     end
@@ -723,7 +731,7 @@ end
                 hmc_dense_today=hamiltonian_monte_carlo(joint; dense..., momentum=zeros(D), uniform=.5),
                 mh=metropolis_hastings(density; position=POSITION, scale=.5, rng=random_stream(0)),
                 loop=truncated(random_stream(0)), coins=coins(random_stream(0)), addressed=addressed(random_stream(0)),
-                kept=kept(random_stream(0)), by_update=called(by_update!), by_function=called(by_function!))
+                kept=kept(random_stream(0)), map(first, ordered_steps())...)
             for (name, sampler) in pairs(sources)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
             end
@@ -752,9 +760,9 @@ end
                 values, slots = kept_reference(key, ITEMS)
                 push!(cases, join(("kept", key, values..., slots...), ' '))
             end
-            for rng in CALL_STREAMS
-                numbers = call_numbers(rng)
-                push!(cases, join(("calls", rng.key, rng.counter, numbers.rng.counter, Base.front(Tuple(numbers))...), ' '))
+            for (name, (_, numbers)) in pairs(ordered_steps()), rng in CALL_STREAMS
+                want = numbers(rng)
+                push!(cases, join(("calls", name, rng.key, rng.counter, want.rng.counter, Base.front(Tuple(want))...), ' '))
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
             # Every kind of draw from compiled Julia, for a count of the bits that differ:
