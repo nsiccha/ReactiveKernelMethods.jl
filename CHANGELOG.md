@@ -621,7 +621,7 @@ this file. An entry that breaks something a dependant relies on says
   with a cached target is given the target with the position" and, for a row
   that `data` names, "a step whose energy error is not finite is not taken".
 
-### MCLMC refuses a start that is not finite, and its tuning counts the steps not taken and sets no scale from a few positions
+### MCLMC refuses a start that is not finite, and its tuning tries the step size at the new scale, counts the steps not taken and sets no scale from a few positions
 
 - **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
   the position, the log density or its gradient is not finite.** From such a
@@ -650,30 +650,52 @@ this file. An entry that breaks something a dependant relies on says
   other. They stand after `rng`. **Breaking for Python callers of the JAX
   module that unpack its results into eight names:** there are eleven now;
   take them by name from `OUTPUTS`.
-- **Breaking: a second stage of fewer than ten positions leaves the scale**
-  that the tuning was given, as a stage of one position did. In 0.1.95 two
-  positions set it: each coordinate got half of its move from the one to the
-  other, which is near zero where the direction hardly pointed, and such a
-  coordinate hardly moved again. A step that was not taken gives no position.
-  The docstring says how long the stage should be; ten is where it begins to
-  estimate. A stage of ten positions or more gives the scale it gave.
-- **Documented: what the returned step size is after a short third stage.**
-  The numbers are not changed. With `n_length = 0` it is the size carried over
-  from the second stage, with no step taken at the new scale, and where the
-  scales of a few coordinates changed most it is far too small, by about 40
-  times on a Gaussian with one standard deviation of 100 among ones. After a
-  stage shorter than `n_averaged` it is the average over that stage's few
-  estimates. Give the third stage more steps than `n_averaged`, also where you
-  sample with the length `sqrt(d)`.
+- **Fixed: the step size that the tuning returns after a short third stage.
+  With `n_length = 0` it can be tens of times larger than before.** Where the
+  second stage set the scale, 0.1.95 divided the step size by the root mean
+  square of new scale over old, and forgot the rule's estimates. The widest
+  coordinate sets that number, and the narrowest one the step size: on a
+  Gaussian with the standard deviations 0.01, 1, 1, 1 and 1 the size came out
+  about 50 times too small, and with `n_length = 0` it was returned. With a
+  third stage of one step the size was that step's one estimate, up to ten
+  times too large. A third stage of 50 steps or more hid both.
+  - The step size and the rule's estimates are now converted to the new scale
+    by the rule's own law, and the last fifth of the second stage's steps, at
+    least five, runs at the new scale with the rule going on. No call of the
+    target is added, and the scale comes from the first four fifths.
+  - The returned size was so tried at the returned scale. In 98 of 100 runs on
+    four Gaussians it was between 0.55 and 1.4 times the size that the rule
+    settles at, after a second stage of 100 or 300 steps and no third one, and
+    up to 1.8 times it after one of 15 to 30 steps.
+  - Every tuning whose second stage sets a scale returns other digits. The
+    inputs, the outputs and what a call refuses are the same.
+  - To sample with the length `sqrt(d)`, pass `n_length = 0`: the returned
+    length is `sqrt(d)`, and the third stage is not needed for the step size.
+- **Breaking: a second stage of fewer than fifteen steps leaves the scale**
+  that the tuning was given, as a stage of one step did, and so does a longer
+  one whose first part has fewer than ten positions. In 0.1.95 two positions
+  set it: each coordinate got half of its move from the one to the other,
+  which is near zero where the direction hardly pointed, and such a coordinate
+  hardly moved again. A step that was not taken gives no position. The
+  docstring says how long the stage should be; fifteen is where it begins to
+  estimate.
+- **Fixed: a kick straight against the direction can no longer throw.** Where
+  a step of about `8 sqrt(d - 1)` or longer in the unit of the scale started
+  exactly at the mode of a round target, rounding could put the argument of a
+  `log1p` below -1, which is a `DomainError` in Julia. Such a step is now not
+  taken, as in JAX and C++.
 - **Corrected in the entry of 0.1.95 below:** it said that a test holds the
   tuned step size's energy error variance per dimension "at its target". The
   test holds it between a quarter of the target and four times it, which is
   within 26% in the step size, after stages of 2000, 20,000 and 5000 steps.
 - Tests: `test/mclmc.jl`, "a start that is not finite is refused", "the tuning
-  counts the steps it did not take, for each stage", "a second stage of fewer
-  than ten positions leaves the scale", "a step of the third stage that is not
-  taken adds no distance" and the sets of the JAX modules and of the compiled
-  C++.
+  counts the steps it did not take, for each stage", "the second stage tries
+  the step size at the scale it sets", "a second stage of fewer than fifteen
+  steps leaves the scale", "a step of the third stage that is not taken adds no
+  distance" and the sets of the JAX modules and of the compiled C++. "a step
+  evaluates the target once for each drift" now holds the number of places at
+  which a step's program calls the target: two, and a third where the start is
+  not given.
 - **Tests alone: steps that are not taken, in every form.** Until now only the
   interpreter ran one. Compiled Julia is held to the interpreter on a target
   with a wall, for the step and for a tuning whose later stages have steps of

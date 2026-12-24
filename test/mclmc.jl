@@ -57,9 +57,10 @@ end
 const STAGES = (; n_step_size=2000, n_scale=20_000, n_length=5000)
 const SHORT = (; n_step_size=2, n_scale=1, n_length=1)
 const ESTIMATING = (; n_step_size=10, n_scale=30, n_length=60)
-# At this scale and step size a step on the Gaussian ends about 1e155 from its start, where the square of the
-# distance is no Float64 number: the log density there is -Inf, and the step is not taken. So a method that is
-# compiled already runs steps that are not taken. The step size may fall by ten times and this still holds.
+# At this scale and step size no step on the Gaussian is taken: it ends about 4e154 from its start, where the square
+# of the distance is no Float64 number and the log density is -Inf. So a method that is compiled already runs steps
+# that are not taken. The step size may fall by ten times and this still holds, for another reason: the log density
+# is finite there, and the square of the force overflows in the second kick.
 const FAR = (; scale=fill(1e151, D), step_size=1e4)
 step_method(; options...) = mclmc_method(; value_and_gradient=gaussian, control=CURVATURE, position=START,
     direction=DIRECTION, rng=random_stream(0), step_size=0.4, decoherence_length=sqrt(D), options...)
@@ -156,6 +157,12 @@ end
     long = run!(KICK; step_size=1e6)
     @test long.direction ≈ e atol = 1e-12
     @test long.kinetic ≈ (D - 1) * (1e6 * norm(force) / (D - 1) + log((1 + c) / 2)) rtol = 1e-12
+    # Straight against the gradient the sum cosh δ + c sinh δ is exp(-δ), and with every term over exp(δ) it is zero
+    # for a long kick. The direction is a unit vector to rounding alone, so the sum can fall below zero, where the
+    # logarithm of Julia throws. Here the direction is longer than one by 1e-12, which no rounding hides.
+    up = normalize(START)
+    against = run!(KICK; position=up, direction=(1 + 1e-12) .* up, control=Matrix(1.0I, D, D), step_size=1e3)
+    @test against.kinetic == -Inf
     # Where the gradient is zero the direction stays and nothing is gained.
     still = run!(KICK; position=zeros(D))
     @test still.direction == DIRECTION
@@ -549,15 +556,17 @@ end
     @test kept(transition!(PREPARED_TUNING; ESTIMATING...)).not_taken == (0, 0, 0)
 end
 
-# The tuning in a ball of the radius 2, from its centre at the step size 16: the first four steps are not taken
-# (16, 8, 4.46 and 2.65 are too long), and near the wall more are not. So the first stage takes neither of its two
-# steps, and the second and the third have steps of both kinds, with positions enough for their estimates.
+# The tuning in a ball of the radius 2, from its centre at the step size 8: the first steps are not taken (8 and 4
+# are too long), and near the wall more are not. So the first stage takes neither of its two steps, and the second
+# and the third have steps of both kinds, with positions enough for their estimates. A path from the centre is a
+# straight line, whose kicks are exactly against the direction. At the step size 16 the rounding of that kick decides
+# for one direction in some hundreds whether the step is taken; at 8 the kick is too short for it.
 const BALL = mclmc_tuning_method(; value_and_gradient=ball, control=4.0, position=zeros(3), rng=random_stream(0),
-    n_step_size=2, n_scale=24, n_length=16, step_size=16.0)
+    n_step_size=2, n_scale=24, n_length=16, step_size=8.0)
 const PREPARED_BALL = prepare_julia(BALL)
 
 @testset "the interpreter and compiled Julia run the same tuning where some steps are not taken" begin
-    for key in (7, 831)
+    for key in (11, 12)
         interpreted, compiled = run!(BALL; rng=random_stream(key)), transition!(PREPARED_BALL; rng=random_stream(key))
         @test alike((:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient),
             interpreted, compiled)
@@ -609,12 +618,34 @@ end
     @test maximum(abs, base.scale .- 1) > 0.05
 end
 
-@testset "a second stage of fewer than ten positions leaves the scale" begin
+@testset "the second stage tries the step size at the scale it sets" begin
+    # One narrow coordinate, tuned from a unit scale without a third stage. The narrow coordinate sets the step size
+    # at the old scale and has a fifth of the energy error at the new one. Three texts that this set has to tell
+    # apart, by the tuning's text as plain Julia functions with the same draws: a step size divided by the root mean
+    # square of new scale over old comes out 7 to 100 times too small, and fails the first bound; one converted by
+    # the rule's law alone comes out up to 5.4 times too large, after 100 steps and after 300, and fails the second;
+    # with the last fifth of the stage at the new scale it was between 0.47 and 1.5 times the settled one.
+    narrow = (; control=Matrix(Diagonal([1e4, 1, 1, 1, 1])), position=[0.01, 0.5, -0.5, 1.0, -1.0])
+    for n in (100, 300)
+        found = map(1:200) do key
+            tuned = kept(transition!(PREPARED_TUNING; narrow..., rng=random_stream(key), step_size=0.005,
+                n_step_size=400, n_scale=n, n_length=0))
+            # What the rule settles at with that scale.
+            settled = kept(transition!(PREPARED_TUNING; narrow.control, tuned.position, tuned.scale, tuned.step_size,
+                rng=random_stream(1000 + key), n_step_size=400, n_scale=0, n_length=0))
+            tuned.step_size / settled.step_size
+        end
+        @test minimum(found) > 1 / 4
+        @test maximum(found) < 3
+    end
+end
+
+@testset "a second stage of fewer than fifteen steps leaves the scale" begin
     # Two positions gave each coordinate half of its move from one to the other as a standard deviation.
     given = [0.5, 1.0, 2.0, 1.0, 1.5]
     second(n; rng=random_stream(23)) = run!(TUNING; rng, scale=copy(given), step_size=0.4, n_step_size=0, n_scale=n,
         n_length=0)
-    for n in (2, 3, 9)
+    for n in (2, 3, 9, 14)
         out = second(n)
         @test out.scale == given
         @test out.decoherence_length == sqrt(D)
@@ -625,19 +656,28 @@ end
         @test out.position == first_stage.position
         @test out.step_size == first_stage.step_size
     end
-    out = second(10)
+    # With fifteen the scale is that of the first ten positions, and the last five steps run at it.
+    out = second(15)
     @test all(out.scale .!= given)
     @test all(s -> isfinite(s) && s > 0, out.scale)
+    # The first steps of the stage are those of a first stage of as many. Each position weighs with the size of its step.
+    first_ten = [kept(run!(TUNING; rng=random_stream(23), scale=copy(given), step_size=0.4, n_step_size=t, n_scale=0,
+        n_length=0)) for t in 1:10]
+    weights = [0.4; [stage.step_size for stage in first_ten[1:9]]]
+    centre = sum(w .* stage.position for (w, stage) in zip(weights, first_ten)) ./ sum(weights)
+    spread = sum(w .* abs2.(stage.position .- centre) for (w, stage) in zip(weights, first_ten)) ./ sum(weights)
+    @test out.scale ≈ sqrt.(spread) rtol = 1e-10
     # A step that was not taken gives no position. From the centre of the ball at the step size 16 the first four
-    # are not taken (see "a step of the third stage that is not taken adds no distance").
+    # are not taken (see "a step of the third stage that is not taken adds no distance"). Up to eighteen steps the
+    # first part has thirteen at most, and so nine positions.
     ball = mclmc_tuning_method(; value_and_gradient=walled, control=4.0, position=zeros(3), rng=random_stream(19),
         n_step_size=0, n_scale=0, n_length=0, step_size=16.0)
-    for n in 10:13
+    for n in 15:18
         stage = run!(ball; n_scale=n)
         @test stage.n_scale_failed >= 4
         @test stage.scale == ones(3)
     end
-    # A longer stage has ten positions among its steps and sets the scale, though many more fail near the wall.
+    # A longer stage has ten positions in its first part and sets the scale, though many more fail near the wall.
     stage = run!(ball; n_scale=300)
     @test 4 <= stage.n_scale_failed <= 290
     @test all(stage.scale .!= 1)
@@ -828,6 +868,11 @@ calls(f) = (CALLS[] = 0; f(); CALLS[])
         step = mclmc_method(; value_and_gradient=counted, control=CURVATURE, position=START, direction=DIRECTION,
             rng=random_stream(0), step_size=0.1, decoherence_length=sqrt(D), cached)
         @test calls(() -> run!(step)) == 2 + isnothing(cached)
+        # Its program calls the target after the drift of the row's first round, which is set apart for the log
+        # density, after the drift of the rounds that follow, and at the start where the value is not given. A row
+        # of more drifts has the same places.
+        places = count(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(getfield(step, :program)))
+        @test places == 2 + isnothing(cached)
     end
 end
 
@@ -972,7 +1017,7 @@ end
             write(joinpath(dir, "mclmc_tuning_estimating.txt"), join([written(calls.estimating) for calls in tunings], '\n'))
             write(joinpath(dir, "mclmc_tuning_lost.txt"), join([written(calls.lost) for calls in tunings], '\n'))
             # The ball: two lanes that leave different steps of one stage.
-            balls = [call_of(BALL, PREPARED_BALL; rng=random_stream(key)) for key in (7, 831)]
+            balls = [call_of(BALL, PREPARED_BALL; rng=random_stream(key)) for key in (11, 12)]
             @test allunique([call.result.n_scale_failed for call in balls])
             write(joinpath(dir, "mclmc_ball.txt"), join(written.(balls), '\n'))
             # One Python process and five compilations: the step's and the tuning's module alone and as lanes of a

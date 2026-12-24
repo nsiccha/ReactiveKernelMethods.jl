@@ -85,7 +85,7 @@ declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
 MCLMC and its tuning take such a kernel too. They draw inside the method from a
 stream, a record of a key and a counter, which is an input and an output of
-every form. The tuning's stages of 4, 12 and 8 steps are long enough for both
+every form. The tuning's stages of 4, 15 and 8 steps are long enough for both
 of its estimates.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
@@ -254,7 +254,7 @@ end
 function mclmc_tuning_row()
     (; position, control) = start_point(2)
     transition_cells(mclmc_tuning_method(; value_and_gradient=TARGET, position, control, rng=random_stream(5),
-        step_size=0.2, n_step_size=4, n_scale=12, n_length=8))
+        step_size=0.2, n_step_size=4, n_scale=15, n_length=8))
 end
 
 function riemannian_row()
