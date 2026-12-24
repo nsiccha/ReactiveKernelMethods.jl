@@ -6,6 +6,7 @@ indexes trace blocks and commits complete carries. It never retries a failed
 fit or removes a diagnostic exception from the attempted-fit ledger.
 """
 from collections import defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
@@ -51,7 +52,7 @@ def fit_key(seed, fit_id, chain, purpose):
 
 
 def fingerprint(value):
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         if any(not isinstance(k, str) for k in value):
             raise TypeError("input mapping keys must be strings")
         return digest(canonical({k: fingerprint(v) for k, v in value.items()}))
@@ -66,6 +67,21 @@ def fingerprint(value):
     shape = list(array.shape)
     array = np.ascontiguousarray(array.astype(array.dtype.newbyteorder("<"), copy=False))
     return digest(canonical(dict(dtype=array.dtype.str, shape=shape)) + array.tobytes())
+
+
+def prepared_fingerprint(prepared):
+    """What ``prepare_data`` made of a fit's inputs: every value and the structure around them.
+
+    The prepared data are a mapping but no dict, and may hold what ``fingerprint``
+    refuses in inputs: lists of records, arrays of strings, rows packed in a class
+    of the model's module. So they are read as the pytree that JAX reads. Strings
+    count as leaves, because a structure's text gives an array of them by its
+    address in memory, which another process does not repeat.
+    """
+    leaves, structure = jax.tree.flatten(dict(prepared), is_leaf=lambda x: isinstance(x, (np.ndarray, str)))
+    values = [repr(x.tolist()) if isinstance(x, np.ndarray) and x.dtype.hasobject else fingerprint(x)
+              for x in leaves]
+    return digest(canonical([str(structure), values]))
 
 
 def _signature(tree):
@@ -321,7 +337,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
             identity.update(inputs=fingerprint(job.inputs), initial=fingerprint(job.initial))
             prepared[job.fit_id] = bundle.prepare(deepcopy(job.inputs))
             initials[job.fit_id] = bundle.initial_values(job, prepared[job.fit_id])
-            identity.update(prepared=fingerprint(prepared[job.fit_id]),
+            identity.update(prepared=prepared_fingerprint(prepared[job.fit_id]),
                             initial_values=fingerprint(initials[job.fit_id]))
             signature = digest(canonical(_signature((prepared[job.fit_id], initials[job.fit_id]))))
             groups[signature].append(job)

@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from threading import Event
+from types import MappingProxyType
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ import treebars as tb
 from changed_runner import RUNNER_FILES, check_changed_files, not_installed, other_version
 from rkm_bundle import ExportBundle, FitJob
 from rkm_fits import (_environment, admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key,
-                      fit_ledger, fingerprint)
+                      fit_ledger, fingerprint, prepared_fingerprint)
 from rkm_storage import Store, output_lock
 from rkm_lanes import LaneExecutables
 from rkm_trace import TraceIndex
@@ -152,6 +153,17 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert {s.directory.name: s.manifest() for s in groups(path)} == before
     assert Store(path).manifest() == result
     tb.update_progress(progress, "Batches share one compilation and match an independent one exactly")
+
+    # The identity holds the numbers that each fit's data were prepared to: the
+    # four fits differ in `shift` alone. Prepared data can also hold what is
+    # refused in inputs: records, strings and rows packed in a class.
+    assert len({job["prepared"] for job in result["identity"]["jobs"]}) == len(four)
+    def held(number, label):
+        values = np.array([1.0, number])
+        return prepared_fingerprint(dict(records=[dict(x=values)], rows=jax.tree_util.Partial(max, values),
+                                         labels=np.array([label, "v"], dtype=object)))
+    assert fingerprint(MappingProxyType(inputs)) == fingerprint(inputs)
+    assert held(2.0, "u") == held(2.0, "u") and len({held(2.0, "u"), held(3.0, "u"), held(2.0, "w")}) == 3
 
     # A resume goes on only with the runner files the run began with. The
     # identity is compared before any fit's status is read, so a finished run
