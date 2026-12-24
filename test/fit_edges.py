@@ -20,7 +20,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import treebars as tb
-from changed_runner import RUNNER_FILES, check_changed_files
+from changed_runner import RUNNER_FILES, check_changed_files, other_version
 from rkm_bundle import ExportBundle, FitJob
 from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint
 from rkm_storage import Store, output_lock
@@ -159,7 +159,12 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert check_changed_files(lambda: run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True),
                                RUNNER_FILES) == result
     assert Store(path).manifest() == result
-    tb.update_progress(progress, "A resume is refused for a changed runner file")
+    # This model solves no ODE. What an ODE is solved with is not in its identity,
+    # and a change of it refuses nothing (test/warmuphmc_ode_bundle.py has the refusals).
+    assert "ode" not in result["identity"]["environment"]
+    with other_version("diffrax"), other_version("equinox"), patch.dict(os.environ, RK_JAX_ODE_KERNEL="off"):
+        assert run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True) == result
+    tb.update_progress(progress, "A resume is refused for a changed runner file, not for a solver the model lacks")
 
     staged = args.output / "staged"
     with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("sampling computed diagnostics")):

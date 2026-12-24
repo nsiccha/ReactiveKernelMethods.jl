@@ -13,6 +13,7 @@ import importlib.metadata
 import os
 from pathlib import Path
 import platform
+import re
 import time
 
 import jax
@@ -73,11 +74,11 @@ def _signature(tree):
                                            for a in leaves])
 
 
-def _environment():
+def _environment(bundle):
     files = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
              "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
              "rkm_compaction.py")
-    return dict(python=platform.python_version(),
+    environment = dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
                               if d.metadata["Name"].lower().replace("_", "-").startswith(("jax-cuda", "nvidia-"))},
@@ -87,6 +88,15 @@ def _environment():
                                                 for d in jax.devices()],
         host=platform.node(), system=platform.platform(), xla_flags=os.environ.get("XLA_FLAGS", ""),
         prng="threefry2x32", key_scheme="rkm-fit-key-v1", compiler_options=_compiler_options())
+    # ReactiveKernels solves a model's ODE with these two packages, and the model's module takes the choice of
+    # solver from RK_JAX_ODE_KERNEL when it is loaded. A model that imports neither is not built through them.
+    source = (bundle.directory / "model.py").read_text(encoding="utf-8")
+    solver = [n for n in ("diffrax", "equinox")
+              if re.search(rf"^\s*(import\b.*\b{n}\b|from\s+{n}\b)", source, re.MULTILINE)]
+    if solver:
+        environment.update(ode=dict(packages={n: importlib.metadata.version(n) for n in solver},
+            kernel=getattr(bundle.model, "RK_ODE_KERNEL", os.environ.get("RK_JAX_ODE_KERNEL", "auto"))))
+    return environment
 
 
 def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, lanes=None):
@@ -317,7 +327,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
             batches.append((signature, group_id, batch))
             for job in batch:
                 attempts[job.fit_id] = dict(status="pending", group=group_id)
-    identity = dict(bundle=bundle.identity, environment=_environment(), jobs=identities,
+    identity = dict(bundle=bundle.identity, environment=_environment(bundle), jobs=identities,
                     batch_size=batch_size, segment_draws=segment_draws, padding=0)
     levels = getattr(bundle, "levels", 1)
     lanes = batch_size * bundle.chains * levels if lanes is None else lanes

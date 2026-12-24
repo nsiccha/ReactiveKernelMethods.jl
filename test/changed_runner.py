@@ -1,4 +1,6 @@
-"""A resume with one byte of a runner file changed, for test/fit_edges.py and test/replica_exchange.py.
+"""A resume after something that a fit is built through has changed.
+
+For test/fit_edges.py, test/replica_exchange.py and test/warmuphmc_ode_bundle.py.
 
 A fit's restart identity holds a digest of each file that runs it: of
 ``RUNNER_FILES``, which ``rkm_fits._environment`` reads for every fit, and for
@@ -9,6 +11,7 @@ touching the package's. The code that runs is the code that was imported, and
 only the digests see the copy.
 """
 from contextlib import contextmanager
+import importlib.metadata
 from pathlib import Path
 import shutil
 import sys
@@ -51,6 +54,22 @@ def runner_copy(changed=None):
             yield
 
 
+def other_version(package):
+    """``package`` is found with another version than the installed one."""
+    version = importlib.metadata.version
+    return patch("importlib.metadata.version", lambda name: "0+other" if name == package else version(name))
+
+
+def check_refused(resume, changed):
+    """``resume()`` is refused by the restart identity. ``changed`` names what differs."""
+    try:
+        resume()
+    except ValueError as error:
+        assert str(error).startswith("restart identity mismatch"), (changed, error)
+    else:
+        raise AssertionError(f"a resume went on although {changed} had changed")
+
+
 def check_changed_files(resume, files):
     """``resume()`` is refused for a change of any one of ``files``. Returns what it gives for an equal copy.
 
@@ -64,10 +83,5 @@ def check_changed_files(resume, files):
         result = resume()
     for name in files:
         with runner_copy(name):
-            try:
-                resume()
-            except ValueError as error:
-                assert str(error).startswith("restart identity mismatch"), (name, error)
-            else:
-                raise AssertionError(f"a resume went on although {name} had changed")
+            check_refused(resume, name)
     return result

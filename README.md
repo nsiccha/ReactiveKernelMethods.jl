@@ -1597,7 +1597,7 @@ small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
 and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
 solve returned float64 there and the density failed. Put `python/` (and
-Treebars' `python/` for the lane test) on `PYTHONPATH`.
+Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
 It compares trace blocks and outcomes after warm-up and sampling interruptions
