@@ -92,6 +92,60 @@ this file. An entry that breaks something a dependant relies on says
   stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
   to them on the nine cases they cover.
 
+### A warm-up with a `stepsize_adaptation_limit` of 0 or 1 keeps the step size it searched for
+
+- **Fixed: `warmuphmc_method` with `stepsize_adaptation_limit = 1` ran every
+  transition after the first with a step size of 1,** whatever the search had
+  found. **With `stepsize_adaptation_limit = 0`** it ran with the searched
+  step size until its first restart, and with a step size of 1 from then on.
+  Both now go on with the searched step size. A limit of 2 or more gives the
+  numbers it gave; the default is 50.
+- **Why:** a chain reads the step size that dual averaging keeps at the end
+  of the transition whose number in its epoch is the limit, and at every
+  restart. The transitions that adapt are those with a number below the
+  limit, so with these two limits none has adapted before that read. The
+  average was then over no step, `log_step_bar = 0`, and its exponential
+  is 1.
+- **The rule, said once: a state of dual averaging that no update has moved
+  since its restart keeps the step size it was restarted from.**
+  `dual_averaging_averaged_step_size(state)`, new and exported, returns
+  `exp(state.log_step)` for a state with `state.m == 1` and
+  `exp(state.log_step_bar)` for every other state. For a state that
+  `dual_averaging_restart` made, `m == 1` says that no update has run; a
+  record written by hand with `m == 0` has `m == 1` after its first
+  `dual_averaging_update`. The state `dual_averaging` gives it as `average`, so
+  every chain that holds the state has the rule, and a package that calls
+  the function on a record of its own has it too. The record of the NUTS
+  segment (`dual_averaging_state`) had it already: its `averaged_step_size`
+  starts at the step size.
+- **What a limit of 2 or more keeps is unchanged, and for a small limit it
+  is not the adapted step size.** The warm-up's update is
+  `dual_averaging_update`, with the count of DynamicHMC and WarmupHMC: its
+  first update has the weight `2^-0.75` and not one, so `log_step_bar` keeps
+  weight on the zero it starts from, `prod(1 - j^-0.75 for j in 2:k+1)` after
+  `k` updates. That is 0.405 after one update, 0.228 after two, 0.103 after
+  four, 0.031 after nine and 0.0008 after 49. A limit of `L` gives `L - 1`
+  updates before the step size is kept. So a chain whose adapted steps are
+  0.01 keeps 0.065 with a limit of 2, 0.016 with a limit of 5 and 0.0100
+  with the default of 50: the fewer updates, the nearer to 1. The docstring of
+  `dual_averaging_averaged_step_size` says the same. With
+  `dual_averaging_update_used`, BlackJAX's count, the first update has the
+  weight one and nothing of the start is kept.
+- **Breaking, for a state whose fields are written by hand:** `average` of a
+  state at `m == 1` no longer reads `log_step_bar`. A caller that sets
+  `m = 1` with an average of its own and then reads `average` got the
+  exponential of that average and now gets `exp(log_step)`. Read
+  `exp(log_step_bar)` there, or give the state the `m` of the state it
+  continues.
+- **No comparison of this package with WarmupHMC runs at a limit below 2:**
+  the tests that replay WarmupHMC's windows use 50. WarmupHMC 0.3.56 reads
+  DynamicHMC's `final_ϵ` at the same two places
+  (`src/adaptive_warmup_mcmc.jl`), which is `exp(0)` for a state that no
+  update has moved, so at these two limits the two packages now differ.
+- `test/warmuphmc_inputs.jl` holds both limits on a normal target, across
+  the first restart. `test/fixed_dense.jl` holds the state and the function,
+  on the interpreter and as compiled Julia.
+
 ### A build for a new target: Riemannian HMC, and a state with its own methods
 
 - **`riemannian_hmc` is built for a new target by the code Julia already
@@ -184,6 +238,54 @@ this file. An entry that breaks something a dependant relies on says
   holds the same input's array (a copy that is not forwarded, a field or a
   record of it) now shows what was written, where it held an earlier copy. A
   method whose bindings keep the rule computes what it computed.
+
+### Dual averaging is written once, as four plain functions that a package can take
+
+- **Added: `dual_averaging_restart`, `dual_averaging_update`,
+  `dual_averaging_update_used` and `dual_averaging_averaged_step_size`,**
+  exported. They are dual averaging's arithmetic over the record of its
+  state, `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at
+  a step size, one update as Stan, DynamicHMC and WarmupHMC run it, one as
+  BlackJAX runs it, and the step size to keep. The next transition takes
+  `exp(state.log_step)`.
+- **The text is one file in plain Julia, `src/dual_averaging.jl`:** function
+  definitions with their docstrings, which name `Base` and nothing else. It
+  has no module, no `using` and no macro of this package. This package
+  includes the file with `@traceable` on each definition (`_traceable_text`
+  in `src/adaptation.jl`), so a kernel calls the functions and every form of
+  a method is printed from them. A package that wants the rule without this
+  package takes the file as it is.
+- **Changed inside, and no number of a warm-up changes.** The updates
+  `restart!`, `fit!` and `fit_used!` of the state `dual_averaging` call the
+  functions and take the fields of what they return. The step-size rule of
+  the NUTS segment and the start of its state call them too. Before, the
+  arithmetic stood twice, in the state and in two functions of the segment,
+  and a test held the two equal; `fit_used!` had no function. The state keeps
+  every quantity it kept: its fields, its settings, `step`, `average` and
+  `t`, the iteration as a float, which a method that holds the state as `da`
+  has as `da_t`.
+  `test/fixed_dense.jl` holds the functions and the state's updates against
+  the arithmetic written out, bit for bit, in `Float32` and `Float64`.
+- **Two differences from DynamicHMC at the edges,** for a package that calls
+  the functions where it called DynamicHMC's `adapt_stepsize`:
+  - **The functions check nothing.** DynamicHMC refuses an acceptance rate
+    outside 0 to 1, a NaN included, and a step size that is not positive. A
+    package that wants such a check keeps it at its call.
+  - **With a `Float32` step size the functions stay in `Float32`.**
+    DynamicHMC's root of the iteration is a `Float64` there. This sentence is
+    by reading DynamicHMC's source: DynamicHMC was not run with a `Float32`
+    step size.
+
+  For `Float64` the operations and their order are those of
+  `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
+- **The record has no field for the step size to keep.** `log_step_bar` is
+  zero until an update has run, and `dual_averaging_averaged_step_size`
+  reads the record with that in mind (the entry above). A package that read
+  DynamicHMC's `final_ϵ` and reads `exp(state.log_step_bar)` in its place
+  keeps its numbers, the 1 of a state without an update included.
+  `dual_averaging_state` and `dual_averaging_start` give the record that
+  `warmuphmc_method` runs on, as before: dual averaging's fields, and beside
+  them `averaged_step_size = step_size`, `adapting = true` and the settings.
 
 ### More than eight results of a kernel under one name
 
