@@ -484,7 +484,9 @@ which returns the texts the method is built from:
         merge(nuts_pieces(DynamicHMCRule(), metric), leaf_count)
 
 `reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that
-`observers=(leaf_count,)` gives. The texts of a subtype are DynamicHMC's, with what it merges into them.
+`observers=(leaf_count,)` gives. The texts of a subtype are DynamicHMC's, with what it merges into them:
+a subtype of another package takes DynamicHMC's kernels, so its pieces are built on `DynamicHMCRule()` or
+on `StanRule()`, and pieces built on `BlackJAXRule()` are refused under it.
 """
 abstract type NUTSRule end
 """`DynamicHMCRule()`: the stopping rule of `rule=:dynamichmc`, as a [`NUTSRule`](@ref)."""
@@ -522,6 +524,11 @@ end
 nuts_family(rule) = _nuts_rule(rule)
 nuts_family(::NUTSRule) = :dynamichmc
 nuts_family(::BlackJAXRule) = :blackjax
+# Is the rule a type of another package? Such a rule is of DynamicHMC's family,
+# whatever its method of `nuts_pieces` builds on. The refusal below tells its
+# author the two rules to build on, and does not name `nuts_family`, which is
+# not public.
+_rule_of_another_package(rule) = rule isa NUTSRule && !(rule isa Union{DynamicHMCRule,StanRule,BlackJAXRule})
 
 # The texts that a builder makes its method from: those of the rule and the
 # metric, or the `pieces` it was given; the builder's own states behind them;
@@ -539,8 +546,10 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
     isempty(foreign) || throw(ArgumentError(
         "the pieces hold the text `$(first(foreign).name)`, which is the text of another rule than this method's, " *
         "`$(repr(rule))`. A method takes its kernels and what it holds fixed from its rule and its texts from the " *
-        "pieces, so the two are of one rule: build the pieces with `nuts_pieces` on that rule, or on a rule type " *
-        "whose `nuts_family` it is"))
+        "pieces, so the two are of one rule" * (_rule_of_another_package(rule) ?
+            ". A rule type of another package takes DynamicHMC's kernels in this version: build its pieces with " *
+            "`nuts_pieces` on `DynamicHMCRule()` or `StanRule()`" :
+            ": build the pieces with `nuts_pieces` on that rule")))
     # The builder's own states come with what their author offers for reading.
     isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
@@ -590,12 +599,13 @@ Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and
         @nospecialize(observers), @nospecialize(inputs)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
-    # `layers` and `observers` extend the method; `inputs` gives an example of
-    # every input they add, as in `inputs=(; limit=0.5)`. A floating-point
-    # example takes `float_type`, on every target (`_examples`); an integer
-    # stays an integer. `pieces` takes the texts with what `merge` added to them.
-    # No example has a name that the method has (`_add_inputs!`, `_check_added`).
+    # `rule` may be a `NUTSRule`; `observers` extend the method, and so do
+    # `layers`, which are not public (kernel_extensions.jl); `inputs` gives an
+    # example of every input they add, as in `inputs=(; limit=0.5)`. A
+    # floating-point example takes `float_type`, on every target (`_examples`);
+    # an integer stays an integer. `pieces` takes the texts with what `merge`
+    # added to them. No example has a name that the method has (`_add_inputs!`,
+    # `_check_added`).
     added = _examples(T, inputs)
     pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
     only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),

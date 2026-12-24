@@ -291,6 +291,62 @@ def check_resume(gaussian, methods, output):
               "the resumed batch reproduced every trace block and outcome")
 
 
+def check_stop_before_checkpoint(gaussian, methods, output):
+    """Stop a replica batch before its first lane checkpoint is committed, then resume the run.
+
+    In two runs, at two places. The first is while the lanes are sized: that
+    comes before the batch's first lane checkpoint, and on a card it compiles
+    the stages and can raise `MemoryError`. The second is the first write of
+    arrays to the batch's folder, which is the lane checkpoint's own: the plan
+    of the lanes is known by then and nothing is committed yet. Either stop
+    must leave no manifest in the batch's folder. The resume must start that
+    batch again in its own folder and run the batch after it, and both must
+    give what a run that never stopped gives.
+    """
+    fixture = output / "early-stop"
+    fixture.mkdir(parents=True)
+    for name in ("export.json", "method.py"):
+        shutil.copyfile(gaussian / name, fixture / name)
+    (fixture / "model.py").write_text(MODEL)
+    bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=2,
+        min_completed=1, init="start", steps=4, draws=16)
+    # Two fits with batch_size 1 are two batches: the stop is in the first.
+    jobs = [FitJob(f"fit{i}", {"separation": 1.}, seed=4200 + i) for i in range(2)]
+    options = dict(batch_size=1, segment_draws=bundle.segment_length)
+    reference = run_fits(bundle, jobs, output / "never-stopped", **options)
+    assert all(a["status"] == "complete" for a in reference["attempts"].values()), reference["attempts"]
+    stops = (
+        ("while the first batch's lanes were sized", "stopped-early", MemoryError("no room for one ladder"),
+         lambda error: patch("rkm_replica.replica_lane_plan", side_effect=error)),
+        ("at the first write of the first batch's lane checkpoint", "stopped-at-the-checkpoint",
+         OSError("no room for the checkpoint"), lambda error: patch.object(Store, "write_arrays", side_effect=error)))
+    for where, name, error, stop in stops:
+        run = output / name
+        with stop(error) as stopped_at:
+            with np.testing.assert_raises_regex(type(error), str(error)):
+                run_fits(bundle, jobs, run, **options)
+            assert stopped_at.call_count == 1, (where, stopped_at.call_count)
+        stopped = fit_ledger(run)["attempts"]
+        assert stopped["fit0"]["status"] == "interrupted", stopped
+        assert stopped["fit0"]["error_type"] == type(error).__name__, stopped
+        assert stopped["fit1"]["status"] == "pending", stopped
+        # The stop left no manifest: nothing says that this batch can be continued.
+        assert not (run / stopped["fit0"]["group"] / "manifest.json").exists(), where
+        ledger = run_fits(bundle, jobs, run, resume=True, **options)
+        assert ledger["attempts"] == reference["attempts"], ledger["attempts"]
+        for job in jobs:
+            group = ledger["attempts"][job.fit_id]["group"]
+            store = Store(run / group)
+            final = store.manifest()
+            # Nothing was committed to continue from: the batch ran from its start.
+            assert "resumed_at_rounds" not in final and "lane_state" not in final
+            assert not list(store.directory.glob("*.npz"))
+            expected = Store(output / "never-stopped" / group).manifest()
+            assert final["fits"] == expected["fits"] and final["rounds"] == expected["rounds"], job.fit_id
+        print(f"stopped {where}: no manifest was left, the resume ran that batch from its start and "
+              "the batch after it, each with the trace blocks and outcomes of a run that never stopped")
+
+
 def check_centering(export, methods, output):
     bundle = ReplicaExchangeBundle(export, methods=methods, temperatures=[0, .2, 1], chains=3,
         min_completed=3, init="start", steps=6, draws=512)
@@ -324,3 +380,4 @@ if __name__ == "__main__":
         check(*paths)
         check_failure(*paths)
         check_resume(*paths)
+        check_stop_before_checkpoint(*paths)

@@ -1057,6 +1057,17 @@ centring keeps the chosen controls for the fit. Adaptive centring uses the
 retained halo to regress each state on its conditional mean, then scores
 the scale grid using gradients in the new frame. Unlike a streaming
 WarmupHMC leaf sample, this uses the same rows as the metric refit.
+
+An export of a model with centring cells and no walk states records its
+controls too: those its method was given (`warmuphmc = (; control)`), zero
+without them. They are the controls of its native checkpoint, and
+`WarmupHMCBundle` starts its chains there; `initial_control=x` sets every c
+to x. The exported start is a point of the model, and the bundle maps it
+into the sampler's frame at the controls the chains start with, so the chains
+start at that point whatever the controls. An export of such a model from
+before this record has no controls: its chains start at control zero, at its
+exported point of the model. Before, they started at that vector read in the
+sampler's frame.
 Whole-chain comparisons use up to 32 groups of walks and 500 rows per
 group. They evaluate the target in each trial frame, including the effects
 on parent coordinates. Dense exports still sample in model coordinates.
@@ -1209,7 +1220,9 @@ and retain all requested draws. This changes seeded trajectories.
 Dense metrics require quadratic space per lane. Choose `lanes >= chains`
 so that one whole fit can reach the sharing step. Lanes refill between
 rounds while the queue has work. Empty lanes at the end of a batch can
-still cost device time. `segment_evaluations` defaults to `segment_draws`
+still cost device time. On a GPU a round has at least two rows
+(`rkm_lanes.COMMAND_BUFFER_ROWS`): a batch that takes one lane runs it
+beside a row that stays idle. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
 `value_and_gradient` to `fixed_dense_method` and start each
@@ -1454,7 +1467,10 @@ queue, temperatures tuned but not yet sampled, the ladders being sampled, the
 quorum inputs and the reports, with the traces written so far. Commits are spaced
 as for other lane batches. A resume continues on the physical lane count the batch
 started with, and refuses a device that cannot fit it. On a CPU, the resumed batch
-writes the same trace blocks and outcomes as an uninterrupted one.
+writes the same trace blocks and outcomes as an uninterrupted one. The batch's first
+commit follows the sizing of its lanes. A batch that stops before it, as when the
+sizing finds no room on the card for one ladder, leaves no manifest: `resume=True`
+starts it again in the same folder and goes on to the batches after it.
 
 ## Development
 

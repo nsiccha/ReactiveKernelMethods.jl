@@ -126,6 +126,48 @@ class BundleContract(unittest.TestCase):
                     direct = bundle.initial_values(FitJob("direct", {}, 5, given), {})
                     np.testing.assert_array_equal(direct["position"], given["position"])
 
+    def test_cell_starts_and_overrides_without_walk_states(self):
+        # Centring cells and no walk states. The export records the controls
+        # its method starts at, and the exported start, a point of the model,
+        # goes into the sampler's frame at the controls the chains start with:
+        # the recorded ones, or the one given here. An export from before the
+        # record has none: its chains start at zero, and its start is mapped
+        # there like any other. The cells of this model are compiled at a
+        # control of one, so the map moves a point at zero too, and a start
+        # that was left as given would show.
+        start = [0.6, 0.2]
+        for mode in ("fixed", "adapt"):
+            for recorded in ([0.5, 0.25], None):
+                with self.subTest(mode=mode, recorded=recorded), TemporaryDirectory() as tmp:
+                    path = Path(tmp)
+                    metadata = dict(kind="warmuphmc", names=["a", "b"], dtype="float64",
+                        start=start, indices=[1, 2], state_spec={}, segment_length=5,
+                        settings=dict(segment_evaluations=3, n_draws=5, centering=mode))
+                    if recorded is not None:
+                        metadata["initial_control"] = recorded
+                    (path / "export.json").write_text(json.dumps(metadata))
+                    (path / "model.py").write_text(MODEL)
+                    (path / "method.py").write_text("QUANTITIES = ('trace_count',)\nSYNC_WHEN = 0\n")
+                    (path / "centering.py").write_text("def inverse(q, control):\n    return q + 1.0 - control\n")
+                    for c in (None, 0.0, 0.25, 1.0):
+                        wanted = (recorded or [0.0, 0.0]) if c is None else [c, c]
+                        bundle = WarmupHMCBundle(path, chains=2, init="start", initial_control=c)
+                        self.assertEqual(bundle.n_controls, 2)
+                        initial = bundle.initial_values(FitJob("start", {}, 5), {})
+                        np.testing.assert_array_equal(initial["control"], [wanted, wanted])
+                        point = np.asarray(start) + 1.0 - np.asarray(wanted)
+                        np.testing.assert_allclose(initial["position"], [point, point])
+                        given = dict(position=np.ones((2, 2)), inverse_mass=np.ones((2, 2)))
+                        direct = bundle.initial_values(FitJob("direct", {}, 5, given), {})
+                        np.testing.assert_array_equal(direct["position"], given["position"])
+                    if recorded is None:
+                        # No control and a control of zero are one start.
+                        starts = [WarmupHMCBundle(path, chains=2, init="start", initial_control=c)
+                                  .initial_values(FitJob("start", {}, 5), {}) for c in (None, 0.0)]
+                        np.testing.assert_array_equal(starts[0]["position"], starts[1]["position"])
+                        np.testing.assert_array_equal(starts[0]["control"], np.zeros((2, 2)))
+                        self.assertFalse(np.allclose(starts[0]["position"], [start, start]))
+
     def test_malformed_exports_are_refused_alike(self):
         cases = ((dict(kind="other"), "kind differs|not a warmuphmc method"),
                  (dict(names=[]), "nonempty and unique"), (dict(names=["a", "a"]), "nonempty and unique"),

@@ -188,6 +188,8 @@ After `using ReactiveKernelMethods` a package writes the five exported names alo
 
 `reactive_nuts_method(; value_and_gradient, rule=CountedRule())` is then the method that `observers=(leaf_count,)` gives, and observers that its caller adds run behind the rule's own. The method can choose by the metric as well, as in `nuts_pieces(::CountedRule, ::Val{:dense})`.
 
+A rule type of another package takes DynamicHMC's kernels in this version, whatever its pieces are built on. So its pieces are built on `DynamicHMCRule()`, as those of `CountedRule` are, or on `StanRule()`, whose texts are DynamicHMC's with another test of a turn. Pieces built on `BlackJAXRule()` are refused under such a type where the method is built. A method of BlackJAX's rule takes an observer by the keyword, as in `reactive_nuts_method(; value_and_gradient, rule=:blackjax, observers=(leaf_count,))`.
+
 ```@eval kernels
 files("Every text of this page, with its tests" => "test/extensions.jl")
 ```

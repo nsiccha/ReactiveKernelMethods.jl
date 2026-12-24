@@ -29,6 +29,10 @@ _REPORT = ("phase", "draw_index", "restarts", "window_index", "warmup_divergence
            "warmup_depths", "sampling_depths", "gate_restarts")
 
 
+# A chain has ended from this phase code on: completed, then exhausted.
+_ENDED = 4
+
+
 def _where(mask, new, old):
     def pick(n, o):
         if jax.dtypes.issubdtype(n.dtype, jax.dtypes.prng_key):
@@ -54,6 +58,30 @@ def _scatter(states, rows, moved):
 # of the pretest model (80 lanes, 1,205 coordinates).
 COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
                    "xla_gpu_graph_min_graph_size": 1}
+
+# The fewest rows of a round that is compiled with `COMMAND_BUFFERS`. The
+# replica scheduler has kept two rows since it first narrowed its rounds on a
+# card, with the words "at width one the CUDA command-buffer round can corrupt
+# an otherwise valid phase". No measurement behind those words is kept, and
+# none was made of the round of `run_lanes`: the corruption is unmeasured
+# there. Until it is measured, no round is compiled at one row where the
+# options apply. `round_rows` gives a single lane an idle row beside it, and
+# the replica scheduler narrows no further than this on any backend.
+COMMAND_BUFFER_ROWS = 2
+
+
+def command_buffered():
+    """Whether a round compiled in this process takes `COMMAND_BUFFERS`: on a GPU."""
+    return jax.default_backend() == "gpu"
+
+
+def round_rows(lanes):
+    """The rows a round of `lanes` lanes is compiled and run at.
+
+    `lanes`, and at least `COMMAND_BUFFER_ROWS` where `COMMAND_BUFFERS` apply.
+    A row beyond `lanes` is idle: no chain is assigned to it.
+    """
+    return max(lanes, COMMAND_BUFFER_ROWS) if command_buffered() else lanes
 
 
 # Where the quorum's admission runs: a platform name, or None for JAX's
@@ -127,7 +155,8 @@ class LaneExecutables:
     """Compiled lane operations for one bundle, batch of fits and lane count.
 
     On a GPU the round is compiled with `COMMAND_BUFFERS` unless
-    `command_buffers=False`.
+    `command_buffers=False`. With them it takes at least `COMMAND_BUFFER_ROWS`
+    rows of lanes: `round_rows` says how many rows a number of lanes needs.
     """
 
     def __init__(self, bundle, segment_draws, *, command_buffers=True):
@@ -205,7 +234,7 @@ class LaneExecutables:
         # updates them in place, so the card never holds two copies.
         self.start = compiled(start, donate_argnums=1, compiler_options=deterministic)
         options = dict(deterministic)
-        if command_buffers and jax.default_backend() == "gpu":
+        if command_buffers and command_buffered():
             options.update(COMMAND_BUFFERS)
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
         self.judge = compiled(judge, compiler_options=deterministic)
@@ -313,6 +342,9 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
               on_commit=None, saved=None):
     """Run every chain of `jobs` (one FitJob each) on at most `lanes` lanes.
 
+    A round has `round_rows` rows: where `COMMAND_BUFFERS` apply, a single
+    lane has an idle row beside it.
+
     `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
     root keys. Returns per-fit traces (block references), outcomes and timing.
 
@@ -332,13 +364,15 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
                                "checkpoint")}
     ids = [j.fit_id for j in jobs]
     F, C = len(ids), bundle.chains
-    L = min(lanes, F * C)
+    used = min(lanes, F * C)
+    # A single lane on a card has an idle row beside it (`COMMAND_BUFFER_ROWS`).
+    L = round_rows(used)
     started_at = time.perf_counter()
     stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *[prepared[i] for i in ids])
     starts = jax.tree.map(lambda *xs: jnp.stack(xs), *[initials[i] for i in ids])   # (F, C, ...)
     chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
     width = bundle.segment_evaluations or segment_draws
-    if bundle.kind == "fixed_dense" and (L < C or width > segment_draws):
+    if bundle.kind == "fixed_dense" and (used < C or width > segment_draws):
         raise ValueError("fixed_dense needs lanes >= chains and segment_draws >= segment_evaluations")
     # Keep compiled functions, never data or chain states, across batches.
     signature = (L, segment_draws, jax.default_backend(), jax.config.jax_enable_x64,
@@ -362,7 +396,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     timing["initialize"] += time.perf_counter() - started_at
 
     def assign(states):
-        free = deque(l for l in range(L) if not busy[l])
+        # Among the lanes: a row beyond them stays idle.
+        free = deque(l for l in range(used) if not busy[l])
         take = []
         while free and queue:
             f, c = queue.popleft()
@@ -396,9 +431,19 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
 
     commit = Commits(on_commit, checkpoint, timing)
 
-    # Every lane starts with the first fit's first chain as a placeholder state.
+    # Every lane starts with a placeholder state: the first fit's template in
+    # the phase of a chain that has ended, which a round leaves as it is. A
+    # lane that is assigned a chain takes that chain's fresh state whole; a
+    # row that never is (`round_rows`) stays idle.
     t0 = time.perf_counter()
-    template = unchecked(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
+    phase = bundle.module.QUANTITIES.index("phase")
+
+    def placeholder(_):
+        state = bundle.template(prepared[ids[0]], segment_draws)
+        code = jnp.asarray(_ENDED, bundle.module.READERS[phase](state)[1].dtype)
+        return bundle.module.WRITERS[phase](state, code)
+
+    template = unchecked(placeholder)(jnp.arange(L))
     if saved is None:
         states = assign(template)
         jax.block_until_ready(states)
@@ -507,7 +552,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         timing["device"] += time.perf_counter() - admitted
         # Release lanes whose chain ended or was left out while it ran, or whose
         # fit settled, with each chain's report.
-        release = busy & ((fields["phase"] >= 4) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])
+        release = busy & ((fields["phase"] >= _ENDED) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])
         if np.any(release):
             names = _REPORT + tuple(n for n in _CENTRING_REPORT + _RISING_REPORT
                                     if n in bundle.module.QUANTITIES)
@@ -534,7 +579,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     allocation = None if memory is None else dict(argument_bytes=memory.argument_size_in_bytes,
         output_bytes=memory.output_size_in_bytes, temporary_bytes=memory.temp_size_in_bytes,
         alias_bytes=memory.alias_size_in_bytes)
-    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L,
+    # `lanes` counts the lanes that chains ran on, not the rows of the round.
+    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=used,
                 allocation=allocation, reused=reused, compilations=compilations)
 
 
