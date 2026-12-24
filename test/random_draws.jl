@@ -504,6 +504,10 @@ ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(
         [string(:(value = rng.counter)), string(:(s.x = weighed(0.0; l=value, k=draw)))]
     @test texts(:(weighed(extra.rng.counter; k=randn(extra.rng)))) ==
         [string(:(value = extra.rng.counter)), string(:(s.x = weighed(value; k=draw)))]
+    # A `;` with nothing after it changes neither: the first call has no keyword, and the second has one.
+    @test texts(:(weighed(rng.counter, randn(rng);))) ==
+        [string(:(value = rng.counter)), string(:(s.x = weighed(value, draw;)))]
+    @test last(texts(:(weighed(k=rng.counter, randn(rng);)))) == string(:(s.x = weighed(k=rng.counter, draw;)))
     # This held before the arguments had Julia's order, and has to stay: a draw writes its generator alone, so
     # before a keyword that only draws nothing else is copied, such as a table of data.
     @test last(lowered(:(s.x = weighed(extra.a; l=extra.b, k=randn(rng)))).args) == :(s.x = weighed(extra.a; l=extra.b, k=draw))

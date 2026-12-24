@@ -253,10 +253,11 @@ end
 # with a name that stands alone before the `;`, as `n` in `f(n; k=step!(z))`, in
 # `f(n, k=step!(z))` and in `f(n, step!(z); k=1)`, and with a field one dot deep,
 # if the call has no dot. A keyword `a=n` written with a comma is such a name
-# where the call has no `;`. The arguments of `f.(...)` are a tuple.
+# where the call has no `;`. A `;` with nothing after it is as none. The arguments
+# of `f.(...)` are a tuple.
 function _is_read_by_call(call, a)
     call.head in (:call, :tuple) || return false
-    split = any(b -> Meta.isexpr(b, :parameters), call.args)
+    split = any(b -> Meta.isexpr(b, :parameters) && !isempty(b.args), call.args)
     split || any(b -> Meta.isexpr(b, :kw), call.args) || return false
     Meta.isexpr(a, :kw, 2) && (split ? (return false) : (a = last(a.args)))
     Meta.isexpr(a, :..., 1) && (a = only(a.args))
