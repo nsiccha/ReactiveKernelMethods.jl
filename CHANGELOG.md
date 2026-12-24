@@ -457,6 +457,39 @@ this file. An entry that breaks something a dependant relies on says
   pair already, with "supply either an RNG or its random variates".
 - Test: `test/lbfgs_method.jl`, "a path from a start that is drawn".
 
+### Prepared data that is equal in every fit of a batch enters the compiled round once
+
+- **Prepared data that is equal in every fit of a batch is passed to the
+  compiled round once,** without a row for each fit, in `run_lanes` and in the
+  replica scheduler. **Breaking: for the same seeds the draws can differ from
+  0.1.95,** on a CPU as on a card, also for a batch of one fit, which shares
+  everything: a round that takes an array once is another program than one
+  with a row for each fit, and an array of floats that enters a matrix product
+  can be summed in another order. They are draws of the same posterior. No run
+  has shown the difference on a CPU either way. For a replica batch on a card
+  there is a second cause. The sizing of its lanes counted every prepared
+  array for every lane and now counts a shared one once, so a batch whose
+  lanes did not all fit can be given more of them. The number of lanes decides
+  which temperatures warm up together and in which order chains reach their
+  quorum, so other chains can be admitted.
+  - **What counts as equal:** the type, shape and bytes of each array that
+    `prepare_data` returns, after the cast to the export's precision. There is
+    no tolerance, and the arrays need not be one object. `0.0` beside `-0.0`,
+    or a NaN with other bits, is stacked as before. A `model.py` that
+    ReactiveKernels wrote, as in every export of `export_brm_method`, keeps
+    its prepared numbers in one array for each type, which is shared or
+    stacked whole: with an outcome of counts that differs between the fits,
+    the index arrays are stacked too.
+  - **Compilations:** a kept round is kept for the arrays it shares. A study
+    whose batches differ in which arrays happen to be equal compiles one round
+    for each case, where it compiled one. No setting turns the rule off.
+  - **New in a batch's manifest:** `shared_inputs`, the names of the inputs
+    that were passed once. In a replica batch's `lane_plan`,
+    `shared_prepared_bytes` is new, and `prepared_bytes_per_lane` counts a
+    lane's own arrays alone.
+  - A changed runner file stops a resume of outputs that an older release
+    wrote; see "Fits from Python" above.
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:

@@ -170,6 +170,20 @@ def test_indexed(module):
         assert_tree(jax.jit(module.transition)(wide, index, rhs), want)
 
 
+def raised_text(call):
+    """What `call` raised, with the errors it was raised from, or `None` where it returned."""
+    try:
+        jax.block_until_ready(call())
+        jax.effects_barrier()
+    except Exception as raised:
+        texts = []
+        while raised is not None and len(texts) < 8:
+            texts.append(f"{type(raised).__name__}: {raised}")
+            raised = raised.__cause__ or raised.__context__
+        return "\n".join(texts)
+    return None
+
+
 def test_side_at(module):
     # `sides[left]` in the kernel's text, emitted with an example whose place
     # is 2. The part read is the one at the place of the call.
@@ -179,6 +193,13 @@ def test_side_at(module):
             for run in (module.transition, jax.jit(module.transition)):
                 result, = run(sides, jnp.int64(place))
                 np.testing.assert_array_equal(np.asarray(result), expected)
+        # A place outside the record is Julia's bounds error, raised by the
+        # module's check, and not a part: without the check an array indexed
+        # at `left - 1` gives the last part at 0 and, clamped, at 3.
+        for place in (0, 3):
+            for run in (module.transition, jax.jit(module.transition)):
+                text = raised_text(lambda: run(sides, jnp.int64(place)))
+                assert text is not None and "tuple index out of bounds" in text, (place, text)
     except Exception:
         # What the module wrote where it reads the part.
         print("side_at.py, the lines that name `sides` or `left`:")

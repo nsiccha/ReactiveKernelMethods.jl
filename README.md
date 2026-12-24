@@ -987,12 +987,17 @@ coordinate and the gradient there leave the `Float32` range at the same point.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
-frame allocates under either score, most of it in the leaf score that every
-adaptive warm-up runs: 372448 to 443136 bytes a round of 64 evaluations with
-every cell scored as a block of one, and 4880 to 5120 bytes more with the
-block's score (one block of two cells, Float64, the first window's six
-rounds). Without a frame the same rounds allocate nothing in four of six and
-29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+frame allocates under either score. The numbers of this paragraph were taken
+on 22 December 2026, before 0.1.95, and the round has not been measured
+since: 372448 to 443136 bytes a round of 64 evaluations with every cell
+scored as a block of one, most of it in the leaf score that every adaptive
+warm-up runs, and 4880 to 5120 bytes more with the block's score (one block
+of two cells, Float64, the first window's six rounds); without a frame the
+same rounds allocated nothing in four of six and 29440 bytes in two. The leaf
+score has gone from 5,248 to 336 bytes since (2 cells, 11 candidates, the
+kernel prepared alone; see the changelog of 0.1.95), so a framed round
+allocates far less today than these numbers say.
+`benchmark/centering/round_bytes.jl` measures all three.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
 location and log scale once more per scored leaf, and computes each cell's
 spectral log scale once more; that benchmark has no such frame.
@@ -1215,9 +1220,31 @@ policy remain with the consumer. Preparation runs once per fit. Compatible
 prepared shapes, dtypes and static values are grouped, sorted by fit ID and
 batched as fits × chains. Each fit owns its quorum and tuning. No padding is
 used; a final smaller batch compiles at its actual size. Duplicate IDs fail.
-Batches with the same prepared shapes and length share one compilation. The
-bundle keeps it for later `run_fits` calls in the same process, so a study that
-calls the runner repeatedly should reuse one bundle object.
+Prepared data that is equal in every fit of a batch is passed to the compiled
+round once, without a row for each fit: an index array that every fit shares
+then indexes as in a single fit. Data that differs is stacked over the fits. A
+batch of one fit shares everything. The two layouts are two programs, so the
+draws for the same seeds can differ between them. The batch manifest's
+`shared_inputs` names the inputs that were passed once.
+
+What is compared is each array that `prepare_data` returns, after the cast to
+the export's precision, by its type, shape and bytes. There is no tolerance,
+and the arrays need not be one object. `0.0` beside `-0.0`, or a NaN with other
+bits, counts as different; the array is then stacked and only the saving is
+lost. A `model.py` that ReactiveKernels wrote, as in every export of
+`export_brm_method`, keeps its prepared numbers in one array for each type.
+There all inputs of a type are shared or none is. With an outcome of reals that
+differs between the fits, the index arrays are passed once and the covariates
+are stacked; with an outcome of counts, held in the type of the indices, the
+index arrays are stacked too. A `prepare_data` that returns a dict of arrays has
+each compared by itself.
+
+Batches with the same prepared shapes and length use one compilation if the same
+arrays are shared in each. A study whose batches differ in whether an array
+happens to be equal compiles one round for each case, and no setting turns the
+rule off. The bundle keeps a compiled round for later `run_fits` calls in the
+same process, so a study that calls the runner repeatedly should reuse one
+bundle object.
 
 `fixed_dense_method` advances every active chain by one leapfrog evaluation
 at a time using RKM's BlackJAX NUTS rule. A tree can cross a round boundary.
@@ -1484,6 +1511,15 @@ writes the same trace blocks and outcomes as an uninterrupted one. The batch's f
 commit follows the sizing of its lanes. A batch that stops before it, as when the
 sizing finds no room on the card for one ladder, leaves no manifest: `resume=True`
 starts it again in the same folder and goes on to the batches after it.
+
+Prepared data that is equal in every fit of a replica batch is passed once
+here too, by the same rule, and named in the manifest's `shared_inputs`: the
+warm-up's lanes, the ladders of a sampling segment and the sizing of the lanes
+take it without a lane axis. The sizing counts it once where it counted it for
+every lane, so on a card a batch can be given more physical lanes than before,
+and with them another order of its temperatures. The manifest's `lane_plan` has
+the bytes of a lane's own inputs as `prepared_bytes_per_lane` and those of the
+shared inputs as `shared_prepared_bytes`.
 
 ## Development
 
