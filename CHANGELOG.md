@@ -16,9 +16,11 @@ this file. An entry that breaks something a dependant relies on says
 - A counted loop can leave a quantity current on some ways into a round only:
   current on the way into the loop and stale after a round that wrote what it
   is computed from, or the other way round. Where every round reads the
-  quantity before it writes, and what follows the loop reads it on every path,
-  `resolve_method` now computes it before the loop and at the end of a round,
-  at one place each, and the loop is one loop. Up to 0.1.95 the first round
+  quantity before it writes, and what follows the loop in the same block reads
+  it on every path, `resolve_method` now computes it before the loop and at
+  the end of a round, at one place each, and the loop is one loop. The block
+  is the arm of a branch, the body of a loop or the whole method, and the
+  outputs count as read at the method's end. Up to 0.1.95 the first round
   stood apart from the later ones as a second copy of the round, and with
   `cache_mode=:auto` a method that no copy could schedule kept a run-time
   flag for the quantity.
@@ -29,18 +31,45 @@ this file. An entry that breaks something a dependant relies on says
   error it can have been called where `run!` had not reached it: a count
   below zero is refused where the loop is reached, and a quantity that was
   not current on the way in has been computed before the loop by then.
-- Scheduled as before: a quantity computed from the loop's index, which the
-  next round writes first; and a round that on some path writes what the
-  quantity is computed from before it has read the quantity.
-- Of the package's own programs one changes, the NUTS segment without cached
-  values (`nuts_segment_inputs(method; cached=false)`, and
-  `nuts_segment_kernel` and the C++ source with `cached=false`). A transition
-  reads the log density and the gradient before it writes the position, and
-  the outputs read both after the loop. Both are computed once before the
-  loop of transitions, where 0.1.95 set the first transition apart. The
-  target is called as often as before on every path, also in a segment of no
-  transitions. The segment with cached values, the default, is unchanged, and
-  so is every stored program of `generated/samplers/programs`.
+- Scheduled as before:
+  - a quantity computed from the loop's index, which the next round writes
+    first;
+  - a round that on some path writes what the quantity is computed from
+    before it has read the quantity;
+  - a round that on some path, before it has read the quantity, copies it, or
+    a field with an equation that it is computed from, into another field with
+    an equation: what the copy leaves depends on whether its source is
+    current;
+  - a loop that ends the arm of a branch where the read stands after the
+    branch.
+- Three of the package's own programs change. Each calls its kernels as often
+  as before on every path and with the same arguments, so no number of a run
+  differs. Only the places move.
+  - **The NUTS segment without cached values**
+    (`nuts_segment_inputs(method; cached=false)`, and `nuts_segment_kernel`
+    and the C++ source with `cached=false`). A transition reads the log
+    density and the gradient before it writes the position, and the outputs
+    read both after the loop. Both are computed once before the loop of
+    transitions, where 0.1.95 set the first transition apart. That holds for
+    a segment of no transitions too.
+  - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
+    reads is computed after the drift before it, at the end of a round of the
+    step's row of kicks and drifts. In 0.1.95 it was computed at the start of
+    each round after the first, and before the last kick. The target still
+    stands at two places: the first round is set apart as before, for the log
+    density, which is read after the row and in no round.
+  - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
+    hold such a step. The target stands at seven places as before, one of
+    them before the first stage.
+- Unchanged are the NUTS segment with cached values, which is the default,
+  every stored program of `generated/samplers/programs`, and the rounds of the
+  two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a
+  warm-up takes the log density and the gradient as values and has both
+  current at its end on every path: a leaf computes them at its new position,
+  and the start of a half and the end of a transition copy them together with
+  the position. So the ways into a round do not differ in them, and nothing
+  else that has an equation is read after that loop. The loops of the
+  centring transport read no quantity with an equation.
 - A program with `cache_mode=:auto` whose loop is now scheduled without a
   flag has an empty `cache_flags` where it named the quantity.
 - `mclmc_tune!` no longer reads the log density and the gradient before its

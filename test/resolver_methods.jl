@@ -182,6 +182,13 @@ end
     full_program = resolve_method(uncached; valid=with_cached, outputs=segment_outputs)
     @test program_text(lean_program) ==
         program_text(R._resolve_program(uncached, without_cached, segment_outputs, :static, (), R._Scheduling()))
+    # The shape: one loop of transitions with the target at the place it has
+    # with both values at entry, and one place more before that loop. With the
+    # first transition set apart, which gives the same calls and the same
+    # outputs, no place would stand outside a loop.
+    places(program) = [s.regions for s in resolved_kernel_sites(program) if s.kernel === :eval]
+    @test map(first, only(places(full_program))) == (:repeat, :while_body, :while_body)
+    @test places(lean_program) == [(), only(places(full_program))]
     three_columns = (randn(Xoshiro(20261224), d, 3), rand(Xoshiro(1), Bool, depth, 3), rand(Xoshiro(2), (1 << depth) - 1, 3),
         rand(Xoshiro(3), depth, 3))
     for transitions in (0, 1, 3)
