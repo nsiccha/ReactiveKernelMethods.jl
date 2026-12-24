@@ -186,12 +186,14 @@ mutable struct _BuildFacts
     fixed::Dict{Symbol,Any}          # a name in a held state's record whose field an equation of that state fixed => the `_Built`
     kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
     returned::Vector{Any}            # each copy that gives a field which the build knows its own value again (`_KnownAgain`)
+    left_out::Vector{Pair{Symbol,Symbol}} # each field that a copy left out => the name that its source has for it (`_LeftOut`)
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Any[], (), nothing)
+    Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
+    Any[], (), nothing)
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -916,7 +918,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # `nothing`, and a table of `constants` alone, is no value of the run.
     outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
         for (n, record) in env.records if !(record isa _KernelBank))
-    bodies = _join_parts!(ctx, bodies, outputs)
+    bodies = _join_parts!(ctx, _check_left_out!(ctx, bodies, outputs), outputs)
     bodies, rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename
     bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
@@ -970,7 +972,8 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
         record isa _KernelBank || get!(results, n, record)
     end
     results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, x) : x for (n, x) in results)
-    (body,), rename = _merge_copies!(ctx, _join_parts!(ctx, MethodInstruction[body], results))
+    bodies = _join_parts!(ctx, _check_left_out!(ctx, MethodInstruction[body], results), results)
+    (body,), rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename
     check(body)
     MethodSpec(method_graph(ctx, body), body), Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in results),

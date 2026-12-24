@@ -908,6 +908,55 @@ this file. An entry that breaks something a dependant relies on says
   not for a named tuple that the method computes.
 - Tested in `test/random_draws.jl` and `test/update_syntax.jl`.
 
+### A copy that leaves out a field which has a value by then is refused
+
+- **Breaking: such a method is no longer built.** A state that another state
+  holds can have a field which only its updates give a value, as `seen` of
+
+  ```julia
+  @kernel noted(total) = begin
+      note!(x) = begin
+          total += x
+          seen = x
+      end
+  end
+  ```
+
+  A copy between two such states, `copy!(b, a)` or `b = a`, takes the fields
+  that have a value where it stands in the text. In
+
+  ```julia
+  note!(b, x)
+  for i in 1:n
+      if i > 1
+          copy!(b, a)
+      end
+      note!(a, x + i)
+  end
+  out = b.seen
+  ```
+
+  the first value of `a.seen` stands below the copy, so the copy left `seen`
+  out in every round. The build now refuses the method where `b.seen` is read
+  after such a copy, or asked for as an output, before it takes another
+  value.
+- **What 0.1.95 returned:** `out` was the value that `b.seen` had before the
+  loop, and not the one of the last copy. Nothing said so.
+- The same without a loop: `snap = a` above the first `note!(a, x)`, then
+  `copy!(snap, a)` below it, and a read of `snap.seen`. From example inputs
+  such a method was refused up to 0.1.95 too, in words about the layout of
+  `snap_seen`, which did not name the copy.
+- **What to change:** give the field of both states a value above the first
+  copy, here with `note!(a, x)` or an update that sets it. The copy then
+  takes it in every round.
+- The build asks which statements can run before the copy, and not whether
+  they do. Where a condition of the run keeps the copy from every round in
+  which the field has a value, 0.1.95 was right, and the text is refused too.
+- What is built as before: a method that does not read the field after the
+  copy, or gives it another value first. No method of the package has such a
+  copy.
+- Tested in `test/update_syntax.jl`.
+
 ### An update can call the function whose name it assigns
 
 - A free update such as

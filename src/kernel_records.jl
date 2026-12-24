@@ -196,7 +196,8 @@ end
 # field whose two equations differ is copied by value. This is the one place where a
 # copy leaves out a pair: one name for both, or a name that has no quantity. What
 # the build knows of such a name was asked before (`_kernel_copy_known!`), so what is
-# left has no value: no statement built so far reads it or gives it one.
+# left has no value: no statement built so far reads it or gives it one. One that is
+# built later can run earlier, in a loop, so the copy notes the pair (`_left_out!`).
 function _record_lanes(ctx, outputs, inputs)
     lanes, forced = Pair{Symbol,Symbol}[], Symbol[]
     pairs = Dict{Symbol,Symbol}()
@@ -227,9 +228,10 @@ end
 
 function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
     lanes, differing = _record_lanes(ctx, outputs, inputs)
-    isempty(lanes) && return Sequence()
+    marks = _left_out!(ctx, outputs, inputs)
+    isempty(lanes) && return Sequence(marks...)
     Sequence(Materialize.(unique!([forced; differing]))...,
-        CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))))
+        CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))), marks...)
 end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src))
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src)
@@ -744,14 +746,15 @@ function _check_returned(ctx, bodies)
         end
         _known_after!(ctx, held, body)
     end
-    MethodInstruction[_without_marks(body) for body in bodies]
+    MethodInstruction[_without_marks(_KnownAgain, body) for body in bodies]
 end
-_without_marks(x::MethodInstruction) = x
-_without_marks(x::Sequence) =
-    Sequence(MethodInstruction[_without_marks(i) for i in x.instructions if !(i isa _KnownAgain)])
-_without_marks(x::Choose) = Choose(x.condition, _without_marks(x.yes), _without_marks(x.no))
-_without_marks(x::Repeat) = Repeat(x.count, _without_marks(x.body), x.index)
-_without_marks(x::While) = While(x.condition, _without_marks(x.body), isnothing(x.test) ? nothing : _without_marks(x.test))
+_without_marks(M, x::MethodInstruction) = x
+_without_marks(M, x::Sequence) =
+    Sequence(MethodInstruction[_without_marks(M, i) for i in x.instructions if !(i isa M)])
+_without_marks(M, x::Choose) = Choose(x.condition, _without_marks(M, x.yes), _without_marks(M, x.no))
+_without_marks(M, x::Repeat) = Repeat(x.count, _without_marks(M, x.body), x.index)
+_without_marks(M, x::While) =
+    While(x.condition, _without_marks(M, x.body), isnothing(x.test) ? nothing : _without_marks(M, x.test))
 
 # `held` are the names that hold a value which the build knows, wherever the run comes from. Each statement changes it
 # to what they hold after the statement, and a mark asks it.
@@ -817,6 +820,183 @@ function _known_after!(ctx, held, x::While)
 end
 _now_holds!(held, n::Symbol, @nospecialize(value)) = (value === _not_built ? delete!(held, n) : (held[n] = value); held)
 _known_both!(held, other) = filter!(p -> get(other, first(p), _not_built) === last(p), held)
+
+# ---- A field that a copy left out ----------------------------------------
+
+# `copy!(b, a)` leaves out a field that nothing has given a value where the copy is built (`_record_lanes`): `a.seen`,
+# where the first statement that assigns it stands further down. In a loop that statement has run by the next round.
+# The copy then leaves `b.seen` as it was, and whoever reads it gets the value of a round before, or none. The same
+# without a loop, where `b.seen` is the name without a value: `snap = a` stands above the first value of `a.seen` and
+# `copy!(snap, a)` below it.
+#
+# Giving the field its value takes the copy once more, with the names of the whole method. This version refuses such a
+# method, and no other. The copy leaves a mark where it stands, for the entries `first` to `last` of
+# `_BuildFacts.left_out`, and the finished body is walked. It is refused where the source can have a value at the copy
+# and the target is read, or returned, before it takes another one.
+struct _LeftOut <: MethodInstruction
+    first::Int
+    last::Int
+end
+_each_write(f, ::_LeftOut) = nothing
+# The marks for the pairs of a copy that `_record_lanes` leaves out: one mark, or none.
+function _left_out!(ctx, outputs, inputs)
+    facts, before = ctx.build, length(ctx.build.left_out)
+    for (d, n) in zip(outputs, inputs)
+        d === n || (_declared(ctx, n) && _declared(ctx, d)) || push!(facts.left_out, d => n)
+    end
+    last = length(facts.left_out)
+    last == before ? () : (_LeftOut(before + 1, last),)
+end
+
+# What can be where the walk stands.
+struct _Gaps
+    given::Set{Symbol}           # the names that a statement can have given a value
+    open::Dict{Symbol,Symbol}    # a field that a copy can have left as it was => the name that its source has for it
+    held::Set{Symbol}            # the names with an equation that hold what a statement gave them, wherever the run comes from
+end
+Base.copy(at::_Gaps) = _Gaps(copy(at.given), copy(at.open), copy(at.held))
+# Either of two ways to come here. Whether that adds to `at` what it did not have.
+function _either!(at::_Gaps, other::_Gaps)
+    before = (length(at.given), length(at.open), length(at.held))
+    union!(at.given, other.given)
+    foreach(((d, n),) -> get!(at.open, d, n), other.open)
+    intersect!(at.held, other.held)
+    before != (length(at.given), length(at.open), length(at.held))
+end
+
+struct _GapWalk{C}
+    ctx::C
+    readers::Dict{Symbol,Vector{Symbol}}     # a name => those whose equation reads it
+end
+function _GapWalk(ctx)
+    readers = Dict{Symbol,Vector{Symbol}}()
+    for q in ctx.quantities
+        isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
+    end
+    _GapWalk(ctx, readers)
+end
+_has_equation(w::_GapWalk, n::Symbol) = _declared(w.ctx, n) && !isnothing(_quantity(w.ctx, n).kernel)
+# The field left as it was that a read of `n` comes to, by itself or through equations, or `nothing`.
+function _gap_behind(w::_GapWalk, at::_Gaps, n::Symbol, seen=Set{Symbol}())
+    haskey(at.open, n) && return n
+    (n in seen || n in at.held || !_has_equation(w, n)) && return nothing
+    push!(seen, n)
+    for d in _quantity(w.ctx, n).dependencies
+        found = _gap_behind(w, at, d, seen)
+        isnothing(found) || return found
+    end
+    nothing
+end
+function _gap_said(at::_Gaps, d::Symbol)
+    to, from = _local_name(d), _local_name(at.open[d])
+    "a copy leaves out the field `$to`, which is read or returned after it. A copy takes the fields that have a value " *
+        "in both states where it stands in the text, and there `$from` or `$to` has none. `$from` can have one when " *
+        "the copy runs, as in the next round of a loop, and `$to` would keep what it was. Give both fields a value " *
+        "above the first copy between the two states"
+end
+function _asks!(w::_GapWalk, at::_Gaps, names)
+    for n in names
+        d = _gap_behind(w, at, n)
+        isnothing(d) || throw(ArgumentError(_gap_said(at, d)))
+    end
+end
+# A statement gives `names` a value. What is computed from them is computed again.
+function _gives!(w::_GapWalk, at::_Gaps, names)
+    union!(at.given, names)
+    pending, seen = collect(Symbol, names), Set{Symbol}()
+    while !isempty(pending)
+        n = pop!(pending)
+        n in seen && continue
+        push!(seen, n)
+        delete!(at.open, n)
+        delete!(at.held, n)
+        append!(pending, get(w.readers, n, ()))
+    end
+    foreach(n -> _has_equation(w, n) && push!(at.held, n), names)
+    at
+end
+
+function _gaps_after!(w, at, x::_LeftOut)
+    for (d, n) in @view w.ctx.build.left_out[x.first:x.last]
+        _declared(w.ctx, d) || continue      # nothing reads it
+        n in at.given ? (at.open[d] = n) : haskey(at.open, n) && (at.open[d] = at.open[n])
+    end
+    at
+end
+# A value that is computed early is no read of its own: whoever reads it is asked.
+_gaps_after!(w, at, x::Materialize) = at
+_gaps_after!(w, at, x::Assign) = (_asks!(w, at, (x.source,)); _gives!(w, at, (x.destination,)))
+_gaps_after!(w, at, x::Transition) = (_asks!(w, at, x.inputs); _gives!(w, at, x.outputs))
+_gaps_after!(w, at, x::Publish) = (_asks!(w, at, x.sources); _gives!(w, at, x.destinations))
+# A copy of a record hands on what its source has, also a field that was left as it was.
+function _gaps_after!(w, at, x::CopyFields)
+    found = Any[_gap_behind(w, at, n) for n in x.sources]
+    left = Pair{Symbol,Symbol}[d => at.open[gap] for (d, gap) in zip(x.destinations, found) if !isnothing(gap)]
+    _gives!(w, at, x.destinations)
+    for (d, n) in left
+        delete!(at.held, d)
+        at.open[d] = n
+    end
+    at
+end
+function _gaps_after!(w, at, x::MethodInstruction)
+    names = Symbol[]
+    _each_write(n -> push!(names, n), x)
+    _gives!(w, at, names)
+end
+_gaps_after!(w, at, x::Sequence) = (foreach(i -> _gaps_after!(w, at, i), x.instructions); at)
+function _gaps_after!(w, at, x::Choose)
+    _asks!(w, at, (x.condition,))
+    other = _gaps_after!(w, copy(at), x.no)
+    _gaps_after!(w, at, x.yes)
+    _either!(at, other)
+    at
+end
+# A loop runs any number of rounds, also none. Each pass adds to what can be, so this comes to an end.
+function _gaps_after!(w, at, x::Repeat)
+    _asks!(w, at, (x.count,))
+    while true
+        round = copy(at)
+        isnothing(x.index) || _gives!(w, round, (x.index,))
+        _either!(at, _gaps_after!(w, round, x.body)) || return at
+    end
+end
+function _gaps_after!(w, at, x::While)
+    test!(at) = (isnothing(x.test) || _gaps_after!(w, at, x.test); _asks!(w, at, (x.condition,)); at)
+    test!(at)
+    while true
+        _either!(at, test!(_gaps_after!(w, copy(at), x.body))) || return at
+    end
+end
+
+# The bodies without the marks. Each was walked, if one of them gives a value to a name that a copy left out. A field
+# that is only returned is refused where the caller asks for it (`_output_slot`).
+function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
+    pairs = ctx.build.left_out
+    isempty(pairs) && return bodies
+    given = Set{Symbol}()
+    for body in bodies
+        _each_write(n -> push!(given, n), body)
+        _each_copy((d, _) -> push!(given, d), body)
+    end
+    if any(((d, n),) -> n in given && _declared(ctx, d), pairs)
+        w = _GapWalk(ctx)
+        for body in bodies
+            at = _gaps_after!(w, _Gaps(Set{Symbol}(), Dict{Symbol,Symbol}(), Set{Symbol}()), body)
+            isempty(at.open) && continue
+            asked = Pair{Symbol,Symbol}[n => x for (n, x) in outputs if x isa Symbol]
+            for q in ctx.quantities
+                # A name of the build's own is no output.
+                haskey(outputs, q.name) || startswith(String(q.name), '#') || push!(asked, q.name => q.name)
+            end
+            for (n, x) in asked
+                gap = _gap_behind(w, at, x)
+                isnothing(gap) || (outputs[n] = _NoOutput(_gap_said(at, gap)))
+            end
+        end
+    end
+    MethodInstruction[_without_marks(_LeftOut, body) for body in bodies]
+end
 
 _rename(r, x::Materialize) = Materialize(r(x.quantity))
 _rename(r, x::Assign) = Assign(r(x.destination), r(x.source))

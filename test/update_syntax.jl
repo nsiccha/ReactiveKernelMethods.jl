@@ -2786,6 +2786,80 @@ end
         out = mean_of(stats)
     end
 end
+# A state with a field that only an update gives a value, `seen`. A copy that is built above the first `note!` of its
+# source finds no value for the field and leaves it out.
+@kernel noted(total) = begin
+    note!(x) = begin
+        total += x
+        seen = x
+    end
+end
+@kernel holds_noted(sum_a, sum_b, x, n, out) = begin
+    a = noted(sum_a)
+    b = noted(sum_b)
+    # From the second round on, `a.seen` has the value of the round before, and `b` does not get it.
+    in_loop!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    # The same, where the text does not read the field itself.
+    returned!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.total
+    end
+    # Without a loop: `snap` is made before `a.seen` has its first value.
+    under_new_name!() = begin
+        snap = a
+        note!(a, x)
+        copy!(snap, a)
+        out = snap.seen
+    end
+    # Built. Another value is there before the field is read.
+    given_again!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+                note!(b, 10 * x)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    # Built. The copy runs once, and nothing can have given `a.seen` a value by then.
+    before!() = begin
+        note!(b, x)
+        copy!(b, a)
+        for i in 1:n
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    # Built. Both have a value above the loop, as the refusal advises.
+    first_values!() = begin
+        note!(a, x)
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+end
 # A value with fields that is no named tuple.
 @kernel rescales(a) = begin
     rescale!() = begin
@@ -3583,6 +3657,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     means(update; state=S.holds_mean) = owned(state, update, mean_inputs, (:out, :stats, :spare))
     computed_mean(update) = compile_state_transition(S.holds_computed, update, (; x=1.0, out=0.0); outputs=(:out, :stats),
         hints=(; stats=(; mu=0.0, n=0.0)))
+    left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
     entries(update) = owned(S.holds_entries, update, (; a=(; v=[1.0, 2.0], scale=2.0), w=[3.0, 4.0], out=0.0), (:out, :a))
     copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
         outputs=(:a, :flag), constants=(; fast=true))
@@ -3736,11 +3812,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 (1.0, 2.0, (; mu=2.0, n=3))),
             ("carried_computed", () -> computed_mean(:by_field!), (3.0, (; mu=3.0, n=1.0))),
             ("carried_computed_whole", () -> computed_mean(:whole!), (4.0, (; mu=4.0, n=1.0))),
+            # A field that a copy leaves out, and that the method does not read as it was left. `b.total` is copied.
+            ("left_out_not_read", () -> left_out(:returned!), (7.0,)),
+            ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
+            ("left_out_before", () -> left_out(:before!), (2.0,)),
+            ("left_out_nowhere", () -> left_out(:first_values!), (4.0,)),
         ]
         s = build()
         native = prepare_julia(s)
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(native)), expected)
+    end
+    # Up to 0.1.95 `in_loop!` gave `out = 2.0`, what `b.seen` was before the loop, and `returned!` gave it as `b_seen`.
+    # The value of the last copy is 4.0. `under_new_name!` was refused in words about the layout of `snap_seen`.
+    @testset "a field that a copy leaves out is not read: $update" for (update, outputs, field) in (
+            (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
+        @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
     # `out` would be that of the factor before the write.
     @test_throws "only a named tuple is made of its fields again" compile_state_transition(S.holds_factor, :rescaled!,
