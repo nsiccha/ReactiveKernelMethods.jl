@@ -535,9 +535,8 @@ this file. An entry that breaks something a dependant relies on says
   field. The refusal now says that the observer is in the method twice and
   where the first one came from, and `merge` refuses to add to pieces an
   extension that they hold. **Breaking** for one call: an extension that
-  assigns no field of its own, as a layer, did not meet the earlier
-  refusal when it was given twice, and is refused now whatever was built
-  from it. Give the extension once.
+  assigns no field of its own, as a layer that calls `next`, met no refusal
+  when it was given twice, and is refused now. Give the extension once.
 - **`nuts_segment_method` refuses a rule state in words.** Its
   `step_size_rule` is a `PureKernel`, as `dual_averaging_rule(float_type)`
   is, and the keyword of the same name on `warmuphmc_method` takes a state.
