@@ -367,17 +367,20 @@ end
 # the first kick, or for the outputs `logdensity` and `gradient` where no stage
 # has a step. So the two reads cost no call of the target.
 #
-# The schedule needs both as well. A step reads the log density and the
-# gradient before it moves the position, and ends with both at hand. Read
-# here, both are at hand at the head of each stage's loop on every path, on
-# entry as after a round, so the scheduled program holds a step once for each
-# stage. Without the read of the gradient the entry has none where a round
-# ends with one. The first round of the first stage's loop is then set apart,
-# and the stages after it are copied into both exits of that loop. The read of
-# the log density does not stand in for it: the two are parts of the target's
-# one result, and each is a quantity of its own.
-# With that read alone the program called the target at 19 places, which is
-# nine steps for the three of this text (test/mclmc.jl counts the places).
+# The schedule does not ask for the two reads. A step reads the log density and
+# the gradient before it moves the position, and ends with both at hand, so
+# without the reads the way into the first stage's loop lacks what the end of a
+# round has. The scheduler then computes both before that loop, since every
+# path from the loop's head reads them first: a round does, the next stage does,
+# and a call without a step returns them (`_compute_earlier!`,
+# resolve_method.jl). Either way the target is evaluated once at the start, and
+# the scheduled program holds a step once for each stage.
+#
+# Up to 0.1.95 the two reads stood here for the schedule alone, because the
+# scheduler then answered such a loop by setting its first round apart, and
+# copied the later stages into both of its exits: with the read of the log
+# density alone the program called the target at 19 places, which is nine steps
+# for the three of this text (test/mclmc.jl counts the places).
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
         trust, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))

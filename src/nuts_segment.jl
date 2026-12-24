@@ -351,6 +351,9 @@ outputs=nuts_segment_outputs(method))` resolves the segment. The list is for
 `nuts_segment_outputs(method)` or any part of them. A caller that lists every
 source as `valid` instead, as this function did before, still gets the same
 program.
+
+The list is kept with its schedule, as [`nuts_inputs`](@ref) says: what a
+kept list keeps alive, how many are kept, and the lock around them.
 """
 nuts_segment_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_segment_outputs(method), cached)
 
