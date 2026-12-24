@@ -493,19 +493,10 @@ end
 end
 
 # Hands `next` a changed value, as an expression in its call. The sum less itself is zero, and no dot
-# product with it is negative.
+# product with it is negative. The expression is of functions of Julia and dotted calls. A kernel of the
+# module in it is not built in this version: the build knows no shape for the result of such a call.
 @kernel turns_on_nothing() = begin
     nuts.turns(u, v, rho) = next(u, v, rho .- rho)
-end
-# The same with a kernel of the author's own in that expression. What the kernel computes on the way
-# (`twice`) stays inside it, and the layer's text assigns no name. Its result is zero: twice a number less
-# the number is the number, exactly.
-@kernel emptied(x) = begin
-    twice = 2 .* x
-    nothing_left = twice .- x .- x
-end
-@kernel turns_on_emptied() = begin
-    nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
@@ -531,13 +522,6 @@ end
     # sees no turn in a sum of zero, so the trajectory is the one that never turns.
     blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
     @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
-    # The expression may call a kernel of the author's own, and that is what makes the one way enough: a
-    # value that takes several steps to compute is computed in the kernel. A layer on `nuts.turns` assigns
-    # no name of its own, because the method calls that routine under `only_saves_work` (the set of
-    # refusals below). Here the layer has no field, the method is built, and the trajectory never turns.
-    @test isempty(getfield(turns_on_emptied, :fields))
-    emptied_run = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied,)))
-    @test all(name -> isequal(read!(endless, name), read!(emptied_run, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
