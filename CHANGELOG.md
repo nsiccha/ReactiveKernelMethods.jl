@@ -88,6 +88,26 @@ this file. An entry that breaks something a dependant relies on says
   needs. So it builds a method whose only write of the declared input is a
   copy that every reader can take from the copy's source, where the input is
   no result of the method. `jax_source` refuses that method.
+- **Fixed: a JAX module took an entry input for declared data that the
+  method sets it to, also where it was read before that.** Where a method
+  copies a declared input under another name (`kk = s.k`), a module takes
+  the name for the input: a kernel that reads it is given the prepared data,
+  and a size that it sets is known while JAX traces. Up to 0.1.95 a module
+  did the same where the name is itself an entry input, such as a field of a
+  state that the method sets to its start again (`y = f(s.x); s.x = start`,
+  with `start` declared). A kernel with a specification that read the field
+  was then given `start`, also before the assignment, and after
+  `if c; s.x = start; end` where `c` was false. So the module returned what
+  the method returns when it is entered with `start` in the field, where
+  `run!` and `prepare_julia` return what it returns for the field's value at
+  entry. A kernel without a specification read the field's own value.
+  An entry input is now read as the method reads it, whatever is copied into
+  it. One thing goes with that: where a method sets an entry input to a
+  declared input before every read of it, a size that the entry input sets
+  is no longer known while JAX traces, and such a module is refused ("an
+  array whose length depends on data") where it was written before. Copy the
+  declared input under a name that is no entry input, or read the declared
+  input itself.
 
 ## 0.1.95
 
