@@ -82,6 +82,7 @@ function their_starts(target; settings...)
     end
 end
 # How often WarmupHMC refuses the Gaussian of one path from a uniform point, by its own functions: no result says it.
+# A path whose first line search fails has no Gaussian. WarmupHMC draws another path then, and it is no refusal here.
 function their_refusals(target)
     count(1:STARTS) do seed
         rng = Xoshiro(seed)
@@ -89,6 +90,7 @@ function their_refusals(target)
         recorder = WH._TrajectoryRecorder(problem)
         fit = WH._pathfinder_or_refit(problem; rng, init=4 .* rand(rng, LDP.dimension(target)) .- 2, recorder,
             callback=WH.pathfinder_callback(nothing), maxiters=100)
+        WH._has_pathfinder_fit(fit) || return false
         isnothing(WH._finite_pathfinder_start(problem, fit, WH._pathfinder_path(problem, fit, recorder), rng))
     end
 end
