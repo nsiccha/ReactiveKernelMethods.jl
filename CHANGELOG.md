@@ -146,6 +146,95 @@ this file. An entry that breaks something a dependant relies on says
   the first restart. `test/fixed_dense.jl` holds the state and the function,
   on the interpreter and as compiled Julia.
 
+### Fits from Python: where an export with centring cells starts, a batch that stops before its first commit, and one lane on a GPU
+
+- **Breaking: a fit that an earlier version began is not resumed.**
+  `python/rkm_bundle.py`, `python/rkm_fits.py` and `python/rkm_lanes.py`
+  change, and a fit's restart identity holds a digest of each of them:
+  `run_fits(..., resume=True)` on an output that an earlier version began is
+  refused with "restart identity mismatch (sources, data, starts, settings,
+  environment or batching)". Finish a running fit before the pin moves, or
+  start it anew. It is a refusal: no fit goes on with other code than it
+  began with. **The same held from 0.1.94 to 0.1.95, and the entry of 0.1.95
+  did not say it:** `python/rkm_warmuphmc.py` changed there, which is one of
+  the eleven files whose digests the identity holds (`_environment()` in
+  `python/rkm_fits.py`).
+- **Fixed: an export of a model with centring cells and no walk states
+  records its controls, and its bundle starts there.** `export_brm_method`
+  of `examples/brm_export.jl` wrote `initial_control` for a model with walk
+  states alone. A model with centring cells and none of those could be
+  exported with a control (`warmuphmc = (; control)`): its native checkpoint
+  ran at that control, and `WarmupHMCBundle` started every chain at control
+  zero. The export records the control for every model with centring cells:
+  the one its method was given, zero without one. `n_states` stays with the
+  walk states.
+- **Fixed: the exported start is a point of the model, and a bundle maps it
+  into the sampler's frame at the controls the chains start with,** wherever
+  the export has centring cells. 0.1.95 mapped it for an export with walk
+  states alone. With cells and no walk states, a control set in Python
+  (`initial_control=`) changed the frame and left the vector where it was,
+  so the chains started at another point of the model.
+- **This moves the start of an export that 0.1.95 or an earlier version
+  wrote** for a model with centring cells and no walk states. Such an export
+  records no controls: its chains start at control zero, at its exported
+  point of the model. Before, they started at that vector read in the
+  sampler's frame, which is another point of the model wherever a cell's map
+  at zero is not the identity (a population coefficient is compiled
+  centred). No control and `initial_control=0.0` give such an export one
+  start. A `FitJob.initial["position"]` is in the sampler's frame and is
+  taken as given, as before.
+- **Fixed: a `ReplicaExchangeBundle` batch that stops before its first lane
+  checkpoint is started again by `resume=True`.** `run_fits` committed the
+  batch's manifest when the batch began and again when its lanes were sized,
+  both times without a lane state. A stop before the first lane checkpoint
+  left a manifest that every resume refused ("this lane batch committed no
+  lane checkpoint to resume from; rerun it into a new output"), and the
+  batches after it in the same output never ran. The sizing is itself such a
+  stop: it raises when the card has no room for one ladder. The batch's
+  first commit is now its first lane checkpoint, which follows the sizing
+  and carries the plan of the lanes. A stop before it leaves no manifest,
+  and `resume=True` starts the batch again in the same folder and goes on to
+  the batches after it, as for the other bundles. A manifest without a lane
+  state that an earlier version left keeps its refusal.
+- **On a GPU no round is compiled at one row.** `run_lanes` compiled its
+  round at as many rows as it had lanes, so a batch of one chain, or any
+  batch given `lanes=1`, compiled the round at one row with the
+  command-buffer options. The replica scheduler has never narrowed its
+  rounds below two rows, with the words "at width one the CUDA
+  command-buffer round can corrupt an otherwise valid phase". **No
+  measurement behind those words is kept, and none was made of the round of
+  `run_lanes`: the corruption is unmeasured.** Until it is measured the rule
+  holds in both places, and it stands once, in `python/rkm_lanes.py`:
+  `COMMAND_BUFFER_ROWS = 2`; `command_buffered()`, whether a round compiled
+  in this process takes the options, which is on a GPU; and
+  `round_rows(lanes)`, the rows that a round of that many lanes is compiled
+  and run at. A single lane on a GPU has an idle row beside it, to which no
+  chain is assigned. `lanes` in the result of `run_lanes` counts the lanes,
+  as before, and the dense method's condition `lanes >= chains` counts lanes
+  too. On a CPU `round_rows(lanes)` is `lanes`, and nothing changes there.
+  The replica scheduler keeps its two rows on every backend, as it did.
+- Tested without a sampler (`test/bundle_contract.py`): an export with two
+  cells and no walk states, whose map is not the identity at zero, with and
+  without recorded controls, fixed and adaptive, loaded with no control and
+  with three. With a sampler, where `RK_JAX_PYTHON` is set
+  (`test/brm_export.jl` runs `test/brm_cells.py`): a bundle of an export
+  that was given a control of 0.5 starts at that control and at the point of
+  its native checkpoint, the emitted density and gradient there are the
+  checkpoint's, and with a control of 0.25 chosen in Python the chains still
+  start at the exported point of the model. The stop before a checkpoint
+  (`check_stop_before_checkpoint` in `test/replica_exchange.py`) is made
+  twice, while the lanes are sized and at the first write of the batch's
+  arrays: the folder holds no manifest after either, and the resume gives
+  the attempts, the fits and the rounds of a run that never stopped. One
+  lane (`check_one_lane` in `test/warmuphmc_lanes.py`): with the backend
+  reported as a GPU, the round of one lane is compiled at two rows and one
+  row is given a chain; on a CPU, with the rule of a card put in the place
+  of `round_rows`, a fit of one chain beside an idle row is admitted with
+  all its draws, and a stop and a resume of it give the uninterrupted run.
+  **On a card alone:** the same fit compiled with `command_buffers=False`
+  ends in the phase of the fit compiled with them; whether the bits of the
+  two are equal is printed and not held.
+
 ### A build for a new target: Riemannian HMC, and a state with its own methods
 
 - **`riemannian_hmc` is built for a new target by the code Julia already
@@ -317,6 +406,26 @@ this file. An entry that breaks something a dependant relies on says
 - No stored program's text changes. The tuple of two to eight values is
   built by the kernels the package had; the kernel for more values is made
   where the first method of a session needs it.
+
+### A rule type of another package: the refusal says what its pieces are built on
+
+- **The words of a refusal change.** A NUTS builder that is given a `rule`
+  and `pieces` of two families refuses, as in 0.1.95. There the refusal
+  ended, for every rule, "so the two are of one rule: build the pieces with
+  `nuts_pieces` on that rule, or on a rule type whose `nuts_family` it is",
+  which names a function that is not public. For a rule type of another
+  package it now ends "so the two are of one rule. A rule type of another
+  package takes DynamicHMC's kernels in this version: build its pieces with
+  `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`". For the package's
+  own three rules it ends "so the two are of one rule: build the pieces with
+  `nuts_pieces` on that rule". What is refused is what 0.1.95 refused; a
+  caller that compares the text of this error meets other words.
+- `docs/src/extending.md` and the docstring of `NUTSRule` say what the
+  refusal says: a rule type of another package takes DynamicHMC's kernels,
+  so its pieces are built on `DynamicHMCRule()` or on `StanRule()`, and
+  pieces built on `BlackJAXRule()` are refused under it.
+- Tested in `test/extensions.jl`: both endings, and that neither names
+  `nuts_family`.
 
 ## 0.1.95
 
