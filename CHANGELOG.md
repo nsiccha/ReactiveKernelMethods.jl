@@ -427,6 +427,12 @@ model for more than its value and gradient.
   `psis_log_weights`, their Pareto shape, `kish_effective_size`, and the draws
   that systematic resampling with one uniform number takes.
 
+The Pareto smoothing runs twice in a call of `pathfinder_method` and of
+`importance_resampling_method`, once for the weights and once for their
+Pareto shape, and each time gives what one run gives: ReactiveKernels 0.2.267
+prepares no kernel for compiled Julia that takes two results from one call,
+so each of the two comes from a function of its own.
+
 A count is spelled as the package spells it, `n_draws` and `n_draws_elbo`
 (the bundle's Pathfinder start writes `ndraws_elbo`); `history_length` and
 `init_radius` are the bundle's names. A keyword that is an input of a call has
