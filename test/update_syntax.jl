@@ -2533,6 +2533,29 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 end
             end))
     end
+    # `a += 1` among the equations is no step either: it is `a = a + 1`, which as an equation gives the name
+    # its value from the name itself. Up to 0.1.95 the text was read without a word, and the method was
+    # refused where it is built, "method dependencies contain a cycle", which names neither the name nor
+    # the statement. It is refused where the text is read, also in a branch, with the same form to write.
+    no_update(statement, name) = "`$statement` stands among the equations of a state, where nothing runs: an equation " *
+        "gives a name its value, and this would give `$name` its value from `$name` itself. Write the statement inside " *
+        "an update of the state"
+    @test_throws no_update("a += 1", "a") macroexpand(S,
+        :(@kernel stepped_at_setup(a) = begin
+            a += 1
+            go!() = begin
+                a += 1
+            end
+        end))
+    @test_throws no_update("a += 1", "a") macroexpand(S,
+        :(@kernel stepped_in_a_branch(a, fresh) = begin
+            if fresh
+                a += 1
+            end
+            go!() = begin
+                a += 1
+            end
+        end))
     @test_throws r"`constants` fixes bucket.structured to true, and the input gives false" part(:table!,
         (; without..., bucket=(; without.bucket..., structured=false)))
     @test_throws r"`constants` fixes bucket.structured to 1.5; a value fixed when the method is built is a `Bool`, an integer, a `Symbol` or `nothing`" part(:table!;

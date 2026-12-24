@@ -1698,8 +1698,14 @@ _kr_looped(body, env) = _kr_call(:_kernel_looped,env,_kr_call(:_kernel_enter,env
 # the call's result is none for the update of a held state: `y = clear!(inner)`
 # among the equations calls a function of `bindings` or of the module that has
 # the name `clear!`, with the record of `inner`, and not the state's update.
-_kr_no_step(what, step) = throw(ArgumentError("$what among the equations of a state, where nothing runs: " *
-    "an equation gives a name its value, and this would be built and never run. Write the $step inside an update of the state"))
+#
+# `a += 1` there is no step either. It is `a = a + 1`, which as an equation gives the name its value from
+# the name itself. Built so, the method was refused where its graph is made, "method dependencies contain a
+# cycle", for an `a` that the method is given, and "cannot infer sampler layout for a" for one that it is
+# not: neither names the statement. `would` says what the statement would be in place of a step.
+_kr_no_step(what, step, would="this would be built and never run") = throw(ArgumentError(
+    "$what among the equations of a state, where nothing runs: " *
+    "an equation gives a name its value, and $would. Write the $step inside an update of the state"))
 
 function _kr_block(x, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
@@ -1757,6 +1763,8 @@ function _kr_block(x, env, line, caller, derived)
         return _kr_call(:While,_kr_call(:_source_slot,ctx,_kr_member(flag,env)),
             _kr_looped(_kr_block(body,env,line,caller,derived),env),_kr_looped(_kr_block(test,env,line,caller,derived),env))
     elseif haskey(_kr_updates,x.head)
+        derived && _kr_no_step("`$x` stands", "statement",
+            "this would give `$(first(x.args))` its value from `$(first(x.args))` itself")
         return _kr_chosen(x,env,derived) do x
             lhs, rhs = x.args
             _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived)

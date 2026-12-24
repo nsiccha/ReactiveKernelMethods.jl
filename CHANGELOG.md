@@ -118,6 +118,21 @@ this file. An entry that breaks something a dependant relies on says
   `holder_of_holder`, which calls an update of the middle state and is
   built as before. For the packages that use this one, the reading is the
   one above.
+- **Fixed, in the words of a refusal: `a += 1` among the equations of a
+  state.** Among the equations nothing runs, and `a += 1` there is
+  `a = a + 1`: an equation that gives the name its value from the name
+  itself. The text was read without a word, and no method of the state was
+  built. What the build said named neither the name nor the statement:
+  "method dependencies contain a cycle" for an `a` that the method is
+  given, and "cannot infer sampler layout for a" for one that it is not.
+  The statement is refused now where the text is read, also inside a
+  branch, beside the call and the loop that 0.1.95 refuses there, and with
+  the same form to write: "`a += 1` stands among the equations of a state,
+  where nothing runs: an equation gives a name its value, and this would
+  give `a` its value from `a` itself. Write the statement inside an update
+  of the state". The same for `-=`, `*=`, `/=`, `&=`, `|=` and their
+  dotted forms. No state of the package or of its tests has the form among
+  its equations.
 
 ## 0.1.95
 
