@@ -331,7 +331,11 @@ end
 # to exist where they are scheduled (`_entry_reads`), so the method resolves
 # with this entry: every other source is scratch, which `resolve_method`
 # works out for itself.
-function _nuts_entry_list(method::MethodSpec, outputs, cached)
+_nuts_entry_list(method::MethodSpec, outputs, cached) = first(_nuts_entry_schedule(method, outputs, cached))
+# The list, and the schedule it is read off. That schedule reads no entry value
+# outside the list, so it is the schedule of a resolve with the list as well
+# (`_KeptSchedule`, resolve_method.jl).
+function _nuts_entry_schedule(method::MethodSpec, outputs, cached)
     foreach(n -> _require_quantity(method.graph, n), outputs)
     every = _nuts_sources(method, cached)
     foreach(n -> _require_quantity(method.graph, n), every)
@@ -342,7 +346,7 @@ function _nuts_entry_list(method::MethodSpec, outputs, cached)
     # asked at every call (`_check_entry`), though no step may read it, and
     # `resolve_method` refuses a resolve that leaves it out.
     union!(live, _condition_entries(method.graph))
-    Tuple(n for n in every if n in live)
+    Tuple(n for n in every if n in live), _KeptSchedule(found.code, found.repeated, found.copies_alone)
 end
 
 # Reading the entry off the schedule takes a resolve, and callers ask for the
@@ -353,6 +357,13 @@ end
 # and the loops around those instructions. Two methods of one text have each
 # their own vectors. A body of another form has no such name, and its entry
 # is read off its schedule at every call.
+#
+# The schedule that a list was read off is kept with it, for the resolve that
+# follows: `resolve_method(method; valid=nuts_inputs(method), outputs)` would
+# schedule the method a second time, and takes this one (`_kept_schedule`).
+# The schedule names quantities and holds the kernels of the method's
+# statements. It holds neither of the two vectors, so a list still goes when
+# its method does.
 struct _NutsEntry
     quantities::WeakRef
     instructions::WeakRef
@@ -360,6 +371,7 @@ struct _NutsEntry
     outputs::Tuple{Vararg{Symbol}}
     cached::Bool
     entry::Tuple{Vararg{Symbol}}
+    schedule::_KeptSchedule
 end
 const _NUTS_ENTRIES = _NutsEntry[]
 const _NUTS_ENTRIES_LOCK = ReentrantLock()
@@ -380,15 +392,36 @@ function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached:
         i = findfirst(e -> e.quantities.value === quantities && e.instructions.value === instructions &&
             e.around === around && e.outputs === outputs && e.cached === cached, _NUTS_ENTRIES)
         if isnothing(i)
-            entry = _nuts_entry_list(method, outputs, cached)
+            entry, schedule = _nuts_entry_schedule(method, outputs, cached)
             length(_NUTS_ENTRIES) < _NUTS_ENTRIES_KEPT || popfirst!(_NUTS_ENTRIES)
-            push!(_NUTS_ENTRIES, _NutsEntry(WeakRef(quantities), WeakRef(instructions), around, outputs, cached, entry))
+            push!(_NUTS_ENTRIES, _NutsEntry(WeakRef(quantities), WeakRef(instructions), around, outputs, cached, entry, schedule))
             return entry
         end
         found = _NUTS_ENTRIES[i]
         # The list asked last is the last to go.
         i == lastindex(_NUTS_ENTRIES) || push!(_NUTS_ENTRIES, popat!(_NUTS_ENTRIES, i))
         found.entry
+    end
+end
+# The schedule that the list `valid` of this method was read off, for these
+# outputs, if that list is kept. A resolve asks at every call, with lists of
+# every length, so the two lists are `@nospecialize` and are compared as they
+# are, by `===`: a kept list is one that `_nuts_entry` gave out, in its order.
+# With a list for either value of `cached` the schedule is one for `valid`.
+Base.@nospecializeinfer function _kept_schedule(method::MethodSpec, @nospecialize(valid::Tuple), @nospecialize(outputs::Tuple))
+    identity = _body_identity(method.body)
+    isnothing(identity) && return nothing
+    instructions, around = identity
+    quantities = method.graph.quantities
+    lock(_NUTS_ENTRIES_LOCK)
+    try
+        for e in _NUTS_ENTRIES
+            e.quantities.value === quantities && e.instructions.value === instructions && e.around === around &&
+                e.outputs === outputs && e.entry === valid && return e.schedule
+        end
+        return nothing
+    finally
+        unlock(_NUTS_ENTRIES_LOCK)
     end
 end
 """

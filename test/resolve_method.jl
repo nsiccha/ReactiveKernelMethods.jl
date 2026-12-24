@@ -1277,4 +1277,36 @@ end
     end
 end
 
+@testset "a resolve with a form's list of inputs takes the schedule that the list was read off" begin
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
+    forms = ("transition" => (reactive_nuts_method(; value_and_gradient=target), nuts_inputs, nuts_outputs),
+        "segment" => (nuts_segment_method(; value_and_gradient=target), nuts_segment_inputs, nuts_segment_outputs),
+        "leaf" => (nuts_advance_method(; value_and_gradient=target), nuts_advance_inputs, nuts_advance_outputs))
+    for (form, (m, inputs, results)) in forms
+        # The list is read off a schedule that is given every source, and that
+        # schedule is kept with the list.
+        valid, outputs = inputs(m), results(m)
+        kept = R._kept_schedule(m, valid, outputs)
+        @test (form, kept isa R._KeptSchedule) == (form, true)
+        kept isa R._KeptSchedule || continue
+        # The program of the kept schedule is the one of a schedule made for the
+        # list, and no block is scheduled for it.
+        anew, taken = R._Scheduling(), R._Scheduling()
+        scheduled = R._resolve_program(m, valid, outputs, :static, (), anew)
+        finished = R._resolve_program(m, valid, outputs, :static, (), taken, kept)
+        @test (form, anew.blocks[] > 0, taken.blocks[]) == (form, true, 0)
+        @test (form, program_text(finished) == program_text(scheduled)) == (form, true)
+        @test (form, finished.inputs) == (form, valid)
+        @test check_program(finished) === finished
+        # `resolve_method` finds it by the method, the list and the outputs.
+        @test (form, program_text(resolve_method(m; valid, outputs)) == program_text(scheduled)) == (form, true)
+        # Nothing is kept for other outputs, for another list, or for another
+        # method of the same text, which is scheduled for itself.
+        @test (form, isnothing(R._kept_schedule(m, valid, outputs[1:1]))) == (form, true)
+        @test (form, isnothing(R._kept_schedule(m, valid[2:end], outputs))) == (form, true)
+        again = form == "transition" ? reactive_nuts_method(; value_and_gradient=target) : nothing
+        isnothing(again) || @test isnothing(R._kept_schedule(again, valid, outputs))
+    end
+end
+
 end

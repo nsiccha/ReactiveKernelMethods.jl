@@ -1244,11 +1244,40 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
     throw(_path_dependent_error(graph, invocation, found, cache_mode))
 end
 
+# A schedule without run-time flags that is kept for a later resolve of its
+# method: its instructions as `_resolve_invocation` made them, the fields it
+# computes again on purpose, and whether it was made with copies alone. Whoever
+# reads a kept schedule changes none of the three.
+#
+# It is kept by the one caller that schedules a method to learn its inputs
+# (`_nuts_entry_schedule`, nuts_state.jl). That schedule is given every source
+# as an entry value, and the list is what it reads before it writes. So it is a
+# schedule for the list too: it was made by the scheduler's rules, and of the
+# entry values it was given it reads those of the list and no other. A resolve
+# with that list takes it (`_kept_schedule`) and makes none of its own.
+#
+# A schedule made for the list alone starts from other facts: a source outside
+# the list is not current there until a path assigns it. The scheduler then
+# goes more rounds over a loop that assigns such a source, and keeps apart
+# paths that differ in one. Its instructions are the same as long as that does
+# not carry it past the limit of path groups, where it would take a copy more.
+# On the 18 NUTS forms of 0.1.95 the two are the same program.
+struct _KeptSchedule
+    code::Vector{ResolvedInstruction}
+    repeated::Set{Symbol}
+    copies_alone::Bool
+end
+
 # The storage graph and body of a schedule, with a placeholder for each value
 # that a branch or loop carries before the value exists.
 function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}(), how=_Scheduling())
     schedule, flags, repeated, copies_alone = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, how)
-    body = ResolvedSequence(schedule.code)
+    _stored(graph, facts, schedule.code, flags, repeated, copies_alone, valid, outputs, arrays)
+end
+# The same for a schedule in hand and the inputs `valid`. `code` is read and
+# not changed: the body that comes back holds it, or a copy with placeholders.
+function _stored(graph, facts, code, flags, repeated, copies_alone, valid, outputs, arrays)
+    body = ResolvedSequence(code)
     storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
     fixed = Symbol[]
     if !isempty(flags) || !isnothing(facts.cases)
@@ -1259,7 +1288,7 @@ function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, 
         carried = _ordered_values(storage, setdiff(_live_in(flow, Set(outputs)), valid))
         body, fixed = _reserve_layouts(flows, body, carried, valid, isempty(flags) ? arrays : ())
     end
-    (; storage, body, flags, fixed, repeated, copies_alone)
+    (; storage, body, flags, fixed, repeated, copies_alone, code)
 end
 
 # Quantities copied to one another share a layout. A placeholder takes the
@@ -1447,7 +1476,10 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     # Every other source with no entry value is the method's scratch, listed
     # in `locals` or not. The schedule refuses it by name where some path reads
     # it before that path has assigned it (`_demand!`, `_path_dependent_error`).
-    _resolve_program(method, valid, outputs, cache_mode, arrays)
+    #
+    # Where `valid` is the list that was read off a schedule of this method
+    # for these outputs, that schedule is the first one (`_KeptSchedule`).
+    _resolve_program(method, valid, outputs, cache_mode, arrays, _Scheduling(), _kept_schedule(method, valid, outputs))
 end
 
 # The entries that a condition of the build names (`MethodGraph.conditions`):
@@ -1459,13 +1491,21 @@ function _condition_entries(graph::MethodGraph)
 end
 
 # The schedule with the steps whose results nothing uses, and its storage.
-function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=(), how=_Scheduling())
+# `kept` is a schedule of this method for these outputs that reads no entry
+# value outside `valid` (`_KeptSchedule`): it is taken in place of a first
+# schedule, with the storage and the placeholders of `valid`. A schedule for
+# nested reads is made anew, from the facts of `valid`.
+function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=(), how=_Scheduling(), kept=nothing)
     graph = method.graph
     valid_at_entry = _ValidityFact[q.name in valid for q in graph.quantities]
     facts = _Facts(valid_at_entry, _leaves_early(graph, method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), how)
+    found = if isnothing(kept)
+        _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), how)
+    else
+        _stored(graph, facts, kept.code, (), kept.repeated, kept.copies_alone, valid, outputs, arrays)
+    end
     isempty(found.flags) || return found
     _nest_reads(found) do nested
         _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested, how)
@@ -1488,16 +1528,20 @@ end
 # has a program. Where the check cannot follow the program to the end (its
 # limit of path groups, or a kernel or step it does not know) the program
 # stays as it is too. `program_notes` says so in both cases.
-function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling())
+#
+# `kept` is a schedule to take in place of the first one (`_resolve_schedule`).
+# Where a repeat is taken back, the schedule is made anew like any other.
+function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling(), kept=nothing)
     how = _Scheduling(copy(how.no_repeat), how.copies_alone, how.path_groups, how.blocks)
     held = nothing
     while true
         found = try
-            _resolve_schedule(method, valid, outputs, cache_mode, arrays, how)
+            _resolve_schedule(method, valid, outputs, cache_mode, arrays, how, kept)
         catch err
             # A refusal, or the limit on replays, of a schedule made anew.
             isnothing(held) || !(err isa Union{ArgumentError,ErrorException}) ? rethrow() : return held
         end
+        kept = nothing
         body = _resolve_liveness(found.storage, found.body, outputs)
         program = ResolvedMethod(method.graph, valid, outputs, body, found.flags)
         unneeded = isempty(found.repeated) ? Symbol[] : setdiff!(_unneeded_repeats(program, found.repeated), how.no_repeat)
