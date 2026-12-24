@@ -694,9 +694,9 @@ this file. An entry that breaks something a dependant relies on says
   the step size at the scale it sets", "a second stage of fewer than fifteen
   steps leaves the scale", "a step of the third stage that is not taken adds no
   distance" and the sets of the JAX modules and of the compiled C++. "a step
-  evaluates the target once for each drift" now holds the number of places at
-  which a step's program calls the target: two, and a third where the start is
-  not given.
+  evaluates the target once for each drift" now holds the places at which a
+  step's program calls the target, by the regions around them: two, with
+  `cached` and without.
 - **Tests alone: steps that are not taken, in every form.** Until now only the
   interpreter ran one. Compiled Julia is held to the interpreter on a target
   with a wall, for the step and for a tuning whose later stages have steps of
@@ -1437,27 +1437,38 @@ this file. An entry that breaks something a dependant relies on says
     and is the positional argument's now.
   - `update!(z, step!(a); scale=2n)` computed `2n` before the step, and does so
     after it now. `update!(z, 2n; scale=step!(a))` is the other way round.
-  - In a call of a Julia function, `f(2n; k=step!(a))` and
+  - In a call of a Julia function, `f(2n; k=step!(a))`,
+    `f(m.inner.n; k=step!(a))`, `f.(z.n; k=step!(a))` and
     `f(x; by=n, k=step!(a))` read `n` after the step, and do so before it now.
+  - `f(n, k=step!(a))`, `f(n, step!(a), k=1)` and
+    `f(rng.counter, noise=randn(rng))`, with the keyword after a comma, gave `f`
+    the value from before the step, and give it the one from after it now. In a
+    call with a keyword, Julia (1.10 to 1.13) reads a name that stands alone, or
+    a field one dot deep, when it makes the call. With a `;`, as in
+    `f(n; k=step!(a))`, 0.1.95 did so already.
   - `f!(z, u=randn(rng); v=randn(rng))`, called without both: the default of
     `v` drew first, and that of `u` does now.
   - To keep the old numbers, write the old order out:
     `scale = randn(rng); update!(z, randn(rng); scale)`.
-- **Breaking: the default of an argument before the `;` cannot read an argument
-  after it.** In `f!(z, n=2k; k=3)` the default of `n` took the 3. As in Julia,
-  `k` is there what the name means outside the call. The other way round is
-  repaired: in `f!(z, n=2; k=2n)` the default of `k` took `n` from outside.
+- **Breaking: the default of an argument before the `;` does not read the
+  default of one after it.** In `f!(z, n=2k; k=3)`, called without both, the
+  default of `n` took the 3. As in Julia, `k` is there what the name means
+  outside the call. The other way round is repaired: in `f!(z, n=2; k=2n)` the
+  default of `k` took `n` from outside.
+  - Not repaired: where the call gives `k` and leaves `n` out, the default of
+    `n` reads the `k` that was given. Julia reads the one from outside there
+    too.
   - The defaults in the header of a state are declared in this order too. They
     are equations and draw nothing, so a number or an array is what it was. A
     default that names another one which is a named tuple or `nothing` has to
     come after it.
-- A name that stands alone before the `;` is read when the call is made, as in
-  0.1.95 and in Julia up to 1.13: `f(rng.counter; noise=randn(rng))` gives `f`
-  the counter after the draw.
 - **Not repaired: a name that stands alone is read after a step beside it, where
   Julia reads it before.** This holds in `update!(z, rng.counter, randn(rng))`,
   in `update!(z; before=rng.counter, noise=randn(rng))`, in a named tuple and in
   a `return` of several values. The draws are right.
+- **Not repaired: a keyword before the `;` is read before a step that also
+  stands before the `;`, where Julia reads it after.** In
+  `f(a=n, step!(z); k=1)` the build gives `a` the `n` from before the step.
 - A call of a Julia function with a draw or a step in a positional argument and
   anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
   Julia's "invalid syntax" where the text was defined.
@@ -1999,6 +2010,25 @@ this file. An entry that breaks something a dependant relies on says
   stood apart from the later ones as a second copy of the round, and with
   `cache_mode=:auto` a method that no copy could schedule kept a run-time
   flag for the quantity.
+- **Breaking: `resolved_kernel_sites` gives another list for such a method.**
+  In 0.1.95 it named each black box of the round at two places, under
+  `:first` and under `:body` of the loop's count. Where the loop is one loop
+  now, it names one place, under `:repeat`. The quantity that moved is listed
+  where it is computed now. A caller that finds a loop's rounds by the names
+  of their regions looks for `:repeat` too, and one that compares a number of
+  places takes the new number. `program_text` shows the same change. The
+  package's own programs, with a target that is a Julia function:
+  - The NUTS segment without cached values had four places of the target: two
+    under `:first`, one under `:body` and one under `:empty`. It has two: one
+    outside every loop and one under `:repeat`.
+  - A step of MCLMC built with `cached` had two, under `:body` and `:finish`
+    of its row. It has two, under `:first` and `:body`.
+  - A step of MCLMC built without `cached` had three: one outside every loop
+    and the same two. It has two: one outside every loop and one under
+    `:repeat`.
+  - The tuning of MCLMC had seven: one outside every loop, and in each stage
+    one under `:body` and one under `:finish` of the row. It has seven, those
+    of the row under `:first` and `:body`.
 - On every path that returns, each kernel is called with the same arguments
   and as often as `run!` calls it: the computation at the end of a round is
   the one the method makes at the next read, which every path has. The
@@ -2030,14 +2060,14 @@ this file. An entry that breaks something a dependant relies on says
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
     step's row of kicks and drifts. In 0.1.95 it was computed at the start of
-    each round after the first, and before the last kick. The target stands
-    at two places where the value at the start is given (`cached`): after the
-    drift of the first round, which is set apart for the log density, read
-    after the row and in no round, and after the drift of the later rounds.
-    Where it is not given there is a third place, at the start.
+    each round after the first, and before the last kick. Built with
+    `cached`, the step still has the first round of its row set apart, for
+    the log density, which is read after the row and in no round. Built
+    without it, the row is one loop: the log density is read off the target's
+    last result after the row.
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
-    hold such a step. The target stands at seven places as before, one of
-    them before the first stage.
+    hold a step with the first round of its row set apart. The target stands
+    at seven places as before, one of them before the first stage.
 - Unchanged are the NUTS segment with cached values, which is the default,
   every stored program of `generated/samplers/programs`, and the rounds of the
   two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a

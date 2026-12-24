@@ -868,11 +868,13 @@ calls(f) = (CALLS[] = 0; f(); CALLS[])
         step = mclmc_method(; value_and_gradient=counted, control=CURVATURE, position=START, direction=DIRECTION,
             rng=random_stream(0), step_size=0.1, decoherence_length=sqrt(D), cached)
         @test calls(() -> run!(step)) == 2 + isnothing(cached)
-        # Its program calls the target after the drift of the row's first round, which is set apart for the log
-        # density, after the drift of the rounds that follow, and at the start where the value is not given. A row
-        # of more drifts has the same places.
-        places = count(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(getfield(step, :program)))
-        @test places == 2 + isnothing(cached)
+        # The places at which its program calls the target, by the regions around each. With the value given, the
+        # row's first round is set apart for the log density, which is read after the row and in no round. Without
+        # it the target is called at the start, and the log density is read off its last result after the row, so
+        # the row is one loop. A row of more drifts has the same places.
+        sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(getfield(step, :program)))
+        @test [map(first, site.regions) for site in sites] ==
+            (isnothing(cached) ? [(), (:repeat,)] : [(:first,), (:body,)])
     end
 end
 

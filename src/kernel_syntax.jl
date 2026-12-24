@@ -239,11 +239,8 @@ _in_order(args, at=eachindex(args)) = Int[Int[i for i in at if !Meta.isexpr(args
 # Can a step inside the later argument `x` overwrite what `a` reads? Before a
 # positional argument with a step every value is held. A draw writes only its
 # generator, so before a keyword that draws only what reads the generator is
-# held, and a table of data is not copied. A name that stands alone before the
-# `;`, as `n` and `rng.counter` in `f(n, rng.counter; k=step!(z))`, is not held
-# either: Julia (to 1.13) reads it when it makes the call, after the keywords.
+# held, and a table of data is not copied.
 function _overwrites(s, x, a)
-    Meta.isexpr(x, :parameters) && _is_read_by_call(a) && return false
     Meta.isexpr(x, (:kw, :parameters)) || return _writes_state(s, x)
     read = _syntax_names!(Set{Symbol}(), a)
     apart(call) = first(call.args) in values(_DRAW_METHODS) && _kr_root(call.args[2]) ∉ read
@@ -251,8 +248,21 @@ function _overwrites(s, x, a)
         ((_is_method_call(s, y) && first(y.args) ∉ s.pure && !apart(y)) || any(writes, y.args))
     writes(x)
 end
-_is_read_by_call(a) = Meta.isexpr(a, :..., 1) ? _is_read_by_call(only(a.args)) :
-    _is_dotted_name(a) && (a isa Symbol || first(a.args) isa Symbol)
+# Does Julia (1.10 to 1.13) read the argument `a` of `call` only when it makes the
+# call, after every argument is computed? If the call has a keyword, it does so
+# with a name that stands alone before the `;`, as `n` in `f(n; k=step!(z))`, in
+# `f(n, k=step!(z))` and in `f(n, step!(z); k=1)`, and with a field one dot deep,
+# if the call has no dot. A keyword `a=n` written with a comma is such a name
+# where the call has no `;`. A `;` with nothing after it is as none. The arguments
+# of `f.(...)` are a tuple.
+function _is_read_by_call(call, a)
+    call.head in (:call, :tuple) || return false
+    split = any(b -> Meta.isexpr(b, :parameters) && !isempty(b.args), call.args)
+    split || any(b -> Meta.isexpr(b, :kw), call.args) || return false
+    Meta.isexpr(a, :kw, 2) && (split ? (return false) : (a = last(a.args)))
+    Meta.isexpr(a, :..., 1) && (a = only(a.args))
+    a isa Symbol || (call.head === :call && _is_dotted_name(a) && first(a.args) isa Symbol)
+end
 # The argument `x` with the values that it reads now, under a name of their own.
 # This pass cannot tell a value that the build fixes from a quantity. The build
 # is told the name, which stands for such a value itself (`_kernel_bind!`).
@@ -317,6 +327,7 @@ function _lift!(s, out, x)
     for (n, i) in enumerate(operands)
         args[i] = _lift!(s, out, args[i])
         # A later argument can overwrite a quantity that Julia has already read.
+        _is_read_by_call(x, args[i]) && continue
         any(j -> _overwrites(s, x.args[j], args[i]), operands[n+1:end]) && (args[i] = _hold!(s, out, args[i]))
     end
     Expr(x.head, args...)
