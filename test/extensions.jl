@@ -271,11 +271,11 @@ end
 # no kernel takes the flag.
 @kernel gated_count(enabled) = begin
     observe_initial!() = begin
-        gated = 0
+        gated_leaves = 0
     end
     observe_leaf!() = begin
         if enabled
-            gated += 1
+            gated_leaves += 1
         end
     end
 end
@@ -2391,10 +2391,10 @@ end
 
     # A flag, which the observer reads as a bare condition, so that no kernel takes it. Its type is that of
     # the example all the same: the Julia entries and the emitted JAX entry take a flag and refuse a number.
-    gated = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32, observers=(gated_count,),
+    with_flag = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32, observers=(gated_count,),
         inputs=(; enabled=true))
-    @test R._input_type(gated.graph, :enabled) === Bool
-    flagged(enabled) = reactive_nuts_prototypes(gated; args..., inputs=(; enabled))
+    @test R._input_type(with_flag.graph, :enabled) === Bool
+    flagged(enabled) = reactive_nuts_prototypes(with_flag; args..., inputs=(; enabled))
     @test flagged(false).enabled === false
     for value in (1.5, 1)
         @test occursin("the input `enabled` of this method is a `Bool`, as the example given to its builder was, and the " *
@@ -2402,25 +2402,25 @@ end
             "number, one whose example is an integer takes an integer, and one whose example is a flag takes `true` or " *
             "`false`", refused(() -> flagged(value)))
         @test occursin("the input `enabled` of this method is a `Bool`",
-            refused(() -> reactive_nuts_state(gated; args..., inputs=(; enabled=value))))
+            refused(() -> reactive_nuts_state(with_flag; args..., inputs=(; enabled=value))))
     end
     # The flag decides what the observer counts.
     leaves(enabled) = begin
         local state
-        state = reactive_nuts_state(gated; args..., inputs=(; enabled))
-        run!(state, gated)
-        read!(state, :gated), read!(state, :n_states)
+        state = reactive_nuts_state(with_flag; args..., inputs=(; enabled))
+        run!(state, with_flag)
+        read!(state, :gated_leaves), read!(state, :n_states)
     end
     counted, n_states = leaves(true)
     @test 0 < counted == n_states
     @test first(leaves(false)) == 0
-    @test R._jax_taken(:enabled, R._input_type(gated.graph, :enabled)) == "_rk_added(\"enabled\", enabled, \"b\", 0, position)"
+    @test R._jax_taken(:enabled, R._input_type(with_flag.graph, :enabled)) == "_rk_added(\"enabled\", enabled, \"b\", 0, position)"
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to read what the emitted entry makes of a flag that an extension added"
     else
-        emitted = jax_nuts_source(gated)
+        emitted = jax_nuts_source(with_flag)
         @test occursin("_rk_added(\"enabled\", enabled, \"b\", 0, position)", emitted)
-        at = (; enabled=findfirst(==(:enabled), nuts_inputs(gated)) - 1)
+        at = (; enabled=findfirst(==(:enabled), nuts_inputs(with_flag)) - 1)
         lines = packed_jax(python, emitted, at, ["dict(enabled=1.5)", "dict(enabled=1)", "dict(enabled=False)"];
             given="enabled=True")
         @info "the emitted JAX entry of single precision took and refused a flag of an extension" lines
