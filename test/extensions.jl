@@ -832,7 +832,9 @@ end
     end
 end
 # Two results of one call, in an observer and in a state alone. An extension
-# calls no function of `bindings`, so the call is of a function of Julia.
+# calls no function of `bindings`, so the call is of a function of Julia. In
+# this version the build knows no shape for the two results of such a call, and
+# the test's own source gives an example of each (`hints`, in the test set).
 @kernel splits(k) = begin
     half, rest = divrem(k, 2)
     after_pace!(; at) = begin
@@ -884,8 +886,8 @@ end
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
     stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
     pieces = R._KernelPieces((paces,); points=(:after_pace!,))
-    built(inputs, observer, outputs) = begin
-        ctx = R.MethodSource(; inputs)
+    built(inputs, observer, outputs; hints=(;)) = begin
+        ctx = R.MethodSource(; inputs, hints)
         method = R.kernel_method(ctx, merge(pieces, observer), :pace!)
         (; ctx, out=R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs)))
     end
@@ -907,12 +909,19 @@ end
     @test entries.out.at == 3
     @test entries.out.noted ≈ [7.0, 43.0] ./ 3
 
-    # A joint result. First in a state alone, which no reader checks: if this
-    # line fails, an equation does not take two results of a function of Julia
-    # at all, and the case below says nothing about an extension.
-    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,))
+    # A joint result. The build knows no shape for two results of a function of
+    # Julia in this version, and refuses with `cannot infer sampler layout for
+    # ..., half, rest, folded`. Each source here is therefore given an example
+    # of both results. A source of the test's own takes one. A caller of a
+    # builder of the package cannot give one: no builder that takes observers
+    # hands a caller's `hints` to its source.
+    # First in a state alone, which no reader checks: if this line fails, an
+    # equation does not take two results of a function of Julia at all, and the
+    # case below says nothing about an extension.
+    hints = (; half=0, rest=0)
+    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,), hints)
     @test only(values(run!(alone))) == 210
-    joint = built((; k=5), splits, (:at, :folded))
+    joint = built((; k=5), splits, (:at, :folded); hints)
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
