@@ -61,11 +61,14 @@ host waits for the device at every step.
 
 - `shared` names the inputs that are the same for all chains, such as a model's
   data. They are passed as one chain has them, and an array among them is read
-  where it is.
+  where it is. A key for random numbers does not belong here, by itself or in a
+  record: all chains would draw the same numbers.
 - `keep` names values that stay on the device from one call to the next. They are
   neither passed to `transition!` nor returned. Set each once with
   `ReactiveKernels.ProceduresDevice.keep!(device, name, value)`, with the chains
   on the last axis, and read it with `ReactiveKernels.ProceduresDevice.kept(device, name)`.
+  A number alone is set for every chain, so `random_stream(7)` for a kept stream
+  is the same stream for all.
   A kept input has to be among the program's outputs as well, so that a call
   starts where the last one ended. One that the method leaves alone costs nothing
   there.
@@ -98,10 +101,9 @@ kernels: a method that takes a stream ([`random_stream`](@ref)), or a warm-up wi
 [`warmuphmc_randomness`](@ref)`(:stream)`. Give every chain a stream or a key of
 its own, `rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one
 at the next call. A stream in `shared` is refused, because all chains would draw
-the same numbers. A bare key there cannot be told from other integers and does
-the same, unless the chains differ in the counter. A method that draws from a
-Julia generator has a black box for its draws: build it with a stream, or so that
-it takes its numbers as inputs.
+the same numbers. A bare key there cannot be told from other integers, and is
+not refused. A method that draws from a Julia generator has a black box for its
+draws: build it with a stream, or so that it takes its numbers as inputs.
 
 ```julia
 using ReactiveKernelMethods
@@ -303,13 +305,15 @@ leaves the other chains alone. A chain that failed has written no result, and wh
 it keeps means nothing until `keep!` sets it again, for all chains. `failures`
 belongs to the device method, and the next call writes over it.
 
-**An error that a kernel or a function throws is no such failure.** One chain's
-`log(-1.0)` ends the call for all chains. With ordinary arrays and no `backend`
-the error comes out of `transition!`: the chains before that one have their
-results, those after it have not run, and `failures` does not say which one it
-was. On a back end nothing here catches it, and what follows is the back end's.
-So write a target that returns `NaN` or `-Inf` where it has no value: that is a
-result of its chain, which the method can act on.
+**An error that a kernel or a function throws is no such failure.** With ordinary
+arrays and no `backend` it ends the call for all chains, as `log(-1.0)` does, and
+comes out of `transition!`. The chains before that one have their results, those
+after it have not run, and `failures` does not say which one it was. What the
+chains keep is then of different calls, so set all of it again with `keep!`. On a
+back end `log` is the device's own and gives `NaN` there, while an error that the
+target throws itself is caught by nothing here, and what follows is the back
+end's. So write a target that returns `NaN` or `-Inf` where it has no value: that
+is a result of its chain, which the method can act on.
 """
 function transition!(device::DeviceWorkspace, results::NamedTuple, inputs::NamedTuple)
     isempty(device.unset) || throw(ArgumentError(

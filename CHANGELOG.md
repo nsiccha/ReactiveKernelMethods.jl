@@ -41,8 +41,9 @@ this file. An entry that breaks something a dependant relies on says
     KernelAbstractions for one.
 - **New: `device_failure(device, number)`** says what the number means that
   `transition!` returns for a chain that failed. Look at the numbers after every
-  call. An error that a target throws ends the call for all chains and has no
-  number: return `NaN` or `-Inf` where a target has no value.
+  call. An error that a target throws has no number, and with ordinary arrays it
+  ends the call for all chains: return `NaN` or `-Inf` where a target has no
+  value.
 
 ## 0.1.95
 

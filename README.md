@@ -661,13 +661,13 @@ its own number of passes and its own branches.
 `transition!` returns a number for each chain, 0 where it succeeded. Look at it
 after every call: a chain that failed has written no result, and the others are
 not touched by it. `device_failure` says what a number means. An error that a
-target throws, as `log(-1.0)` does, is different: it ends the call for all
-chains, and no number says which chain it was. Return `NaN` or `-Inf` there
-instead.
+target throws is different. With ordinary arrays it ends the call for all chains,
+as `log(-1.0)` does, and no number says which chain it was; what the chains keep
+then has to be set again. Return `NaN` or `-Inf` there instead.
 
 A method draws random numbers inside the kernel where it takes a stream
 (`random_stream`), or a warm-up is built with `warmuphmc_randomness(:stream)`.
-Give every chain a stream or a key of its own.
+Give every chain a stream or a key of its own, never one in `shared`.
 
 A target or another black box has to be answered inside the kernel:
 `gradient = :eval => kernel` inlines a `PureKernel`, and
