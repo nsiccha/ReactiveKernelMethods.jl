@@ -228,16 +228,28 @@ end
     end
 end
 
-# The same observer with one entry for each depth from 0, which is one more than the depth has. Its
-# method is built; no state of a NUTS method has a size for that axis to follow.
-@kernel depth_watch(max_depth) = begin
+# The same observer with ten entries, whatever the depth. Its method is built; no state of a NUTS method
+# has a size for that axis to follow.
+@kernel ten_bins() = begin
     observe_initial!(; z) = begin
         worst_seen = zero(z.energy)
-        by_depth = Vector{typeof(worst_seen)}(undef, max_depth + 1)
-        by_depth[1] = z.energy
+        bins = Vector{typeof(worst_seen)}(undef, 10)
+        bins[1] = z.energy
     end
     observe_leaf!(; z, energy_error) = begin
         worst_seen = max(worst_seen, abs(energy_error))
+    end
+end
+# A length that the text computes and names first. What the build takes it for, the probe below says.
+@kernel names_its_length(max_depth) = begin
+    observe_initial!(; z) = begin
+        worst_level = zero(z.energy)
+        levels = max_depth + 1
+        by_level = Vector{typeof(worst_level)}(undef, levels)
+        by_level[1] = z.energy
+    end
+    observe_leaf!(; z, energy_error) = begin
+        worst_level = max(worst_level, abs(energy_error))
     end
 end
 
@@ -3487,19 +3499,36 @@ end
         "1 stays 1."
     @test occursin("a value that this NUTS method keeps has an axis of 2 entries at the example the method was " *
         "built at. " * follows * " 2 is none of these", refusal)
-    @test occursin("whether its text takes the size from the depth, as `max_depth + 1` or `2^max_depth - 1`, from " *
-        "a fixed number or from an array given in `inputs`", refusal)
+    @test occursin("whether its text takes the size from a fixed number or from a value given in `inputs`", refusal)
 
-    # The same without an added array: a field with one entry more than the depth has. No run has shown
-    # what the build makes of `max_depth + 1`; by reading, the method is built as it is for `2^max_depth`,
-    # the axis has 8 entries at the example, and the state is refused with that number.
-    deep = message(() -> begin
-        watched = reactive_nuts_method(; value_and_gradient=target, observers=(depth_watch,))
+    # The same without an added array: a field of ten entries, a fixed number in the observer's text.
+    fixed = message(() -> begin
+        watched = reactive_nuts_method(; value_and_gradient=target, observers=(ten_bins,))
         reactive_nuts_state(watched; EXT_ARGS...)
         "a state was made"
     end)
-    @test occursin("has an axis of 8 entries at the example the method was built at. " * follows *
-        " 8 is none of these", deep)
+    @test occursin("has an axis of 10 entries at the example the method was built at. " * follows *
+        " 10 is none of these", fixed)
+    # A length is a name, an integer or a power such as `2^max_depth`. Another expression is refused when
+    # the text is read, before there is a method.
+    @test_throws "expected a reactive field or method argument, got max_depth + 1" macroexpand(@__MODULE__,
+        :(@kernel computes_its_length(max_depth) = begin
+            observe_initial!(; z) = begin
+                worst_level = zero(z.energy)
+                by_level = Vector{typeof(worst_level)}(undef, max_depth + 1)
+            end
+        end))
+    # A probe, nothing asserted: the same length under a name that the text assigns first. By reading, the
+    # build knows the type of a computed number and not its value, takes 0 for it and makes one entry.
+    named_length = ext_probe() do
+        local watched, state
+        watched = reactive_nuts_method(; value_and_gradient=target, observers=(names_its_length,))
+        state = reactive_nuts_state(watched; EXT_ARGS...)
+        "built; in a state of depth $(EXT_ARGS.max_depth) the array of `max_depth + 1` entries has " *
+            "$(length(read!(state, :by_level)))"
+    end
+    @info "probe: the length of an array under a name that the text assigns first" outcome = named_length
+    @test named_length isa String
 end
 
 @testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin

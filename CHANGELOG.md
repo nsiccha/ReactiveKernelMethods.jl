@@ -549,8 +549,8 @@ this file. An entry that breaks something a dependant relies on says
   value by its number of entries at the example the method was built at: 5
   as the dimension, 7 as the depth, 128 as `2^depth`. A field with another
   number of entries on an axis was refused in words about "an array given
-  in `inputs`", also where no array was given and the size came from the
-  depth, as `max_depth + 1` or `2^max_depth - 1`, or was a fixed number. The
+  in `inputs`", also where no array was given and the size was a fixed
+  number in the observer's text, as in `Vector{typeof(x)}(undef, 10)`. The
   refusal now names the number of entries and the three sizes, and the
   manual says exactly that in place of "by the position or the depth". The
   manual also names as a limit of this version what is taken without a

@@ -99,9 +99,9 @@ _nuts_size(sizes, n) = get(sizes, n) do
         "longest trajectory" * (isempty(further) ? "" :
             " (this method's state follows $(join(further, " and ")) entries too, for sizes of its own)") *
         ". An axis of 1 stays 1. $n is none of these, so a field of an observer with such an axis is refused here, " *
-        "whether its text takes the size from the depth, as `max_depth + 1` or `2^max_depth - 1`, from a fixed " *
-        "number or from an array given in `inputs`. Give the field one of the three sizes, or hold it in a chain " *
-        "(`warmuphmc_method`, `fixed_dense_method`), which is built at its prototype"))
+        "whether its text takes the size from a fixed number or from a value given in `inputs`. Give the field one " *
+        "of the three sizes, or hold it in a chain (`warmuphmc_method`, `fixed_dense_method`), which is built at " *
+        "its prototype"))
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all
