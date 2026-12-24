@@ -1053,6 +1053,22 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
        level=isnothing(level) || isempty(level.effect) ? nothing : level)
 end
 
+# A kernel whose text ends in `return -dot(q, q) / 2, -q` has one result, the tuple, under the name `__return__` that
+# ReactiveKernels gives it. A method counts the results of a kernel by their names, so the two parts get one each,
+# by their place. What the tuple holds is known when the kernel runs, as with a function.
+@kernel _returned_parts(returned) = begin
+    logdensity = returned[1]
+    gradient = returned[2]
+end
+Base.@nospecializeinfer function _name_returned(@nospecialize(kernel::PureKernel))
+    spec, whole = getfield(kernel, :spec), :__return__
+    getfield(kernel, :want) === whole && spec isa ReactiveKernels.KernelSpec &&
+        _port_type(getfield(spec, :ports)[whole]) === Any || return kernel
+    want = (Symbol(whole, 1), Symbol(whole, 2))
+    parts = ReactiveKernels.rename(_returned_parts, :returned => whole, :logdensity => want[1], :gradient => want[2])
+    PureKernel(ReactiveKernels.compose(spec, parts); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
+end
+
 # The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`.
 # A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
 # the method, so it is checked here: two inputs, which take a chain's position and its centring controls, and two
@@ -1064,6 +1080,7 @@ end
 Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}) where {T}
     target isa ReactiveKernels.KernelSpec && (target = _sampler_binding(:value_and_gradient, target))
     target isa PureKernel || return target
+    target = _name_returned(target)
     given = getfield(target, :want)
     results = given isa NamedTuple ? keys(given) : given
     _names_results(target) && (target = _by_position(target))
@@ -1095,8 +1112,9 @@ The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose round
 chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
 its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
 is the sampler-frame target: a [`BlackBoxKernel`](@ref), which every form of the
-method calls from outside, or a [`PureKernel`](@ref) with those two inputs and two
-results, which every form has inside, so that no caller supplies it. The builder
+method calls from outside, or a kernel with those two inputs and two results,
+which every form has inside, so that no caller supplies it: a [`PureKernel`](@ref),
+or what `@kernel` defines, with the inputs and results of its text. The builder
 declares the kernel's inputs as vectors of the prototype's element type, and
 refuses a kernel whose own declaration does not hold them.
 `prototype` is [`warmuphmc_prototype`](@ref)'s exemplar state.
@@ -1180,7 +1198,8 @@ prototype is built with the same rule, which carries the rule's other inputs as 
 ([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
-function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel}, prototype::NamedTuple,
+function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec},
+        prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)

@@ -148,8 +148,9 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A warm-up takes a target that is a kernel
 
-- **`warmuphmc_method` takes a `PureKernel` as `value_and_gradient`,** beside
-  the `BlackBoxKernel` that was all it took. The kernel has the inputs
+- **`warmuphmc_method` takes a kernel as `value_and_gradient`,** a
+  `PureKernel` or what `@kernel` defines, beside the `BlackBoxKernel` that
+  was all it took. The kernel has the inputs
   `(position, control)` and the results `(logdensity, gradient)`, as for the
   NUTS methods, and every form of the method has it inside: compiled Julia
   needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
@@ -164,7 +165,8 @@ this file. An entry that breaks something a dependant relies on says
   `fixed_dense_method` took a kernel before and checked none of this, and Julia
   does not read the declared types when it runs a round. What to change: give
   the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
-  and leave `types` out.
+  and leave `types` out. A kernel whose text ends in two results, as names or
+  as expressions (`return -dot(q, q) / 2, -q`), is taken as before.
 - **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
   NUTS module does, where that is not under the name `value_and_gradient`:
   `None` for a kernel, and for a black box of another name that name. `bind`
