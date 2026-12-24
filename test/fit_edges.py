@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import treebars as tb
 from changed_runner import RUNNER_FILES, check_changed_files, not_installed, other_version
+from labelled_fits import check_labelled_fits
 from rkm_bundle import ExportBundle, FitJob
 from rkm_fits import (_environment, admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key,
                       fit_ledger, fingerprint, prepared_fingerprint)
@@ -188,6 +189,8 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
         environment = _environment(ExportBundle(loops, kind="fixed_dense", chains=2))
     assert environment["model_packages"] == {"equinox": None} and "ode_kernel" not in environment
     tb.update_progress(progress, "A resume is refused for a changed runner file, not for a solver the model lacks")
+    check_labelled_fits(shared.directory, args.output / "labelled")
+    tb.update_progress(progress, "Fits with strings in their data find their batches again in another process")
 
     staged = args.output / "staged"
     with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("sampling computed diagnostics")):

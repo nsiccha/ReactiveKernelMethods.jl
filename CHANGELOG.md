@@ -118,6 +118,19 @@ this file. An entry that breaks something a dependant relies on says
   - The identity's entry `prepared` follows the values that `prepare_data`
     returned. Up to 0.1.95 it followed only their names. A change of the data
     was refused all the same, because the raw inputs are in the identity too.
+- **Fixed: an unfinished fit whose prepared data hold an array of strings, such
+  as the names of its groups, finds its batch again on `resume=True`.** The
+  name of a batch's folder was made from a text that held the array's address
+  in memory. A resume looked in another folder: an interrupted fit was sampled
+  again from its start and never reported as complete, and `run_fits` on a
+  sampled one failed for a missing manifest. The strings themselves are in the
+  name now. Fits with equal strings share a batch, which they did not before,
+  and fits that differ in a string stay in two. The folders of all fits have
+  other names than before; the run's ledger records them, and finished outputs
+  are read as before.
+- A resume that would look for a batch under another folder name than the run
+  recorded is refused with an error that names the fits, before any batch
+  starts.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
   `initial_control` for a model with walk states alone. A model with centring
