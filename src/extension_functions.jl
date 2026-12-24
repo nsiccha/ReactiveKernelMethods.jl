@@ -62,15 +62,25 @@ const _EXTENSION_FUNCTIONS = ((export_brm_method, :ReactiveKernelMethodsBRMExpor
 # The packages that each extension waits for. `Project.toml` is the one place
 # that names them. It is read while the package is compiled, and the image
 # depends on the file, so a changed table builds the package again.
-const _EXTENSION_PACKAGES = let file = joinpath(dirname(@__DIR__), "Project.toml")
+#
+# The table is filled by loops at the top level, without a closure or a
+# comprehension. What the file holds has no type the compiler knows, and a
+# function of this package that worked on it would stand in the image with
+# calls that a method of another package drops (test/image_invalidation.jl).
+const _EXTENSION_PACKAGES = Dict{Symbol,Vector{Base.PkgId}}()
+let file = joinpath(dirname(@__DIR__), "Project.toml")
     include_dependency(file)
     project = TOML.parsefile(file)
-    # A package that an extension waits for stands in `[weakdeps]`, or in
-    # `[deps]` where the package loads it anyway.
-    identifier(name) = Base.PkgId(Base.UUID(get(() -> project["deps"][name], project["weakdeps"], name)), name)
-    Dict{Symbol,Vector{Base.PkgId}}(
-        Symbol(extension) => [identifier(name) for name in (packages isa AbstractString ? (packages,) : packages)]
-        for (extension, packages) in project["extensions"])
+    for (extension, packages) in project["extensions"]
+        identifiers = Base.PkgId[]
+        for name in (packages isa AbstractString ? [packages] : packages)
+            # A package that an extension waits for stands in `[weakdeps]`,
+            # or in `[deps]` where the package loads it anyway.
+            table = haskey(project["weakdeps"], name) ? project["weakdeps"] : project["deps"]
+            push!(identifiers, Base.PkgId(Base.UUID(table[name]), name))
+        end
+        _EXTENSION_PACKAGES[Symbol(extension)] = identifiers
+    end
 end
 
 _package_loaded(id::Base.PkgId) = Base.root_module_exists(id)
