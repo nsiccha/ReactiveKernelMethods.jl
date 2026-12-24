@@ -10,10 +10,14 @@ function (target::GaussianOracle)(g, q, control)
     -dot(q, q) / 2
 end
 
+# The numbers of this file are of a transition with the target compiled into it, which
+# `transition!` made of a target handed over as itself up to 0.1.95. After 0.1.95 it binds
+# such a target, and this form takes `specialize_julia_oracle`.
 function warm_transition(ws, destinations, target, args::T) where T
-    result = transition!(ws, destinations, target; inputs=args)
+    plain = specialize_julia_oracle(target)
+    result = transition!(ws, destinations, plain; inputs=args)
     target.calls = 0
-    bytes = @allocated transition!(ws, destinations, target; inputs=args)
+    bytes = @allocated transition!(ws, destinations, plain; inputs=args)
     (; result, bytes, calls=target.calls)
 end
 
@@ -33,7 +37,7 @@ function measure_workspace(rule, metric, record; d=8, max_depth=4, float_type::T
     prep = @timed prepare_julia(program, prototypes; gradient=:eval)
     args = resolved_inputs(program, state)
     dest = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, outputs)
-    first_call = @timed transition!(prep.value, dest, target; inputs=args)
+    first_call = @timed transition!(prep.value, dest, specialize_julia_oracle(target); inputs=args)
     measured = warm_transition(prep.value, dest, target, args)
     run!(state, method)
     differences = [name for (name, got) in zip(outputs, measured.result) if !isequal(got, read!(state, name))]
