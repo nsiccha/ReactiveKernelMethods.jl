@@ -280,7 +280,8 @@ this file. An entry that breaks something a dependant relies on says
   `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
 - **The record has no field for the step size to keep.** `log_step_bar` is
   zero until an update has run, and `dual_averaging_averaged_step_size`
-  reads the record with that in mind (the entry above). A package that read
+  reads the record with that in mind (the entry on a limit of 0 or 1,
+  above). A package that read
   DynamicHMC's `final_ϵ` and reads `exp(state.log_step_bar)` in its place
   keeps its numbers, the 1 of a state without an update included.
   `dual_averaging_state` and `dual_averaging_start` give the record that
