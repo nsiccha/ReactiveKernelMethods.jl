@@ -469,9 +469,10 @@ this file. An entry that breaks something a dependant relies on says
   package it now ends "so the two are of one rule. A rule type of another
   package takes DynamicHMC's kernels in this version: build its pieces with
   `nuts_pieces` on `DynamicHMCRule()` or `StanRule()`". For the package's
-  own three rules it ends "so the two are of one rule: build the pieces with
-  `nuts_pieces` on that rule". What is refused is what 0.1.95 refused; a
-  caller that compares the text of this error meets other words.
+  own three rules it says "so the two are of one rule: build the pieces with
+  `nuts_pieces` on that rule", and a builder with a `rule` names a second way
+  out after it (the next section). What is refused here is what 0.1.95
+  refused; a caller that compares the text of this error meets other words.
 - `docs/src/extending.md` and the docstring of `NUTSRule` say what the
   refusal says: a rule type of another package takes DynamicHMC's kernels,
   so its pieces are built on `DynamicHMCRule()` or on `StanRule()`, and
