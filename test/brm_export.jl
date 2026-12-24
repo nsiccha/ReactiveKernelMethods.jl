@@ -309,8 +309,12 @@ end
             passed = success(pipeline(command; stdout, stderr))
             @test passed
             if passed
+                # The script holds what it asked of the round: the count of
+                # evaluations, read from the state, and that a state left the
+                # start. Where one fails it ends with an error, which `passed`
+                # carries. Held here is what the script cannot hold: where the
+                # loader starts, and the native target at each state.
                 stepped = JSON.parsefile(joinpath(dir, "round.json"))
-                @test stepped["evaluations"] > 0 && length(stepped["points"]) == 4
                 @test stepped["start"] == saved["start"]
                 for point in stepped["points"]
                     value, gradient = LogDensityProblems.logdensity_and_gradient(exported.problem,
