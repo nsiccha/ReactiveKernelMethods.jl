@@ -196,7 +196,8 @@ end
 # the one place that says it. The constructors call it on the keywords they were given, and every call on its
 # entry (`_checks_entry`), so a call refuses what the constructor refuses, in the same words. A record holds the
 # names that its method has, and a name that it lacks is not asked for. Only numbers are held to these: a value
-# that is no number is refused where the entry's types are checked.
+# that is no number is refused after them, by the constructor's conversion or, at a call, by `_number_as_built`,
+# which both ways of running go through.
 function _check_settings(x::NamedTuple)
     if haskey(x, :history_length) && x.history_length isa Real
         x.history_length >= 1 || throw(ArgumentError("history_length must be at least one pair"))
@@ -261,7 +262,11 @@ function _lbfgs_start(position::Vector{T}, rng, init_radius, max_tries) where T
     (; rng, init_radius=T(init_radius), max_tries=Int(max_tries)), (_finite_start,), (; random_start=true)
 end
 
-const _LBFGS_OUTPUTS = (:position, :logdensity, :gradient, :direction, :converged, :iterations, :evaluations)
+# The names of the settings among these inputs of a build: every one but the stream.
+_settings_of(inputs::NamedTuple...) = filter(!=(:rng), keys(merge(inputs...)))
+
+const _LBFGS_OUTPUTS = (:position, :logdensity, :gradient, :direction, :converged, :iterations, :evaluations,
+    :finite)
 
 """
     lbfgs_method(; value_and_gradient, position, control = (), history_length = 6, max_iterations = 1000,
@@ -278,7 +283,8 @@ of the transition, so a call can change them without a new build; `history_lengt
 are fixed when the method is built. They are no inputs of `run!` and `transition!`, which refuse `history_length`
 at a call by name, nor of the JAX module and the C++ entry, whose texts hold the number of pairs as a number: the
 pairs are stored in arrays that have the rows of the build. `run!` and `transition!` hold a setting of a call to
-what this constructor asks of it, and refuse it in the same words. The JAX module and the C++ source take the
+what this constructor asks of it, and refuse it in the same words; they convert it as this constructor does, so
+`first_step = 1` is taken by a method for `Float64` as for `Float32`. The JAX module and the C++ source take the
 numbers they are given.
 The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`
 of another length with a `DimensionMismatch` that names it. `control` is not held to the build: the method only
@@ -286,9 +292,10 @@ hands it to `value_and_gradient`, the interpreter takes one of any size, and
 `prepare_julia(method; data = (:control,))` lets each compiled call give a control of another length.
 
 The results are `position`, `logdensity` and `gradient` at the end of the path, `direction`, `converged`,
-`iterations` and `evaluations`, the number of calls of `value_and_gradient`. `direction` is the inverse Hessian
-approximation of the stored pairs applied to the gradient, so `position .+ direction` is the quasi-Newton
-estimate of the maximum from the last point.
+`iterations`, `evaluations`, the number of calls of `value_and_gradient`, and `finite`, which is false where the
+path had no start with a finite value and gradient. `direction` is the inverse Hessian approximation of the stored
+pairs applied to the gradient, so `position .+ direction` is the quasi-Newton estimate of the maximum from the
+last point.
 
 - **Direction.** The two-loop recursion of Nocedal and Wright (2006, Algorithm 7.4) over the last
   `history_length` pairs of a step and the fall of the gradient along it. The pairs are a ring of `history_length`
@@ -304,17 +311,23 @@ estimate of the maximum from the last point.
 - **End.** The path ends when the norm of the gradient is at most `gradient_tolerance * max(1, norm(position))`
   (Liu and Nocedal 1989), when the log density rose by at most `relative_tolerance * max(1, abs(logdensity))`,
   when no step length met both conditions, or after `max_iterations` iterations. `converged` is true for the first
-  two.
+  two. A start at which the value or the gradient is not finite ends the path before its first iteration, with
+  `finite` and `converged` false and the gradient there as `direction`.
 - **Start.** With `init_radius = r` and a stream `rng = random_stream(key)` the start is drawn uniformly from
   `[-r, r]` in every coordinate, again until value and gradient are finite and at most `max_tries` times
-  ([`finite_start_method`](@ref)); the result then also holds `finite`, `tries` and the stream `rng` after the
-  draws. A call takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
-  `transition!(prepared, generator)`. Without `init_radius` the path starts at `position` and the method draws
-  nothing: a call with a generator is refused, in words that say so.
+  ([`finite_start_method`](@ref)); the result then also holds `tries` and the stream `rng` after the draws, and
+  `finite` is false when no try was. A call takes its stream as `rng = random_stream(key)` or one key from a Julia
+  generator, `transition!(prepared, generator)`. Without `init_radius` the path starts at `position` and the
+  method draws nothing: a call with a generator is refused, in words that say so.
 
     ascent = lbfgs_method(; value_and_gradient, position)
     prepared = prepare_julia(ascent)
     best = transition!(prepared; position = start)
+
+A prepared call lends its result arrays: `transition!` writes them into one of two buffers in turn, so the second
+call after it overwrites them. Copy what you keep of several paths, as
+`[deepcopy(transition!(prepared; position = start)) for start in starts]`. No result holds an array that the call
+was given, and `run!` returns arrays of its own.
 
 The element type of `position` is `Float64` or `Float32`. A start that is drawn needs `Float64`.
 """
@@ -337,10 +350,10 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false,
             history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
-        outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
+        outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :tries, :rng) : _LBFGS_OUTPUTS)
     # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's
     # key from a Julia generator at the call.
-    ascent = _checks_entry(ascent, _check_settings; sized=(:position,))
+    ascent = _checks_entry(ascent, _check_settings; sized=(:position,), numbers=_settings_of(settings, start))
     drawn.random_start ? draws_from(ascent, :rng) : _refuses_generator(ascent, "this `lbfgs_method` was built " *
         "without `init_radius`, so it draws no start and takes no Julia generator; call it without one, or build " *
         "it with `init_radius` and `rng = random_stream(key)` for a start that is drawn")
@@ -356,7 +369,8 @@ and at most `max_tries` times. These are Stan's random initial values (Stan Refe
 takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
 `transition!(prepared, generator)`.
 
-The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws.
+The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws. A
+prepared call lends its arrays, as that of [`lbfgs_method`](@ref) does.
 `finite` is false when no try gave finite values; `position` is then the last try. `init_radius` and `max_tries`
 are inputs of the transition, and `run!` and `transition!` refuse at a call the values that this constructor
 refuses, and a `position` of another length than the build's.
@@ -370,5 +384,5 @@ function finite_start_method(; value_and_gradient, position::AbstractVector{Floa
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
-    draws_from(_checks_entry(drawn, _check_settings; sized=(:position,)), :rng)
+    draws_from(_checks_entry(drawn, _check_settings; sized=(:position,), numbers=_settings_of(start)), :rng)
 end

@@ -95,7 +95,8 @@ end
     control = model(Diagonal(1 ./ variances), offset)
     ascent = lbfgs(gaussian; position=zeros(N), control)
     value, gradient = gaussian(zeros(N), control)
-    for run in ways(ascent), first_step in (1e-8, 1.0, 1e8)
+    both = ways(ascent)
+    for run in both, first_step in (1e-8, 1.0, 1e8)
         one = run((; position=zeros(N), control, max_iterations=1, first_step))
         @test one.iterations == 1
         @test one.evaluations <= 1 + 64
@@ -106,6 +107,18 @@ end
         @test one.logdensity >= value + 1e-4 * slope
         @test dot(one.gradient, moved) <= 0.9 * slope
         @test all(gaussian(one.position, control) .≈ (one.logdensity, one.gradient))
+    end
+    # A call converts its settings as the constructor does: `first_step = 1`, as the docstring writes the default,
+    # is the step 1.0, which compiled Julia refused until 0.1.95. A number that the constructor does not take, and
+    # a value that is no number, are refused by name; the interpreter took both.
+    for run in both
+        call = (; position=zeros(N), control, max_iterations=3)
+        @test isequal(run((; call..., first_step=1, gradient_tolerance=0, max_trials=Int32(64))),
+            run((; call..., first_step=1.0, gradient_tolerance=0.0, max_trials=64)))
+        @test_throws ArgumentError("`max_trials` is 2.5, of type Float64, and the method takes an integer " *
+            "there") run((; call..., max_trials=2.5))
+        @test_throws ArgumentError("`first_step` is nothing, of type Nothing, and the method takes a real " *
+            "number there") run((; call..., first_step=nothing))
     end
     # A trial where the density is not finite is too long a step: the search comes back from beyond the wall.
     # The first trial moves by 10⁶, and the moves by 10⁶ / 2ᵏ end at or beyond the wall at 2 up to k = 18. The
@@ -123,6 +136,11 @@ end
         @test out.position ≈ [1.9, 0.0, 0.0, 0.0, 0.0] atol = 1e-6
         @test out.iterations == 2
         @test out.evaluations == 1 + 20 + 1
+        # A start beyond the wall ends the path at once, and `finite` tells it from a search without a step.
+        @test first.finite && out.finite
+        outside = run((; position=[3.0, 0.0, 0.0, 0.0, 0.0], control=near_wall))
+        @test !outside.finite && !outside.converged
+        @test outside.iterations == 0 && outside.evaluations == 1
     end
 end
 
@@ -176,6 +194,9 @@ end
         @test out.position isa Vector{Float32} && out.logdensity isa Float32
         @test out.converged
         @test out.position ≈ mode rtol = 1.0f-4
+        # Settings that a call writes in `Float64` are the build's `Float32`, so the path is the same.
+        @test isequal(run((; position=Float32.(START), first_step=0.3, gradient_tolerance=1e-3)),
+            run((; position=Float32.(START), first_step=0.3f0, gradient_tolerance=1.0f-3)))
     end
 end
 
@@ -242,6 +263,8 @@ end
         @test !out.finite && out.tries == 7 && out.rng.counter == 7 * N
         fewer = run((; rng=random_stream(11), max_tries=2))
         @test !fewer.finite && fewer.tries == 2 && fewer.rng.counter == 2 * N
+        # The half width as an integer, as the constructor's default writes it.
+        @test isequal(run((; rng=random_stream(11), init_radius=1)), run((; rng=random_stream(11), init_radius=1.0)))
     end
     values = Float64[]
     for run in ways(always)[2:2], seed in 1:400
@@ -320,6 +343,13 @@ end
     holds_forms(:finite_start, start)
     # The JAX module and the C++ entry take the inputs of the program, and the number of pairs is none of them.
     @test :history_length ∉ ascent.program.inputs
+    # What compiled Julia holds to the build beside the settings, it refuses under the name of the input.
+    @test_throws DimensionMismatch("`control`: an array has the axes (Base.OneTo(2), Base.OneTo(2)), and the " *
+        "method is built for the axes (Base.OneTo(3), Base.OneTo(3)); build a method for each size, or name the " *
+        "input in `data` of `prepare_julia` where the method only hands it on") transition!(prepared;
+        control=ones(2, 2))
+    @test_throws ArgumentError("`control`: expected an array with element type Float64, got a value of type " *
+        "Matrix{Float32}") transition!(prepared; control=ones(Float32, 3, 3))
     # A path from a given start draws nothing. A generator at its call is refused in words that say what the
     # method lacks, on the interpreter and in compiled Julia, and no key is taken.
     generator, reference = Xoshiro(5), Xoshiro(5)

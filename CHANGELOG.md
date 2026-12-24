@@ -92,60 +92,6 @@ this file. An entry that breaks something a dependant relies on says
   stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
   to them on the nine cases they cover.
 
-### A warm-up with a `stepsize_adaptation_limit` of 0 or 1 keeps the step size it searched for
-
-- **Fixed: `warmuphmc_method` with `stepsize_adaptation_limit = 1` ran every
-  transition after the first with a step size of 1,** whatever the search had
-  found. **With `stepsize_adaptation_limit = 0`** it ran with the searched
-  step size until its first restart, and with a step size of 1 from then on.
-  Both now go on with the searched step size. A limit of 2 or more gives the
-  numbers it gave; the default is 50.
-- **Why:** a chain reads the step size that dual averaging keeps at the end
-  of the transition whose number in its epoch is the limit, and at every
-  restart. The transitions that adapt are those with a number below the
-  limit, so with these two limits none has adapted before that read. The
-  average was then over no step, `log_step_bar = 0`, and its exponential
-  is 1.
-- **The rule, said once: a state of dual averaging that no update has moved
-  since its restart keeps the step size it was restarted from.**
-  `dual_averaging_averaged_step_size(state)`, new and exported, returns
-  `exp(state.log_step)` for a state with `state.m == 1` and
-  `exp(state.log_step_bar)` for every other state. For a state that
-  `dual_averaging_restart` made, `m == 1` says that no update has run; a
-  record written by hand with `m == 0` has `m == 1` after its first
-  `dual_averaging_update`. The state `dual_averaging` gives it as `average`, so
-  every chain that holds the state has the rule, and a package that calls
-  the function on a record of its own has it too. The record of the NUTS
-  segment (`dual_averaging_state`) had it already: its `averaged_step_size`
-  starts at the step size.
-- **What a limit of 2 or more keeps is unchanged, and for a small limit it
-  is not the adapted step size.** The warm-up's update is
-  `dual_averaging_update`, with the count of DynamicHMC and WarmupHMC: its
-  first update has the weight `2^-0.75` and not one, so `log_step_bar` keeps
-  weight on the zero it starts from, `prod(1 - j^-0.75 for j in 2:k+1)` after
-  `k` updates. That is 0.405 after one update, 0.228 after two, 0.103 after
-  four, 0.031 after nine and 0.0008 after 49. A limit of `L` gives `L - 1`
-  updates before the step size is kept. So a chain whose adapted steps are
-  0.01 keeps 0.065 with a limit of 2, 0.016 with a limit of 5 and 0.0100
-  with the default of 50: the fewer updates, the nearer to 1. The docstring of
-  `dual_averaging_averaged_step_size` says the same. With
-  `dual_averaging_update_used`, BlackJAX's count, the first update has the
-  weight one and nothing of the start is kept.
-- **Breaking, for a state whose fields are written by hand:** `average` of a
-  state at `m == 1` no longer reads `log_step_bar`. A caller that sets
-  `m = 1` with an average of its own and then reads `average` got the
-  exponential of that average and now gets `exp(log_step)`. Read
-  `exp(log_step_bar)` there, or give the state the `m` of the state it
-  continues.
-- **No comparison of this package with WarmupHMC runs at a limit below 2:**
-  the tests that replay WarmupHMC's windows use 50. WarmupHMC 0.3.56 reads
-  DynamicHMC's `final_ϵ` at the same two places
-  (`src/adaptive_warmup_mcmc.jl`), which is `exp(0)` for a state that no
-  update has moved, so at these two limits the two packages now differ.
-- `test/warmuphmc_inputs.jl` holds both limits on a normal target, across
-  the first restart. `test/fixed_dense.jl` holds the state and the function,
-  on the interpreter and as compiled Julia.
-
 ### Fits from Python: where an export with centring cells starts, a batch that stops before its first commit, and one lane on a GPU
 
 - **Breaking: a fit that an earlier version began is not resumed.**
@@ -333,10 +279,11 @@ this file. An entry that breaks something a dependant relies on says
   were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
   ones, and nothing said so. It is now an `ArgumentError` that names
   `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
-  the same words as its runtime checks do (`runtime_checks`), and the C++ source
-  throws `std::invalid_argument`. A caller whose ratios can be such tests them
-  before the call, `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or
-  catches the refusal.
+  the same words as its runtime checks do (`runtime_checks`), and the C++
+  function returns the status 1 and no message. A caller whose ratios can be
+  such tests them before the call,
+  `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or catches the
+  refusal.
 - **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
   is never taken.
 - **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
@@ -532,6 +479,58 @@ this file. An entry that breaks something a dependant relies on says
   fewer of them, because BayesianRegressionModels 0.3.151 asks Enzyme
   0.13.222, ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
 
+### `lbfgs_method` and `pathfinder_method` say whether their start was finite
+
+- **`finite` is a result of every path.** It was one only of a path whose
+  start is drawn. A start given as `position` at which the log density or its
+  gradient is not finite ended the path with `converged = false` and
+  `iterations = 0`, as a first search without a step does and as
+  `max_iterations = 0` does. Only the count `evaluations = 1` told it from the
+  first, and nothing told it from the second.
+- **Breaking, for a caller who takes the results by position** (the tuple of a
+  JAX module's `transition`, or the C++ entry): a path from a given start has
+  one result more. In `lbfgs_method` `finite` is the last; in
+  `pathfinder_method` it stands before `rng`, which was the last. Take the
+  results by the names in `OUTPUTS`. A path whose start is drawn has the
+  results it had, in the same order.
+- **The docstrings say what they did not:** that a prepared call lends its
+  result arrays, and how to keep several paths; the four ways in which
+  `best_iteration` is 0, of which a start at the maximum is one; that a
+  start that is not finite ends the path; and when `pareto_shape` is no
+  shape: `Inf` with fewer than 25 draws, and `NaN` with 25 to 29, as in
+  arviz-stats. Hold it to a threshold as `pareto_shape <= 0.7`:
+  `pareto_shape > 0.7` is false for a `NaN` too.
+- Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
+  with a large offset"; `test/pathfinder_method.jl`, "a path that cannot leave
+  its first point" and "ratios that are no numbers, or that are all -Inf, have
+  no weights".
+
+### A call converts a setting as the constructor does, and compiled Julia names the input that it refuses
+
+- **`run!` and `transition!` of `lbfgs_method`, `finite_start_method` and
+  `pathfinder_method` give a setting the type that the constructor gives it:**
+  any real number where the method has a floating-point number, any integer
+  where it has an integer. `transition!(prepared; first_step = 1)`, as the
+  docstring writes the default, was refused with "expected a scalar of type
+  Float64", and a method for `Float32` refused a tolerance written as `1e-3`.
+- **Breaking, for `run!` alone:** it took a number of any type and computed in
+  it, so `max_trials = 2.5` ran, and a method for `Float32` searched in
+  `Float64` where a call gave a `Float64` setting. The first is refused now,
+  by name, and the second runs in `Float32` as compiled Julia does. Write an
+  integer where the constructor asks for one.
+- **For every method, what compiled Julia refuses at a call names the input,**
+  or the destination, and says what it got: "`control`: an array has the axes
+  (Base.OneTo(5),), and the method is built for the axes (Base.OneTo(3),);
+  build a method for each size, or name the input in `data` of
+  `prepare_julia` where the method only hands it on". It said "Julia
+  transition array axes". The types of the exceptions are as they were; a
+  test that matches the old words needs the new ones.
+- Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
+  with a large offset", "a density that is no Gaussian, and single precision",
+  "a uniform start, drawn again until the density is finite" and the forms'
+  set; `test/pathfinder_method.jl`, "a start that is drawn, and what the
+  constructor refuses".
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:
@@ -679,15 +678,17 @@ this file. An entry that breaks something a dependant relies on says
   record of it) now shows what was written, where it held an earlier copy. A
   method whose bindings keep the rule computes what it computed.
 
-### Dual averaging is written once, as four plain functions that a package can take
+### Dual averaging is written once, as three plain functions that a package can take
 
-- **Added: `dual_averaging_restart`, `dual_averaging_update`,
-  `dual_averaging_update_used` and `dual_averaging_averaged_step_size`,**
-  exported. They are dual averaging's arithmetic over the record of its
-  state, `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at
-  a step size, one update as Stan, DynamicHMC and WarmupHMC run it, one as
-  BlackJAX runs it, and the step size to keep. The next transition takes
-  `exp(state.log_step)`.
+- **Added: `dual_averaging_restart`, `dual_averaging_update` and
+  `dual_averaging_update_used`,** exported. They are dual averaging's
+  arithmetic over the record of its state,
+  `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at a step
+  size, one update as DynamicHMC and WarmupHMC run it, and one as BlackJAX
+  runs it. (The first differs from Stan's in its count alone: Stan's first
+  update is iteration one, as the paper's.) The next transition takes
+  `exp(state.log_step)`, and the step size to keep is
+  `exp(state.log_step_bar)`.
 - **The text is one file in plain Julia, `src/dual_averaging.jl`:** function
   definitions with their docstrings, which name `Base` and nothing else. It
   has no module, no `using` and no macro of this package. This package
@@ -718,15 +719,16 @@ this file. An entry that breaks something a dependant relies on says
 
   For `Float64` the operations and their order are those of
   `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
-- **The record has no field for the step size to keep.** `log_step_bar` is
-  zero until an update has run, and `dual_averaging_averaged_step_size`
-  reads the record with that in mind (the entry on a limit of 0 or 1,
-  above). A package that read
-  DynamicHMC's `final_ϵ` and reads `exp(state.log_step_bar)` in its place
-  keeps its numbers, the 1 of a state without an update included.
-  `dual_averaging_state` and `dual_averaging_start` give the record that
-  `warmuphmc_method` runs on, as before: dual averaging's fields, and beside
-  them `averaged_step_size = step_size`, `adapting = true` and the settings.
+- **The state of the functions has no averaged step size before the first
+  update:** `log_step_bar` is zero until one has run. `dual_averaging_state`
+  and `dual_averaging_start` give the record that `warmuphmc_method` runs on,
+  as before: dual averaging's fields, and beside them
+  `averaged_step_size = step_size`, `adapting = true` and the settings.
+- **Documented: what `warmuphmc_method` does with a `stepsize_adaptation_limit`
+  of 0 or 1,** which is not changed. Neither adapts a step size, and the chain
+  samples at a step size of 1: with 1 from its second transition on, with 0
+  from its first restart on. The docstring also says what few updates keep.
+  `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
 
 ### More than eight results of a kernel under one name
 
