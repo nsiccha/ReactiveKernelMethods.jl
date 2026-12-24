@@ -103,7 +103,7 @@ A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bit
 
 - With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
 - With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. A step with a stream allocates nothing in compiled Julia, for a diagonal inverse mass and for a matrix.
-- A single draw is a 64-bit number whatever the method computes in. Convert it where a `Float32` value is needed: `oftype(x, randn(rng))`.
+- A single draw is a 64-bit number whatever the method computes in. Convert a normal or an exponential number where a `Float32` value is needed: `oftype(x, randn(rng))`. Do not convert a uniform number this way. `oftype(x, rand(rng))` rounds to the nearest `Float32`, and every number from `1 - 2^-25` rounds to 1, so once in 2^25 draws the number is 1 and no longer inside (0, 1). Compare the 64-bit number as it is, as the samplers do, or take the number from a vector, `rand(rng, length(x))`, whose numbers are rounded toward zero and stay below 1.
 
 ```@eval kernels
 files("The examples of this page" => "examples/random_draws.jl", "The draws" => "src/random_draws.jl")

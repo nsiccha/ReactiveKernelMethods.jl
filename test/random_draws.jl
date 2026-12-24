@@ -164,6 +164,17 @@ function write_float32_vectors(dir)
     write(joinpath(dir, "julia_vectors.txt"), join(rows, '\n'))
 end
 
+# The first place in the streams `keys` whose uniform number is 1 as the
+# nearest `Float32`: one of the numbers from 1 - 2^-25, which come once in
+# 2^25 draws.
+function rounds_to_one(keys; chunk=2^16, limit=2^28)
+    for key in keys, start in 0:chunk:limit-1
+        i = findfirst(u -> Float32(u) == 1f0, random_uniforms(key, start, chunk))
+        isnothing(i) || return (; key, counter=start + i - 1)
+    end
+    nothing
+end
+
 @testset "a vector of draws as long as a Float32 vector is Float32" begin
     step = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
         outputs=(:uniforms, :normals, :rng))
@@ -183,6 +194,20 @@ end
     end
     # The step took both sides of its rounding.
     @test any(went_up) && !all(went_up)
+    # At the top of its range a uniform number is 1 as the nearest `Float32`,
+    # which is what `oftype(x, rand(rng))` gives for a single draw. The
+    # vector's number there is the `Float32` below 1.
+    edge = rounds_to_one(KEYS)
+    @test edge !== nothing
+    if edge !== nothing
+        exact = random_uniforms(edge.key, edge.counter, D)
+        @test oftype(1f0, first(exact)) == 1f0
+        stream = random_stream(edge.key, edge.counter)
+        for actual in (run!(step; rng=stream), transition!(prepared; rng=stream))
+            @test first(actual.uniforms) === prevfloat(1f0)
+            @test actual.uniforms == Float32.(exact, RoundToZero)
+        end
+    end
 end
 
 # A written `Float64` is kept. The vector is then 64-bit numbers whatever the

@@ -281,6 +281,14 @@ this file. An entry that breaks something a dependant relies on says
   the length of an input of that length. `test/random_draws.jl` draws as long
   as a computed vector, which no test did, and counts the form as broken
   where the draws are not `Float32`.
+- **The page's advice for a single uniform number was wrong.**
+  `docs/src/draws.md` advised `oftype(x, randn(rng))` for a single draw in a
+  `Float32` method. The same conversion of `rand(rng)` gives 1 once in 2^25
+  draws, because every number from `1 - 2^-25` rounds to `1f0`. The page now
+  says so: compare the 64-bit number, or take the number from a vector,
+  `rand(rng, length(x))`, which is rounded toward zero. A test finds such a
+  place in a stream and holds the vector's number there to the `Float32`
+  below 1. No code changes.
 
 ## 0.1.95
 
