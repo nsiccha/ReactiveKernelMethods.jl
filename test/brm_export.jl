@@ -1,15 +1,130 @@
-using Test, Distributions, CategoricalArrays
-include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
+using Test, Distributions, CategoricalArrays, JSON, Random
+import TOML
+# `export_brm_method` is a function of the package. Its methods are in an
+# extension that Julia loads once these five packages are loaded.
+using BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme, LogDensityProblems
+using ReactiveKernelMethods
+
+# The extension. `export_brm_method` is the one name of it that a caller
+# writes. The sets below that check a part of the export take the part from
+# this module.
+const BRMExport = Base.get_extension(ReactiveKernelMethods, :ReactiveKernelMethodsBRMExportExt)
+# What the extension defines besides the methods of `export_brm_method`.
+const BRM_EXPORT_PARTS = (:json_rows, :brm_states, :brm_cells, :brm_method_kind, :prepare_brm_method,
+    :brm_restore_phi!, :brm_target, :prepare_brm_warmuphmc, :brm_checkpoint_settings,
+    :BRM_CHECKPOINT_REPORT_STEPS, :brm_directional_checks, :brm_directional_failure,
+    :brm_warmuphmc_checkpoint, :brm_native_checkpoint, :brm_map_check, :export_brm_method_body)
+
+@testset "export_brm_method is the package's function and one extension holds its code" begin
+    @test BRMExport isa Module
+    @test Base.isexported(ReactiveKernelMethods, :export_brm_method)
+    @test parentmodule(export_brm_method) === ReactiveKernelMethods
+    # The docstring stands in the package, so it is there before the five
+    # packages are loaded.
+    @test haskey(Base.Docs.meta(ReactiveKernelMethods),
+        Base.Docs.Binding(ReactiveKernelMethods, :export_brm_method))
+    @test !isempty(methods(export_brm_method))
+    @test all(m -> parentmodule(m) === BRMExport, methods(export_brm_method))
+    # The parts are the extension's own. Neither the package nor the module
+    # that runs this file has them.
+    @test all(name -> isdefined(BRMExport, name), BRM_EXPORT_PARTS)
+    @test !any(name -> isdefined(ReactiveKernelMethods, name), BRM_EXPORT_PARTS)
+    @test !any(name -> isdefined(@__MODULE__, name), BRM_EXPORT_PARTS)
+    # `examples/brm_export.jl` held the code before. A script that includes it
+    # still gets the function, and the packages its `using` lines named: the
+    # file loads them and defines nothing.
+    script = Module(:Script)
+    before = names(script; all=true)
+    Base.include(script, joinpath(pkgdir(ReactiveKernelMethods), "examples", "brm_export.jl"))
+    @test names(script; all=true) == before
+    @test script.export_brm_method === export_brm_method
+    @test all(name -> isdefined(script, name), (:RKBRMI, :coordinate_names, :ReactiveKernels,
+        :warmuphmc_method, :WarmupHMC, :LogDensityProblems, :Xoshiro, :Enzyme, :AutoEnzyme, :JSON,
+        :with_progress, :snapshot_progress))
+end
+
+@testset "a call without the extension says which packages to load" begin
+    rkm = ReactiveKernelMethods
+    # What Julia appends to the `MethodError`, for a session in which `loaded`
+    # says which packages are there and the extension is not.
+    hint(error; loaded, extension_loaded=Returns(false)) = sprint() do io
+        rkm._extension_error_hint(io, error, (), (); loaded, extension_loaded)
+    end
+    plain = MethodError(export_brm_method, ("dir", nothing))
+    # A call with keywords raises the error in this form on Julia 1.10.
+    keywords = MethodError(Core.kwcall, ((; kind=:warmuphmc), export_brm_method, "dir", nothing))
+    defined = "\n`export_brm_method` is defined once BayesianRegressionModels, ReactiveKernelsPPL, " *
+        "WarmupHMC, Enzyme and LogDensityProblems are loaded. "
+    nothing_loaded = defined * "None of them is loaded here. Add `using BayesianRegressionModels, " *
+        "ReactiveKernelsPPL, WarmupHMC, Enzyme, LogDensityProblems`."
+    @test hint(plain; loaded=Returns(false)) == hint(keywords; loaded=Returns(false)) == nothing_loaded
+    # A caller who holds a model of BRM has three of the five loaded.
+    @test hint(keywords; loaded=id -> !(id.name in ("WarmupHMC", "Enzyme"))) ==
+        defined * "Not loaded here: WarmupHMC and Enzyme. Add `using WarmupHMC, Enzyme`."
+    @test hint(plain; loaded=id -> id.name != "Enzyme") ==
+        defined * "Not loaded here: Enzyme. Add `using Enzyme`."
+    # All five are loaded and the extension is not: its loading failed.
+    failed = hint(plain; loaded=Returns(true))
+    @test startswith(failed, defined * "All of them are loaded here, and the extension " *
+        "`ReactiveKernelMethodsBRMExportExt` that holds the methods is not.")
+    @test occursin("Base.retry_load_extensions()", failed)
+    # The other function whose methods an extension holds says the same.
+    @test hint(MethodError(brm_centering_kernels, (nothing,)); loaded=Returns(false)) ==
+        "\n`brm_centering_kernels` is defined once BayesianRegressionModels is loaded. " *
+        "It is not loaded here. Add `using BayesianRegressionModels`."
+    # The packages are the ones `Project.toml` names for the extension, with
+    # the identifiers it gives them.
+    asked = Base.PkgId[]
+    hint(plain; loaded=id -> (push!(asked, id); false))
+    project = TOML.parsefile(joinpath(pkgdir(rkm), "Project.toml"))
+    @test [id.name for id in asked] == project["extensions"]["ReactiveKernelMethodsBRMExportExt"]
+    @test all(id -> string(id.uuid) == project["weakdeps"][id.name], asked)
+    # In this session the extensions are loaded. A call that no method takes
+    # then gets Julia's own words, and so does every other function.
+    silent(error) = sprint(io -> rkm._extension_error_hint(io, error, (), ()))
+    @test silent(plain) == silent(keywords) == silent(MethodError(brm_centering_kernels, ())) == ""
+    @test hint(MethodError(centering_kernels, ()); loaded=Returns(false)) == ""
+    # `streaming` was a keyword that nothing read. A call that passes it is
+    # refused as a call of this function that no method takes, before anything
+    # is written. The start is given, so no default is computed first.
+    mktempdir() do dir
+        out = joinpath(dir, "export")
+        refused = try
+            export_brm_method(out, nothing; start=[0.0], kind=:fixed_dense, streaming=true)
+        catch error
+            error
+        end
+        @test refused isa MethodError
+        @test any(x -> x === export_brm_method, (refused.f, refused.args...))
+        @test !ispath(out)
+    end
+    # A session that has loaded the package alone: the function is there
+    # without a method, and the error of a call carries the sentence. None of
+    # the five is loaded with the package.
+    script = """
+        using ReactiveKernelMethods
+        println("methods: ", length(methods(export_brm_method)))
+        try
+            export_brm_method("dir", nothing; kind = :warmuphmc)
+        catch error
+            showerror(stdout, error)
+        end
+        """
+    shown = read(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`, String)
+    @test occursin(r"^methods: 0\nMethodError: no method matching (ReactiveKernelMethods\.)?export_brm_method\(", shown)
+    @test occursin(nothing_loaded, shown)
+end
 
 # A cell-free target with density q[1] and a deliberately reversed derivative.
 struct WrongBRMGradient end
 LogDensityProblems.logdensity(::WrongBRMGradient, q) = only(q)
 LogDensityProblems.logdensity_and_gradient(p::WrongBRMGradient, q) =
     (LogDensityProblems.logdensity(p, q), [-1.0])
-prepare_brm_method(p::WrongBRMGradient; kwargs...) =
+BRMExport.prepare_brm_method(p::WrongBRMGradient; kwargs...) =
     (; kernels=(; indices=Int[]), target=Returns(p), method=nothing, prototype=nothing, rows=nothing)
 
 @testset "BRM export rejects invalid checkpoint settings and wrong gradients" begin
+    (; brm_checkpoint_settings, brm_directional_checks) = BRMExport
     # At zero the true slope of x^3 is zero and the central difference has
     # magnitude step^2. This exercises both the step and the absolute tolerance.
     cubic(q) = only(q)^3
@@ -57,7 +172,7 @@ prepare_brm_method(p::WrongBRMGradient; kwargs...) =
         @test_throws r"kind=:warmuphmc.*centering=:adapt" export_brm_method(
             out, WrongBRMGradient(); start=[0.0], kind=:centering)
         @test !ispath(out)
-        @test_throws r"choose kind" prepare_brm_method(nothing)
+        @test_throws r"choose kind" BRMExport.prepare_brm_method(nothing)
     end
 end
 
@@ -97,7 +212,7 @@ end
     if haskey(ENV, "RKM_BRM_FIT_EXPORT")
         let kind = :fixed_dense
             dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], string(kind))
-            exported = export_brm_method(dir, rk; streaming=true, kind)
+            exported = export_brm_method(dir, rk; kind)
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             @test saved["streaming"] && saved["kind"] == string(kind)
             @test any(x -> x["name"] == "metric_changed", saved["state_spec"])
@@ -107,7 +222,7 @@ end
             # The same model in the consumer's precision, with a named value
             # for predictions; the native checkpoint above stays Float64.
             dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], "$(kind)-Float32")
-            exported = export_brm_method(dir, rk; streaming=true, kind, float_type=Float32, values=(:mu,))
+            exported = export_brm_method(dir, rk; kind, float_type=Float32, values=(:mu,))
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             @test saved["dtype"] == "float32" && saved["values"] == ["mu"]
             @test saved["check"]["value"] == exported.payload.check.value
@@ -384,11 +499,11 @@ end
                 check_chain_scores(out.native_kernels, out.target(control), length(point), control)
                 result = exercise_transport(out)
                 if emit
-                    write(joinpath(folder, "transport.json"), JSON.json(json_rows(result)))
+                    write(joinpath(folder, "transport.json"), JSON.json(BRMExport.json_rows(result)))
                 end
             end
         end
-        @test isempty(prepare_brm_method(rk; kind=:warmuphmc, fields=true,
+        @test isempty(BRMExport.prepare_brm_method(rk; kind=:warmuphmc, fields=true,
             cdar_coordinates=:innovations).rows.chains)
     end
 end
