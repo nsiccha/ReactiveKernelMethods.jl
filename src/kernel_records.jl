@@ -335,7 +335,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     end
     bindings, sources, callables = Pair{Symbol,Any}[], Symbol[], Any[]
     for port in have
-        value = actual[port]
+        value = actual[port] = _given_value(s, name, port, actual[port])
         if value isa Symbol && isdefined(s.bindings, value)
             push!(callables, port => getfield(s.bindings, value))
             push!(bindings, last(callables))
@@ -419,7 +419,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     methods = getfield(state, :methods)
     for n in filter(_names_update, inputs)
         update = if haskey(actual, n)
-            pop!(actual, n)
+            _given_update(s, pop!(actual, n))
         elseif isdefined(state.defaults, n)
             _NoUpdate(n)
         else
@@ -430,9 +430,8 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         methods = merge(methods, NamedTuple{(n,)}((update,)))
     end
     filter!(!_names_update, inputs)
-    for (n, value) in actual
-        value isa Union{_GivenMethod,_NoUpdate} && throw(ArgumentError(
-            "the input $n of $name is a value, and an update was given for it"))
+    for n in inputs
+        haskey(actual, n) && (actual[n] = _given_value(s, name, n, actual[n]))
     end
     # A field that the holder offers to a state held in place of this one is given under its own name.
     # The inputs are the values by now: an update is given by its holder alone.

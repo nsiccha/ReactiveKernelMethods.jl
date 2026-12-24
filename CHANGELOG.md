@@ -387,6 +387,21 @@ each with what to write. No default of a keyword changes.
   that is compiled alone asks `bindings` for the update, and a default other
   than `nothing` is refused where the state is defined. Give the value a
   name without `!`.
+- **Breaking: an input and an update of a state have two names.** A state
+  with an input `rate` and an update `rate(v)` is refused where it is
+  defined: "`rate` is an input of `...` and one of its updates; give one of
+  the two another name". 0.1.95 took it, with the value where the name was
+  read and the update where it was called. An input can be an update now, so
+  a call of such a name would have two answers. Rename the input or the
+  update.
+- **Not refused, and a result differs: a named tuple that only a held state
+  writes.** A state holds another one and gives it a named tuple of its own,
+  as in `held = shifted_mean(stats)`, and only an update of the held state
+  writes to it, as in `a.mu += 1.0`. With `stats` among the outputs, 0.1.95
+  returned it as it came in, without a word. It is returned as written now.
+  So is a random stream that only a held state draws from: 0.1.95 returned
+  it where it stood before the draws, and a caller who carried it on drew
+  the same numbers at every step. There is nothing to write differently.
 - **Not refused, and the draws differ: a warm-up that changes its
   centring.** The retained gradients come into the new frame by
   differentiation and no longer by an evaluation of the target at every
@@ -545,7 +560,9 @@ each with what to write. No default of a keyword changes.
   given, the entry `stats_a=(; n, mu, var)` is that named tuple, the held
   state's updates assign it, and `outputs=(:stats_a,)` returns it. Before,
   this was refused ("cannot assign a record to the input stats_a here"),
-  while a state compiled alone could carry one.
+  while a state compiled alone could carry one. A named tuple that the
+  holder gives, as in `stats = moments(; x, a=summary)`, is written too, and
+  the holder's `summary` is returned as the held state left it.
 - A bank of a held state is part of the storage of its holder's transition.
   Before, a held state that reads an entry of its bank on a path that has not
   written it was refused ("local ... is read before assignment"), while the

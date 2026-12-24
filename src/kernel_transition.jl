@@ -388,7 +388,9 @@ follows the outermost branch, so the branch selects an index and an entry. The
 values are the same when the array holds at least one entry, every path
 through the branch writes it at most once, by index, and nothing in the branch
 reads it after the write. A text for which that does not hold is refused, with
-the write named. An array that is not named is written where the text says.
+the write named. An array that is not named is written where the text says. A
+quantity that no branch writes by index may be named too: there is no write to
+move, and nothing says so.
 
 Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
