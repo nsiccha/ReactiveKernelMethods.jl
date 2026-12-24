@@ -247,6 +247,21 @@ this file. An entry that breaks something a dependant relies on says
   compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
   start that is drawn, and what the constructor refuses".
 
+### A generator given to a method that draws nothing is refused in words that say so
+
+- `transition!(prepare_julia(lbfgs_method(; value_and_gradient, position)), generator)`
+  and the same `run!` were refused with "supply random variates explicitly for
+  this sampler", and the method has no variates. The refusal now says that
+  the method was built without `init_radius`, so it draws no start and takes
+  no generator, and that `init_radius` with `rng = random_stream(key)` builds
+  one that does. It is an `ArgumentError` as before, and takes no key.
+- Every other transition with no random inputs and no draw says "a Julia
+  generator was given to a method that draws nothing; call it without one",
+  and names `draws_from` for a method of `compile_state_transition` whose
+  update draws from a stream.
+- Test: `test/lbfgs_method.jl`, "the forms of the two methods, and a compiled
+  iteration that allocates nothing".
+
 ### A call with a Julia generator and the stream it would replace is refused
 
 - **Breaking: `transition!(prepared, generator; rng = random_stream(key))` and

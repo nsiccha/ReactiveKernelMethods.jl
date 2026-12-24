@@ -227,8 +227,11 @@ end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
+# A transition with no random inputs and no draw takes no generator: there is nothing that it would give a key to.
 @inline _sampler_rng(::Nothing, updates, rng) = isnothing(rng) ? nothing :
-    throw(ArgumentError("supply random variates explicitly for this sampler"))
+    throw(ArgumentError("a Julia generator was given to a method that draws nothing; call it without one. " *
+        "A method of `compile_state_transition` whose update draws from a stream takes a generator after " *
+        "`draws_from(transition, name)`, and a built-in method where its constructor is given what it draws from"))
 @inline function _sampler_rng(inputs::_RandomInputs{Names,Automatic}, updates, rng) where {Names,Automatic}
     supplied = _count_supplied(inputs, updates)
     if !isnothing(rng)

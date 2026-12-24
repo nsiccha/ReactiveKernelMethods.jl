@@ -164,6 +164,19 @@ end
 @noinline _two_streams(name) = throw(ArgumentError("a Julia generator and `$name = random_stream(key)` were both " *
     "given, and the generator's key would replace the stream; give one of the two"))
 
+# The draw of a transition that takes no generator, with the words that say what the method lacks. A call with a
+# generator is refused in these words after its entry is checked, and takes no key; a call without one runs.
+struct _NoGenerator
+    words::String
+end
+(draw::_NoGenerator)(rng, entry) = throw(ArgumentError(draw.words))
+function _refuses_generator(s::SamplerTransition{Names}, words) where Names
+    draw = _NoGenerator(words)
+    exemplars = getfield(s, :exemplars)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing,
+        typeof(s.check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing, s.check)
+end
+
 """
     draws_from(transition, name)
 

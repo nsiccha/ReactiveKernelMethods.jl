@@ -296,6 +296,12 @@ end
     holds_forms(:finite_start, start)
     # The JAX module and the C++ entry take the inputs of the program, and the number of pairs is none of them.
     @test :history_length ∉ ascent.program.inputs
+    # A path from a given start draws nothing. A generator at its call is refused in words that say what the
+    # method lacks, on the interpreter and in compiled Julia, and no key is taken.
+    generator, reference = Xoshiro(5), Xoshiro(5)
+    @test_throws "built without `init_radius`, so it draws no start" run!(ascent, generator)
+    @test_throws "built without `init_radius`, so it draws no start" transition!(prepared, generator)
+    @test generator == reference
     # One iteration of the compiled path: the first point, a search, a pair and the two loops over it. A target
     # that is a Julia function allocates what that function allocates.
     allocated(prepared) = @allocated transition!(prepared; max_iterations=1)

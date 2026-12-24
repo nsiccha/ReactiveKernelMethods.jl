@@ -308,7 +308,8 @@ estimate of the maximum from the last point.
   `[-r, r]` in every coordinate, again until value and gradient are finite and at most `max_tries` times
   ([`finite_start_method`](@ref)); the result then also holds `finite`, `tries` and the stream `rng` after the
   draws. A call takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
-  `transition!(prepared, generator)`. Without `init_radius` the path starts at `position`.
+  `transition!(prepared, generator)`. Without `init_radius` the path starts at `position` and the method draws
+  nothing: a call with a generator is refused, in words that say so.
 
     ascent = lbfgs_method(; value_and_gradient, position)
     prepared = prepare_julia(ascent)
@@ -339,7 +340,9 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's
     # key from a Julia generator at the call.
     ascent = _checks_entry(ascent, _check_settings)
-    drawn.random_start ? draws_from(ascent, :rng) : ascent
+    drawn.random_start ? draws_from(ascent, :rng) : _refuses_generator(ascent, "this `lbfgs_method` was built " *
+        "without `init_radius`, so it draws no start and takes no Julia generator; call it without one, or build " *
+        "it with `init_radius` and `rng = random_stream(key)` for a start that is drawn")
 end
 
 """
