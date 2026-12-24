@@ -60,7 +60,11 @@ this file. An entry that breaks something a dependant relies on says
 - **Documented: what `warmuphmc_method` does with a `stepsize_adaptation_limit`
   of 0 or 1,** which is not changed. Neither adapts a step size, and the chain
   samples at a step size of 1: with 1 from its second transition on, with 0
-  from its first restart on. The docstring also says what few updates keep.
+  from its first restart on. With 0 a chain that never restarts returns all its
+  draws at the step size of the search, which is a start for adaptation and no
+  calibrated step size: in WarmupHMC, chains from its default start that were
+  kept at it were stuck in 8 runs of 12. The docstring also says what few
+  updates keep.
   `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
 
 ### `importance_resampling_method` and `pathfinder_method` refuse log ratios of which no weights can be made
@@ -225,9 +229,11 @@ this file. An entry that breaks something a dependant relies on says
   result arrays, and how to keep several paths; the four ways in which
   `best_iteration` is 0, of which a start at the maximum is one; that a
   start that is not finite ends the path; and when `pareto_shape` is no
-  shape: `Inf` with fewer than 25 draws, and `NaN` with 25 to 29, as in
-  arviz-stats. Hold it to a threshold as `pareto_shape <= 0.7`:
-  `pareto_shape > 0.7` is false for a `NaN` too.
+  shape: `Inf` with fewer than 25 draws, and otherwise `NaN` with 25 to 29, as
+  in arviz-stats. No shape was estimated then, and the weights are the plain
+  normalized ratios. Hold it to a threshold as `pareto_shape <= 0.7`:
+  `pareto_shape > 0.7` is false for a `NaN` too. The package itself holds no
+  shape to a threshold.
 - Tests: `test/lbfgs_method.jl`, "a poor first trial still brackets a Gaussian
   with a large offset"; `test/pathfinder_method.jl`, "a path that cannot leave
   its first point" and "ratios that are no numbers, or that are all -Inf, have

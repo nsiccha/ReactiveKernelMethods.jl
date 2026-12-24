@@ -326,8 +326,9 @@ last point.
 
 A prepared call lends its result arrays: `transition!` writes them into one of two buffers in turn, so the second
 call after it overwrites them. Copy what you keep of several paths, as
-`[deepcopy(transition!(prepared; position = start)) for start in starts]`. No result holds an array that the call
-was given, and `run!` returns arrays of its own.
+`[deepcopy(transition!(prepared; position = start)) for start in starts]`. No result of a prepared call holds an
+array that the call was given. `run!` has no such buffers and copies no input: a path without an iteration returns
+as `position` the very array it was given, or the method's own where the call gave none.
 
 The element type of `position` is `Float64` or `Float32`. A start that is drawn needs `Float64`.
 """

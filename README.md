@@ -648,7 +648,8 @@ counted = [true, true, false, true]                     # the chains that count
 bulk, tail, rhat, finite = worst_ess_rhat(draws, counted, n)   # their first n draws
 
 # The smoothed, normalized log weights of n log importance ratios, and the
-# Pareto shape.
+# Pareto shape. `Inf` and `NaN` (always below 30 ratios) say that none was
+# estimated, so ask `k <= 0.7` and not `k > 0.7`, which a `NaN` passes as good.
 log_weights, k = psis_log_weights(log_ratios, n)
 effective = kish_effective_size(log_weights, n)
 ```
