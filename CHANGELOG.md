@@ -953,9 +953,9 @@ this file. An entry that breaks something a dependant relies on says
   Julia reads it before.** This holds in `update!(z, rng.counter, randn(rng))`,
   in `update!(z; before=rng.counter, noise=randn(rng))`, in a named tuple and in
   a `return` of several values. The draws are right.
-- **Not repaired: a keyword before the `;` is read before a step beside it,
-  where Julia reads it after.** In `f(a=n, step!(z); k=1)` the build gives `a`
-  the `n` from before the step.
+- **Not repaired: a keyword before the `;` is read before a step that also
+  stands before the `;`, where Julia reads it after.** In
+  `f(a=n, step!(z); k=1)` the build gives `a` the `n` from before the step.
 - A call of a Julia function with a draw or a step in a positional argument and
   anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
   Julia's "invalid syntax" where the text was defined.
