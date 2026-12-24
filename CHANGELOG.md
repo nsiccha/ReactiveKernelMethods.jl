@@ -211,6 +211,13 @@ this file. An entry that breaks something a dependant relies on says
   compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
   start that is drawn, and what the constructor refuses".
 
+### The Pareto smoothing runs once in a call of `pathfinder_method` and of `importance_resampling_method`
+
+- **It ran twice in 0.1.95,** once for the weights and once for their Pareto
+  shape, because ReactiveKernels up to 0.2.280 prepares no kernel for compiled
+  Julia that takes two results from one call. One statement now gives both.
+  The results are the same. **This needs ReactiveKernels 0.2.281 or later.**
+
 ### `lbfgs_method` and `pathfinder_method` say whether their start was finite
 
 - **`finite` is a result of every path.** It was one only of a path whose
