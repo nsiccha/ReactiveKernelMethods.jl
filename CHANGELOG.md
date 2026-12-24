@@ -123,8 +123,15 @@ this file. An entry that breaks something a dependant relies on says
     built, and the target's field was not written. Where an update is told
     the name in a call, `lower_by!(gate, fast)`, the field took the value
     only if the run had made that call.
-  - **As before:** a `Symbol` that `constants` gives is no value of the
-    run, and a field that stands for one is left out of the copy.
+  - **Breaking:** where `constants` gives the name a `Symbol`, or
+    `nothing`, the copy is refused where the method is built. No quantity of
+    the run can hold that value: "a copy gives `level` the value of
+    `family`, and `constants` gives `family` as :normal, fixed when the
+    method is built, which is no value of the run. Copy the fields that the
+    run gives one by one, as in `gate.field = spare.field`". Up to 0.1.95
+    the field was left out of the copy without a word. A text that read the
+    field afterwards went on with the value from before the copy, and a text
+    that did not need the field was built and right.
 
   No text of the package had the form, and none of its tests. For the
   packages that use this one, the reading is the one above.

@@ -680,16 +680,23 @@ end
 # A quantity of the name itself is not asked for. A call that is told `fast` makes one where it stands
 # (`_kernel_expand`), and in a branch that the run does not take, nothing sets it.
 #
+# A `Symbol` or `nothing` that `constants` gives is no value of the run, so no copy can give it to the
+# target, and such a copy is refused.
+#
 # The target of the pair is a quantity of the run here: a field of a held state that the build knows was
-# refused before (`_kernel_copy_asked`), and a name without a quantity is written by nothing. A `Symbol`
-# or `nothing` that `constants` gives is no value of the run, and such a pair is left out as before.
+# refused before (`_kernel_copy_asked`), and a name without a quantity is written by nothing, as the fields
+# of a record that the copy itself makes are.
 function _kernel_copy_known!(s, outputs::Vector{Symbol}, inputs::Vector{Symbol}, from::Int)
     ctx = s.source
     for i in from:length(inputs)
         d, n = outputs[i], inputs[i]
         d !== n && _declared(ctx, d) && !(n in ctx.entries) || continue
         value = _constant_value(s, n)
-        value isa Union{Bool,Integer} || continue
+        value === _not_built && continue
+        value isa Union{Bool,Integer} || throw(ArgumentError(
+            "a copy gives `$d` the value of `$n`, and `constants` gives `$n` as $(repr(value)), fixed when the method is " *
+            "built, which is no value of the run. Copy the fields that the run gives one by one, as in " *
+            "`gate.field = spare.field`"))
         inputs[i] = _built_quantity(s, value)
     end
     nothing

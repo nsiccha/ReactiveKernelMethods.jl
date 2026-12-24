@@ -1677,6 +1677,29 @@ end
         add!(gate)
     end
 end
+# `named` was given `family` of `constants`, a `Symbol`, for `step`, and `plain` a value of the run. No value of
+# the run is `:normal`, so no copy can give `plain` the value of the field: refused.
+@kernel stepped(a, step) = begin
+    add!() = begin
+        a += step
+    end
+end
+@kernel holds_stepped(a, b, level) = begin
+    plain = stepped(; a, step=level)
+    named = stepped(; a=b, step=family)
+    go!() = begin
+        copy!(plain, named)
+        add!(plain)
+    end
+    named!() = begin
+        plain = named
+        add!(plain)
+    end
+    by_value!() = begin
+        copy!!(plain, named)
+        add!(plain)
+    end
+end
 # A field through the receiver is what the name alone is in that text: `self.seen` in a method of a state,
 # and `t.seen` in a free update that was given the state whole. In a state that another state holds that
 # is the held state's own value, here `inner_seen`, and not the holder's `seen`.
@@ -3033,6 +3056,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # The same where the two were given two names of `constants` with one value, which 0.1.95 built.
         @test_throws no_copy compile_state_transition(S.holds_two_names, :go!, (; a=1.0, b=2.0); outputs=(:a,),
             constants=(; fast=true, quick=true))
+        # The other way round with a `Symbol` of `constants`, which no quantity of the run can hold. Up to
+        # 0.1.95 the first two were built and left the field out without a word: `level` stayed 4.0, and they
+        # gave 6.0.
+        for update in (:go!, :named!, :by_value!)
+            @test_throws "a copy gives `level` the value of `family`, and `constants` gives `family` as :normal, fixed when " *
+                "the method is built, which is no value of the run. Copy the fields that the run gives one by one, as in " *
+                "`gate.field = spare.field`" compile_state_transition(S.holds_stepped, update,
+                (; a=1.0, b=2.0, level=4.0); outputs=(:a,), constants=(; family=:normal))
+        end
         # A write two dots deep is asked as the write one dot deep is, and names the field as the state
         # that holds it does.
         @test_throws "`centre.centring` is nothing, fixed when the method is built, and takes a value of the run here; " *
