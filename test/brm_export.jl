@@ -47,8 +47,8 @@ end
     rkm = ReactiveKernelMethods
     # What Julia appends to the `MethodError`, for a session in which `loaded`
     # says which packages are there and the extension is not.
-    hint(error; loaded, extension_loaded=Returns(false)) = sprint() do io
-        rkm._package_extension_error_hint(io, error, (), (); loaded, extension_loaded)
+    hint(raised; loaded, extension_loaded=Returns(false)) = sprint() do io
+        rkm._package_extension_error_hint(io, raised, (), (); loaded, extension_loaded)
     end
     plain = MethodError(export_brm_method, ("dir", nothing))
     # A call with keywords raises the error in this form on Julia 1.10.
@@ -85,7 +85,7 @@ end
         !any(m -> parentmodule(m) === rkm, methods(f)), rkm._PACKAGE_EXTENSION_FUNCTIONS)
     # In this session the extensions are loaded. A call that no method takes
     # then gets Julia's own words, and so does every other function.
-    silent(error) = sprint(io -> rkm._package_extension_error_hint(io, error, (), ()))
+    silent(raised) = sprint(io -> rkm._package_extension_error_hint(io, raised, (), ()))
     @test silent(plain) == silent(keywords) == silent(MethodError(brm_centering_kernels, ())) == ""
     @test hint(MethodError(centering_kernels, ()); loaded=Returns(false)) == ""
     # `streaming` was a keyword that nothing read. A call that passes it is
@@ -95,8 +95,8 @@ end
         out = joinpath(dir, "export")
         refused = try
             export_brm_method(out, nothing; start=[0.0], kind=:fixed_dense, streaming=true)
-        catch error
-            error
+        catch raised
+            raised
         end
         @test refused isa MethodError
         @test any(x -> x === export_brm_method, (refused.f, refused.args...))
@@ -110,8 +110,8 @@ end
         println("methods: ", length(methods(export_brm_method)))
         try
             export_brm_method("dir", nothing; kind = :warmuphmc)
-        catch error
-            showerror(stdout, error)
+        catch raised
+            showerror(stdout, raised)
         end
         """
     shown = read(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`, String)
