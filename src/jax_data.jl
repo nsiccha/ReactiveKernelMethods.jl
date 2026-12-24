@@ -77,7 +77,9 @@ _data_check_line(argument, name, kind, strict) =
 # numbers.
 #
 # The check reads the data before the cast does. Rows that can be read only once, as a generator has them, are read into
-# a list, and `_check_data` returns the data with it.
+# a list, and `_check_data` returns the data with it. The cast makes an array of each row when it is reached, so such a
+# list holds copies (`_kept`): the next group of `itertools.groupby` ends the one before, and a reader of a file may
+# fill one row anew.
 const _JAX_DATA_CHECK = raw"""
 import jax
 import numpy as np
@@ -103,8 +105,10 @@ def _check_data(name, value, kind, strict=True):
         if strict or not isinstance(value, jax.core.Tracer):
             _check_numbers(name, np.asarray(value), np.dtype(kind[1]), kind[2],
                            np.dtype(kind[3] if kind[3:] else kind[1]), strict)
-    if form in ("numbers", "any"):
+    if form == "numbers":
         return value
+    if form == "any":
+        return _kept(value) if isinstance(value, Iterator) else value
     if form == "rows":
         if hasattr(value, "__iter__"):
             return _check_rows(name, value, kind[1], strict)
@@ -126,12 +130,25 @@ def _check_data(name, value, kind, strict=True):
     return value._make(read) if hasattr(value, "_make") else read
 
 def _check_rows(name, value, kind, strict):
-    # Each row is asked when it is reached: the next group of `itertools.groupby` ends the one before.
-    rows, same = [], not isinstance(value, Iterator)
+    once = isinstance(value, Iterator)
+    rows, same = [], not once
     for i, row in enumerate(value):
-        rows.append(_check_data(f"{name}[{i}]", row, kind, strict))
+        rows.append(_check_data(f"{name}[{i}]", _kept(row) if once else row, kind, strict))
         same = same and rows[-1] is row
     return value if same else rows
+
+def _kept(value):
+    # What an iterator gives, as it is now: its next step may change it or end it.
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    if isinstance(value, dict):
+        return {name: _kept(entry) for name, entry in value.items()}
+    if not isinstance(value, (tuple, list, Iterator)):
+        return value
+    entries = [_kept(entry) for entry in value]
+    if hasattr(value, "_make"):
+        return value._make(entries)
+    return tuple(entries) if isinstance(value, tuple) else entries
 
 def _data_parts(name, value, form, kinds):
     # The parts of `value`, each with its name and its kind, and what sets its form apart from `form`, or None.

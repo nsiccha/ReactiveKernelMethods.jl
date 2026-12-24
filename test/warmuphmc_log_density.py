@@ -193,7 +193,8 @@ def check_alone(directory):
     scope = {}
     exec((directory / "check.py").read_text(), scope)
     good = {"rows": [[1.0], [2.0, 3.0]], "pair": (1, [True]), "records": [{"a": 1.0, "b": 2}], "label": "a",
-            "span": (0.5, 2), "spans": [(0.5, 2)], "recorded": ([[1, 2]],), "groups": [[[1, 2], [3]], [[4]]]}
+            "span": (0.5, 2), "spans": [(0.5, 2)], "recorded": ([[1, 2]],), "groups": [[[1, 2], [3]], [[4]]],
+            "words": [["a", "b"], ["c"]]}
 
     def check(**changed):
         scope["_check_data"]("data", {**good, **changed}, scope["KIND"])
@@ -223,11 +224,26 @@ def check_alone(directory):
         "data", good.values(), scope["KIND"]))
 
     # Rows that can be read only once are read once, and each when it is reached: the next group of `groupby` ends the
-    # one before. What the check returns has them in lists, and the rest as it was.
+    # one before, and a reader of a file may fill one row anew. What the check returns has them in lists, and the rest
+    # as it was.
+    def filled(row, entries):
+        for entry in entries:
+            row.clear()
+            (row.extend if isinstance(row, list) else row.update)(entry)
+            yield row
+
     def given():
         groups = groupby([[1, 2], [3], [4]], key=lambda row: row[0] < 4)
-        return {**good, "rows": (row for row in good["rows"]), "spans": zip([0.5, 1.5], [2, 3]),
-                "records": map(dict, good["records"]), "groups": (group for _, group in groups)}
+        words = groupby("abc", key=lambda word: word < "c")
+        return {**good, "rows": filled([], good["rows"]), "spans": zip([0.5, 1.5], [2, 3]),
+                "records": filled({}, [{"a": 1.0, "b": 2}, {"a": 0.5, "b": 3}]),
+                "groups": (group for _, group in groups), "words": (group for _, group in words)}
+
+    def buffered():
+        buffer = np.zeros(2)
+        for i in range(2):
+            buffer[:] = i
+            yield buffer
 
     for strict in (True, False):
         def kept(value):
@@ -236,10 +252,13 @@ def check_alone(directory):
         assert kept(good) is good
         for got in (kept(given()), dict(zip(good, kept(tuple(given().values()))))):
             assert got["rows"] == good["rows"] and got["spans"] == [(0.5, 2), (1.5, 3)]
-            assert got["records"] == good["records"] and got["groups"] == good["groups"]
+            assert got["records"] == [*good["records"], {"a": 0.5, "b": 3}]
+            assert got["groups"] == good["groups"] and got["words"] == good["words"]
             assert all(got[name] is good[name] for name in ("pair", "label", "span", "recorded"))
         # A named tuple keeps its names, by which the next one who reads it is asked for their order.
         assert kept(namedtuple("Given", good)(**given()))._fields == tuple(good)
+        assert [row.tolist() for row in kept({**good, "rows": buffered()})["rows"]] == [[0.0, 0.0], [1.0, 1.0]]
+        assert kept({**good, "label": iter("ab")})["label"] == ["a", "b"]
     refused("`data.rows[1]` holds int64 values", check, rows=iter([[1.0], [2]]))
 
     # The module of a plain method refuses only what a cast changes.

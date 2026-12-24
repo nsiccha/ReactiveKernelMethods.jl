@@ -533,7 +533,8 @@ end
         write(joinpath(directory, "grouped.py"), jax_source(grouped_method(), (:clock, :verdict)))
         # The check alone, for the forms of data that no module here reads.
         example = (; rows=[[1.0], [2.0, 3.0]], pair=(1, [true]), records=[(; a=1.0, b=2)], label="a",
-            span=Span(0.5, 2), spans=[Span(0.5, 2)], recorded=Recorded([1]), groups=[[[1, 2], [3]], [[4]]])
+            span=Span(0.5, 2), spans=[Span(0.5, 2)], recorded=Recorded([1]), groups=[[[1, 2], [3]], [[4]]],
+            words=[["a", "b"], ["c"]])
         write(joinpath(directory, "check.py"), RKM._JAX_DATA_CHECK * "\nKIND = " * RKM._data_kind(typeof(example)) *
             "\nSINGLE = " * RKM._data_kind(typeof(data), Float32) * "\n")
     end

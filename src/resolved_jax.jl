@@ -1243,10 +1243,10 @@ function _jax_prepare_data!(out, e, data, runtime_data, casts)
         println(out, isempty(line) ? "" : "    " * line)
     end
     # Two calls may read one input as two types.
-    asked = unique(q => kind for p in e.prepared for ((_, q), kind) in zip(p.ports, p.kinds) if kind != _ANY_DATA)
+    asked = unique(q => kind for p in e.prepared for ((_, q), kind) in zip(p.ports, p.kinds))
     isnothing(casts) || append!(casts, asked)
     for (q, kind) in (isnothing(casts) ? asked : ())
-        println(out, "    ", _data_check_line(e.names[q], q, kind, false))
+        kind == _ANY_DATA || println(out, "    ", _data_check_line(e.names[q], q, kind, false))
     end
     for p in e.prepared
         arguments = ["**{" * join((_jax_name(port) * ": " * e.names[q] for (port, q) in p.ports), ", ") * "}"]
