@@ -186,6 +186,25 @@ def check_alone(directory):
     ):
         refused(words, check, **changed)
 
+    # The module of a plain method refuses only what a cast changes.
+    def cast(**changed):
+        scope["_check_data"]("data", {**good, **changed}, scope["KIND"], strict=False)
+
+    cast(rows=[[1], [2, 3]], pair=np.array([2, 1]), records=[{"a": 1, "b": 2.0}], span=(1, 2.0), recorded=([1.0],),
+         label=1, extra=1)
+    cast(pair=(1, [1, 0]), rows=1.0, records=None, span={"start": 0.5}, recorded=())
+    for words, changed in (
+            ("`data.recorded.values` holds 1.5, which int64 does not hold", {"recorded": ([2, 1.5],)}),
+            ("`data.recorded.values` holds nan, which int64 does not hold", {"recorded": ([np.nan],)}),
+            ("`data.pair[1]` holds 2, which bool does not hold", {"pair": (1, [0, 2])}),
+            ("`data.records[0].b` holds 2.5, which int64 does not hold", {"records": [{"a": 1, "b": 2.5}]}),
+            ("`data.span.count` holds 2.5, which int64 does not hold", {"span": (1, 2.5)}),
+            ("`data.rows[1]` holds 1j, which float64 does not hold", {"rows": [[1.0], np.array([1j])]}),
+            ("`data.span` has the fields (count, start), and (start, count)",
+             {"span": namedtuple("Span", "count start")(2, 0.5)}),
+    ):
+        refused(words, cast, **changed)
+
     # A module in single precision holds these numbers as `Float32`, also in JAX's 64-bit mode.
     def single(x):
         scope["_check_data"]("data", {"x": x, "counts": [3000000000]}, scope["SINGLE"])

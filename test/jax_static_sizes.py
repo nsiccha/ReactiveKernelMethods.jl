@@ -5,6 +5,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import importlib
+from collections import namedtuple
 
 import jax
 import numpy as np
@@ -99,6 +100,55 @@ for scale in (1.5, -2.0):
     (pair,) = jax.jit(bundled.transition)(*(values[name] for name in bundled.INPUTS), **bundled.prepare_data(3))
     np.testing.assert_array_equal(pair[0], np.full(3, scale))
     np.testing.assert_array_equal(pair[1], np.full(3, 2 * scale))
+
+# A record of data that a call reads beside the state. Every form that a cast leaves as it is runs.
+def refused(words, prepare, table):
+    try:
+        prepare(table)
+    except ValueError as error:
+        assert words in str(error), str(error)
+    else:
+        raise AssertionError(f"no refusal of {table}, which should say: {words}")
+
+
+def total(module, table):
+    values = {"X0": np.zeros((3, 4)), "scale": np.float64(1.5)}
+    (result,) = jax.jit(module.transition)(*(values[name] for name in module.INPUTS), **module.prepare_data(table))
+    return float(result)
+
+
+counted = importlib.import_module("counted_data")
+assert counted.DATA == ("table",), counted.DATA
+table = {"counts": [1, 2, 3], "weights": [0.5, 1.0, 1.5]}
+for same in (table, dict(reversed(table.items())), tuple(table.values()), {**table, "label": "unused"},
+             {**table, "counts": [1.0, 2.0, 3.0]}, {**table, "counts": np.array([1, 2, 3], dtype=np.uint8)},
+             {**table, "weights": np.array([0.5, 1.0, 1.5], dtype=np.float32)}):
+    assert total(counted, same) == 16.0, same
+assert total(counted, {**table, "weights": [1, 1, 1]}) == 15.0
+assert total(counted, {**table, "counts": [3000000000, 0, 0]}) == 6000000000.0
+for counts, words in (([1.5, 2, 3], "`table.counts` holds 1.5, which int64 does not hold"),
+                      ([1, np.nan, 3], "`table.counts` holds nan, which int64 does not hold"),
+                      (np.array([1, 2, 2**63], dtype=np.uint64),
+                       "`table.counts` holds 9223372036854775808, which int64 does not hold")):
+    refused(words, counted.prepare_data, {**table, "counts": counts})
+refused("`k` holds 1.5, which int64 does not hold", data.prepare_data, 1.5)
+refused("`cfg.modes` holds 2.5, which int64 does not hold", lambda cfg: fixed.prepare_data(2, cfg),
+        {"n": 3, "modes": [2.5, 3]})
+(O,) = data.transition(np.zeros((3, 4)), **data.prepare_data(2.0))
+np.testing.assert_array_equal(O, np.zeros(5))
+# By their places, the two entries would be taken for one another.
+refused("`table` has the fields (weights, counts), and (counts, weights)", counted.prepare_data,
+        namedtuple("Table", "weights counts")(table["weights"], table["counts"]))
+
+# Without its 64-bit mode JAX would hold an integer of 64 bits in 32, as another number.
+counted_single = importlib.import_module("counted_single")
+jax.config.update("jax_enable_x64", False)
+try:
+    assert total(counted_single, table) == 16.0
+    refused("holds 3000000000, which int32 does not hold. Without its 64-bit mode", counted_single.prepare_data,
+            {**table, "counts": [3000000000, 0, 0]})
+finally:
+    jax.config.update("jax_enable_x64", True)
 
 # A size written again by the same recipe is static too.
 X1 = np.arange(1.0, 13.0).reshape((4, 3)).T

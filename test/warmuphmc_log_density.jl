@@ -192,6 +192,10 @@ end
 struct Recorded
     values::AbstractArray{Int}
 end
+struct Tree
+    value::Int
+    children::Vector{Tree}
+end
 @testset "what sets data apart from an example" begin
     fault(example, value) = RKM._data_fault("d", example, value)
     @test isnothing(fault(1.5, 2.5)) && isnothing(fault([1.5], Float64[])) && isnothing(fault("a", "b"))
@@ -223,6 +227,15 @@ end
     @test kind([Span(0.5, 2)]) == "(\"rows\", $(kind(Span(0.5, 2))))"
     # A field declared without its number of axes has numbers of a known type.
     @test kind(Recorded([1])) == "(\"struct\", ((\"values\", (\"numbers\", \"int64\", None)),))"
+    # A struct among its own fields has no last entry: a plain method asks it once, and a warm-up's module refuses it.
+    @test kind(Tree(1, [])) ==
+        "(\"struct\", ((\"value\", (\"numbers\", \"int64\", 0)), (\"children\", (\"rows\", (\"any\",))),))"
+    inside(example) = RKM._data_in_itself("d", typeof(example))
+    @test inside((; a=1, b=(2, Tree(1, [])))) == "d.b[2].children"
+    @test isnothing(inside((; a=Span(0.5, 2), b=[Span(0.5, 2)], c=[[1.0]], label="a")))
+    (; method) = diagonal(; data=(; observations(6)..., tree=Tree(1, [])), value_and_gradient=black_box())
+    @test occursin("`data.tree.children` in the data holds a struct that is among its own fields", refusal(() ->
+        jax_source(method, warmuphmc_carried(method))))
     # A module in single precision holds every other floating-point number as `Float32`, whatever JAX's mode is.
     single(example) = RKM._data_kind(typeof(example), Float32)
     @test single([1.5]) == "(\"numbers\", \"float64\", 1, \"float32\")"
@@ -448,7 +461,7 @@ end
     @test all(source -> occursin("_check_data(\"data\", data, (\"record\", ((\"x\", (\"numbers\", \"float64\", 2)), " *
         "(\"y\", (\"numbers\", \"float64\", 1)),)))", source), (inside, bound))
     @test occursin("(\"x\", (\"numbers\", \"float64\", 2, \"float32\"))",
-        jax_source(own.method, warmuphmc_carried(own.method); float_type=Float32))
+        emitted(diagonal(Float32; data, logdensity=regression, ad_backend=AD).method))
     # `bind(data=…)` gives the module its data, so a black box has another name.
     @test occursin("`bind` takes the data as `data`", refusal(() ->
         emitted(diagonal(; data, value_and_gradient=black_box(:data)).method)))
