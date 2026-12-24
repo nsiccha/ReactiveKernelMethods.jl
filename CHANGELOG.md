@@ -2061,9 +2061,11 @@ this file. An entry that breaks something a dependant relies on says
   - The tuning of MCLMC had seven: one outside every loop, and in each stage
     one under `:body` and one under `:finish` of the row. It has seven, those
     of the row under `:first` and `:body`.
-  - The NUTS segment without cached values, under DynamicHMC's rule, keeps
-    the four places it had: two under `:first`, one under `:body` and one
-    under `:empty`. The point on it below says why.
+  - The NUTS segment without cached values, under BlackJAX's rule, has two:
+    one outside every loop and one under `:repeat`. Its first transition
+    stood apart in 0.1.95. Under DynamicHMC's and Stan's rule it keeps the
+    four places it had: two under `:first`, one under `:body` and one under
+    `:empty`. The point on it below says why.
 - On every path that returns, each kernel is called with the same arguments
   and as often as `run!` calls it: the computation at the end of a round is
   the one the method makes at the next read, which every path has. The
@@ -2086,9 +2088,17 @@ this file. An entry that breaks something a dependant relies on says
     Only that pass computes a quantity before a loop and at the end of a
     round. Where it is refused, the method is scheduled with copies alone,
     as 0.1.91 does, and there the first round of such a loop stands apart.
-- Two of the package's own programs change. Each calls its kernels as often
+- Three of the package's own programs change. Each calls its kernels as often
   as before on every path and with the same arguments, so no number of a run
   differs. Only the places move.
+  - **The NUTS segment without cached values under BlackJAX's rule**
+    (`nuts_segment_inputs(method; cached=false)`, and `nuts_segment_kernel`
+    and the C++ source with `cached=false`, of a method built with
+    `rule=:blackjax`). A transition reads the log density and the gradient
+    before it writes the position, and the outputs read both after the loop.
+    Both are computed once before the loop of transitions, and the
+    transitions are one loop. That holds for a segment of no transitions
+    too.
   - **A step of MCLMC** (`mclmc_method`). The gradient that the next kick
     reads is computed after the drift before it, at the end of a round of the
     step's row of kicks and drifts. In 0.1.95 it was computed at the start of
@@ -2100,22 +2110,18 @@ this file. An entry that breaks something a dependant relies on says
   - **The tuning of MCLMC** (`mclmc_tuning_method`), whose three stages each
     hold a step with the first round of its row set apart. The target stands
     at seven places as before, one of them before the first stage.
-- **The NUTS segment without cached values**
-  (`nuts_segment_inputs(method; cached=false)`, and `nuts_segment_kernel` and
-  the C++ source with `cached=false`) is scheduled as in 0.1.95 under
-  DynamicHMC's rule, which a segment has where `rule` is left out. Its first
-  transition stands apart, and the target is called where that transition
-  starts, in its tree, in the tree of the later transitions, and after a loop
-  of no transition. A transition reads the log density and the gradient
-  before it writes the position, and the outputs read both after the loop of
-  transitions. The loop stays as it was all the same, because the pass that
-  avoids copies does not make this program: under DynamicHMC's rule that pass
-  is refused in the text of a transition (0.1.95, "`resolve_method` does not
-  make the same schedule twice"), and the whole method, its loop of
-  transitions included, is scheduled with copies alone. Under BlackJAX's
-  rule that pass schedules a transition, so the loop of a segment can be one
-  loop there. No test holds the places of a segment without cached values
-  under BlackJAX's or Stan's rule.
+- **The NUTS segment without cached values under DynamicHMC's and Stan's
+  rule** is scheduled as in 0.1.95. DynamicHMC's rule is the one a segment
+  has where `rule` is left out. Its first transition stands apart, and the
+  target is called where that transition starts, in its tree, in the tree of
+  the later transitions, and after a loop of no transition. Its transitions
+  and its outputs read the log density and the gradient as they do under
+  BlackJAX's rule. The loop stays as it was all the same, because the pass
+  that avoids copies does not make this program: under these two rules the
+  scheduler refuses that pass for the method and schedules the whole of it,
+  its loop of transitions included, with copies alone. 0.1.95 has that
+  refusal for NUTS under DynamicHMC's rule ("`resolve_method` does not make
+  the same schedule twice").
 - Unchanged are the NUTS segment with cached values, which is the default,
   every stored program of `generated/samplers/programs`, and the rounds of the
   two warm-ups (`fixed_dense_method` and `warmuphmc_method`). A round of a
