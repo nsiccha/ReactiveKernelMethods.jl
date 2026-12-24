@@ -260,13 +260,18 @@ end
     total / counted
 end
 
-# Stage 3: `n` more steps, whose positions are stored in the columns of the
-# stage's own copy of `trace`, at most as many as it has. The copy is made
-# once, before the first step, and the method's `trace` stays as it was given:
-# it says how many columns there are. A value that an update is told is held
-# in a copy where the update writes it, and a write of a column is one. One
-# copy of the matrix for each tuning is the price of a storage whose size the
-# build fixes.
+# Stage 3: `n` more steps, whose positions are stored in the columns of
+# `positions`, at most as many as it has. The stage makes that matrix before
+# its first step, of zeros and of the size of `trace`. The method's `trace`
+# is read for its size alone and is never written: it is an input so that the
+# build fixes the size of the storage.
+#
+# The stage does not fill `trace` itself. A value that an update is told is
+# held across the call where the update writes it, and the hold is an
+# assignment. The form that C++ and wasm are printed from copies an array at
+# every write of a column when an assignment names it, so a stage that filled
+# `trace` would copy the whole matrix at each step there. An array that a
+# call makes inside the update has no such name and is written in place.
 #
 # A coordinate with the effective sample size n_eff takes n / n_eff steps for
 # one effective draw. The chain forgets its position over the distance of the
@@ -285,14 +290,15 @@ end
 # it is.
 @kernel tune_length!(z, rule; rng, n, trace, step_size, decoherence_length, kicks, drifts) = begin
     stored = min(n, size(trace, 2))
+    positions = zero(trace)
     elapsed = zero(step_size)
     for t in 1:stored
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
         elapsed += ifelse(isfinite(energy_error), step_size, zero(step_size))
-        trace[:, t] = z.position
+        positions[:, t] = z.position
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
-    inverse_ess = mean_inverse_effective_sample_size(trace, stored)
+    inverse_ess = mean_inverse_effective_sample_size(positions, stored)
     measured = isfinite(inverse_ess) & (inverse_ess > 0)
     decoherence_length = ifelse(measured, oftype(step_size, 0.4) * elapsed * inverse_ess, decoherence_length)
     return step_size, decoherence_length

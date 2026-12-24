@@ -559,9 +559,11 @@ end
     end
     # The third stage writes a column of its positions at each step. In the form that C++ and wasm
     # are printed from, such a write is in place unless ReactiveKernels names the array as one that
-    # keeps a copy for each write, with its reason. It names none of the tuning's.
-    kept = RKM.Procedures.slice_copies(resolved_procedure(TUNING).procedure)
-    @test isempty(kept)
+    # keeps a copy for each write, with its reason. It names an array that an assignment names, and
+    # a value that an update is told and writes is held by an assignment. So the stage fills a
+    # matrix that it makes itself, and the list names none of the tuning's arrays.
+    copied_at_each_write = RKM.Procedures.slice_copies(resolved_procedure(TUNING).procedure)
+    @test isempty(copied_at_each_write)
 end
 
 # Every output of a prepared call, copied out of the prepared method's buffers.
