@@ -260,11 +260,18 @@ end
     total / counted
 end
 
-# Stage 3: `n` more steps, whose positions are stored in the columns of
-# `trace`, at most as many as it has. A coordinate with the effective sample
-# size n_eff takes n / n_eff steps for one effective draw. The chain forgets
-# its position over the distance of the mean of these numbers over the
-# coordinates, and the decoherence length is 0.4 of it:
+# Stage 3: `n` more steps, whose positions are stored in the columns of the
+# stage's own copy of `trace`, at most as many as it has. The copy is made
+# once, before the first step, and the method's `trace` stays as it was given:
+# it says how many columns there are. A value that an update is told is held
+# in a copy where the update writes it, and a write of a column is one. One
+# copy of the matrix for each tuning is the price of a storage whose size the
+# build fixes.
+#
+# A coordinate with the effective sample size n_eff takes n / n_eff steps for
+# one effective draw. The chain forgets its position over the distance of the
+# mean of these numbers over the coordinates, and the decoherence length is
+# 0.4 of it:
 #
 #     L = 0.4 (time passed) mean(1 / n_eff).
 #

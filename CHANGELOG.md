@@ -567,7 +567,8 @@ every other method are as they were.
   `mclmc_method`. The lengths of the stages are the keywords `n_step_size`,
   `n_scale` and `n_length`, and inputs of a call under the same names, so one
   built tuning serves other lengths; the third stage stores its positions and
-  runs at most `capacity` steps, a size of the build. `n_averaged = 50` is the
+  runs at most `capacity` steps, a size of the build. It stores them in a copy
+  of that storage, made once for each call. `n_averaged = 50` is the
   number of steps the rule of the step size averages over (BlackJAX's
   `num_effective_samples`), and `trust = 1.5` the width of the weight the rule
   gives an estimate; both are inputs of a call under their keywords' names, as
@@ -626,6 +627,8 @@ must be the same and every other output agree to nine digits. The tuning's
 C++ source is compiled and run against compiled Julia, the stream the same
 and every other output within 1e-9, with the helper of the package's other
 compiled checks; the step's C++ source is emitted and not compiled by itself.
+The form that the C++ is printed from keeps no copy for a write of a column
+of the third stage's positions (`Procedures.slice_copies` names no array).
 Both run the tuning twice:
 with stages of 2, 1 and 1 steps, which holds the stream and the step size,
 and with second and third stages long enough that the scale and the

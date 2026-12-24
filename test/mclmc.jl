@@ -557,6 +557,11 @@ end
         @test occursin(String(name), cpp_source(method; name))
         @test occursin(String(name), cpp_header(method; name))
     end
+    # The third stage writes a column of its positions at each step. In the form that C++ and wasm
+    # are printed from, such a write is in place unless ReactiveKernels names the array as one that
+    # keeps a copy for each write, with its reason. It names none of the tuning's.
+    kept = RKM.Procedures.slice_copies(resolved_procedure(TUNING).procedure)
+    @test isempty(kept)
 end
 
 # Every output of a prepared call, copied out of the prepared method's buffers.
