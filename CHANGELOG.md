@@ -759,11 +759,11 @@ every other method are as they were.
   number of steps the rule of the step size averages over (BlackJAX's
   `num_effective_samples`), and `trust = 1.5` the width of the weight the rule
   gives an estimate; both are inputs of a call under their keywords' names, as
-  `energy_error_target` is. The target is read once before the first stage, so
-  that the scheduled program holds a step once for each stage and not a first
-  round of each loop besides. The docstring says what `energy_error_target`
-  buys, and lists where the papers and the authors' code (BlackJAX 1.7.1)
-  differ and which side the text takes.
+  `energy_error_target` is. The target's log density and its gradient are read
+  once before the first stage, so that the scheduled program holds a step once
+  for each stage and not nine steps for the three. The docstring says what
+  `energy_error_target` buys, and lists where the papers and the authors' code
+  (BlackJAX 1.7.1) differ and which side the text takes.
 - **`SYMMETRIC_SPLITTINGS`** holds the step of a splitting as data: the
   weights of its kicks, the weights of its drifts and its order. It has five
   rows: `leapfrog`, `minimal_norm` (Omelyan, Mryglod and Folk,

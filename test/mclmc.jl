@@ -479,6 +479,14 @@ end
 # - A mean is in error by 1 / sqrt(n) of its scale and an entry of the
 #   covariance by at most sqrt(2 / n), both under 1.5%, the latter beside the
 #   bias: the 15% below is eight standard errors and more.
+#
+# What the first run found (24 December 2026, Julia 1.10.14): a step of 1.06 and
+# a decoherence length of 3.06, so 97_476 effective draws of the slowest square
+# where the estimate has 30_000 to 70_000; variances off by 0.25% on average,
+# where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25% is no more than
+# the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one variance, so at 5e-5
+# the bias is below what this chain resolves. Both tolerances held with more
+# room than the estimate gives them.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
     started = time()

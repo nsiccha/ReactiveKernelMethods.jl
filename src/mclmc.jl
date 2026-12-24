@@ -269,8 +269,8 @@ end
 # Stage 3: `n` more steps, whose positions are stored in the columns of
 # `positions`, at most as many as it has. The stage makes that matrix before
 # its first step, of zeros and of the size of `trace`. The method's `trace`
-# is read for its size alone and is never written: it is an input so that the
-# build fixes the size of the storage.
+# is read for its size and its element type and is never written: it is an
+# input so that the build fixes the size of the storage.
 #
 # The stage does not fill `trace` itself. A value that an update is told is
 # held across the call where the update writes it, and the hold is an
@@ -314,19 +314,28 @@ end
 # stages. Their lengths are values of the run. A chain does the same amount of
 # work whatever it finds, so chains tuned side by side end together.
 #
-# The target is read once before the first stage (`start`). Every call
-# evaluates it there in any case: at the first kick, or for the outputs
-# `logdensity` and `gradient` where no stage has a step. Read here, the
-# gradient is at hand at the head of each stage's loop on every path, on entry
-# as after a round, so the scheduled program holds a step once for each stage.
-# Without this line the entry has no gradient where a round ends with one, and
-# the first round of a loop is set apart, with a copy of all that follows.
+# The target is read once before the first stage: its log density (`start`)
+# and its gradient (`start_gradient`). Every call evaluates it there in any
+# case: at the first kick, or for the outputs `logdensity` and `gradient`
+# where no stage has a step. So the two reads cost no call of the target.
+#
+# They are there for the schedule. A step reads the log density and the
+# gradient before it moves the position, and ends with both at hand. Read
+# here, both are at hand at the head of each stage's loop on every path, on
+# entry as after a round, so the scheduled program holds a step once for each
+# stage. Without the read of the gradient the entry has none where a round
+# ends with one, and the first round of a loop is set apart, with a copy of
+# all that follows. The read of the log density does not stand in for it: the
+# two are parts of the target's one result, and each is a quantity of its own.
+# With that read alone the program called the target at 19 places, which is
+# nine steps for the three of this text (test/mclmc.jl counts the places).
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
         trust, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))
     rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, trust)
     moments = (; weight = zero(step_size), mean = zero(z.position), spread = zero(z.position))
     start = z.logdensity
+    start_gradient = z.gradient
     step_size = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_scale!(z, rule, moments; rng, n = n_scale, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_length!(z, rule; rng, n = n_length, trace, step_size, decoherence_length, kicks, drifts)
@@ -465,7 +474,12 @@ with the leapfrog and no accept step on a Gaussian target: there a variance
 `v` of the energy error per dimension goes with variances of the positions
 that are too large by the fraction `(v / 4)^(1/3)`, which is 5% at `5e-4` and
 1% at `4e-6` (Robnik, Cohn-Gordon and Seljak, arXiv:2412.08876, lemma 4.1 and
-table 2). The default `5e-4` is that paper's value for MCLMC. Check a result
+table 2). On the one target that this package's tests measure, a correlated
+Gaussian of five coordinates, MCLMC with the default splitting had a tenth of
+that: the five variances were off by 2.2% on average at `5e-2`, where the
+scale gives 23%. At `5e-5` they were off by 0.25%, which is no more than the
+Monte Carlo error of that chain. The default `5e-4` is that paper's value for
+MCLMC. Check a result
 that matters against a chain with a smaller target, or against a sampler with
 an accept step.
 
