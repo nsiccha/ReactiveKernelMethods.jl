@@ -574,7 +574,7 @@ this file. An entry that breaks something a dependant relies on says
   number the run then computed. What to write: a state of one's own and a
   chain take the computed length as an input; a NUTS state follows the depth
   and `2^depth` alone.
-- **New: two more forms of an equation have a shape.** A method with one of
+- **New: three more forms of an equation have a shape.** A method with one of
   them was refused with `cannot infer sampler layout for`, unless another
   equation or an example in `hints` gave the shape. The build asks for them
   only where a value would be left without one, so a method that was built
@@ -583,6 +583,10 @@ this file. An entry that breaks something a dependant relies on says
   - Several numbers that a function of Julia returns together, as in
     `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
     `minmax` and `sincos` are.
+  - A kernel of the module with one result, as in `y = mine(x)`. Its
+    arguments are names, as before: `mine(2 .* x)` is refused where the text
+    is defined. So a layer can hand `next` a value that takes several steps
+    to compute, as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also

@@ -529,6 +529,20 @@ end
         y = exp(x, curve)
     end
 end
+# A kernel of the module with one result, called by its name. Its text and that of the update have a vector
+# times a matrix of one row, and no value of the entry has the shape of either result.
+ReactiveKernels.@kernel spread(x, y) = begin
+    gap = x .- y
+    outer = gap * transpose(gap)
+    halved = outer ./ 2
+end
+@kernel spreads(x, y) = begin
+    add!() = begin
+        total = zero(x * transpose(x))
+        added = spread(x, y)
+        total = total .+ added
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -2081,6 +2095,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "index_vector" => (owned(S.restricted, :evaluate!, (; value=0.0, picked=zeros(2, 4), tail=0.0, x=[1.0, 2.0, 3.0, 4.0],
             A=reshape(collect(1.0:16.0), 4, 4), rows=[1, 3]), (:value, :picked, :tail)),
             (136.0, [1.0 5.0 9.0 13.0; 3.0 7.0 11.0 15.0], 8.0), 0),
+        # x - y = [0.5, 1.5], and half of its outer product.
+        "kernel_with_one_result" => (owned(S.spreads, :add!, (; x=[1.0, 2.0], y=[0.5, 0.5]), (:total,)),
+            ([0.125 0.375; 0.375 1.125],), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),

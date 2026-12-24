@@ -667,10 +667,19 @@ end
 end
 
 # Hands `next` a changed value, as an expression in its call. The sum less itself is zero, and no dot
-# product with it is negative. The expression is of functions of Julia and dotted calls. A kernel of the
-# module in it is not built in this version: the build knows no shape for the result of such a call.
+# product with it is negative.
 @kernel turns_on_nothing() = begin
     nuts.turns(u, v, rho) = next(u, v, rho .- rho)
+end
+# The same with a kernel of the author's own in that expression. What the kernel computes on the way
+# (`twice`) stays inside it, and the layer's text assigns no name. Its result is zero: twice a number less
+# the number is the number, exactly.
+@kernel emptied(x) = begin
+    twice = 2 .* x
+    nothing_left = twice .- x .- x
+end
+@kernel turns_on_emptied() = begin
+    nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
@@ -699,6 +708,13 @@ end
     # sees no turn in a sum of zero, so the trajectory is the one that never turns.
     blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
     @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
+    # The expression may call a kernel of the author's own, and that is what makes the one way enough: a
+    # value that takes several steps to compute is computed in the kernel. A layer on `nuts.turns` assigns
+    # no name of its own, because the method calls that routine under `only_saves_work` (the set of
+    # refusals below). Here the layer has no field, the method is built, and the trajectory never turns.
+    @test isempty(getfield(turns_on_emptied, :fields))
+    emptied_run = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied,)))
+    @test all(name -> isequal(read!(endless, name), read!(emptied_run, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
@@ -1192,6 +1208,47 @@ end
     angles = ext_probe(() -> (jax_source(turns); "written"))
     @info "probe: two results of a function of Julia, as text of a JAX module" divrem = integers sincos = angles
     @test integers isa String && angles isa String
+end
+
+# A kernel whose own text has a form of the second pass, and calls a kernel. One whose result has no shape.
+@kernel squares_of(x, y) = begin
+    gap = x .- y
+    squares = gap * transpose(gap)
+end
+@kernel spread_of(x, y) = begin
+    around = squares_of(x, y)
+    halved = around ./ 2
+end
+@kernel sorted_of(x) = begin
+    ordered = sort(x)
+end
+@kernel two_of(x) = begin
+    once = x .+ 1
+    twice = 2 .* x
+    return once, twice
+end
+@kernel calls_spread(x, y) = begin
+    go!() = begin
+        half = spread_of(x, y)
+    end
+end
+@kernel calls_sorted(x) = begin
+    go!() = begin
+        half = sorted_of(x)
+    end
+end
+
+@testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
+    x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
+    @test size(R._kernel_example(spread_of, Any[x, y])) == (3, 3)
+    @test typeof(R._kernel_example(emptied, Any[Float32[1, 2]])) === Vector{Float32}
+    # Another number of arguments, a kernel with several results, and an equation without a shape.
+    @test all(e -> e === R._unknown_layout, (R._kernel_example(emptied, Any[x, y]), R._kernel_example(two_of, Any[x]),
+        R._kernel_example(sorted_of, Any[x])))
+    half = compile_state_transition(calls_spread, :go!, (; x, y); outputs=(:half,))
+    @test only(values(run!(half))) ≈ (x .- y) * (x .- y)' ./ 2
+    # A kernel with an equation that the build has no shape for is refused as that equation alone would be.
+    @test_throws "cannot infer sampler layout for half" compile_state_transition(calls_sorted, :go!, (; x); outputs=(:half,))
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin

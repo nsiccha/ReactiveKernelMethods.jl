@@ -387,8 +387,24 @@ end
 function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     broadcasted && return _unknown_layout
+    # The name of a kernel is no constant of its module, which `_layout_callee` asks for.
+    kernel = isdefined(author, op) ? getglobal(author, op) : nothing
+    kernel isa ReactiveKernels.KernelSpec && return _kernel_example(kernel, args)
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
     fn isa Function ? _joint_example(fn, args) : _unknown_layout
+end
+
+# A kernel of the module with one result, as `y = k(x)`. ReactiveKernels puts
+# the kernel's equations in the place of such a call, so the result has the
+# layout that these equations give it. They are asked with the rules of both
+# passes. A kernel with several results is no equation of the text that calls it
+# (`_kernel_calls_named`), and has its layouts there.
+Base.@nospecializeinfer function _kernel_example(@nospecialize(spec::ReactiveKernels.KernelSpec), args::Vector{Any})
+    have, want = getfield(spec, :have_names), getfield(spec, :want_names)
+    length(want) == 1 && length(have) == length(args) || return _unknown_layout
+    plan = ReactiveKernels.plan(spec; have, want)
+    length(plan.have) == length(args) || return _unknown_layout
+    _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true)(args; again=true)
 end
 
 # A vector times a matrix of one row, as `x * transpose(y)`. An example of
