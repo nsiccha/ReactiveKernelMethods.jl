@@ -195,6 +195,22 @@ end
 # the step size begins again. The decoherence length becomes sqrt(d), which is
 # the size of a target of unit variances (arXiv:2212.08549, section 2.6).
 # A step that was not taken gives no position.
+#
+# Whether the steps found a coordinate's variance is asked inside the line
+# that takes the new scale, and has no name of its own. A dotted comparison
+# under a name is a `BitVector` in Julia, where the method's example of it is
+# a `Vector{Bool}`, and the form that C++ and wasm are printed from refuses a
+# name with two types. Asked inside, no array of Booleans is a value of the
+# method, and the scale that the line gives is the same.
+#
+# The root is taken of the variance's size. It is computed for every entry,
+# also where the test fails, and Julia raises an error for the root of a
+# number below zero, as the C++ form does. A spread can be below zero by a
+# last place: where the weights so far are less than 2^-53 of a new one, the
+# mean's update can pass the position, and the term that the spread takes is
+# then below zero. That needs a step size that grows by sixteen digits in one
+# step, which the rule of the step size does not forbid. For a variance that
+# is taken, its size is the variance, so no scale changes.
 @kernel tune_scale!(z, rule, moments; rng, n, step_size, decoherence_length, kicks, drifts) = begin
     moments.weight = zero(moments.weight)
     moments.spread = zero(moments.spread)
@@ -206,8 +222,7 @@ end
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
     variance = moments.spread ./ moments.weight
-    found = (variance .> 0) .& isfinite.(variance)
-    new_scale = ifelse.(found, sqrt.(variance), z.scale)
+    new_scale = ifelse.((variance .> 0) .& isfinite.(variance), sqrt.(abs.(variance)), z.scale)
     ratio = new_scale ./ z.scale
     stretch = sqrt(dot(ratio, ratio) / length(z.position))
     z.scale = new_scale
@@ -234,6 +249,10 @@ end
 # (n + 1) / 2 together, and only equal deviations reach it. Counted, such a
 # coordinate would be the slowest of all, with every step of the stage for
 # one effective draw, and would lengthen the result.
+#
+# Positions that differ in their last places only are counted, and rounding
+# sets their size as well: of sixty copies of 0.3 with one a last place up it
+# is 1.0003. It takes steps at the sixteenth digit of a position to get there.
 @traceable function mean_inverse_effective_sample_size(draws, n)
     V = zeros(size(draws, 2))
     total = 0.0
@@ -257,10 +276,22 @@ end
 end
 
 # Stage 3: `n` more steps, whose positions are stored in the columns of
-# `trace`, at most as many as it has. A coordinate with the effective sample
-# size n_eff takes n / n_eff steps for one effective draw. The chain forgets
-# its position over the distance of the mean of these numbers over the
-# coordinates, and the decoherence length is 0.4 of it:
+# `positions`, at most as many as it has. The stage makes that matrix before
+# its first step, of zeros and of the size of `trace`. The method's `trace`
+# is read for its size and its element type and is never written: it is an
+# input so that the build fixes the size of the storage.
+#
+# The stage does not fill `trace` itself. A value that an update is told is
+# held across the call where the update writes it, and the hold is an
+# assignment. The form that C++ and wasm are printed from copies an array at
+# every write of a column when an assignment names it, so a stage that filled
+# `trace` would copy the whole matrix at each step there. An array that a
+# call makes inside the update has no such name and is written in place.
+#
+# A coordinate with the effective sample size n_eff takes n / n_eff steps for
+# one effective draw. The chain forgets its position over the distance of the
+# mean of these numbers over the coordinates, and the decoherence length is
+# 0.4 of it:
 #
 #     L = 0.4 (time passed) mean(1 / n_eff).
 #
@@ -274,14 +305,15 @@ end
 # it is.
 @kernel tune_length!(z, rule; rng, n, trace, step_size, decoherence_length, kicks, drifts) = begin
     stored = min(n, size(trace, 2))
+    positions = zero(trace)
     elapsed = zero(step_size)
     for t in 1:stored
         energy_error = mclmc!(z; rng, step_size, decoherence_length, kicks, drifts)
         elapsed += ifelse(isfinite(energy_error), step_size, zero(step_size))
-        trace[:, t] = z.position
+        positions[:, t] = z.position
         step_size = fit_step_size!(rule; energy_error, step_size, dimension = length(z.position))
     end
-    inverse_ess = mean_inverse_effective_sample_size(trace, stored)
+    inverse_ess = mean_inverse_effective_sample_size(positions, stored)
     measured = isfinite(inverse_ess) & (inverse_ess > 0)
     decoherence_length = ifelse(measured, oftype(step_size, 0.4) * elapsed * inverse_ess, decoherence_length)
     return step_size, decoherence_length
@@ -291,19 +323,29 @@ end
 # stages. Their lengths are values of the run. A chain does the same amount of
 # work whatever it finds, so chains tuned side by side end together.
 #
-# The target is read once before the first stage (`start`). Every call
-# evaluates it there in any case: at the first kick, or for the outputs
-# `logdensity` and `gradient` where no stage has a step. Read here, the
-# gradient is at hand at the head of each stage's loop on every path, on entry
-# as after a round, so the scheduled program holds a step once for each stage.
-# Without this line the entry has no gradient where a round ends with one, and
-# the first round of a loop is set apart, with a copy of all that follows.
+# The target is read once before the first stage: its log density (`start`)
+# and its gradient (`start_gradient`). Every call evaluates it there in any
+# case: at the first kick, or for the outputs `logdensity` and `gradient`
+# where no stage has a step. So the two reads cost no call of the target.
+#
+# They are there for the schedule. A step reads the log density and the
+# gradient before it moves the position, and ends with both at hand. Read
+# here, both are at hand at the head of each stage's loop on every path, on
+# entry as after a round, so the scheduled program holds a step once for each
+# stage. Without the read of the gradient the entry has none where a round
+# ends with one. The first round of the first stage's loop is then set apart,
+# and the stages after it are copied into both exits of that loop. The read of
+# the log density does not stand in for it: the two are parts of the target's
+# one result, and each is a quantity of its own.
+# With that read alone the program called the target at 19 places, which is
+# nine steps for the three of this text (test/mclmc.jl counts the places).
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
         trust, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))
     rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, trust)
     moments = (; weight = zero(step_size), mean = zero(z.position), spread = zero(z.position))
     start = z.logdensity
+    start_gradient = z.gradient
     step_size = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_scale!(z, rule, moments; rng, n = n_scale, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_length!(z, rule; rng, n = n_length, trace, step_size, decoherence_length, kicks, drifts)
@@ -442,7 +484,12 @@ with the leapfrog and no accept step on a Gaussian target: there a variance
 `v` of the energy error per dimension goes with variances of the positions
 that are too large by the fraction `(v / 4)^(1/3)`, which is 5% at `5e-4` and
 1% at `4e-6` (Robnik, Cohn-Gordon and Seljak, arXiv:2412.08876, lemma 4.1 and
-table 2). The default `5e-4` is that paper's value for MCLMC. Check a result
+table 2). On the one target that this package's tests measure, a correlated
+Gaussian of five coordinates, MCLMC with the default splitting had a tenth of
+that: the five variances were off by 2.2% on average at `5e-2`, where the
+scale gives 23%. At `5e-5` they were off by 0.25%, which is no more than the
+Monte Carlo error of that chain. The default `5e-4` is that paper's value for
+MCLMC. Check a result
 that matters against a chain with a smaller target, or against a sampler with
 an accept step.
 
@@ -474,8 +521,9 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    its positions do not set: the estimator gives `n` positions at most the
    size `n log10(n)`, which is below `n` for fewer than ten, and two, three
    or four positions of a coordinate that moved get that bound whatever they
-   are. The length is then 0.66, 0.28 or 0.17 of the distance of the stage's
-   steps, whatever the target. From five steps on the positions can set it.
+   are, unless they differ in their last places only. The length is then
+   0.66, 0.28 or 0.17 of the distance of the stage's steps, whatever the
+   target. From five steps on the positions can set it.
 
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call

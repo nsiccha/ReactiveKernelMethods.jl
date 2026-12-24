@@ -31,7 +31,7 @@
         log_volume = sum(log.(scale)) / 2
         rank = stored
         for i in 1:rank
-            at = place(rank - i + 1)
+            at = _ring_place(newest, rank - i + 1, history_length)
             kept = history[at]
             along = kept.shift
             across = along
@@ -155,9 +155,24 @@
     end
 end
 
+# The two results of `psis_log_weights`, each as a function of one result. A kernel that Julia compiles takes one
+# result from each call: ReactiveKernels 0.2.267 prepares no call that a kernel takes apart
+# (`prepare_nonallocating requires single-output recipes`), and prepares a function that takes one apart inside
+# itself. So the smoothing runs once for each of the two; one call with both results serves again when
+# ReactiveKernels prepares it.
+@traceable function _smoothed_log_weights(log_ratios, n)
+    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
+    log_weights
+end
+@traceable function _smoothed_pareto_shape(log_ratios, n)
+    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
+    pareto_shape
+end
+
 # Pareto-smoothed log weights of log ratios, their Pareto shape and the Kish effective size of the weights.
 @kernel _importance_weights(log_ratios) = begin
-    log_weights, pareto_shape = psis_log_weights(log_ratios, length(log_ratios))
+    log_weights = _smoothed_log_weights(log_ratios, length(log_ratios))
+    pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
     effective_size = kish_effective_size(log_weights, length(log_ratios))
     return log_weights, pareto_shape, effective_size
 end
@@ -235,8 +250,9 @@ are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixe
 function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
         first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
-        curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)), relative_tolerance=100eps(T),
-        init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+        curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(eltype(position))),
+        relative_tolerance=100eps(eltype(position)), init_radius=nothing,
+        max_tries::Integer=100) where {T<:Union{Float32,Float64}}
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)

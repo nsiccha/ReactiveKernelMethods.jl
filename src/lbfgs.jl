@@ -40,11 +40,13 @@
     end
 end
 
+# The place in the ring of pairs of the j-th newest one, where the newest pair stands at `newest` and the ring has
+# `history_length` places. A function of the module, which the text of every state that reads the pairs calls with
+# these three: a state's own function without `!` is a name of that state's text alone.
+@traceable _ring_place(newest, j, history_length) = ifelse(newest < j, newest - j + 1 + history_length, newest - j + 1)
+
 @kernel _lbfgs_path(position, control, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) = begin
-    # The place in the ring of pairs of the j-th newest one.
-    place(j) = ifelse(newest < j, newest - j + 1 + history_length, newest - j + 1)
-
     # ℓ and g at the first point, H = I, and no pair.
     start!() = begin
         if random_start
@@ -80,7 +82,7 @@ end
     direction!() = begin
         direction = gradient
         for j in 1:stored
-            at = place(j)
+            at = _ring_place(newest, j, history_length)
             kept = history[at]
             weight = kept.rate * dot(kept.shift, direction)
             weights[at] = weight
@@ -92,7 +94,7 @@ end
             direction = scale .* direction
         end
         for j in 1:stored
-            at = place(stored - j + 1)
+            at = _ring_place(newest, stored - j + 1, history_length)
             kept = history[at]
             weight = weights[at]
             direction = direction .+ (weight - kept.rate * dot(kept.drop, direction)) .* kept.shift
@@ -272,9 +274,9 @@ The element type of `position` is `Float64` or `Float32`. A start that is drawn 
 """
 function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control=(), history_length::Integer=6,
         max_iterations::Integer=1000, first_inverse_hessian::Symbol=:diagonal, first_step=1,
-        sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)),
-        relative_tolerance=100eps(T), rng=nothing, init_radius=nothing,
-        max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+        sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
+        gradient_tolerance=sqrt(eps(eltype(position))), relative_tolerance=100eps(eltype(position)), rng=nothing,
+        init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)

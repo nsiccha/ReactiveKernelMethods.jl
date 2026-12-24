@@ -89,7 +89,10 @@ function _nuts_sized(@nospecialize(x), sizes, made)
 end
 _nuts_size(sizes, n) = get(sizes, n) do
     throw(ArgumentError("a NUTS workspace array has an axis of $n entries at the example, " *
-        "which is neither its dimension nor its depth"))
+        "which is neither its dimension nor its depth. A NUTS state sizes a value by those two alone, so a " *
+        "field of an observer that takes its shape from an array given in `inputs` is refused here: give " *
+        "the field its shape from the position or the depth, or hold it in a chain (`warmuphmc_method`, " *
+        "`fixed_dense_method`), which is built at its prototype"))
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all

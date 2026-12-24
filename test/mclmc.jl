@@ -387,6 +387,38 @@ end
     @test isnan(RKM.mean_inverse_effective_sample_size(repeat(START, 1, n), n))
 end
 
+@testset "a step of the third stage that is not taken adds no distance" begin
+    # From the centre of a ball of the radius 2 the path of a step is a straight line: at its
+    # middle the gradient points straight back, and a kick does not turn a direction that lies
+    # along the gradient. So a step from the centre ends as far out as its step size, and it is
+    # taken below the size 2 and not above it. The stage begins at 16, and after each step that
+    # fails the rule proposes 8, then 4.46, 2.65 and 1.64: four steps are not taken, and the
+    # fifth is.
+    n, forgetting = 20, 49 / 51
+    ball = mclmc_tuning_method(; value_and_gradient=walled, control=4.0, position=zeros(3), rng=random_stream(19),
+        n_step_size=0, n_scale=0, n_length=n, step_size=16.0)
+    # As in the set before: a call of t steps returns the position of the column t and the step
+    # size of the step t + 1.
+    ends = [kept(run!(ball; position=zeros(3), n_length=t)) for t in 0:n]
+    path = reduce(hcat, [e.position for e in ends])
+    positions, step_sizes = path[:, 2:end], [e.step_size for e in ends[1:n]]
+    @test all(isfinite, step_sizes) && all(>(0), step_sizes)
+    # Two estimates of a step size twice too large. The earlier one counts with the weight that
+    # forgets, (n_averaged - 1) / (n_averaged + 1), and the two have one confidence.
+    @test step_sizes[1:3] ≈ [16, 8, 8 * ((64 + forgetting) / (1 + forgetting))^(-1 / 6)] rtol = 1e-12
+    # A step that is not taken leaves the position.
+    taken = [path[:, t] != path[:, t+1] for t in 1:n]
+    @test !any(taken[1:4]) && taken[5]
+    @test norm(path[:, 6]) ≈ step_sizes[5] rtol = 1e-12
+    elapsed = sum(step_sizes[taken])
+    ess = [RKM.effective_sample_size(positions[i, :], 1, n) for i in 1:3]
+    @test all(isfinite, ess) && all(>(0), ess)
+    @test ends[end].decoherence_length ≈ 0.4 * elapsed * sum(1 ./ ess) / 3 rtol = 1e-9
+    # The four steps that failed had the sizes 16, 8, 4.46 and 2.65: counted, they would add
+    # 31 to the distance.
+    @test sum(step_sizes) > elapsed + 31
+end
+
 @testset "the lengths of the stages are values of a call" begin
     # What a caller writes as a keyword is an input of a call under the same name.
     @test issubset((:n_step_size, :n_scale, :n_length, :energy_error_target, :n_averaged, :trust), keys(TUNING.inputs))
@@ -447,6 +479,14 @@ end
 # - A mean is in error by 1 / sqrt(n) of its scale and an entry of the
 #   covariance by at most sqrt(2 / n), both under 1.5%, the latter beside the
 #   bias: the 15% below is eight standard errors and more.
+#
+# What the first run found (24 December 2026, Julia 1.10.14): a step of 1.06 and
+# a decoherence length of 3.06, so 97_476 effective draws of the slowest square
+# where the estimate has 30_000 to 70_000; variances off by 0.25% on average,
+# where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25% is no more than
+# the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one variance, so at 5e-5
+# the bias is below what this chain resolves. Both tolerances held with more
+# room than the estimate gives them.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
     started = time()
@@ -510,6 +550,18 @@ end
         " of its method, and calls a target that is a Julia function at ", places, " places; with the target as a ",
         "kernel it has ", RKM._program_size(getfield(TUNING, :program)).instructions, " for ",
         RKM._method_size(TUNING.method.body))
+    # Each of these places with the loops and branches around it, the outermost first. A region is named as
+    # `resolved_kernel_sites` names it, with the value that counts or chooses it: `first`, `body`, `finish` and
+    # `empty` are the first round of a loop that is set apart, its later rounds, and what follows the loop after a
+    # round and without one; `repeat` is a loop whose rounds are one text.
+    sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
+    for (i, site) in enumerate(sites)
+        println("mclmc:   place ", lpad(i, 2), ": ", isempty(site.regions) ? "outside every loop and branch" :
+            join((string(kind, " of ", guard) for (kind, guard) in site.regions), " > "))
+    end
+    under(kind) = count(site -> any(region -> first(region) === kind, site.regions), sites)
+    println("mclmc:   of these places, ", under(:first), " stand in a first round that is set apart, ", under(:finish),
+        " in what follows a loop after a round, and ", under(:empty), " in what follows a loop without one")
     @test places == 7
     # The package's own measure of a program grown by copies (`program_notes`, `:larger_than_method`).
     @test scheduled <= 4 * in_text
@@ -525,6 +577,13 @@ end
         @test occursin(String(name), cpp_source(method; name))
         @test occursin(String(name), cpp_header(method; name))
     end
+    # The third stage writes a column of its positions at each step. In the form that C++ and wasm
+    # are printed from, such a write is in place unless ReactiveKernels names the array as one that
+    # keeps a copy for each write, with its reason. It names an array that an assignment names, and
+    # a value that an update is told and writes is held by an assignment. So the stage fills a
+    # matrix that it makes itself, and the list names none of the tuning's arrays.
+    copied_at_each_write = RKM.Procedures.slice_copies(resolved_procedure(TUNING).procedure)
+    @test isempty(copied_at_each_write)
 end
 
 # Every output of a prepared call, copied out of the prepared method's buffers.

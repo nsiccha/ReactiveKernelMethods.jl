@@ -846,6 +846,12 @@ A cell is tested only while its control is one of the eleven candidates
 `control=[0.55]` is not tested until a restart has selected a candidate for
 it. The window that returns the draws is not tested. `Inf` switches the test
 off.
+
+`step_size_rule` is the step-size rule of [`warmuphmc_method`](@ref), where the chain holds another one
+than dual averaging. The prototype carries the rule's inputs, other than `target` and what the chain
+offers it, as `da_<name>`. `step_size_start` gives their start by the rule's own names, as in
+`step_size_start=(; log_step=0.0, told=0)`. With the standard rule it changes a start value and no
+name.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -867,7 +873,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         step_size_rule=dual_averaging, step_size_start=nothing) where {T<:AbstractFloat}
     D = _whmc_depth(max_tree_depth)
     # What the chain carries for its step-size rule, under the rule's own names
-    # (`da_mu`). Another rule (not public yet) comes with its own start.
+    # (`da_mu`). Another rule comes with its own start.
     # A start given for the standard rule changes its values and none of its names.
     da_start = something(step_size_start, (;))
     step_size_rule === dual_averaging && (da_start = merge(
@@ -912,7 +918,13 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         centering_updates=0, centering_rejections=0, roundtrip_tolerance=sqrt(eps(T)),
         centering_restart_gap=T(centering_restart_gap), candidate_tolerance=T(1e-12),
         centering_gap=zero(T), centering_restarts=0) : (;)
-    (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
+    # The names in `da.settings` and `da.fields` are known only when this runs, and a `merge` of two
+    # such records has a type the compiler does not know. So the record ends after the second of them,
+    # with its type stated, and the rest begins with it: no `merge` here has a first value of unknown
+    # type. Such a call is one that a method of another package for a type of its own could take, and
+    # loading that package would drop this function's compiled code from the image. The names and
+    # their order are those of the one record.
+    head = (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
@@ -923,7 +935,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        target_acceptance=T(target_acceptance_rate), da.settings...,
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
-       da.fields...,
+       da.fields...)::NamedTuple
+    (; head...,
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
@@ -1032,7 +1045,7 @@ end
 
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
-        randomness=warmuphmc_randomness())
+        randomness=warmuphmc_randomness(), observers=(), inputs=(;), step_size_rule=dual_averaging)
 
 The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
@@ -1106,6 +1119,19 @@ Known differences from WarmupHMC 0.3.14 in the rules the method has:
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.
+
+`observers` and `inputs` are those of [`reactive_nuts_method`](@ref). On a chain the example is the
+input's value unless the prototype that a chain's state is made from has a field of the name. The chain
+keeps an observer's fields in its state: zero in a new state, and kept from one transition and one round
+to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
+and a setting of the prototype.
+
+`step_size_rule` has another state held in place of the chain's dual averaging (manual: "Adding code to
+a sampler"). A rule gives the input `target`, the updates `restart!(step_size)` and `fit!(acceptance)`,
+and the values `step` and `average`; its header may also name `epoch_transitions` and `restarts`. The
+prototype is built with the same rule, which carries the rule's other inputs as `da_<name>`
+([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
+`dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
