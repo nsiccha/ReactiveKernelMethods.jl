@@ -117,7 +117,8 @@ end
 Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::PureKernel), outputs, deps)
     have, want = getfield(kernel, :have), getfield(kernel, :want)
     want isa Tuple && length(want) == length(outputs) && getfield(kernel, :spec) isa ReactiveKernels.KernelSpec || return nothing
-    any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,)), (deps..., outputs...)) || out in deps, outputs) &&
+    whole = _wholes(s)
+    any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,), whole), (deps..., outputs...)) || out in deps, outputs) &&
         return nothing
     spec, types = getfield(kernel, :spec), getfield(kernel, :types)
     given = Dict(_field_id(spec, spec.ports[h]) => i for (i, h) in enumerate(have))

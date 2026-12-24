@@ -237,10 +237,37 @@ Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @no
     # No field of a state that another state holds which the build knows takes a value of the run.
     _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs, inputs, dest, src)
+    _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, src), _kernel_paired(s, src, dest))
     # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
     _kernel_copy_known!(s, outputs, inputs, 1)
     _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs))
+end
+
+# `x` as it is copied from or to `other`. A named tuple that a quantity holds as one value stands for its fields where
+# `other` is a record, so that a text means the same however the build holds each of the two.
+Base.@nospecializeinfer function _kernel_paired(s, @nospecialize(x), @nospecialize(other))
+    other isa NamedTuple || return x
+    x isa Symbol && return x === :self ? x : _parts!(s.source, x)
+    x isa NamedTuple || return x
+    NamedTuple{fieldnames(typeof(x))}(Tuple(Any[isdefined(other, k) ? _kernel_paired(s, getfield(x, k), getfield(other, k)) :
+        getfield(x, k) for k in _julia_names(fieldnames(typeof(x)))]))
+end
+# The same for the target of an assignment. The quantity `dest` takes the record `value` field by field if it holds a
+# named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
+# what a held state was given or keeps, or a field that is written with a dot. Any other name comes to stand for another
+# record (`_kernel_store!`).
+Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
+    ctx = s.source
+    value isa NamedTuple && dest !== :self || return dest
+    T = _whole_type(ctx, dest)
+    !isnothing(T) && issetequal(fieldnames(T), fieldnames(typeof(value))) || return dest
+    # A free update holds an argument that its text assigns under a name of its own (`_kernel_expanded`).
+    own(n) = haskey(ctx.build.frame.own, n) || (!isempty(s.active) && n in last(s.active).locals)
+    shared(n) = haskey(s.arguments, n) ? !own(n) : isdefined(s.groups, n)
+    !(target isa _Name) || dest in ctx.entries || shared(target.name) || return dest
+    record = _parts!(ctx, dest)
+    # What the build fixed of a field is no value that a quantity takes.
+    _differs_built(record, value) ? dest : record
 end
 
 # Assign records and ordinary values together, from the values held before.
@@ -265,8 +292,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         target isa _Name && push!(s.source.build.frame.set, target.name)
         # A name that held `nothing` takes a quantity of its own.
         dest isa _Built && target isa _Name && !_holds_record(value) && (dest = _kernel_target(s, target.name))
+        # `rec = p`, where the quantity `p` holds a named tuple as one value.
+        dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
         if _holds_record(value)
             records = true
+            dest isa Symbol && (dest = _kernel_taking(s, target, dest, value))
             if target isa _Name && !(dest isa Symbol) && _differs_built(dest, value)
                 # The name held `nothing`, or a record with other fields fixed
                 # at build: it stands for another record from here on.
@@ -290,7 +320,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)
             paired = length(inputs)
-            _kernel_copy_fields!(outputs, inputs, dest, value)
+            _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, value), _kernel_paired(s, value, dest))
             # A field of the record whose value the build knows gives that value, as in `copy!`.
             _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self
@@ -360,12 +390,31 @@ function _project!(ctx, x::Symbol, field::Symbol)
     end
 end
 
+# The type of the named tuple that the quantity `x` holds, or `nothing` where it holds none: the one that is known, or
+# that of the example which the equations written so far give it.
+_whole_type(ctx, x::_Part) = _whole_type(x.type)
+function _whole_type(ctx, x::Symbol)
+    haskey(ctx.types, x) && return _whole_type(ctx.types[x])
+    found = _declared(ctx, x) ? _layout_found(ctx, x) : nothing
+    isnothing(found) ? nothing : _whole_type(typeof(something(found)))
+end
+_whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing
+# `x` as a record of its fields, also where its type is known by an example alone.
+function _parts!(ctx, x::Symbol)
+    T = _whole_type(ctx, x)
+    isnothing(T) && return x
+    get!(ctx.types, x, T)
+    _unpack!(ctx, x)
+end
+
 """Hold the named tuple in `x` as a record whose fields can be written."""
 function _unpack!(ctx, x::Symbol)
     T = get(ctx.types, x, Any)
     T <: NamedTuple && isconcretetype(T) || return x
     record = NamedTuple{fieldnames(T)}(map(fieldnames(T)) do field
         name = _project!(ctx, x, field)
+        # The field can have been read before the type of `x` was known.
+        get!(ctx.types, name, fieldtype(T, field))
         push!(ctx.roots, name)
         _unpack!(ctx, name)
     end)
@@ -858,6 +907,117 @@ function _merge_copies!(ctx, bodies::Vector)
     merge!(empty!(ctx.seconds), seconds)
     MethodInstruction[_rename(kept, body) for body in bodies], kept
 end
+
+# ---- A named tuple that is written in parts ------------------------------
+
+# A named tuple can be one value: an input of the caller, a random stream, or the result of a function. A text that
+# writes a field of it, `p.n = v`, or draws from it, gives a value to the quantity of that field (`_project!`), and the
+# quantity `p` stays as it was. Where the text of a state itself writes a field, `p` is held as a record from the start
+# (`_unpack_arguments!`) and no one reads `p`. The write can stand elsewhere: in a method without `!`, in a state that
+# another one holds, in the default of an argument. Up to 0.1.95 the method then returned `p` as it came in, and a
+# function that took `p` whole did not see the write.
+#
+# So the finished method is asked. `ctx.projections` has every quantity that is a field of a named tuple, whatever text
+# the write stands in. Where one of them is written, whoever reads the named tuple whole reads the one that is made of
+# its fields as they are (`_pack!`): an instruction, an equation, the caller. An assignment to `p` itself needs
+# nothing. It takes the value, and the fields are computed from it again.
+
+# The quantities that are a field of another one, each with that one. The results of a kernel that names them are
+# none: there the named tuple is computed from them (`_kernel_bound_equation`).
+function _wholes(ctx)
+    whole = Dict{Symbol,Symbol}()
+    for ((x, _), field) in ctx.projections
+        _quantity(ctx, field).dependencies == (x,) && (whole[field] = x)
+    end
+    whole
+end
+# The named tuples with a field among `writes`, at any depth.
+function _partly_written(whole::Dict{Symbol,Symbol}, writes)
+    partly = Set{Symbol}()
+    for n in writes
+        while haskey(whole, n) && whole[n] ∉ partly
+            n = whole[n]
+            push!(partly, n)
+        end
+    end
+    partly
+end
+
+# The bodies in which each named tuple that they write in parts is read as the parts are. `outputs` are the quantities
+# in which the caller finds the values of the method's names. A method that writes no part comes back as it is.
+function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
+    isempty(ctx.projections) && return bodies
+    whole, written = _wholes(ctx), Set{Symbol}()
+    for body in bodies
+        _each_write(n -> push!(written, n), body)
+        _each_copy((d, _) -> push!(written, d), body)
+    end
+    partly = _partly_written(whole, written)
+    isempty(partly) && return bodies
+    joined = Dict{Symbol,Symbol}()
+    join(n::Symbol) = n in partly ? get!(() -> _joined!(ctx, n), joined, n) : n
+    # The equation of a field says what it has before anything writes it: what the named tuple came in with.
+    for i in eachindex(ctx.quantities)
+        q = ctx.quantities[i]
+        isnothing(q.kernel) || haskey(whole, q.name) || !any(in(partly), q.dependencies) ||
+            (ctx.quantities[i] = Quantity(q.name, map(join, q.dependencies), q.kernel))
+    end
+    # The caller may not ask for a value that cannot be made of its fields, so that is refused where it does.
+    given(n::Symbol) = n in partly ? (words = _no_parts(ctx, n); isnothing(words) ? join(n) : _NoOutput(words)) : n
+    for (n, x) in outputs
+        x isa Symbol && (outputs[n] = given(x))
+    end
+    for n in partly
+        # A name of the build's own, as `#update!_12_name`, is no output.
+        haskey(whole, n) || haskey(outputs, n) || startswith(String(n), '#') || (outputs[n] = given(n))
+    end
+    reads = MethodInstruction[_joining(ctx, join, body) for body in bodies]
+    isempty(joined) ? bodies : reads
+end
+# One quantity with the fields of `x` as they are. `x` itself, where nothing says what fields it has: a source that has
+# types alone knows none of a value which the method computes, and one with examples refuses such a method
+# (`_resolve_layouts!`).
+function _joined!(ctx, x::Symbol)
+    words = _no_parts(ctx, x)
+    isnothing(words) || throw(ArgumentError(words))
+    _pack!(ctx, _parts!(ctx, x))
+end
+# The refusal of a value whose fields are written and that is no named tuple, as a `struct` that a function returned.
+# This is asked when the bodies are built, so every equation that can give an example of `x` is there.
+function _no_parts(ctx, x::Symbol)
+    isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) || return nothing
+    found = _layout_found(ctx, x; again=true)
+    isnothing(found) && return nothing
+    T = typeof(something(found))
+    T <: NamedTuple && return (ctx.types[x] = T; nothing)
+    "the method writes a field of `$(_local_name(x))`, and `$(_local_name(x))` is read whole or returned. It is a $T, and " *
+        "only a named tuple is made of its fields again. Give the new value a name of its own"
+end
+# In the place of an output that a method cannot give (`_output_slot`).
+struct _NoOutput
+    words::String
+end
+# The quantity in which the caller finds the output `n`.
+_output_slot(slots::Dict{Symbol,Any}, n::Symbol) = (slot = get(slots, n, n); slot isa _NoOutput ? throw(ArgumentError(slot.words)) : slot)
+
+# `x` with `r(n)` in place of each name `n` that it reads, and with every name that it writes.
+function _joining(ctx, r, x::Materialize)
+    # A quantity without an equation has its value already.
+    _declared(ctx, x.quantity) && !isnothing(_quantity(ctx, x.quantity).kernel) ? Materialize(r(x.quantity)) : x
+end
+_joining(ctx, r, x::Assign) = Assign(x.destination, r(x.source))
+_joining(ctx, r, x::Transition) = Transition(x.outputs, x.kernel, map(r, x.inputs))
+_joining(ctx, r, x::Publish) = Publish(x.destinations, map(r, x.sources))
+function _joining(ctx, r, x::CopyFields)
+    sources = map(r, x.sources)
+    made = Symbol[to for (n, to) in zip(x.sources, sources) if n !== to]
+    isempty(made) ? x : Sequence(Materialize.(unique!(made))..., CopyFields(x.destinations, sources))
+end
+_joining(ctx, r, x::Union{Supply,SetValue}) = x
+_joining(ctx, r, x::Sequence) = Sequence(MethodInstruction[_joining(ctx, r, i) for i in x.instructions])
+_joining(ctx, r, x::Choose) = Choose(x.condition, _joining(ctx, r, x.yes), _joining(ctx, r, x.no))
+_joining(ctx, r, x::Repeat) = Repeat(x.count, _joining(ctx, r, x.body), x.index)
+_joining(ctx, r, x::While) = While(x.condition, _joining(ctx, r, x.body), isnothing(x.test) ? nothing : _joining(ctx, r, x.test))
 
 # ---- Evaluate a field before the copy that will need it ------------------
 

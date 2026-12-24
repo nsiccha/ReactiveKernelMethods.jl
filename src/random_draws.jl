@@ -130,6 +130,10 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         # A stream that reaches the draw as one value is held as a record from here on.
         T = get(s.source.types, generator, Any)
         T <: NamedTuple && isconcretetype(T) && (generator = _unpack!(s.source, generator))
+    elseif generator isa _Part
+        # While what a call can write is collected, a stream that no quantity holds by itself: its fields are asked for.
+        T = _whole_type(s.source, generator)
+        isnothing(T) || (generator = NamedTuple{fieldnames(T)}(fieldnames(T)))
     end
     generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *

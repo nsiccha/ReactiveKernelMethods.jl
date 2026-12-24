@@ -139,6 +139,289 @@ float32_draws(key) = (; noise=Float32.(random_normals(key, 0, D)), uniform=Float
     end
 end
 
+# ---- The caller's stream comes back drawn from --------------------------
+
+# A draw moves the stream that the caller carries, wherever in the method it stands. The first way needs
+# no state inside a state: a method that draws from what it is told, and has no `!`, as `randn` has none.
+# No method here draws from `rng` under that name: the text would say then that the stream is written.
+@kernel draws_plainly(x, rng) = begin
+    noise(r) = randn(r)
+    share(r) = rand(r)
+    go!() = begin
+        x += noise(rng)
+    end
+    twice!() = begin
+        x = noise(rng) - 2 * noise(rng)
+    end
+    unread!() = begin
+        noise(rng)
+        unused = noise(rng)
+        x = 0.0
+    end
+    in_order!() = begin
+        first_draw = noise(rng)
+        second_draw = share(rng)
+        third_draw = noise(rng)
+        x = first_draw + 10 * second_draw + 100 * third_draw
+    end
+    count_before!() = begin
+        x = rng.counter + 10 * noise(rng)
+    end
+end
+# A state that another state holds: it draws itself, or the draw is on its field.
+@kernel noisy(rng, x) = begin
+    jitter!() = begin
+        x += randn(rng)
+    end
+end
+@kernel jitter_of!(m) = begin
+    m.x += randn(m.rng)
+end
+@kernel holds_noisy(x, rng) = begin
+    noise = noisy(; rng, x)
+    go!() = begin
+        jitter!(noise)
+    end
+    of_field!() = begin
+        x += randn(noise.rng)
+    end
+    handed!() = begin
+        jitter_of!(noise)
+    end
+end
+# A held state that was given its holder whole.
+@kernel draws_of_holder(owner) = begin
+    jitter!() = begin
+        owner.x += randn(owner.rng)
+    end
+end
+@kernel hands_itself(x, rng) = begin
+    inner = draws_of_holder(__self__)
+    go!() = begin
+        jitter!(inner)
+    end
+end
+# The stream is a part of an input.
+@kernel holds_with_part(x, pack) = begin
+    noise = noisy(; rng=pack.rng, x)
+    go!() = begin
+        jitter!(noise)
+    end
+end
+# The caller carries it under the name that the held state gives it.
+@kernel holds_ungiven(x) = begin
+    noise = noisy(; x)
+    go!() = begin
+        jitter!(noise)
+    end
+end
+# The draw is the default of an argument.
+@kernel kicked(x, rng) = begin
+    kick!(; u=randn(rng)) = begin
+        x += u
+    end
+    go!() = begin
+        kick!()
+    end
+end
+# The stream stands below the whole state, and below a held state that the text also gives a value.
+@kernel jitter_below!(state, by) = begin
+    state.x += by * randn(state.pack.rng)
+end
+@kernel holds_pack(pack, x) = begin
+    level = pack.scale * x
+    lift!() = begin
+        level += 1
+    end
+end
+@kernel draws_below(x, pack) = begin
+    noise = holds_pack(pack, x)
+    spare = holds_pack(pack, x)
+    go!() = begin
+        jitter_below!(__self__, 1.0)
+    end
+    of_held!() = begin
+        moved = x + randn(noise.pack.rng)
+        noise = spare
+        x = moved
+    end
+end
+# The stream is a field of the phase point that a free update takes.
+@kernel point_with_stream(x, rng) = begin
+    doubled = 2 * x
+end
+@kernel jitter_point!(s) = begin
+    s.x += randn(s.rng)
+end
+
+# Two steps in a row, each from what the one before it returned: the n-th step takes the n-th draw.
+@testset "the stream comes back drawn from: $name" for (name, state, update, stream, carried) in (
+        ("a method without `!`", draws_plainly, :go!, :rng, identity),
+        ("a held state", holds_noisy, :go!, :rng, identity),
+        ("the field of a held state", holds_noisy, :of_field!, :rng, identity),
+        ("a free update on a held state", holds_noisy, :handed!, :rng, identity),
+        ("a holder given whole", hands_itself, :go!, :rng, identity),
+        ("a part of an input", holds_with_part, :go!, :pack, rng -> (; rng, scale=2.0)),
+        ("a held state's own name", holds_ungiven, :go!, :noise_rng, identity),
+        ("the default of an argument", kicked, :go!, :rng, identity),
+        ("a part of the whole state", draws_below, :go!, :pack, rng -> (; rng, scale=2.0)),
+        ("a part of a held state that is assigned", draws_below, :of_held!, :pack, rng -> (; rng, scale=2.0)),
+        ("a field of a phase point", point_with_stream, jitter_point!, :rng, identity))
+    entry = (; x=.5, NamedTuple{(stream,)}((carried(random_stream(7)),))...)
+    step = compile_state_transition(state, update, entry; outputs=(:x, stream))
+    prepared = prepare_julia(step)
+    for once in (values -> run!(step; values...), values -> transition!(prepared; values...))
+        given, x = entry, .5
+        for n in 0:2
+            out = once(given)
+            x += random_normal(7, n)
+            @test out.x ≈ x
+            @test out[stream] == carried(random_stream(7, n + 1))
+            # A prepared step returns its own arrays; these values are numbers, which it does not write again.
+            given = NamedTuple{(:x, stream)}((out.x, out[stream]))
+        end
+    end
+end
+
+# A method that draws is no function of its arguments: each of its calls is made, once and in its place.
+@testset "each call that draws is made: $update" for (update, draws, expected) in (
+        (:twice!, 2, () -> random_normal(7, 0) - 2 * random_normal(7, 1)),
+        (:unread!, 2, () -> 0.0),
+        (:in_order!, 3, () -> random_normal(7, 0) + 10 * random_uniform(7, 1) + 100 * random_normal(7, 2)),
+        (:count_before!, 1, () -> 10 * random_normal(7, 0)))
+    step = compile_state_transition(draws_plainly, update, (; x=.5, rng=random_stream(7)); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ expected()
+        @test out.rng == random_stream(7, draws)
+    end
+end
+@kernel draws_in_loop(x, rng, n) = begin
+    noise(r) = randn(r)
+    go!() = begin
+        for i in 1:n
+            x += noise(rng)
+        end
+    end
+end
+@testset "a draw in a loop is made in each of its $n rounds" for n in (0, 3)
+    step = compile_state_transition(draws_in_loop, :go!, (; x=.5, rng=random_stream(7), n); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + sum(i -> random_normal(7, i), 0:n-1; init=0.0)
+        @test out.rng == random_stream(7, n)
+    end
+end
+
+# What an update does with a stream that it is told under a name of its own. Each text is built twice. Built from this
+# state, the stream is a record, since the texts write its fields. Under `holds_restarts` it is one value, since the text
+# that has it as an input writes none of them. The two give the same.
+@kernel restarts(rng, spare, x) = begin
+    noisy(; r=rng) = randn(r)
+    restart!(r) = begin
+        r.counter = 0
+    end
+    take_over!(r, q) = begin
+        copy!(r, q)
+    end
+    skip!(r) = begin
+        r = (; r..., counter=r.counter + 1)
+    end
+    set_to!(r, q) = begin
+        r = q
+    end
+    restarted(r) = begin
+        restart!(r)
+        coin = rand(r)
+        return coin
+    end
+    restarted!(r) = begin
+        restart!(r)
+        coin = rand(r)
+        return coin
+    end
+    by_field!() = begin
+        restart!(rng)
+        x = rand(rng)
+    end
+    by_copy!() = begin
+        take_over!(rng, spare)
+        x = rand(rng)
+    end
+    by_record!() = begin
+        skip!(rng)
+        x = rand(rng)
+    end
+    by_name!() = begin
+        set_to!(rng, spare)
+        x = rand(rng)
+    end
+    in_a_function!() = begin
+        x = restarted(rng)
+    end
+    in_an_update!() = begin
+        x = restarted!(rng)
+    end
+    by_default!() = begin
+        x = noisy()
+    end
+end
+# Each update has the name of the one that it calls on the held state.
+@kernel holds_restarts(rng, spare, x) = begin
+    inner = restarts(rng, spare, x)
+    by_field!() = begin
+        by_field!(inner)
+    end
+    by_copy!() = begin
+        by_copy!(inner)
+    end
+    by_record!() = begin
+        by_record!(inner)
+    end
+    by_name!() = begin
+        by_name!(inner)
+    end
+    in_a_function!() = begin
+        in_a_function!(inner)
+    end
+    in_an_update!() = begin
+        in_an_update!(inner)
+    end
+    by_default!() = begin
+        by_default!(inner)
+    end
+end
+# Here `rng` is a record, since `restart_own!` writes its field, and `spare` is one value.
+@kernel mixes_restarts(rng, spare, x) = begin
+    inner = restarts(rng, spare, x)
+    restart_own!() = begin
+        rng.counter = 0
+    end
+    by_copy!() = begin
+        by_copy!(inner)
+    end
+    by_name!() = begin
+        by_name!(inner)
+    end
+end
+@testset "$update writes the stream that it is told, held as $held" for (held, state) in (
+            ("a record", restarts), ("one value", holds_restarts), ("a record beside one value", mixes_restarts)),
+        (update, x, stream) in (
+            (:by_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_copy!, () -> random_uniform(9, 5), random_stream(9, 6)),
+            (:by_record!, () -> random_uniform(7, 3), random_stream(7, 4)),
+            (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
+            (:in_a_function!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)))
+    state === mixes_restarts && update ∉ (:by_copy!, :by_name!) && continue
+    spare = random_stream(9, 5)
+    step = compile_state_transition(state, update, (; rng=random_stream(7, 2), spare, x=0.0); outputs=(:x, :rng, :spare))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ x()
+        @test out.rng == stream
+        @test out.spare == spare
+    end
+end
+
 # A vector of draws has the float type of the vector whose length it takes.
 @kernel like32(x) = begin
     total = sum(x)

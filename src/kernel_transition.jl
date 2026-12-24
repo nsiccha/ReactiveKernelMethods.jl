@@ -491,7 +491,7 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
     method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
-    method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
+    method, method_prototypes(ctx), map(n -> _output_slot(results,n), selected), storage
 end
 
 compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple; kwargs...) =
@@ -536,7 +536,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
-    slots = map(n -> get(records,n,n), selected)
+    slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)
 end

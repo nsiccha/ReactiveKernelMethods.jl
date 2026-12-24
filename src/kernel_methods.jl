@@ -269,13 +269,31 @@ _kernel_field(s, ::Tuple{}, field::Symbol) = ()
 _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
     "`.$field` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" :
     "`.$field` is read of $(repr(x.value)), a value fixed when the method is built, which has no fields"))
+# A field of the named tuple in the quantity `of`, or a field of such a field, that has no quantity so far. It stands
+# for the field while what an update can write is collected: that pass declares nothing. A write to it is noted as one
+# to `of`. With a name for `of` that no quantity has, it is a mark of what was told under one name (`_writes_told`).
+struct _Part
+    of::Symbol
+    type::Any
+end
+_part_type(@nospecialize(T), field::Symbol) =
+    T <: NamedTuple && isconcretetype(T) && field in fieldnames(T) ? fieldtype(T, field) : Any
+_part_type(@nospecialize(T), i::Int) = T <: Tuple && isconcretetype(T) && 1 <= i <= fieldcount(T) ? fieldtype(T, i) : Any
 # The same field while collecting what an update can write. That pass declares
 # nothing: a name that will hold a record later has no fields yet.
-_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : get(s.source.projections, x => field, ())
+function _kernel_peek(s, x::Symbol, field::Symbol)
+    x === :self && return _kernel_own(s, field)
+    slot = get(s.source.projections, x => field, nothing)
+    isnothing(slot) || return slot
+    T = _whole_type(s.source, x)
+    isnothing(T) ? () : _Part(x, _part_type(T, field))
+end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
+_kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field))
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
+    x isa _Part && return _Part(x.of, _part_type(x.type, i))
     x isa Union{Tuple,NamedTuple} || throw(ArgumentError(
         "$x[$i] is one entry of an array, and only a whole quantity can be named here; assign the entry to a name first"))
     1 <= i <= nfields(x) || throw(ArgumentError("a record of $(nfields(x)) has no entry $i"))
@@ -335,7 +353,7 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
     end
     dest isa Symbol && src isa Symbol && (src = _known_quantity(s, src))
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs,inputs,dest,src)
+    _kernel_copy_fields!(outputs,inputs,_kernel_paired(s,dest,src),_kernel_paired(s,src,dest))
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
 end
 
@@ -364,20 +382,26 @@ _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
 _kernel_write!(writes, ::_Built) = nothing
 # A write is through a field of it (`_kernel_field`); whole, it is refused where the statement is built.
 _kernel_write!(writes, ::_KernelWhole) = nothing
+_kernel_write!(writes, x::_Part) = push!(writes, x.of)
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
     end
 end
-Base.@nospecializeinfer function _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
-    formals, _ = _kernel_formals(f, args, kws)
+Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws)) =
+    _formal_writes!(writes, s, f, first(_kernel_formals(f, args, kws)))
+# The same from the arguments by name, which it takes over.
+Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), formals::Dict{Symbol,Any})
     # These locals cannot designate any caller-visible field, even if the
     # caller owns a field with the same name.
     for n in _julia_names(f.locals)
         formals[n] = ()
     end
+    # An argument left out stands for no field, unless its default names a named tuple (`_named_default`).
     for n in _julia_names(fieldnames(typeof(f.defaults)))
-        get!(formals, n, ())
+        haskey(formals, n) && continue
+        named = _named_default(s, f, formals, n, true)
+        formals[n] = isnothing(named) ? () : named
     end
     _kernel_enter!(s, f)
     try
@@ -398,7 +422,54 @@ Base.@nospecializeinfer function _kernel_enter!(s, @nospecialize(f))
     nothing
 end
 
-function _kernel_affected(ctx, name, writes)
+# The default of an argument that is a name, as in `noisy(; r=rng) = randn(r)`: `root` and the fields `path` read of
+# it. `build` is the assignment that gives the argument a copy, as every default is (`_kr_routine`).
+struct _NamedDefault <: Function
+    root::Symbol
+    path::Tuple{Vararg{Symbol}}
+    build::Function
+end
+(d::_NamedDefault)(scope) = d.build(scope)
+function _default_path(x)
+    path = Symbol[]
+    while x isa Expr
+        pushfirst!(path, x.args[2].value)
+        x = first(x.args)
+    end
+    x, Tuple(path)
+end
+# The named tuple that such a default names, where the call leaves the argument `name` out, or `nothing`. `formals` are
+# the arguments that have a value by then. A state that another one holds is none: its copy is a state of its own.
+Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
+    default = getfield(f.defaults, name)
+    default isa _NamedDefault || return nothing
+    root = default.root
+    haskey(formals, root) || root ∉ _julia_names(f.positional) && root ∉ _julia_names(f.keywords) || return nothing
+    scope = _kernel_subscope(s, formals)
+    x = _kernel_ref(scope, root)
+    for field in default.path
+        x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
+    end
+    x isa NamedTuple && return isnothing(_kernel_held(s, x)) ? x : nothing
+    x isa Union{Symbol,_Part} && x !== :self && !isnothing(_whole_type(s.source, x)) ? x : nothing
+end
+# Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
+# whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
+# more, with parts of a name in the place of `value` that nothing else has.
+Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, @nospecialize(value))
+    told, writes, own = copy(formals), Set{Symbol}(), Symbol("#told")
+    stand(@nospecialize(x)) = _Part(own, something(_whole_type(s.source, x), Any))
+    told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
+    _formal_writes!(writes, s, f, told)
+    own in writes
+end
+
+# Whether a write to one of `writes` changes the value of `name`. `whole` says which quantities are a field of a named
+# tuple held as one value (`_wholes`). A write to such a field changes the named tuple and what is computed from the
+# whole of it, and not its other fields.
+function _kernel_affected(ctx, name, writes, whole=nothing)
+    partly = isnothing(whole) ? Set{Symbol}() : _partly_written(whole, writes)
+    name in partly && return true
     pending, seen = [name], Set{Symbol}()
     while !isempty(pending)
         slot = pop!(pending)
@@ -406,7 +477,10 @@ function _kernel_affected(ctx, name, writes)
         slot in seen && continue
         push!(seen,slot)
         haskey(ctx.index,slot) || continue
-        append!(pending,ctx.quantities[ctx.index[slot]].dependencies)
+        for n in ctx.quantities[ctx.index[slot]].dependencies
+            n in partly && get(whole, slot, nothing) !== n && return true
+            push!(pending, n)
+        end
     end
     false
 end
@@ -449,6 +523,14 @@ end
 
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
     formals, order = _kernel_formals(f, args, kws)
+    # `noisy(; r=rng) = randn(r)`: where the update writes the named tuple that the default names, leaving the argument
+    # out is giving it that name. Otherwise it gets a copy, as from every default (`_kernel_expanded`).
+    for name in _julia_names(fieldnames(typeof(f.defaults)))
+        haskey(formals, name) && continue
+        named = _named_default(s, f, formals, name, true)
+        isnothing(named) || !_writes_told(s, f, formals, name, named) ||
+            (formals[name] = _named_default(s, f, formals, name, false))
+    end
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     prelude = MethodInstruction[]
     # Passing a structured receiver preserves its reactive fields. For every
@@ -458,11 +540,16 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # writes anything, so it needs no hold unless a default writes first.
     # A function of `bindings` has no value to hold. A value of the method that
     # has the name of one is held like any other (`_kernel_is_function`).
+    # A named tuple that stands as one value is handed over as a record is if the
+    # method writes it under the name of the argument: the write is the caller's,
+    # however the build holds the value. One that the method changes by another
+    # way only is held, and stays the value of the call.
     byvalue = [n for n in order if formals[n] isa Symbol && formals[n] !== :self]
     read_first = Tuple{Symbol,Symbol,Int}[]
     if !isempty(byvalue)
         writes = Set{Symbol}()
-        _kernel_writes!(writes,s,f,args,kws)
+        _formal_writes!(writes,s,f,copy(formals))
+        whole = _wholes(s.source)
         for name in byvalue
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
@@ -477,7 +564,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 continue
             end
             name in f.locals && continue # its private binding is initialized below
-            if !_kernel_affected(s.source,slot,writes)
+            if !_kernel_affected(s.source,slot,writes,whole) ||
+                    (!isnothing(_whole_type(s.source,slot)) && _writes_told(s,f,formals,name,slot))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
@@ -592,7 +680,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             _each_copy((n, _) -> push!(early, n), step)
         end
         for (name, slot, at) in read_first
-            _kernel_affected(s.source, slot, early) || continue
+            _kernel_affected(s.source, slot, early, _wholes(s.source)) || continue
             prelude[at] = _kernel_hold(s, prefix, name, slot)
             scope.arguments[name] = prelude[at].destination
         end
@@ -828,6 +916,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # `nothing`, and a table of `constants` alone, is no value of the run.
     outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
         for (n, record) in env.records if !(record isa _KernelBank))
+    bodies = _join_parts!(ctx, bodies, outputs)
     bodies, rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename
     bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
@@ -881,7 +970,7 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
         record isa _KernelBank || get!(results, n, record)
     end
     results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, x) : x for (n, x) in results)
-    (body,), rename = _merge_copies!(ctx, MethodInstruction[body])
+    (body,), rename = _merge_copies!(ctx, _join_parts!(ctx, MethodInstruction[body], results))
     ctx.build.renamed = rename
     check(body)
     MethodSpec(method_graph(ctx, body), body), Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in results),
@@ -1914,13 +2003,25 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     end
     items = filter(v -> Meta.isexpr(v,:ref),[targets; values])
     # `x[1]` can be an entry of an array or of a tuple of records.
-    records = isempty(items) ? _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...)) :
+    records = isempty(items) ?
+        _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env)) :
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
     :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...))) : $plain)
 end
-Base.@nospecializeinfer _kernel_holds(s,@nospecialize(values::Tuple)) =
-    _holds_record(values) || any(i -> getfield(values,i) isa _Built, 1:nfields(values))
+Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple))
+    _holds_record(values) && return true
+    for i in 1:nfields(values)
+        value = getfield(values, i)
+        value isa _Built && return true
+        # `r = p`, where `r` is a record and the quantity `p` holds a named tuple as one value.
+        value isa Symbol && value !== :self || continue
+        target = getfield(targets, i)
+        (target isa _Name ? _kernel_ref(s, target.name) : target) isa NamedTuple && !isnothing(_whole_type(s.source, value)) &&
+            return true
+    end
+    false
+end
 Base.@nospecializeinfer _kernel_is_tuple(@nospecialize(x)) = x isa Tuple
 
 # `init = phase(target, position, momentum)` in a state's equations, or a
@@ -2544,6 +2645,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         append!(locals,fresh)
         push!(defaults,n => block)
     end
+    named = Dict{Symbol,Any}(n => _default_path(x) for (n,x) in stated if x !== :nothing && _is_dotted_name(x))
     assigned = filter(d -> !isnothing(last(d)),defaults)
     effects = Any[_kr_effects(text,env,writes,caller)]
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
@@ -2568,13 +2670,14 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
     isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
     isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
+    with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
         Expr(:->,env,built),
         Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
-        Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
-                isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false)))
+        Expr(:tuple,Expr(:parameters,(Expr(:kw,n,with_name(n,Expr(:->,env,
+                isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false))))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments))
 end
 

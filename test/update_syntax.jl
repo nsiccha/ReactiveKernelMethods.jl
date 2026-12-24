@@ -2694,6 +2694,161 @@ end
         out = m.wide
     end
 end
+# A named tuple that the caller carries, written by a held state that was given it: by a field, whole, or
+# through the free update that is handed it. `out` reads it whole after the write.
+@traceable mean_of(s) = s.mu
+@traceable moved_mean(s) = (; mu=s.mu + 4.0, n=s.n)
+@kernel moves_mean(a) = begin
+    nudge!() = begin
+        a.mu += 1.0
+    end
+    replace!() = begin
+        a = (; mu=a.mu + 2.0, n=a.n)
+    end
+    fill_from!(other) = begin
+        copy!(a, other)
+    end
+end
+@kernel nudge_mean!(m) = begin
+    m.a.mu += 1.0
+end
+@kernel holds_mean(stats, spare, out) = begin
+    m = moves_mean(stats)
+    by_field!() = begin
+        nudge!(m)
+        out = mean_of(stats)
+    end
+    whole!() = begin
+        replace!(m)
+        out = mean_of(stats)
+    end
+    handed!() = begin
+        nudge_mean!(m)
+        out = mean_of(stats)
+    end
+    # The held state writes a field, and the holder gives the name a whole value before or after it.
+    then_spare!() = begin
+        nudge!(m)
+        out = mean_of(stats)
+        stats = spare
+    end
+    from_spare!() = begin
+        stats = spare
+        nudge!(m)
+        out = mean_of(stats)
+    end
+    from_function!() = begin
+        nudge!(m)
+        moved = moved_mean(stats)
+        stats = moved
+        out = mean_of(stats)
+    end
+    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
+    kept!() = begin
+        nudge!(m)
+        spare = stats
+        nudge!(m)
+        out = mean_of(spare)
+    end
+    # The value that a call is told is that of the call, also where the call then writes the named tuple.
+    told!() = begin
+        nudge_and_keep!(m, mean_of(stats))
+    end
+    nudge_and_keep!(p, before) = begin
+        nudge!(p)
+        out = before
+    end
+    # Nothing writes the named tuple.
+    only_read!() = begin
+        out = mean_of(stats) + m.a.mu
+    end
+end
+# `spare` is a record here, since it is handed to an update, and `stats` is one value.
+@kernel fills_mean(stats, spare, out) = begin
+    m = moves_mean(stats)
+    filled!() = begin
+        nudge!(m)
+        fill_from!(m, spare)
+        out = mean_of(stats)
+    end
+end
+# The named tuple is no value of the caller: an equation of the holder computes it.
+@traceable moments_of(x) = (; mu=2 * x, n=x)
+@kernel holds_computed(x, out) = begin
+    stats = moments_of(x)
+    m = moves_mean(stats)
+    by_field!() = begin
+        nudge!(m)
+        out = mean_of(stats)
+    end
+    whole!() = begin
+        replace!(m)
+        out = mean_of(stats)
+    end
+end
+# A value with fields that is no named tuple.
+@kernel rescales(a) = begin
+    rescale!() = begin
+        a.factors = 2 * a.factors
+    end
+end
+@kernel holds_factor(A, out) = begin
+    F = cholesky(Symmetric(A))
+    m = rescales(F)
+    rescaled!() = begin
+        rescale!(m)
+        out = logdet(F)
+    end
+end
+# The update is told a named tuple as `before` and changes it through `p` alone. `holds_keeps_mean` writes no field of
+# `stats`, so `stats` is one value.
+@kernel keeps_mean(stats, out) = begin
+    m = moves_mean(stats)
+    nudge_and_keep!(p, before) = begin
+        nudge!(p)
+        out = mean_of(before)
+    end
+    go!() = begin
+        nudge_and_keep!(m, stats)
+    end
+end
+@kernel holds_keeps_mean(stats, out) = begin
+    k = keeps_mean(stats, out)
+    go!() = begin
+        go!(k)
+    end
+end
+# A write into an array inside the named tuple.
+@traceable scaled_sum(a) = a.scale * sum(a.v)
+@kernel writes_entries(a, w) = begin
+    mark!() = begin
+        a.v[1] = 10.0
+    end
+    take_all!() = begin
+        copy!(a.v, w)
+    end
+end
+@kernel holds_entries(a, w, out) = begin
+    m = writes_entries(a, w)
+    marked!() = begin
+        mark!(m)
+        out = scaled_sum(a)
+    end
+    taken!() = begin
+        take_all!(m)
+        out = scaled_sum(a)
+    end
+end
+# The named tuple as a field of a phase point, one of whose equations reads it whole.
+@kernel mean_point(stats) = begin
+    centre = mean_of(stats)
+end
+@kernel nudge_point!(s) = begin
+    before = s.centre
+    s.stats.mu += 1.0
+    after = s.centre
+    return before, after
+end
 # The write two dots deep is asked as the write one dot deep is: `centring` of `centre` is fixed by its
 # equation where `prior` is `nothing`.
 @kernel holds_centre(a, prior) = begin
@@ -3424,6 +3579,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         (; x=3.0, out=0.0, m_inner_n=0.0, m_inner_total=1.0, other_inner_n=0.0, other_inner_total=10.0),
         (:out, :m_inner_n, :m_inner_total))
     spans(update) = owned(S.holds_spans, update, (; a=1.0, b=3.0, x=2.0, out=0.0), (:out,))
+    mean_inputs = (; stats=(; mu=1.0, n=3), spare=(; mu=9.0, n=8), out=0.0)
+    means(update; state=S.holds_mean) = owned(state, update, mean_inputs, (:out, :stats, :spare))
+    computed_mean(update) = compile_state_transition(S.holds_computed, update, (; x=1.0, out=0.0); outputs=(:out, :stats),
+        hints=(; stats=(; mu=0.0, n=0.0)))
+    entries(update) = owned(S.holds_entries, update, (; a=(; v=[1.0, 2.0], scale=2.0), w=[3.0, 4.0], out=0.0), (:out, :a))
     copies_back(update) = compile_state_transition(S.holds_two_back, update, (; a=1.0, b=2.0, flag=false);
         outputs=(:a, :flag), constants=(; fast=true))
     through_copy(update; flag=false, outputs=(:a, :flag)) = compile_state_transition(S.holds_copies, update,
@@ -3552,11 +3712,50 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_record_in_function", () -> spans(:function_of!), (4.0,)),
             ("held_record_copied", () -> spans(:copied!), (6.0,)),
             ("held_record_assigned", () -> spans(:named!), (6.0,)),
+            # A named tuple that the caller carries and that only a held state writes comes back as written,
+            # and a function that reads it whole after the write gets the written value. Up to 0.1.95
+            # `stats` came back as it went in, with `mu = 1.0`, and `out` was 1.0; `whole!` and `filled!` were not
+            # built.
+            ("carried_by_field", () -> means(:by_field!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
+            ("carried_whole", () -> means(:whole!), (3.0, (; mu=3.0, n=3), (; mu=9.0, n=8))),
+            ("carried_handed", () -> means(:handed!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
+            ("carried_then_assigned", () -> means(:then_spare!), (2.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
+            ("carried_after_assigned", () -> means(:from_spare!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
+            ("carried_from_function", () -> means(:from_function!), (6.0, (; mu=6.0, n=3), (; mu=9.0, n=8))),
+            ("carried_filled", () -> means(:filled!; state=S.fills_mean), (9.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
+            ("carried_kept", () -> means(:kept!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
+            ("carried_told", () -> means(:told!), (1.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
+            # Told whole as `before`, it stays the value of the call.
+            ("carried_told_whole", () -> owned(S.holds_keeps_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats)),
+                (1.0, (; mu=2.0, n=3))),
+            ("carried_entry", () -> entries(:marked!), (24.0, (; v=[10.0, 2.0], scale=2.0))),
+            ("carried_array", () -> entries(:taken!), (14.0, (; v=[3.0, 4.0], scale=2.0))),
+            ("carried_only_read", () -> means(:only_read!), (2.0, (; mu=1.0, n=3), (; mu=9.0, n=8))),
+            ("carried_in_phase_point", () -> compile_state_transition(S.mean_point, S.nudge_point!,
+                (; stats=(; mu=1.0, n=3)); outputs=(:before, :after, :stats), hints=(; centre=0.0)),
+                (1.0, 2.0, (; mu=2.0, n=3))),
+            ("carried_computed", () -> computed_mean(:by_field!), (3.0, (; mu=3.0, n=1.0))),
+            ("carried_computed_whole", () -> computed_mean(:whole!), (4.0, (; mu=4.0, n=1.0))),
         ]
         s = build()
         native = prepare_julia(s)
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(native)), expected)
+    end
+    # `out` would be that of the factor before the write.
+    @test_throws "only a named tuple is made of its fields again" compile_state_transition(S.holds_factor, :rescaled!,
+        (; A=[4.0 1.0; 1.0 3.0], out=0.0); outputs=(:out,), hints=(; F_factors=zeros(2, 2)))
+    # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
+    # is given one that is made of the fields.
+    takes(x::ReactiveKernelMethods.Transition) = collect(x.inputs)
+    takes(x::ReactiveKernelMethods.Sequence) = reduce(vcat, map(takes, x.instructions); init=Symbol[])
+    takes(x) = Symbol[]
+    @testset "$update takes the named tuple $(made ? "of its fields" : "as it came")" for (update, made) in
+            ((:only_read!, false), (:by_field!, true))
+        ctx = ReactiveKernelMethods.MethodSource(; inputs=mean_inputs)
+        taken = takes(ReactiveKernelMethods.kernel_method(ctx, S.holds_mean, update).body)
+        @test (:stats in taken) == !made
+        @test any(n -> startswith(String(n), "#record"), taken) == made
     end
     # A state held inside a state is expanded before the method is scheduled,
     # so the scheduled program holds its updates as ordinary instructions and

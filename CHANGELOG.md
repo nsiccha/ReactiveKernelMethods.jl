@@ -854,6 +854,60 @@ this file. An entry that breaks something a dependant relies on says
   Both are built.
 - Tested in `test/update_syntax.jl`.
 
+### A named tuple or a random stream that a method writes comes back as written
+
+- **Fixed: the caller got a stream back that had not moved.** A method can
+  hold a named tuple of the caller, as a stream is one, as one value. A draw
+  from it, or a write into a field of it, then moved the field alone. The
+  method returned the named tuple as it had come in, and a function that read
+  it whole after the write got the values of before. A caller that carries
+  the stream from step to step had the same numbers in every step, and
+  nothing said so. Within one step the draws were different ones.
+- **Look at a method that draws and whose state names the stream in no draw
+  of its own.** It is one of these:
+  - a method without `!` draws from what it is told: `noise(r) = randn(r)`,
+    called as `x += noise(rng)`. No held state is needed for it;
+  - a state that another state holds draws from the stream that it was
+    given, from a part of it as `pack.rng`, or from that of a holder which it
+    was given whole;
+  - the draw is from the field of a held state, `randn(inner.rng)`, or in a
+    free update that is told the held state;
+  - the caller has the stream under the name that the held state gives it,
+    as `inner_rng`;
+  - the draw is the default of an argument, as in `kick!(; u=randn(rng))`;
+  - a free update that is the method itself draws from a field of its phase
+    point.
+
+  The same holds for a named tuple that only a held state writes, by a field
+  or by an entry of an array in it. **What to make again:** results of
+  several steps of such a method, where the stream or the named tuple was
+  carried from one step to the next. A caller who made a stream for each step
+  has the right numbers.
+- **Built now, and refused up to 0.1.95:**
+  - a draw below what is handed whole, `rand(state.pack.rng)`, and one from
+    an argument that the call leaves out and whose default is the stream, as
+    in `noisy(; r=rng) = randn(r)`. Both move the caller's stream. The words
+    were that "this step was given none";
+  - in a held state, a whole value for a named tuple that it was given, as in
+    `a = (; mu=0.0, n=a.n)`, and `copy!(a, b)` between two named tuples of
+    which the method holds one as a record.
+- **Breaking: a default that names a named tuple is that named tuple** where
+  the update writes it: with `restart!(; r=rng)`, a write to `r` is one to
+  `rng`, as if the call had been told `rng`. The argument had a copy. An
+  update that only reads it has the value of the call, as before.
+- **Breaking: a method that writes a field of another value, and reads that
+  value whole after it or returns it, is refused.** A Cholesky factor is such
+  a value. Only a named tuple is made of its fields again. The method took
+  the value of before the write.
+- What stays as it was: an update that is told a named tuple and changes it
+  only by another name keeps what it was told, as the value of the call. This
+  is for a named tuple that the method holds as one value; a record shows
+  the change under both names.
+- This needs the type of the named tuple. A method that is built from example
+  inputs has it. A builder that gives types alone has it for its inputs, and
+  not for a named tuple that the method computes.
+- Tested in `test/random_draws.jl` and `test/update_syntax.jl`.
+
 ### An update can call the function whose name it assigns
 
 - A free update such as
