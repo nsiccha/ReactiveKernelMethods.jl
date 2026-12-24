@@ -84,9 +84,11 @@ declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
-C++ and to the one kernel; its random draws stay Julia functions. It is a
-quorum method, resolved for what a chain carries between rounds: its sources,
-and the computed values the package asks to be carried. One round is one step.
+C++ and to the one kernel. Its random draws are kernels of the package
+(`warmuphmc_randomness(:stream)`), so the target is the only function of the
+host in a round. It is a quorum method, resolved for what a chain carries
+between rounds: its sources, and the computed values the package asks to be
+carried. One round is one step.
 
 """
 
@@ -407,9 +409,9 @@ end
 function warmup_row()
     target = BlackBoxKernel(:value_and_gradient; native=NativeBinding(unit_gaussian))
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
-        max_tree_depth=3, segment_evaluations=8, segment_length=8)
-    method = warmuphmc_method(; value_and_gradient=target, prototype)
-    fresh() = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.4], inverse_mass=ones(2))
+        max_tree_depth=3, segment_evaluations=8, segment_length=8, key=0)
+    method = warmuphmc_method(; value_and_gradient=target, prototype, randomness=warmuphmc_randomness(:stream))
+    fresh() = warmuphmc_state(method, prototype; key=11, position=[0.3, -0.4], inverse_mass=ones(2))
     quorum_cells(method, fresh; carried=warmuphmc_carried(method), gradient=:value_and_gradient,
         oracle=unit_gaussian!, bindings=(; value_and_gradient=UNIT_TARGET))
 end

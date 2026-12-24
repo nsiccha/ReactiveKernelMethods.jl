@@ -13,6 +13,12 @@
 #
 # Recorded by PreWarmupHMC and taken from its `test/diagnostics_reference.jl` at commit `b5d14f1`, with only this
 # header's first line changed. numpyro, numpy and scipy are named in THIRD_PARTY_NOTICES.md.
+#
+# The numbers are numpyro's as it gave them. Since 0.1.95 `effective_sample_size` has the lower bound of Stan's
+# estimator, so its result is at most `m n log10(m n)`, and numpyro's has none. Two recorded numbers lie above the
+# bound: the tail values of `shortest`, `42.35` and `34.29` for 3 chains of 8 draws. test/diagnostics.jl holds every
+# recorded ESS under the bound (`bounded`, `DIAGNOSTICS_HELD`), so those two are met at `24 log10(24) = 33.125` and
+# every other number as it is recorded here.
 
 # Coordinate `kind` of `m` chains of `n` draws, chain by chain. `seed` is a whole number from 1 to 2^31 - 2.
 function reference_draws(kind::Symbol, m, n, seed)

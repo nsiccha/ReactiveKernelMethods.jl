@@ -6,7 +6,10 @@ Each module is compared with today's module on the same draws and with what
 compiled Julia returned for the same key. A batch of keys must give each key
 the result it has alone, also when the keys take different numbers of draws.
 Every kind of draw is compared with compiled Julia bit for bit, and the script
-prints how many values differ and by how much.
+prints how many values differ and by how much. A vector of draws as long as a
+`Float32` vector is `Float32` here too, with compiled Julia's uniform numbers
+by their bits: in 64-bit mode the stream's numbers are 64-bit, and JAX chooses
+the type of the product that rounds one toward zero.
 """
 import importlib
 import sys
@@ -18,11 +21,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from random_draws_vectors import check_vectors
+
 jax.config.update("jax_enable_x64", True)
 directory, D = sys.argv[1], int(sys.argv[2])
 sys.path.insert(0, directory)
 
 TOLERANCE = 1e-12
+# A normal number of a `Float32` vector, against compiled Julia's as text.
+FLOAT32_TOLERANCE = 1e-6
 POSITION = np.linspace(-.5, .75, D)
 INVERSE_MASS = np.linspace(.5, 2., D)
 DENSE_INVERSE_MASS = np.diag(INVERSE_MASS) + .125 * (np.eye(D, k=1) + np.eye(D, k=-1))
@@ -202,6 +209,7 @@ if __name__ == "__main__":
     check_loops(loops)
     check_addressed(addresses)
     check_kept(kept, D)
+    check_vectors(directory, D, jnp.int64, FLOAT32_TOLERANCE)
     print(f"Draws inside the method: {len(steps)} HMC and Metropolis steps and {len(loops)} loops "
           f"match today's modules and compiled Julia, alone and in a batch; {len(addresses)} draws by purpose "
           f"and position and {len(kept)} reservoirs match compiled Julia.")

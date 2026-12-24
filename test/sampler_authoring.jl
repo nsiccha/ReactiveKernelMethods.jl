@@ -143,6 +143,10 @@ end
         @test array.inputs.offsets == T[2,4]
         read_only = compile_state_transition(A.point,A.read_argument!,local_inputs;bindings,outputs=:limit)
         @test run!(read_only) == transition!(prepare_julia(read_only)) == (;limit=3)
+        # A dictionary of bindings builds the same transition.
+        from_dict = compile_state_transition(A.point,A.read_argument!,local_inputs;
+            bindings=Dict(pairs(bindings)),outputs=:limit)
+        @test run!(from_dict) == (;limit=3)
         state = compile_state_transition(A.point_with_counter,A.state_counter!,inputs;
             bindings,outputs=(:step,:tries))
         @test run!(state) == transition!(prepare_julia(state)) == (;step=T(0.125),tries=3)

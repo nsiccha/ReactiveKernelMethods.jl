@@ -436,6 +436,27 @@ end
     end
 end
 
+# A start rule of the caller's own: its state is the step size and the
+# acceptance it aims for, and nothing else.
+@kernel own_start(step_size, settings) = begin
+    adaptation = (; step_size=step_size, target_acceptance=settings.target_acceptance)
+end
+own_state(step_size, settings) = (; step_size, target_acceptance=settings.target_acceptance)
+
+@testset "NUTS step-size search, a start rule of the caller's own" begin
+    # The search computes `adaptation`, and its form holds the value to its
+    # example. The example is the state of dual averaging unless the caller
+    # gives one, so a start rule with another state needs `adaptation=` with a
+    # value of that state's type. Without it the form is refused by name.
+    start = PureKernel(own_start; have=(:step_size, :settings), want=:adaptation,
+        types=(; step_size=Float64, settings=typeof(dual_averaging_settings(Float64))))
+    m = nuts_step_size_search_method(; value_and_gradient=TARGET, step_size_start=start)
+    case = first(search_cases())
+    @test_throws "`adaptation` is declared" nuts_step_size_search_kernel(m; case...)
+    adaptation = own_state(case.initial_step_size, case.settings)
+    @test nuts_step_size_search_kernel(m; case..., adaptation) isa PureKernel
+end
+
 @testset "NUTS step-size search, compiled" begin
     m = search_method()
     all_cases = search_cases()
@@ -978,12 +999,17 @@ rounding_equal(got, want) = isequal(got, want)
 
 @testset "NUTS segment, low-rank metric, native: $rule" for rule in (:dynamichmc, :blackjax)
     m, diagonal = lowrank_segment(rule), segment(rule)
-    # The low-rank method takes two more inputs, after the diagonal part. A
-    # value the compiler names itself is numbered by where its call stands,
-    # so those names differ between the two texts.
+    # The low-rank method takes two more inputs, after the diagonal part, and
+    # has the same workspace. A value the compiler names itself is numbered by
+    # where its call stands, so those names differ between the two texts.
     named(entry) = filter(n -> !startswith(String(n), "#"), entry)
-    @test named(nuts_segment_inputs(m)) == after_inverse_mass(named(nuts_segment_inputs(diagonal)))
-    @test length(nuts_segment_inputs(m)) == length(nuts_segment_inputs(diagonal)) + 2
+    # The workspace is every source of the method; what a resolve does not
+    # take at entry is its scratch.
+    workspace(x) = Tuple(q.name for q in x.graph.quantities if q.kernel === nothing)
+    scratch(x) = filter(n -> n ∉ nuts_segment_inputs(x), workspace(x))
+    @test nuts_segment_inputs(m) == after_inverse_mass(nuts_segment_inputs(diagonal))
+    @test named(scratch(m)) == named(scratch(diagonal))
+    @test length(scratch(m)) == length(scratch(diagonal))
     # The phase point takes its velocity from the low-rank metric.
     @test :lowrank_metric in dependencies(m.graph, :velocity)
     kernel = nuts_segment_kernel(m; lowrank_cases(3)[end]...)
@@ -1013,6 +1039,42 @@ rounding_equal(got, want) = isequal(got, want)
         got, e = native(m, b), entry(b)
         @test all(n -> isequal(got[n], want[n]) && isequal(e[n], want[n]), keys(want))
     end
+    # `keep_velocities`: the waiting runs keep the velocities at their ends.
+    # A caller sees the same segment: the same arguments of its kernel, the
+    # same outputs and state to continue from, and the same results to
+    # rounding. Only the workspace that `nuts_segment_prototypes` makes
+    # differs: it has the velocities at the two ends of the four runs of the
+    # text. Those of the runs that wait are arrays that the method fills one
+    # height at a time, so a resolve takes them at entry.
+    keeping(metric) = nuts_segment_method(; value_and_gradient=TARGET, rule, metric, keep_velocities=true)
+    if rule === :blackjax
+        @test_throws ArgumentError keeping(:lowrank)
+    else
+        kept = keeping(:lowrank)
+        velocities = Tuple(Symbol(run, :_v_, at) for run in (:path, :pending, :half, :waiting), at in (:first, :last))
+        @test nuts_segment_outputs(kept) == nuts_segment_outputs(m)
+        @test nuts_segment_kernel(kept; lowrank_cases(3)[end]...).have == LOWRANK_ENTRY
+        @test isdisjoint(velocities, workspace(m))
+        @test issubset(named(workspace(m)), named(workspace(kept)))
+        @test Set(setdiff(named(workspace(kept)), named(workspace(m)))) == Set(velocities)
+        @test Tuple(setdiff(nuts_segment_inputs(kept), nuts_segment_inputs(m))) == (:pending_v_first, :pending_v_last)
+        for a in lowrank_cases(3)
+            got, want = native(kept, a), native(m, a)
+            @test keys(got) == keys(want) && all(n -> rounding_equal(got[n], want[n]), keys(want))
+            # One form continues from the state the other returned.
+            first_args, rest = halves(a)
+            for (one, other) in ((kept, m), (m, kept))
+                s1 = native(one, first_args)
+                s2 = native(other, rest(s1))
+                @test all(n -> rounding_equal(cat(s1[n], s2[n]; dims=ndims(want[n])), want[n]), TRACE)
+            end
+        end
+        # The default is the form without them, and says so when asked.
+        @test nuts_segment_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric=:lowrank,
+            keep_velocities=false)) == nuts_segment_inputs(m)
+    end
+    # With a diagonal metric there is nothing to save.
+    @test_throws ArgumentError keeping(:diagonal)
     # Arguments a metric does not take, and shapes that do not fit.
     a = lowrank_cases(2)[end]
     d = length(a.position)

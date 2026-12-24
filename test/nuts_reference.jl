@@ -223,7 +223,8 @@ flat(q) = (0.0, zero(q))
     target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> flat(q)))
     @test nuts_segment_method(; value_and_gradient=target, rule=:stan) isa MethodSpec
     @test nuts_advance_method(; value_and_gradient=target, rule=:stan) isa MethodSpec
-    @test keys(nuts_advance_state(zeros(d), max_depth; rule=:stan)) == keys(nuts_advance_state(zeros(d), max_depth))
+    @test keys(nuts_advance_state(zeros(d), max_depth; rule=:stan, metric=:diagonal)) ==
+        keys(nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:diagonal))
     @test_throws ArgumentError reactive_nuts_method(; value_and_gradient=target, rule=:other)
 end
 

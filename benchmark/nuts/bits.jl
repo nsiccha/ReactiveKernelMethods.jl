@@ -176,6 +176,9 @@ function segment_part()
 end
 
 # One leapfrog step per call. The tree is opaque and version-specific: every other result is written.
+# Versions up to 0.1.91 make it from the rule alone.
+advance_tree(a, rule, metric) = hasmethod(nuts_advance_state, Tuple{Vector{Float64},Int}, (:rule, :metric)) ?
+    nuts_advance_state(a.position, a.max_depth; rule, metric) : nuts_advance_state(a.position, a.max_depth; rule)
 function advance_part()
     cases = ((3, 4, 6, 0.01), (3, 4, 6, 1.1), (2, 1, 3, 0.2), (5, 6, 5, 0.3), (3, 3, 2, 9.0))
     for rule in (:dynamichmc, :blackjax), metric in (SMALL ? (:diagonal,) : (:diagonal, :lowrank))
@@ -185,7 +188,7 @@ function advance_part()
             a = merge(a, (; step_size=step, divergence_threshold=i == 5 ? 0.0 : 1000.0))
             entry = Base.structdiff(a, (; adaptation=0, n_transitions=0))
             k = nuts_advance_kernel(; value_and_gradient=TARGET, metric, rule, entry...)
-            current = (; entry..., tree=nuts_advance_state(a.position, a.max_depth; rule), transition=1)
+            current = (; entry..., tree=advance_tree(a, rule, metric), transition=1)
             leaves = 0
             while current.transition <= n && leaves < 4000
                 out = invoke_kernel(k, map(x -> current[x], k.have)...)

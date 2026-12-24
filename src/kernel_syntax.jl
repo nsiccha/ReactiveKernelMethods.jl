@@ -264,6 +264,11 @@ function _lift!(s, out, x)
         _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
     elseif _is_entry_field(x)
         return _save!(s, out, _entry_field!(s, out, x), :entry)
+    elseif x.head === :generator
+        # A step has one place in the order of the method. The term of a
+        # generator has one for every element of its range.
+        _refuse("a method, a draw or the field of an entry inside a generator",
+            "write a loop over its range and make each of them a statement there")
     end
     args = copy(x.args)
     operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
@@ -340,6 +345,69 @@ function _expand_maps(x)
         return Expr(:tuple, (Expr(:call, args[2], a) for a in args[3].args)...)
     end
     Expr(x.head, args...)
+end
+
+# ---- Generators ------------------------------------------------------------
+
+# `sum(v[k] * k for k in eachindex(v) if k > 1; init=0.5)`: a generator is
+# Julia's, and ReactiveKernels takes it in an equation. The front end reads it
+# as it reads an anonymous function. Its variables are names of its own in its
+# term and its condition, not quantities, and `for k in range` assigns nothing.
+# Julia reads every range before the variables have a value, so a range is
+# read with the names around the generator.
+
+# The names that `for variable in range` binds: `for (i, x) in ...` binds two.
+function _generator_names!(names::Vector{Symbol}, variable)
+    if variable isa Symbol
+        push!(names, variable)
+    elseif Meta.isexpr(variable, :tuple)
+        for part in variable.args
+            _generator_names!(names, part)
+        end
+    else
+        throw(ArgumentError("write the variable of `for $variable in ...` in a generator as a name, or as names in a tuple"))
+    end
+    names
+end
+
+# The term of a generator, its condition or `nothing`, its variables, and what
+# each of them runs over.
+function _generator_parts(x::Expr)
+    condition, clauses = nothing, x.args[2:end]
+    if length(clauses) == 1
+        held = clauses[1]
+        if Meta.isexpr(held, :filter)
+            condition, clauses = held.args[1], held.args[2:end]
+        end
+    end
+    variables, ranges = Any[], Any[]
+    for clause in clauses
+        clause isa Expr && clause.head === :(=) && length(clause.args) == 2 ||
+            throw(ArgumentError("write each range of a generator as `for name in range`, which `$clause` is not"))
+        push!(variables, clause.args[1])
+        push!(ranges, clause.args[2])
+    end
+    x.args[1], condition, variables, ranges
+end
+function _generator_names(x::Expr)
+    names = Symbol[]
+    for variable in _generator_parts(x)[3]
+        _generator_names!(names, variable)
+    end
+    names
+end
+
+# The generator with `walk(part, names)` in the place of each part, where
+# `names` are the names the generator binds for that part: none for a range.
+function _walk_generator(walk, x::Expr)
+    term, condition, variables, ranges = _generator_parts(x)
+    names, none, clauses = _generator_names(x), Symbol[], Any[]
+    for i in eachindex(variables)
+        push!(clauses, Expr(:(=), variables[i], walk(ranges[i], none)))
+    end
+    term = walk(term, names)
+    isnothing(condition) && return Expr(:generator, term, clauses...)
+    Expr(:generator, term, Expr(:filter, walk(condition, names), clauses...))
 end
 
 # ---- Comprehensions ------------------------------------------------------
@@ -458,6 +526,48 @@ struct _Exits
 end
 const _FALLS = _Exits(true, false, false)
 _either(a::_Exits, b::_Exits) = _Exits(a.falls | b.falls, a.leaves | b.leaves, a.returns | b.returns)
+
+# `if only_saves_work(c) ... end` is a statement of its own: no `else`, no way
+# out of its statements, no reader of its value, and no other use of the name.
+const _GUARD_FORM = "write `if only_saves_work(c) ... end` around statements that change no result " *
+    "when `c` is false, and test that claim with `check_only_saves_work`"
+# The name may be written with a module (`ReactiveKernels.only_saves_work`).
+_guard_name(f) = f === :only_saves_work || (Meta.isexpr(f, :., 2) && f.args[2] === QuoteNode(:only_saves_work))
+_is_guard_call(x) = Meta.isexpr(x, :call) && _guard_name(first(x.args))
+function _check_guards(x, statement::Bool=true)
+    x isa Expr || return nothing
+    if x.head === :if && _is_guard_call(_strip_block(x.args[1]))
+        statement || _refuse("the value of an `if only_saves_work(c) ... end`", _GUARD_FORM)
+        condition = _strip_block(x.args[1])
+        length(condition.args) == 2 && !Meta.isexpr(condition.args[2], (:parameters, :kw, :...)) ||
+            _refuse("`only_saves_work` with other than one condition", _GUARD_FORM)
+        length(x.args) == 2 || _refuse("`only_saves_work` with an `else`", _GUARD_FORM)
+        _leaves(x.args[2]) && _refuse("`return`, `break` or `continue` under `only_saves_work`", _GUARD_FORM)
+        _check_guards(condition.args[2], false)
+        return _check_guards(x.args[2])
+    end
+    _is_guard_call(x) && _refuse("`only_saves_work` outside the condition of an `if`", _GUARD_FORM)
+    # What stands in a block is a statement, except the last expression of a
+    # block whose value is read. An arm of an `if`, the body of a `let` and
+    # what a macro stands in front of are read exactly when the whole is. The
+    # body of a loop is never read. Anything else reads what it holds.
+    if x.head === :block
+        value = findlast(a -> !(a isa LineNumberNode), x.args)
+        foreach(i -> _check_guards(x.args[i], statement || i != value), eachindex(x.args))
+    elseif x.head in (:if, :elseif, :let)
+        _check_guards(x.args[1], false)
+        foreach(a -> _check_guards(a, statement), x.args[2:end])
+    elseif x.head in (:for, :while)
+        _check_guards(x.args[1], false)
+        foreach(a -> _check_guards(a, true), x.args[2:end])
+    elseif x.head === :macrocall
+        foreach(a -> _check_guards(a, false), x.args[1:end-1])
+        _check_guards(last(x.args), statement)
+    else
+        foreach(a -> _check_guards(a, false), x.args)
+    end
+    nothing
+end
 
 function _leaves(x)
     x isa Expr || return false
@@ -891,16 +1001,22 @@ function _drop_unread(x, flags)
     _block(kept)
 end
 
-function _pure_methods(caller, defs)
+# `layered` names the methods that a layer puts in place of a routine, each
+# written `state.routine(...) = ...`. In the text of such a method `next(...)`
+# calls the routine it replaces, which may write (kernel_extensions.jl). In
+# every other method `next` is a name as any other.
+function _pure_methods(defs, layered=())
     names = Set{Symbol}(first(first(d.args).args) for d in defs)
     pure = copy(names)
     # A draw advances its generator.
-    writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
+    writes(x) = x isa Expr && x.head ∉ (:->, :generator) && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
             (first(x.args) in names || _names_update(first(x.args)) ||
                 (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
+    passes_on(d) = first(first(d.args).args) in layered && _kr_calls_next(last(d.args))
     while true
-        impure = [first(first(d.args).args) for d in defs if first(first(d.args).args) in pure && writes(last(d.args))]
+        impure = [first(first(d.args).args) for d in defs
+            if first(first(d.args).args) in pure && (writes(last(d.args)) || passes_on(d))]
         isempty(impure) && return names, pure
         setdiff!(pure, impure)
     end
@@ -917,6 +1033,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
+    _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)

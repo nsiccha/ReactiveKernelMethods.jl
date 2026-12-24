@@ -1,7 +1,8 @@
 # Convergence diagnostics of saved draws: bulk and tail effective sample size (ESS) and rank-normalized split R-hat,
 # on the definitions of numpyro 0.22's `effective_sample_size` and `split_gelman_rubin`. Moved from PreWarmupHMC
 # (`ext/online_ess.jl` and `online_normal_quantile`) with their numbers unchanged; test/diagnostics.jl holds them to
-# numpyro's recorded values.
+# numpyro's recorded values. The ESS has one bound that numpyro's has not, since 0.1.95: it is never negative and
+# at most `m n log10(m n)`, as Stan's estimator is.
 #
 # Written on single elements, so that one source runs natively and emits to JAX and to portable C++: a heap sort of
 # indices and Wichura's AS 241 are written out, and every array has a size fixed by its argument's (JAX has no array
@@ -263,7 +264,8 @@ end
     effective_sample_size(Z, m, n)
 
 The effective sample size of `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`, by the estimator
-of numpyro 0.22's `effective_sample_size`.
+of numpyro 0.22's `effective_sample_size`, with the lower bound that Stan's estimator sets on the sum of the
+autocorrelations.
 
 Which estimator this is:
 
@@ -273,9 +275,15 @@ Which estimator this is:
   by default) give other numbers for the same draws.
 - The autocorrelations come from the variance estimator of all chains, and they are summed in pairs, the first
   pair as it is and the later ones clipped at 0 and made non-increasing (Geyer's initial monotone sequence).
+- The result is `m n / tau`, with `tau` twice that sum less 1, and `tau` is at least `1 / log10(m n)`, as in Stan's
+  estimator. So the result is never negative and at most `m n log10(m n)`, which is below `m n` for fewer than
+  ten draws. numpyro has no such bound and returns `m n / tau` for any `tau`. Its `tau` is 0 or below 0 for draws
+  that go back and forth around their mean, as a chain of NUTS can: for `(1, -2, 1, -1, 2, -1)` it is `-1/2`, and
+  `m n / tau` is `-12`, where this function gives `6 log10(6)`, about `4.67`. Inside the bound the result is
+  numpyro's.
 
 A pair at 0 ends the sum, as every later one is 0 too; a NaN does not, and makes the result NaN, as in numpyro and
-as for a constant `Z`.
+as for a constant `Z`. The bound leaves a NaN as it is.
 """
 @traceable function effective_sample_size(Z, m, n)
     stats = chain_variances(Z, m, n)
@@ -310,6 +318,11 @@ as for a constant `Z`.
         end
     end
     tau = -1.0 + 2.0 * total
+    # The lower bound of Stan's estimator, `1 / log10(m n)`, with `log(10)` as a literal so that every target needs
+    # `log` alone. A comparison and not a `max`: a NaN fails it on every target and stays a NaN, where a `max` that
+    # is emitted as C's `fmax` returns the bound for a NaN, and a constant `Z` would get the largest result.
+    bound = 2.302585092994046 / log(1.0 * m * n)
+    tau = ifelse(tau < bound, bound, tau)
     m * n / tau
 end
 

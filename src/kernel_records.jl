@@ -12,7 +12,14 @@ struct _Name
     name::Symbol
 end
 
-_holds_record(@nospecialize(x)) = x isa NamedTuple || (x isa Tuple && any(_holds_record, x))
+Base.@nospecializeinfer function _holds_record(@nospecialize(x))
+    x isa NamedTuple && return true
+    x isa Tuple || return false
+    for i in 1:nfields(x)
+        _holds_record(getfield(x, i)) && return true
+    end
+    false
+end
 _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)
@@ -163,8 +170,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        # A name of `constants` takes no value of the run, here as in a plain assignment.
+        dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
         if value isa _Built
-            # `b = a`, where the build fixed `a`: `b` stands for the same value.
+            # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
             target isa _Name || throw(ArgumentError("a field cannot take $(_built_text(value)) here; " *
                 "write the record anew, as in `r = (; r..., field=value)`"))
             _kernel_bind!(s, target.name, value.value)
@@ -394,13 +403,19 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    # A state bound under the name of this one is held in its place. Its text
+    # names only what it takes, and so does that of a state which a text holds
+    # that is itself read so (kernel_extensions.jl).
+    reader = _held_reader(s, state)
+    isnothing(reader) || (state = reader.owner)
     inputs = _julia_names(state.inputs)
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
-    # The updates among the inputs join the instance's own updates.
+    # The updates among the inputs join the instance's own updates. For a state
+    # held in place of another they are those of the state that is held.
     methods = getfield(state, :methods)
     for n in filter(_names_update, inputs)
         update = if haskey(actual, n)
@@ -419,16 +434,24 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         value isa Union{_GivenMethod,_NoUpdate} && throw(ArgumentError(
             "the input $n of $name is a value, and an update was given for it"))
     end
+    # A field that the holder offers to a state held in place of this one is given under its own name.
+    # The inputs are the values by now: an update is given by its holder alone.
+    isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
+    # Nor does it reach a quantity of the method through the name of a slot.
+    isnothing(s.reader) || _check_slots(s, name, state, record, actual)
+    # What the state keeps values in, for a state that it holds in turn.
+    isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
     scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
-        isdefined(state.defaults, n) || throw(ArgumentError(
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`"))
+        isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`" :
+            _held_lacks(s, name, state, n)))
         getfield(state.defaults, n)(scope)
     end
     # A named tuple that the instance carries and writes is held as a record, as at the top.
@@ -447,6 +470,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             "give one of the two states another name"))
     end
     s.members[name] = _KernelMember(scope, state, record, own)
+    # A text that is handed the record finds the state by it, and asks that state's own scope what the
+    # build knows of a field (`_kernel_held`).
+    push!(ctx.build.held_states, name => s.members[name])
     Sequence()
 end
 

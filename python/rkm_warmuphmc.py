@@ -133,18 +133,35 @@ def _float(value):
     return {"nan": float("nan"), "inf": float("inf"), "-inf": float("-inf")}.get(value, value)
 
 
+def stream_key(seed):
+    """A chain's stream key as an emitted module reads it: the 64-bit integer.
+
+    ``warmuphmc_randomness(:stream)`` draws from an integer key with
+    ReactiveKernels' counter-based draws. A module without JAX's 64-bit mode
+    holds such a key as one of JAX's typed keys, which this does not build yet.
+    """
+    if not jax.config.jax_enable_x64:
+        raise ValueError("a chain that draws from a stream needs JAX's 64-bit mode: "
+                         "its key is a 64-bit integer, and a 32-bit module holds a typed JAX key instead")
+    return jnp.asarray(seed, dtype=jnp.int64)
+
+
 def warmuphmc_state(module, spec, *, key, position, inverse_mass, control=None, dtype):
     """One chain's state from Julia's ``warmuphmc_state_spec`` (export.json).
 
     WarmupHMC's ``init = (; position, squared_scale)``: the start and the
     diagonal of its covariance as inverse mass. Integers follow JAX's default
-    integer width; floats take the export's ``dtype``.
+    integer width; floats take the export's ``dtype``. ``key`` is a JAX PRNG
+    key, or an integer for a spec whose keys are ``stream_key``.
     """
     values = {}
     for entry in spec:
         name, kind = entry["name"], entry["kind"]
         if kind == "key":
             values[name] = key
+            continue
+        if kind == "stream_key":
+            values[name] = stream_key(key)
             continue
         dt = {"bool": bool, "int": int, "float": dtype}[kind]
         if "shape" not in entry:

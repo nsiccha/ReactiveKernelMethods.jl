@@ -117,20 +117,20 @@ function program_case(method, inputs, outputs, prototypes; locals=())
 end
 
 # One complete transition, its variates drawn from `key`.
-function nuts_case(d; rule, max_depth=3)
+function nuts_case(d; rule, dense=false, max_depth=3)
     (; position, control) = start_point(d)
-    method = reactive_nuts_method(; value_and_gradient=native_target(), rule)
+    method = reactive_nuts_method(; value_and_gradient=native_target(), rule, metric=dense ? :dense : :diagonal)
     logdensity, gradient = gaussian(position, control)
     prototypes = reactive_nuts_prototypes(method; key=UInt64(97), position, control, step_size=0.25,
-        inverse_mass=ones(d), max_depth, logdensity, gradient)
+        inverse_mass=dense ? dense_inverse_mass(d) : ones(d), max_depth, logdensity, gradient)
     program_case(method, nuts_inputs(method), nuts_outputs(method), prototypes)
 end
 
 # `n` transitions with dual-averaged step sizes on supplied variates.
-function segment_case(d; rule, metric, n=4, max_depth=3)
+function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3)
     (; position, control) = start_point(d)
     rng = Xoshiro(47 + d)
-    method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric)
+    method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric, keep_velocities)
     logdensity, gradient = gaussian(position, control)
     step_size = 0.25
     prototypes = nuts_segment_prototypes(method; variates=replay_variates(rng, d, max_depth, n), position,
@@ -240,4 +240,15 @@ function warmup_round(case)
     values = map(n -> haskey(target, n) ? target[n] : read!(state, n), carried)
     prototypes = merge(method.prototypes, NamedTuple{carried}(values))
     (; program, prototypes, values)
+end
+
+# The round of a chain with a fixed dense metric, as a resolved program.
+function dense_round(d)
+    precision = 0.5 .+ rand(Xoshiro(61 + d), d)
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, _) -> gaussian(q, precision)))
+    prototype = fixed_dense_prototype(Float64, d; segment_evaluations=5, n_draws=12, warmup=40, max_tree_depth=4)
+    method = fixed_dense_method(; value_and_gradient=target, prototype)
+    carried = warmuphmc_carried(method)
+    scratch = Tuple(q.name for q in method.method.graph.quantities if isnothing(q.kernel) && q.name ∉ carried)
+    resolve_method(method.method; valid=carried, outputs=carried, locals=scratch)
 end

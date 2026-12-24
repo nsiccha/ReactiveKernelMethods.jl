@@ -55,7 +55,7 @@ end
     @test ["search_iterations", "trace_count", "evaluations"] ⊆ python_reads
     # The unfinished tree of a NUTS transition, what a half in progress needs, and
     # what the last transition returned.
-    tree(p) = union(keys(nuts_advance_state(p.position, p.max_depth; rule=:dynamichmc)),
+    tree(p) = union(keys(nuts_advance_state(p.position, p.max_depth; rule=:dynamichmc, metric=:diagonal)),
         (:momentum, :turning, :tree_key, :subtree_key, :choice_key, :forward, :signed_step, :depth, :acceptance_rate))
     target = gaussian_target(ScaledGaussian(ones(2)))
     for halo in (:ring, :online)

@@ -96,10 +96,30 @@ end
     return accepted, log_acceptance, forward_converged, reverse_converged, reverse_error, reversible
 end
 
+# The routines of this method that a binding may replace, each under the name
+# by which the method's text calls it (not public yet, kernel_extensions.jl).
+# `generalized_leapfrog!(z; step_size, max_iterations, tolerance)` takes one
+# step on the phase point `z` and returns whether its solves converged. The
+# routine bound in its place reads `z` and its arguments, writes of `z` what
+# the standard step writes, and calls the standard step as `next`.
+const _RIEMANNIAN_OPEN = (; generalized_leapfrog!)
+
+function _riemannian_replaced(bindings::NamedTuple)
+    open = join(("`$n`" for n in keys(_RIEMANNIAN_OPEN)), ", ")
+    for (name, routine) in pairs(bindings)
+        haskey(_RIEMANNIAN_OPEN, name) || throw(ArgumentError(
+            "`riemannian_hmc` takes no binding `$name`: a binding replaces a routine of the method, and those are $open"))
+        routine isa _KernelRoutine || throw(ArgumentError(
+            "the binding `$name` of `riemannian_hmc` is a `$(typeof(routine))`. It replaces a routine of the method, " *
+            "so it is one itself, as in `@kernel my_step!(z; step_size, max_iterations, tolerance) = begin ... end`"))
+    end
+    NamedTuple{keys(bindings)}(map(name -> _bound_layer(name, bindings[name], _RIEMANNIAN_OPEN[name]), keys(bindings)))
+end
+
 """
     riemannian_hmc(value_and_gradient, metric_and_jacobian; position, noise, uniform,
                    step_size, n_steps, control=(), metric_only=nothing, max_iterations=50,
-                   tolerance=32eps(eltype(position)), reverse_tolerance=...)
+                   tolerance=32eps(eltype(position)), reverse_tolerance=..., bindings=(;))
 
 One Riemannian HMC transition with a dense position-dependent mass matrix.
 The target returns `(logdensity, gradient)`. The metric returns `(G, dG)`
@@ -123,11 +143,19 @@ The returned position, log density, gradient and unflipped momentum describe
 the accepted phase point (the starting point after rejection). Diagnostics
 include convergence in both directions, reconstruction error, and the log
 acceptance probability. See Girolami & Calderhead (2011), generalized leapfrog.
+
+`bindings=(; generalized_leapfrog! = my_step!)` puts a routine in place of the implicit step (manual:
+"Adding code to a sampler"). The routine takes `(z; step_size, max_iterations, tolerance)` and calls the
+step it replaces as `next`. It reads its arguments and what they hold, and writes of the phase point
+what the standard step writes.
 """
 function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         position::AbstractVector{T}, noise=nothing, uniform=nothing, step_size, n_steps::Integer,
         control=(), metric_only=nothing, max_iterations::Integer=50, tolerance=32eps(eltype(position)),
-        reverse_tolerance=16 * tolerance, cached=nothing) where {T<:Union{Float32,Float64}}
+        reverse_tolerance=16 * tolerance, cached=nothing,
+        bindings::NamedTuple=(;)) where {T<:Union{Float32,Float64}}
+    # `bindings` replaces routines of `_RIEMANNIAN_OPEN`.
+    replaced = _riemannian_replaced(bindings)
     q = Vector{T}(position)
     d = length(q)
     d > 0 || throw(ArgumentError("Riemannian HMC requires a nonempty position"))
@@ -153,7 +181,8 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
             have=(:gradient,:precision,:velocity,:metric_jacobian), want=:derivative,
             types=(gradient=V,precision=M,velocity=V,metric_jacobian=Array{T,3})))
     isnothing(metric_only) || (bindings = (; bindings..., metric_only=_sampler_binding(:metric_only, metric_only)))
+    isempty(replaced) || (bindings = (; bindings..., replaced...))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
-    _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs; hints, bindings, target, random_inputs)
+    _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs, bindings, target; hints, random_inputs)
 end

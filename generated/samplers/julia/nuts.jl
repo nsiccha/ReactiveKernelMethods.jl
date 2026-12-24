@@ -35,12 +35,12 @@
         step_size = args[5]
         max_depth = args[6]
         divergence_threshold = args[7]
-        pending_first = args[37]
-        pending_sum = args[38]
-        half_weight = args[54]
-        half_accept = args[55]
-        logdensity = args[71]
-        gradient = args[72]
+        pending_first = args[8]
+        pending_sum = args[9]
+        half_weight = args[10]
+        half_accept = args[11]
+        logdensity = args[12]
+        gradient = args[13]
         (momentum0, tree_key) = _julia_results!((momentum0_buffer, nothing), ws.kernels.momentum_and_tree((momentum0_buffer, nothing), key, position, inverse_mass))
         velocity = (velocity_buffer .= inverse_mass .* momentum0)
         energy = dot(momentum0, velocity) / 2 - logdensity

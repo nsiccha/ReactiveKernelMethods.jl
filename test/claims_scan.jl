@@ -99,21 +99,69 @@ and each name of `using mod: ...` or `import mod: ...`.
 function module_names(tree, mod::Symbol)
     aliases = module_aliases(tree, mod)
     found = Symbol[]
-    walk_expr(tree) do x
-        x isa Expr || return
-        if x.head === :. && length(x.args) == 2 && x.args[1] in aliases && x.args[2] isa QuoteNode &&
-                x.args[2].value isa Symbol
-            push!(found, x.args[2].value)
-        elseif x.head in (:import, :using)
-            for a in x.args
-                a isa Expr && a.head === :(:) && _import_name(a.args[1]) == [mod] || continue
-                for item in a.args[2:end]
-                    name = _import_name(item)
-                    isnothing(name) || push!(found, last(name))
-                end
+    walk_expr(x -> append!(found, _named_here(x, mod, aliases)), tree)
+    found
+end
+
+# The bindings of `mod` that the node `x` names by itself, not counting what
+# stands below it: one place each.
+function _named_here(x, mod::Symbol, aliases)
+    found = Symbol[]
+    x isa Expr || return found
+    if x.head === :. && length(x.args) == 2 && x.args[1] in aliases && x.args[2] isa QuoteNode &&
+            x.args[2].value isa Symbol
+        push!(found, x.args[2].value)
+    elseif x.head in (:import, :using)
+        for a in x.args
+            a isa Expr && a.head === :(:) && _import_name(a.args[1]) == [mod] || continue
+            for item in a.args[2:end]
+                name = _import_name(item)
+                isnothing(name) || push!(found, last(name))
             end
         end
     end
+    found
+end
+
+# `@static if isdefined(mod, :name) ... end`: the pair of `name` and the `if`,
+# else `nothing`. The module is written by its own name, not by an alias.
+function _static_defined(x, mod::Symbol)
+    x isa Expr && x.head === :macrocall && length(x.args) == 3 && x.args[1] === Symbol("@static") || return nothing
+    test = x.args[3]
+    test isa Expr && test.head === :if && length(test.args) >= 2 || return nothing
+    asked = test.args[1]
+    asked isa Expr && asked.head === :call && length(asked.args) == 3 && asked.args[1] === :isdefined &&
+        asked.args[2] === mod && asked.args[3] isa QuoteNode && asked.args[3].value isa Symbol || return nothing
+    asked.args[3].value => test
+end
+
+"""
+    names_where_defined(tree, mod::Symbol) -> Vector{Symbol}
+
+The entries of `module_names(tree, mod)` that are compiled only where `mod`
+has the name: each place that names `name` in the first arm of an
+`@static if isdefined(mod, :name)`, at any depth below it. A place in another
+arm of that test, under the test of another name or of another module, or
+under an `if` without `@static` is not among them.
+"""
+function names_where_defined(tree, mod::Symbol)
+    aliases = module_aliases(tree, mod)
+    found = Symbol[]
+    function visit(x, tested)
+        append!(found, filter(in(tested), _named_here(x, mod, aliases)))
+        x isa Expr || return nothing
+        guarded = _static_defined(x, mod)
+        if isnothing(guarded)
+            foreach(a -> visit(a, tested), x.args)
+        else
+            name, test = guarded
+            visit(test.args[1], tested)
+            visit(test.args[2], (tested..., name))
+            foreach(a -> visit(a, tested), test.args[3:end])
+        end
+        nothing
+    end
+    visit(tree, ())
     found
 end
 
@@ -193,6 +241,56 @@ function submodule_names(trees, mod::Symbol)
     found
 end
 
+"""
+    spelled_symbols(tree, names) -> Vector{Symbol}
+
+One entry per place the code of `tree` spells one of `names` as a symbol,
+quoted or not: an identifier, a part of an `import` or `using`, `:name`, the
+member in `other.name`. A string or a comment that spells it is not code.
+"""
+function spelled_symbols(tree, names)
+    found = Symbol[]
+    walk_expr(tree) do x
+        x isa QuoteNode && (x = x.value)
+        x isa Symbol && x in names && push!(found, x)
+    end
+    found
+end
+
+"The path of every `include(\"path\")` with a literal path in `tree`."
+function literal_includes(tree)
+    found = String[]
+    walk_expr(tree) do x
+        x isa Expr && x.head === :call && length(x.args) == 2 && x.args[1] === :include &&
+            x.args[2] isa String && push!(found, x.args[2])
+    end
+    found
+end
+
+"""
+    loaded_with(entries, includes) -> Dict{String,Vector{String}}
+
+For each file, the names it is loaded with. `entries` gives a name its entry
+file, `includes` gives a file the files it includes. A file is loaded with a
+name when it is that name's entry file, or when a file loaded with the name
+includes it.
+"""
+function loaded_with(entries, includes)
+    owners = Dict{String,Vector{String}}()
+    for (name, entry) in entries
+        waiting, seen = [entry], Set{String}()
+        while !isempty(waiting)
+            file = pop!(waiting)
+            file in seen && continue
+            push!(seen, file)
+            push!(get!(owners, file, String[]), name)
+            append!(waiting, get(includes, file, String[]))
+        end
+    end
+    foreach(sort!, values(owners))
+    owners
+end
+
 "The field of every `getfield(x, :field)` with a literal field name in `tree`."
 function literal_getfields(tree)
     found = Symbol[]
@@ -206,5 +304,15 @@ end
 "`name => count` over `names`, sorted by name."
 tally(names) = sort!([n => count(==(n), names) for n in unique(names)]; by=first)
 
-julia_sources(root, directories) = sort!([joinpath(directory, file) for directory in directories
-    for file in readdir(joinpath(root, directory)) if endswith(file, ".jl")])
+"Every `.jl` file below one of `directories`, at any depth, as a path from `root`."
+function julia_sources(root, directories)
+    found = String[]
+    for top in directories
+        # `walkdir` gives nothing for a directory that is not there.
+        isdir(joinpath(root, top)) || error("$root has no directory $top")
+        for (directory, _, files) in walkdir(joinpath(root, top)), file in files
+            endswith(file, ".jl") && push!(found, relpath(joinpath(directory, file), root))
+        end
+    end
+    sort!(found)
+end

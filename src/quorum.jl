@@ -34,9 +34,14 @@ struct QuorumMethod
     between_when::Union{Nothing,Symbol}
     # Source quantities that every chain of a batch holds with the same value.
     common::Vector{Symbol}
+    # The examples of the inputs that the builder's caller added for an
+    # extension, by name (not public yet, kernel_extensions.jl). Each is the
+    # input's value in a chain's state, unless the prototype that the state is
+    # made from has a field of the name.
+    inputs::NamedTuple
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing, common=())
+            prototypes=nothing, between=nothing, between_when=nothing, common=(), inputs=(;))
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -61,8 +66,11 @@ struct QuorumMethod
                 throw(ArgumentError("the common quantity $name must be a source quantity"))
             name == verdict && throw(ArgumentError("the verdict is each chain's own, not common"))
         end
+        inputs isa NamedTuple || throw(ArgumentError(
+            "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
+            "it is a `$(typeof(inputs))`"))
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when, common)
+            synchronize, synchronize_when, prototypes, between, between_when, common, inputs)
     end
 end
 

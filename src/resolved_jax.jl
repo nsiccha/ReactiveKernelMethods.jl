@@ -1283,6 +1283,7 @@ end
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
         data=(), position_vectors=(), runtime_checks=:raise)
     _jax_checkify(runtime_checks)
+    program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
     writes = _jax_program_writes(program, graph)

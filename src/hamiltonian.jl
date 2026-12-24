@@ -14,9 +14,10 @@ end
 
 # The momentum M^½ ξ of standard normal numbers ξ for a matrix M⁻¹ = L L':
 # L'⁻¹ ξ has the covariance (L L')⁻¹ = M. A diagonal M⁻¹ has `_nuts_diagonal_momentum`.
+# The factor is a 64-bit one, and the momentum has the type of ξ.
 @kernel _dense_momentum(metric, z) = begin
     lower = ReactiveKernels.rk_cholesky_lower(metric)
-    momentum = transpose(lower) \ z
+    momentum = oftype.(z, transpose(lower) \ z)
 end
 
 # p ~ N(0, M), n_steps leapfrog steps, and a Metropolis test of the end point.
@@ -66,9 +67,10 @@ definition ([`random_stream`](@ref) says how far they agree). Pass each
 transition its own stream,
 `transition!(prepared; rng=random_stream(seed, t, 0))`, or a Julia generator,
 `transition!(prepared, rng)`, which gives each step one key. The result then
-also holds `rng`, the stream after the step's draws. A stream needs a `Float64`
-position. With a matrix as inverse mass the step factors it for each draw, as
-the draw at `transition!(prepared, rng)` does.
+also holds `rng`, the stream after the step's draws. With a matrix as inverse
+mass the step factors it for each draw, as the draw at
+`transition!(prepared, rng)` does. A `Float32` position takes the stream's
+normal numbers rounded to `Float32`.
 
 The inverse mass can be a diagonal
 vector or a symmetric positive-definite matrix. `cached=(logdensity, gradient)`
@@ -80,7 +82,8 @@ and its gradient. Use `module.bind(value_and_gradient=...)` to supply its
 JAX implementation when constructing the method with a plain Julia callable.
 The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
 """
-function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}, momentum=nothing,
+Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and_gradient);
+        position::AbstractVector{T}, momentum=nothing,
         uniform=nothing, rng=nothing, step_size, n_steps::Integer,
         inverse_mass=ones(eltype(position),length(position)), control=(),
         cached=nothing) where {T<:Union{Float32,Float64}}
@@ -101,17 +104,20 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     hints = (; logdensity=zero(T), gradient=q, velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
-    bindings = (; target, kinetic_velocity)
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
     if inside
         # A step that draws inside turns its standard normal numbers into a
         # momentum itself, and returns its stream after the draws.
         kinetic_momentum = diagonal ? _typed_kernel(_nuts_diagonal_momentum, :momentum; metric=Vector{T}, z=Vector{T}) :
             _typed_kernel(_dense_momentum, :momentum; metric=Matrix{T}, z=Vector{T})
-        bindings = (; bindings..., kinetic_momentum)
+        # Written out, since `(; bindings..., kinetic_momentum)` is a `merge`
+        # that Julia compiles for the type of each new target.
+        bindings = (; target, kinetic_velocity, kinetic_momentum)
         hints = (; hints..., kinetic_momentum=q)
         outputs = (outputs..., :rng)
+    else
+        bindings = (; target, kinetic_velocity)
     end
-    _standard_transition(euclidean_phasepoint, hmc!, entry, outputs;
-        hints, bindings, target, draw=inside ? _stream_key : _momentum_draw(T), random_inputs)
+    _standard_transition(euclidean_phasepoint, hmc!, entry, outputs, bindings, target;
+        hints, draw=inside ? _stream_key : _momentum_draw(T), random_inputs)
 end
