@@ -27,7 +27,9 @@ const _STANDIN_PARTS = (
     "indexed.jl" => :all,
     "state.jl" => :all,
     "program.jl" => :all,
-    "kernel_records.jl" => (:_copies_records, :_local_name, :_each_write),
+    # `_each_write` has a method for each mark that a copy leaves in a body while a method is built. The stand-in
+    # builds no such method, and takes the two types so that those methods can be defined.
+    "kernel_records.jl" => (:_copies_records, :_local_name, :_each_write, :_KnownAgain, :_LeftOut),
     "resolved_program.jl" => :all,
     "resolve_liveness.jl" => :all,
     "resolve_method.jl" => :all,
