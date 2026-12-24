@@ -1447,7 +1447,8 @@ that of the log density. A chain with another status has no `result`.
 | `error` | The report itself failed. The entry has the exception. |
 
 Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
-the reason. BayesianRegressionModels' fit has the whole report as
+the reason. It takes the same `rhat_threshold`; its docstring says when short
+chains need a looser one. BayesianRegressionModels' fit has the whole report as
 `fit.execution.diagnostics`, there with every chain counted from 1.
 
 What the words do not say:

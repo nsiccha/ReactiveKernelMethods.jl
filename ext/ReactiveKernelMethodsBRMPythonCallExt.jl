@@ -173,11 +173,15 @@ function _diagnostics(attempt)
     report
 end
 
+# The runner's bundle of the export in `dir`. A setting left at `nothing` keeps the runner's default.
+_bundle(py, dir, s::WarmupHMCGPU) = py.bundle.WarmupHMCBundle(dir; chains=s.chains, min_completed=s.min_completed,
+    init="start", (s.rhat_threshold === nothing ? (;) : (; s.rhat_threshold))...)
+
 function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     py = _python()
     execution = _accelerator(py)
     data = _write_bundle(dir, s, problem, py)
-    bundle = py.bundle.WarmupHMCBundle(dir; chains=s.chains, min_completed=s.min_completed, init="start")
+    bundle = _bundle(py, dir, s)
     seed = s.seed === nothing ? rand(rng, UInt32) : s.seed
     job = py.bundle.FitJob(_FIT_ID; inputs=_inputs(py.np, data), seed=Int(seed))
     ledger = py.fits.run_fits(bundle, pylist([job]), output; batch_size=1,

@@ -1,7 +1,7 @@
 # What Julia's GPU sampler says of a fit's diagnostics, without a card and
 # without a fit: `python/rkm_diagnostics.py` judges written draws, and the
-# extension reads its report. Needs PythonCall with a Python that has the
-# packages of python/requirements-fits.txt.
+# extension reads its report. Needs PythonCall with a Python that has JAX and
+# the packages of python/requirements-fits.txt.
 module GPUDiagnosticsTests
 using Test, PythonCall, Random, ReactiveKernelMethods, BayesianRegressionModels
 
@@ -12,8 +12,16 @@ const NAMES = ["a", "b"]
 trace(np, chains, draws) = pydict(; draws=np.array(reduce(vcat, draws)), chains=pylist(chains),
     log_density=np.array(vec(-sum(abs2, reduce(vcat, draws); dims=2) ./ 2)), lengths=pylist(size.(draws, 1)))
 
+# The R-hat threshold with which the runner judges this sampler's fits, by the runner's own signature.
+function threshold(sampler)
+    signature = pyimport("inspect").signature(pyimport("rkm_bundle").WarmupHMCBundle)
+    bound = EXT._bundle((; bundle=(; WarmupHMCBundle=signature.bind)), "export", sampler)
+    bound.apply_defaults()
+    pyconvert(Float64, bound.arguments["rhat_threshold"])
+end
+
 # The runner's attempt for `kept` chains 0, 1, ... and one more chain of `status` with the draws `left`.
-function attempt(kept, left; finite=true, status="unfinished")
+function attempt(kept, left; finite=true, status="unfinished", sampler=WarmupHMCGPU())
     np, diagnostics = pyimport("numpy"), pyimport("rkm_diagnostics")
     all_draws = trace(np, 0:length(kept)-1, kept)
     c = length(kept)
@@ -23,7 +31,8 @@ function attempt(kept, left; finite=true, status="unfinished")
         return_value=pytuple((all_draws, finite, 0)))
     patch.start()
     try
-        pydict(; diagnostics=diagnostics.diagnose_retained(nothing, "fit", pydict(), pylist(NAMES), 1.02))
+        pydict(; diagnostics=diagnostics.diagnose_retained(nothing, "fit", pydict(), pylist(NAMES),
+            threshold(sampler)))
     finally
         patch.stop()
     end
@@ -66,14 +75,23 @@ const KEEP_ALL = "- With `min_completed` equal to `chains`, no chain is left out
         "with the kept chains.", KEEP_ALL]
 
     # The kept chains disagree. The runner writes an infinite R-hat as a text.
-    apart = attempt([kept[1], kept[2], kept[3] .+ [1.5 0]], left; status="stuck_stepsize")
+    chains = [kept[1], kept[2], kept[3] .+ [1.5 0]]
+    apart = attempt(chains, left; status="stuck_stepsize")
     report, lines = judge(apart)
     @test only(report["left_out"])["result"] === nothing
-    rhat = round(report["max_rhat"]; sigdigits=3)
-    @test rhat > 1.02 && lines == [first_line("disagree"), "- R-hat of the kept chains is $rhat for `a`, above 1.02."]
+    rhat, default = round(report["max_rhat"]; digits=4), threshold(WarmupHMCGPU())
+    @test report["rhat_threshold"] == default && rhat > default
+    @test lines == [first_line("disagree"), "- R-hat of the kept chains is $rhat for `a`, above $default."]
+    # A looser threshold judges the same draws `ok`, and a stricter one is named in the warning.
+    report, lines = judge(attempt(chains, left; status="stuck_stepsize", sampler=WarmupHMCGPU(; rhat_threshold=2)))
+    @test isempty(lines) && report["status"] == "ok" && report["rhat_threshold"] == 2
+    @test round(report["max_rhat"]; digits=4) == rhat
+    _, lines = judge(attempt(chains, left; status="stuck_stepsize", sampler=WarmupHMCGPU(; rhat_threshold=1.01)))
+    @test lines[2] == "- R-hat of the kept chains is $rhat for `a`, above 1.01."
+    @test_throws ArgumentError WarmupHMCGPU(; rhat_threshold=0.9)
     apart["diagnostics"]["max_rhat"] = "Infinity"
     report, lines = judge(apart)
-    @test report["max_rhat"] == Inf && lines[2] == "- R-hat of the kept chains is Inf for `a`, above 1.02."
+    @test report["max_rhat"] == Inf && lines[2] == "- R-hat of the kept chains is Inf for `a`, above $default."
 
     _, lines = judge(attempt(kept[1:1], left))
     @test lines[1] == first_line("unavailable") && startswith(lines[2], "- R-hat requires at least two admitted chains")
