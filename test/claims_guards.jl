@@ -241,7 +241,8 @@ end
     @test !private_name(Documented.Told, :shown) && private_name(Documented.Told, :hidden)
     # A name taken in the first arm of the static test of that very name stands
     # where the module has it. A place in the other arm, under the test of
-    # another name or of another module, under a plain `if`, or outside is not.
+    # another name or of another module, under a test that names the module by
+    # an alias, under a plain `if`, or outside is not.
     @test names_where_defined(Meta.parseall("""
         import Other as O
         @static if isdefined(Other, :late)
@@ -255,6 +256,9 @@ end
         end
         @static if isdefined(Base, :late)
             using Other: late
+        end
+        @static if isdefined(O, :late)
+            m() = (O.late, Other.late)
         end
         if isdefined(Other, :late)
             k() = Other.late
