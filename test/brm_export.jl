@@ -254,8 +254,13 @@ end
     # in one dimension. The draws are compared through that factorisation, so
     # a mean and a variance below are of the normal score of the log of the
     # scale, and of the intercept and the effects in their standard deviations
-    # given the scale. No fit of this model has been measured. At an effective
-    # sample size of 2,000, below which the draws are to go up, this case
+    # given the scale. No fit of this model has been measured. The comparison
+    # assumes that 4 chains of 4,000 draws give every one of its 16 quantities
+    # an effective sample size of 1,000 at least: below that the case fails by
+    # its floor, with correct draws too, and the answer is more draws. Every
+    # run prints each quantity's effective sample size and the least of them.
+    # At an effective sample size of 2,000, below which the draws are to go
+    # up, this case
     # catches, nine times in ten, a mean off by 0.14 of those standard
     # deviations, a variance off by 20 % and a tail of the log of the scale
     # that holds 5.8 % or 14.2 % of the draws where it should hold 10 %; at
@@ -311,10 +316,12 @@ end
                 @test !isnothing(fit)
                 isnothing(fit) && return
                 draws = fit_draws(fit)
-                # The method reports each chain's centring. Whether a control left its start is printed
-                # with the fit's chains and not held: no run has shown yet where a correct fit ends.
-                @test !isempty(fit["outcomes"]) &&
-                    all(o -> haskey(o, "control") && haskey(o, "centering_updates"), fit["outcomes"])
+                # The cells adapted: the export starts every control at 0, and after the warm-up a control
+                # is elsewhere in one chain at least. A chain whose controls stayed at 0 is no fault of its
+                # draws, so this asks one chain and not every chain. Each chain's control and its count of
+                # centring updates are in the fit's printed lines.
+                @test !isempty(fit["outcomes"]) && all(o -> length(get(o, "control", [])) == cells, fit["outcomes"])
+                @test any(o -> any(!iszero, get(o, "control", [])), fit["outcomes"])
                 hold_draws("warmuphmc, adaptive centring", fit,
                     [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
                     reference)

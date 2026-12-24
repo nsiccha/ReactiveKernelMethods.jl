@@ -50,11 +50,11 @@
 #   sides differ, because the fault changes the spread of the estimate too: at
 #   an ESS of 2000 a variance 20 % too small is caught 95 times in 100 and one
 #   20 % too large 86 times.
-# - What passes all the same, beside a fault below those numbers: nothing
-#   here says that the cells of the second case adapted (the run prints each
-#   chain's control and its count of centring updates, and holds only that
-#   the method reports them); the first case's posterior has no correlation,
-#   so the entries of the dense metric off its diagonal get no work.
+# - What passes all the same, beside a fault below those numbers: the first
+#   case's posterior has no correlation, so the entries of the dense metric
+#   off its diagonal get no work. Of the second case's cells the test holds
+#   that a control left its start in one chain at least, and no more: each
+#   chain's control and its count of centring updates are printed.
 # - Chains that are copies of one another would pass most of the time, since
 #   the ESS counts them as separate chains. `hold_draws` holds that no two
 #   chains have the same draws.
@@ -254,9 +254,10 @@ function hold_draws(label, fit, rows, reference)
     end
     println("draws of ", label, ": ", chains, " chains of ", n, ", chains ", fit["statuses"], ", ", fit["rounds"],
             " rounds, seconds ", fit["timing"])
-    failed = false
+    failed, least, least_name = false, Inf, ""
     for row in rows
         ess = effective_sample_size(row.values, chains, n)
+        ess < least && ((least, least_name) = (ess, row.name))
         estimate = sum(row.values) / total
         deviation = (estimate - row.exact) / sqrt(row.variance / min(ess, total))
         println("  ", rpad(row.name, 58), " mean ", rpad(round(estimate; digits=4), 8), " exact ", row.exact,
@@ -266,6 +267,8 @@ function hold_draws(label, fit, rows, reference)
         @test (label, row.name, :deviation, abs(deviation) <= DRAWS_Z) == (label, row.name, :deviation, true)
         failed |= !(ess >= DRAWS_ESS_FLOOR && abs(deviation) <= DRAWS_Z)
     end
+    isempty(rows) || println("  the least ESS of ", label, ": ", round(least; digits=0), " (", least_name, "), of ", total,
+            " draws; the floor is ", DRAWS_ESS_FLOOR, ", and below ", 2 * DRAWS_ESS_FLOOR, " the draws go up")
     failed || return
     println("  a comparison of ", label, " failed. The model's coordinates, the draws beside the reference (not held):")
     draws = fit_draws(fit)
@@ -280,7 +283,8 @@ end
 """
 Fit the export in `dir` with test/brm_draws.py and return its record, or
 `nothing` where the fit failed. `rkm_fits` imports `treebars`, which ships in
-Treebars.jl's `python` directory.
+Treebars.jl's `python` directory. Prints the seconds of the script's whole
+process: the start of Python, the compilation and the fit.
 """
 function exported_draws(python, dir; chains, draws, seed)
     output = mktempdir()
@@ -289,6 +293,9 @@ function exported_draws(python, dir; chains, draws, seed)
     path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
     command = addenv(`$python -B $script $dir $output $chains $draws $seed`,
         "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
-    success(pipeline(command; stdout, stderr)) || return nothing
+    seconds = @elapsed passed = success(pipeline(command; stdout, stderr))
+    println("test/brm_draws.py, ", chains, " chains of ", draws, " draws: ", round(seconds; digits=1),
+            " s for its whole process", passed ? "" : ", which failed")
+    passed || return nothing
     JSON.parsefile(joinpath(output, "draws.json"))
 end
