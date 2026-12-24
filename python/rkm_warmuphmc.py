@@ -32,8 +32,11 @@ def _pathfinder_draw(fit_key, draw_key, density, point, dtype, maxiter, history_
                      ndraws_elbo, redraws):
     from blackjax.vi import pathfinder
 
-    fit, _ = pathfinder.approximate(fit_key, density, point, num_samples=ndraws_elbo,
-                                    maxiter=maxiter, maxcor=history_length)
+    fit, info = pathfinder.approximate(fit_key, density, point, num_samples=ndraws_elbo,
+                                       maxiter=maxiter, maxcor=history_length)
+    # BlackJAX scores the starting point, whose Gaussian is N(point + gradient, I) whatever the
+    # target's scale, and every later iterate but the last. A path of one step has no other score.
+    measured = jnp.any(jnp.isfinite(info.path.elbo[1:]))
 
     def draw(i):
         position, _ = pathfinder.sample(jax.random.fold_in(draw_key, i), fit)
@@ -52,7 +55,7 @@ def _pathfinder_draw(fit_key, draw_key, density, point, dtype, maxiter, history_
     squared_scale = _diagonal_covariance(fit).astype(dtype)
     usable = jnp.all(jnp.isfinite(squared_scale) & (squared_scale > 0)) & jnp.isfinite(density(position))
     usable = usable & jnp.all(jnp.isfinite(position))
-    return position, squared_scale, usable, jnp.isfinite(fit.elbo)
+    return position, squared_scale, usable, jnp.isfinite(fit.elbo), measured
 
 
 def pathfinder_start(key, logdensity, dimension, dtype, *, start=None, **settings):
@@ -60,7 +63,9 @@ def pathfinder_start(key, logdensity, dimension, dtype, *, start=None, **setting
 
     With no supplied point, try up to ten uniform starts. A finite supplied
     point that gives no fit gets two jittered attempts, then a unit metric at
-    that point. A supplied point with nonfinite density or gradient fails.
+    that point. A path that ends after one step gives no fit there, as one from
+    a point near a maximum does: it measured no scale of the target. A supplied
+    point with nonfinite density or gradient fails.
     BlackJAX scores each L-BFGS iterate with one ELBO draw. Draws outside the
     support get up to ten redraws from the fit, then its iterate stands in.
     """
@@ -86,9 +91,9 @@ def _pathfinder_start(key, logdensity, dimension, dtype, *, start=None, init_rad
         def fit():
             return _pathfinder_draw(fit_key, draw_key, density, point, dtype, maxiter,
                                     history_length, ndraws_elbo, redraws)
-        position, metric, usable, fitted = jax.lax.cond(
-            valid & jnp.any(gradient != 0), fit, lambda: (point, ones, False, False))
-        return position, metric, usable, fitted, valid
+        position, metric, usable, fitted, measured = jax.lax.cond(
+            valid & jnp.any(gradient != 0), fit, lambda: (point, ones, False, False, False))
+        return position, metric, usable, fitted & (measured | (not supplied)), valid
 
     supplied = start is not None
     if supplied:
