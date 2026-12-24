@@ -208,6 +208,26 @@ function _emit_jax_import(out, binding::JAXBinding, name)
     end
 end
 
+# What a quorum module says about its target, for a consumer who binds a model to it. `bind` ignores a name that
+# the module does not ask for, so a model under a wrong name would be left out in silence. The module says the
+# name under which it takes its target, or `None` for a kernel, which it has inside, as a NUTS module does
+# (`jax_nuts_source`). `value_and_gradient` is the name that every consumer binds, so a module that takes its target
+# under it has the text it always had, also where the black box brings a JAX function of its own, which `bind`
+# replaces. A method without a target says nothing.
+function _jax_target(source, graph)
+    target = _quorum_target(graph)
+    isnothing(target) && return source
+    target isa BlackBoxKernel || return source * "\nTARGET_BINDING = None\n"
+    target.name === :value_and_gradient ? source : source * "\nTARGET_BINDING = $(_jax_name(target.name))\n"
+end
+# The kernel that gives a chain its log density and its gradient in one call, or `nothing`.
+function _quorum_target(graph::MethodGraph)
+    all(n -> haskey(graph.index, n), (:logdensity, :gradient)) || return nothing
+    joint = dependencies(graph, :logdensity)
+    length(joint) == 1 && joint == dependencies(graph, :gradient) || return nothing
+    graph.quantities[graph.index[only(joint)]].kernel
+end
+
 function _emit_kernel(out, kernel::BlackBoxKernel, id; rk_options...)
     b = target_binding(kernel, Val(:jax))
     if isnothing(b)
@@ -390,7 +410,9 @@ states with a leading chain axis (`jax.vmap` of `initialize` or of a writer).
 It runs `jax.vmap(run)` rounds inside one `jax.lax.while_loop` until
 `min_completed` chains are admitted or none is active, then settles the
 remaining verdicts. `thresholds` is the admission kernel's threshold vector.
-`PHASES` and `STATUSES` name the phase and status codes.
+`PHASES` and `STATUSES` name the phase and status codes. A module that does not
+take its target as `value_and_gradient` says so in `TARGET_BINDING`: the name
+that `bind` takes, or `None` for a kernel, which the module has inside.
 
 `begin_quorum(states, min_completed, thresholds)` creates an explicit carry;
 `advance_quorum(carry, max_rounds)` advances a bounded number of rounds. Its
@@ -540,7 +562,8 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES"]
     quorum === nothing || append!(names, (_JAX_QUORUM_OPERATIONS..., "PHASES", "STATUSES"))
     preamble = quorum === nothing ? "" : _JAX_QUORUM_PREAMBLE
-    _bound_jax_module(body, names; preamble, runtime_checks)
+    source = _bound_jax_module(body, names; preamble, runtime_checks)
+    quorum === nothing ? source : _jax_target(source, e.graph)
 end
 
 function _emit_quorum_driver(out, judgment; accessors="")

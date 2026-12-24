@@ -626,6 +626,40 @@ this file. An entry that breaks something a dependant relies on says
   stage that is not taken adds no distance" and the sets of the JAX modules
   and of the compiled C++.
 
+### A warm-up takes a target that is a kernel
+
+- **`warmuphmc_method` takes a `PureKernel` as `value_and_gradient`,** beside
+  the `BlackBoxKernel` that was all it took. The kernel has the inputs
+  `(position, control)` and the results `(logdensity, gradient)`, as for the
+  NUTS methods, and every form of the method has it inside: compiled Julia
+  needs no `gradient`, `resolved_kernel` needs no `bindings`, and an emitted
+  JAX module has no target to bind. `control` holds the chain's centring
+  controls, so a kernel has no input for a model's data. The manual says what
+  follows from that ("Warm-up schedules").
+- **Breaking for `fixed_dense_method`: both warm-ups check such a kernel when
+  they are built.** The builder declares the kernel's inputs as vectors of the
+  prototype's element type, which `jax_source` needs. It refuses a kernel with
+  another number of inputs or results, one that names them in the other order,
+  and one whose declared types do not hold a chain's vectors.
+  `fixed_dense_method` took a kernel before and checked none of this, and Julia
+  does not read the declared types when it runs a round. What to change: give
+  the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
+  and leave `types` out.
+- **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
+  NUTS module does, where that is not under the name `value_and_gradient`:
+  `None` for a kernel, and for a black box of another name that name. `bind`
+  ignores a name that the module does not ask for, and says nothing.
+  `rkm_bundle` binds the model under the name that the module says, and refuses
+  a module with `None`. The text of a module that takes `value_and_gradient`,
+  or has no target, is unchanged.
+- **Breaking: `rkm_bundle` refuses an export of an earlier version that does
+  not ask for the bundle's model.** That is a `fixed_dense_method` whose target
+  was a kernel, or either warm-up with a black box of another name than
+  `value_and_gradient`. A fit of the first, and of a black box with a JAX
+  function of its own, sampled that target and not the bundle's model, and
+  nothing said so. What to change: export the method again with a
+  `BlackBoxKernel` as `value_and_gradient`.
+
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:
