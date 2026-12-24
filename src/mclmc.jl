@@ -480,14 +480,16 @@ with the leapfrog and no accept step on a Gaussian target: there a variance
 `v` of the energy error per dimension goes with variances of the positions
 that are too large by the fraction `(v / 4)^(1/3)`, which is 5% at `5e-4` and
 1% at `4e-6` (Robnik, Cohn-Gordon and Seljak, arXiv:2412.08876, lemma 4.1 and
-table 2). On the one target that this package's tests measure, a correlated
-Gaussian of five coordinates, MCLMC with the default splitting had a tenth of
-that: the five variances were off by 2.2% on average at `5e-2`, where the
-scale gives 23%. At `5e-5` they were off by 0.25%, which is no more than the
-Monte Carlo error of that chain. The default `5e-4` is that paper's value for
-MCLMC. Check a result
-that matters against a chain with a smaller target, or against a sampler with
-an accept step.
+table 2). This package's tests hold the bias on one target, a correlated
+Gaussian of five coordinates, with the default splitting. At `5e-5`, where
+the scale gives 2.3%, a chain of 400,000 steps has its five variances off by
+less than 8% on average, each mean within 0.15 of its coordinate's standard
+deviation, and each entry of the covariance within 0.15 of the product of the
+two standard deviations. At `5e-2`, where the scale gives 23%, the variances
+are further off than at `5e-5`. These are the tolerances of the test, and no
+measurement of the bias. The default `5e-4` is that paper's value for MCLMC.
+Check a result that matters against a chain with a smaller target, or against
+a sampler with an accept step.
 
 The stages, of `n_step_size`, `n_scale` and `n_length` steps:
 

@@ -480,13 +480,21 @@ end
 #   covariance by at most sqrt(2 / n), both under 1.5%, the latter beside the
 #   bias: the 15% below is eight standard errors and more.
 #
-# What the first run found (24 December 2026, Julia 1.10.14): a step of 1.06 and
-# a decoherence length of 3.06, so 97_476 effective draws of the slowest square
-# where the estimate has 30_000 to 70_000; variances off by 0.25% on average,
-# where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25% is no more than
-# the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one variance, so at 5e-5
-# the bias is below what this chain resolves. Both tolerances held with more
-# room than the estimate gives them.
+# What the first run found (24 December 2026, Julia 1.10.14, RKM 0.1.95): a
+# step of 1.06 and a decoherence length of 3.06, so 97_476 effective draws of
+# the slowest square where the estimate has 30_000 to 70_000; variances off by
+# 0.25% on average, where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25%
+# is no more than the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one
+# variance, so at 5e-5 the bias is below what this chain resolves. Both
+# tolerances held in that run with more room than the estimate gives them.
+#
+# That run had the effective sample size of 0.1.95: numpyro's rule on one
+# chain, with Stan's bound. That estimator counted the 97_476. In the tuning's
+# third stage it also set the decoherence length of each of the two chains,
+# 3.06 for the one at 5e-5, so both percentages are of chains that ran with a
+# length it gave. The step size takes no effective sample size. After 0.1.95
+# `effective_sample_size` is the sum of MCMCDiagnosticTools (src/diagnostics.jl),
+# and no run of this set with it is recorded here.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
     started = time()
