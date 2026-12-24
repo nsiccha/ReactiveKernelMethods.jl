@@ -1765,43 +1765,6 @@ this file. An entry that breaks something a dependant relies on says
   broken where JAX does not take the state.
   `docs/src/samplers/warmup.md` says that no test has run it.
 
-### An update can write a named tuple in the argument of a call
-
-- `scale = gap_of((; low=low, high=high), scale)` in an update builds, for a
-  function of the module and for one given in `bindings`. Up to 0.1.95 the
-  definition of the kernel stopped with `syntax: invalid syntax ; low = low,
-  high = high`, whatever the function was. The way around it was a line of
-  its own, `ends = (; low, high)`, and `ends` in the call.
-- `(; low, high) = widened(ends, by)` builds too where `widened` is a
-  function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
-  build knew the shape of one number and of a plain tuple of numbers, and
-  only of numbers. Several numbers that a function returns together, plain or
-  under names, now have a shape also where it takes a named tuple of numbers.
-  As before, the function is not run for it and has to be pure.
-- One number that a function makes of a named tuple still has no shape of its
-  own. The build says so where the name is new, as in
-  `gap = gap_of((; low, high), scale)`: an earlier line starts the name,
-  `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
-- `a, b = widened(ends, by)`, which takes such a result by position, is not
-  built where `a` or `b` is a new name, as before. The build now says to take
-  the numbers by name. Where both names have a shape already, the text is
-  built as in 0.1.95.
-- An equation of a state can have such an argument too,
-  `width = gap_of((; low, high), scale)`. It needs such an example,
-  `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
-  gives it the shape of `scale`.
-- **Refused in words,** where the kernel's definition is read:
-  `ends = (; low, high)` as an equation of a state, which was the same syntax
-  error up to 0.1.95. Declare the fields, and write the named tuple where it
-  is used.
-- **Fixed: a named tuple without a `;` assigns nothing.**
-  `gap_of((low=low, high=high), scale)` is read as
-  `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
-  wherever it stands in a definition. Up to 0.1.95 the front end took `low`
-  and `high` for names that the text assigns. A state counted them among its
-  fields, and a free update that is given a record named `low` was refused in
-  words about `low = ...`.
-
 ### `transition!` binds a function that it is handed
 
 - **What a caller gets.** Hand the target over as it is:
@@ -2004,6 +1967,43 @@ this file. An entry that breaks something a dependant relies on says
   kept at it were stuck in 8 runs of 12. The docstring also says what few
   updates keep.
   `test/warmuphmc_inputs.jl` and `test/fixed_dense.jl` hold it.
+
+### An update can write a named tuple in the argument of a call
+
+- `scale = gap_of((; low=low, high=high), scale)` in an update builds, for a
+  function of the module and for one given in `bindings`. Up to 0.1.95 the
+  definition of the kernel stopped with `syntax: invalid syntax ; low = low,
+  high = high`, whatever the function was. The way around it was a line of
+  its own, `ends = (; low, high)`, and `ends` in the call.
+- `(; low, high) = widened(ends, by)` builds too where `widened` is a
+  function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
+  build knew the shape of one number and of a plain tuple of numbers, and
+  only of numbers. Several numbers that a function returns together, plain or
+  under names, now have a shape also where it takes a named tuple of numbers.
+  As before, the function is not run for it and has to be pure.
+- One number that a function makes of a named tuple still has no shape of its
+  own. The build says so where the name is new, as in
+  `gap = gap_of((; low, high), scale)`: an earlier line starts the name,
+  `gap = zero(scale)`, or `hints=(; gap=0.0)` gives an example.
+- `a, b = widened(ends, by)`, which takes such a result by position, is not
+  built where `a` or `b` is a new name, as before. The build now says to take
+  the numbers by name. Where both names have a shape already, the text is
+  built as in 0.1.95.
+- An equation of a state can have such an argument too,
+  `width = gap_of((; low, high), scale)`. It needs such an example,
+  `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
+  gives it the shape of `scale`.
+- **Refused in words,** where the kernel's definition is read:
+  `ends = (; low, high)` as an equation of a state, which was the same syntax
+  error up to 0.1.95. Declare the fields, and write the named tuple where it
+  is used.
+- **Fixed: a named tuple without a `;` assigns nothing.**
+  `gap_of((low=low, high=high), scale)` is read as
+  `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
+  wherever it stands in a definition. Up to 0.1.95 the front end took `low`
+  and `high` for names that the text assigns. A state counted them among its
+  fields, and a free update that is given a record named `low` was refused in
+  words about `low = ...`.
 
 ### More than eight results of a kernel under one name
 
