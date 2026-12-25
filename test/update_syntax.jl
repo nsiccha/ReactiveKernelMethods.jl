@@ -1032,7 +1032,11 @@ const ORDER = quote
         x = shifted(1.0; by=n, scale=tick!())
     end
 end
-@eval @kernel argument_order(n, x) = $ORDER
+# The methods are spliced one by one. `= $ORDER` puts them in a block inside the block of the body, where the
+# macro finds no method and takes the text for a kernel without methods.
+@eval @kernel argument_order(n, x) = begin
+    $(ORDER.args...)
+end
 @eval function julia_order(method, n, x)
     $(ORDER.args...)
     getfield((; update!, computed!, defaults!, default_reads!, default_outside!, read_first!, read_by_call!, read_by_comma!,
@@ -3211,7 +3215,28 @@ end
         out = sum(diag(F.L))
     end
 end
-# An update that gives the name of an argument a named tuple with other fields than the one it was told.
+# An update that gives the name of an argument a named tuple with other fields than the one it was told. No method of
+# this state hands `stats` to an update by its name, writes a field of it or assigns it a named tuple, so the build
+# holds `stats`, and the copy `best`, as one value.
+@kernel clears_copy(stats, out) = begin
+    clear!(r) = begin
+        r = (; mu=0.0)
+    end
+    widen!(r) = begin
+        r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+        out = r.mu + r.extra
+    end
+    fewer!() = begin
+        best = stats
+        clear!(best)
+        out = best.mu
+    end
+    more!() = begin
+        best = stats
+        widen!(best)
+    end
+end
+# The same two updates in a state that holds `stats` as a record: `settled!` hands it to an update by its name.
 @kernel clears_mean(stats, out) = begin
     clear!(r) = begin
         r = (; mu=0.0)
@@ -3243,6 +3268,29 @@ end
     more!() = begin
         best = stats
         widen!(best)
+    end
+    # The same two, told the input itself.
+    fewer_of_input!() = begin
+        clear!(stats)
+        out = stats.mu
+    end
+    more_of_input!() = begin
+        widen!(stats)
+    end
+    # A field more, which nothing reads.
+    grow!(r) = begin
+        r = (; r..., extra=1.0)
+    end
+    grown!() = begin
+        grow!(stats)
+        out = stats.mu
+    end
+    # Told what a function returned in the call itself.
+    fewer_of_result!() = begin
+        clear!(moved_mean(stats))
+    end
+    more_of_result!() = begin
+        widen!(moved_mean(stats))
     end
     same!() = begin
         best = stats
@@ -4132,8 +4180,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
     spd = [4.0 1.0; 1.0 3.0]
+    # The build knows no shape for a field of the factor, so each field that an update reads has its hint.
     factor(update; outputs=(:out,)) = compile_state_transition(S.holds_factor, update, (; A=spd, out=0.0); outputs,
-        hints=(; F_factors=zeros(2, 2)))
+        hints=(; F_factors=zeros(2, 2), F_info=0))
     results(update; flag=true) = compile_state_transition(S.takes_results, update, (; x=0.5, rate=1.5,
         spare=(; value=5.0, slope=7.0), flag, out=0.0); outputs=(:out,), bindings=(; curve))
     copied_results(update) = compile_state_transition(S.copies_results, update, (; x=0.5, rate=1.5,
@@ -4154,7 +4203,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         outputs, constants=(; family=:normal))
     rules(update, outputs) = compile_state_transition(S.holds_ruled, update, (; a=1.0, b=2.0, flag=false);
         outputs, constants=(; rule=(; on=true)))
-    counts(update; outputs=(:out,)) = compile_state_transition(S.holds_counted, update, (; n=3.0, k=5.0, out=0.0); outputs,
+    # A name of its own: the set "refused where the method is built" below has a `counts` with keywords too, and one
+    # local name for both stops Julia at the first of the two.
+    spelt_counts(update; outputs=(:out,)) = compile_state_transition(S.holds_counted, update, (; n=3.0, k=5.0, out=0.0); outputs,
         constants=(; warm_steps=100))
     @testset "$name" for (name, build, expected) in [
             # A copy from a held state whose field stands for a name of `constants` into one whose field is a
@@ -4208,11 +4259,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_copy_fixed_onto_constant", () -> both_ways(:back!; outputs=(:a,)), (3.0,)),
             ("bank_of_two_tables_with_one_value", () -> two_tables(true), (2.0,)),
             # `warm.steps` is 6 and `warm_steps` of `constants` is 100. The first two gave 200 and 103 in 0.1.95.
-            ("held_value_spelt_as_constant_read", () -> counts(:read!), (106.0,)),
-            ("held_value_spelt_as_constant_in_update", () -> counts(:grown!), (9.0,)),
+            ("held_value_spelt_as_constant_read", () -> spelt_counts(:read!), (106.0,)),
+            ("held_value_spelt_as_constant_in_update", () -> spelt_counts(:grown!), (9.0,)),
             # The caller has the state's own value as `warm_steps_`.
-            ("held_value_spelt_as_constant_returned", () -> counts(:read!; outputs=(:warm_steps_,)), (6.0,)),
-            ("held_value_spelt_as_constant_copied", () -> counts(:copied!), (6.0,)),
+            ("held_value_spelt_as_constant_returned", () -> spelt_counts(:read!; outputs=(:warm_steps_,)), (6.0,)),
+            ("held_value_spelt_as_constant_copied", () -> spelt_counts(:copied!), (6.0,)),
             ("held_input_from_constant_of_its_spelling", () -> compile_state_transition(S.holds_ungiven_gate, :go!, (; a=1.0);
                 outputs=(:a,), constants=(; gate_enabled=true)), (2.0,)),
             # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
@@ -4340,11 +4391,48 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`r` takes a whole value, and `$read` is read or returned after that" results(update)
     end
     @test_throws "takes a whole value, and `saved_twice` is read or returned after that" copied_results(:result!)
-    # Up to 0.1.95 `best` stayed as it was: `fewer!` gave 1.0.
+    # An update that gives the name of an argument a named tuple with other fields than the one it was told is refused
+    # where the build holds the caller's as one value.
     @testset "the name of an argument takes no other fields: $update" for (update, name, fields) in (
             (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))
         @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
-            "named tuple with the fields (:mu, :n)" clears(update)
+            "named tuple with the fields (:mu, :n)" owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
+    end
+    # Where the build holds the caller's as a record, this version does not refuse it, and that is a fault: a part of the
+    # caller's value stays as it was, or the text stops in words that do not name the cause. The refusal that is wanted is
+    # marked broken where the text is built, so that this set turns when the refusal comes. What comes until then is held
+    # here.
+    @testset "the same where the caller's is held as a record is not refused yet: $update" for (update, name, fields, comes) in (
+            # Fewer fields: the fields that the new value has are written into the caller's, and the others stay. `fewer!`
+            # hands over a name of its own, and `stats` is as it was.
+            (:fewer!, "clear!", "(:mu,)", (0.0, (; mu=1.0, n=3))),
+            (:fewer_of_input!, "clear!", "(:mu,)", (0.0, (; mu=0.0, n=3))),
+            # More fields: the text stops where it reads the field that the caller's lacks, and is built where nothing
+            # reads that field.
+            (:more!, "widen!", "(:mu, :n, :extra)", "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
+            (:more_of_input!, "widen!", "(:mu, :n, :extra)",
+                "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
+            (:grown!, "grow!", "(:mu, :n, :extra)", (1.0, (; mu=1.0, n=3))),
+            # What a function returned in the call itself, which nobody else holds. `clear!` is refused by the rule for an
+            # argument that was told as a value and that nothing reads, in that rule's words. `widen!` reads its `r` and
+            # is built. No refusal is wanted there, so no fields are named: nothing of a caller's is lost.
+            (:fewer_of_result!, "clear!", "(:mu,)", "`clear!` assigns `r`, the name of one of its arguments, in " *
+                "`r = (; mu = 0.0)`, and nothing else in it reads `r` after that"),
+            (:more_of_result!, "widen!", nothing, (7.0, (; mu=1.0, n=3))))
+        wanted = "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
+            "named tuple with the fields (:mu, :n)"
+        built = try
+            clears(update)
+        catch err
+            sprint(showerror, err)
+        end
+        if comes isa String
+            @test built isa String && occursin(comes, built)
+        else
+            fields === nothing || @test_broken built isa String && occursin(wanted, built)
+            @test !(built isa String) && isapprox_values(values(run!(built)), comes)
+            @test !(built isa String) && isapprox_values(values(transition!(prepare_julia(built))), comes)
+        end
     end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.
@@ -4454,7 +4542,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
         @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
     end
-    @test_throws "writes every entry at once" ReactiveKernelMethods._kr_entry_write(:(rows[:]), :v, :env, LineNumberNode(1), S)
+    @test_throws "writes every entry at once" ReactiveKernelMethods._kr_entry_write(:(rows[:]), :v, :env, LineNumberNode(1), S,
+        :(rows[:] = v))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
     @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))

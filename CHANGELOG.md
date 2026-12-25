@@ -942,30 +942,49 @@ this file. An entry that breaks something a dependant relies on says
     a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number or
     an array is handed over in a copy, as before.
 - **Breaking: such an assignment has to have the fields of the named tuple
-  that was told.** `r = (; mu=0.0)` in an update that was told one with `mu`
-  and `n` is refused where the build holds the caller's as one value. Up to
-  0.1.95 it changed a copy, and the caller's `mu` stayed as it was. Assign
-  the field, `r.mu = 0.0`, or give the new value a name of its own. The same
-  for a named tuple with a field that a table of `constants` fixes. An
-  argument that the call leaves out is the update's own, and takes any
-  fields, unless its default names a named tuple (see the next entry).
+  that was told, where the build holds the caller's as one value.**
+  `r = (; mu=0.0)` in an update that was told one with `mu` and `n` is
+  refused there, and so is one with a field more. Assign the field,
+  `r.mu = 0.0`, or give the new value a name of its own.
+  - **Which case a text is.** The build holds an input as one value where no
+    method of the state hands it to an update by its name, writes a field of
+    it or assigns it a named tuple, and `constants` fixes no field of it. A
+    copy of such an input is one value too: in `best = stats; clear!(best)`
+    the call is refused. Where one method of the state does one of the
+    three, the input and its copies are records in every method of the
+    state. Handing over the input itself, `clear!(stats)`, is such a method,
+    so that call is not refused in any state.
+  - **A fault of 0.1.96: where the build holds the caller's as a record, or
+    `constants` fixes a field of it, the text is not refused,** and nothing
+    says that the caller's value, or a part of it, stays as it was. A later
+    version refuses these texts too. Write them now as the refusal asks.
+    - With fewer fields, the fields that the new value has are written into
+      the caller's and the others stay: after `clear!(stats)`, `stats` is
+      `(mu = 0.0, n = 3)`.
+    - With more fields, the text stops where it reads the field that the
+      caller's lacks, in words that name the field and not the cause ("no
+      reactive field extra declared by the state kernel"). Where nothing
+      reads that field, as with `r = (; r..., extra=1.0)`, the text is built
+      and the caller's is as it was.
   - A named tuple that a function returned in the call itself, as in
-    `clear!(moments(x))`, is refused too. Nobody else holds it, and 0.1.95
-    was right there. Give the new value a name of its own.
-  - **Three such texts are still built in 0.1.96, as in 0.1.95, and nothing
-    says that the caller's value, or a part of it, stays as it was.** A later
-    version will refuse them. Give both named tuples the same fields.
-    - Where the build holds the caller's as a record, `r = (; mu=0.0)`
-      writes `mu` and leaves `n`, and `r = (; r..., extra=1.0)` leaves out
-      `extra`.
-    - Where the caller's is a record with a field that `constants` fixes, and
-      the new one has another fixed value there or a value of the run, `r`
-      is a record of the update's own from there on. The caller's stays as
-      it was.
+    `clear!(moments(x))`, is held by nobody else. An update that assigns `r`
+    and does not read it again is refused there by the rule for an argument
+    that was told as a value, in that rule's words ("nothing else in it reads
+    `r` after that"). One that reads `r` after the assignment is built, also
+    with other fields.
+  - An argument that the call leaves out is the update's own, and takes any
+    fields, unless its default names a named tuple (see the next entry).
+  - **Two more such texts are built, and nothing says that the caller's value
+    stays as it was.** A later version will refuse them.
+    - Where the caller's is a named tuple with a field that `constants`
+      fixes, and the new value has that field too, `r` is a record of the
+      update's own from the assignment on: with another fixed value there,
+      with a value of the run, and with the same value. The caller's stays
+      as it was.
     - Where a state that another state holds assigns the name of an input,
-      and was given a named tuple there that the build holds as one value
-      and that is no input of the method, a named tuple with other fields is
-      the state's own from there on. The holder's stays as it was.
+      and was given there a named tuple that an equation of its holder
+      makes, the new named tuple is the state's own from the assignment on,
+      with the same fields or with others. The holder's stays as it was.
 - **Breaking: a default that names a named tuple is that named tuple** where
   the update writes it, as if the call had been told it. A stream and a phase
   point count as named tuples. The argument had a copy up to 0.1.95.
@@ -1470,6 +1489,13 @@ this file. An entry that breaks something a dependant relies on says
 - A call of a Julia function with a draw or a step in a positional argument and
   anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
   Julia's "invalid syntax" where the text was defined.
+  - Not where a keyword also stands before the `;`, as in
+    `f(k=randn(rng), randn(rng); scale=2)`. That call still stops with Julia's
+    "invalid syntax" where the text is defined, with a draw or without one, in
+    an update and in an equation of a state: ReactiveKernels 0.2.267, which
+    this package pins, writes a call that has a keyword before the `;` and one
+    after it with two parts after a `;`. The call of an update with both
+    builds, because this package writes that call itself.
 - A value that `constants` fixes can stand before a step in one expression, as
   in `bucket.rounds * step!(a)`. The build refused it.
 
