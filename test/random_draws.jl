@@ -889,6 +889,18 @@ end
         x += noise_by_update(made)
         drawn = made.counter
     end
+    # The draw is from the stream that the line before it gives the name, and nobody else has that one.
+    noise_anew(r) = begin
+        low = r.counter
+        r = noted
+        z = randn(r)
+        return low + r.counter * z
+    end
+    own_anew!() = begin
+        made = stream_at(n)
+        x = noise_anew(made)
+        drawn = made.counter
+    end
 end
 part_alike(update; kw...) = compile_state_transition(draws_part_alike, update, (; noted=random_stream(3), x=.5, n=1, drawn=0);
     outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
@@ -919,6 +931,13 @@ end
         (:own_by_update!, "noise_by_update")), kw in ((;), (; hints=(; made=random_stream(0))))
     @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a stream. " *
         "Give the new value a name of its own" part_alike(update; kw...)
+end
+@testset "a method without `!` draws from the name of an argument after it gave the name another stream" begin
+    step = part_alike(:own_anew!)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ 1 + 2 * random_normal(3, 1)
+        @test out.drawn == 1
+    end
 end
 @testset "a draw from an argument whose default names another argument" begin
     @test_throws "`randn` in `kick_again!` draws from an argument that holds a copy of" part_alike(:again!)
