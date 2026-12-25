@@ -2791,8 +2791,8 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...),of),written)
     thunk(body) = Expr(:->,Expr(:tuple),body)
     # An arm of an arm is said as an arm of the author's statement, which is the first that was split.
-    whole, made = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
-    arm(value) = with(value,Expr(:kr_arm,whole,value,made...))
+    whole, names = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
+    arm(value) = with(value,Expr(:kr_arm,whole,value,names...))
     _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
         thunk(arm(_strip_block(node.args[2]))),thunk(arm(_strip_block(node.args[3]))),thunk(written))
 end
