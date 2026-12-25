@@ -4439,7 +4439,33 @@ const ARGUMENT_TEXTS = (;
             total = zero(x)
             total = sum(x) > 0 ? times_sum(v=x) : x
         end
+    end)),
+    # The other places that the refusal of a keyword does not reach: the right of an `&&` on a computed condition, a loop
+    # and a function of the statement, and a kernel that is defined below the text.
+    keyword_after_and=argument_text(:(@kernel keyword_after_and(x) = begin
+        go!() = begin
+            total = sum(x) > 0 && sum(times_sum(v=x)) > 0
+        end
+    end)),
+    keyword_in_loop=argument_text(:(@kernel keyword_in_loop(x) = begin
+        go!() = begin
+            total = sum(k * sum(times_sum(v=x)) for k in 1:3; init=0.0)
+        end
+    end)),
+    keyword_in_function=argument_text(:(@kernel keyword_in_function(x) = begin
+        go!() = begin
+            total = map(u -> u * sum(times_sum(v=x)), x)
+        end
+    end)),
+    keyword_of_a_kernel_below=argument_text(:(@kernel keyword_of_a_kernel_below(x) = begin
+        go!() = begin
+            total = times_below(v=x)
+        end
     end)))
+# The kernel that `keyword_of_a_kernel_below` calls.
+argument_text(:(@kernel times_below(v) = begin
+    lower = v .* 2
+end))
 # A kernel with a keyword of its own, defined as the texts are. ReactiveKernels takes no call of such a kernel where
 # it puts the kernel's equations in the place of the call, with the keyword or by position.
 const KEYWORD_KERNEL = argument_text(:(@kernel stretches(x; factor=2.0) = begin
@@ -6493,6 +6519,14 @@ end
     refused("among a state's equations a named tuple of names is given to one name, as in `ends = (; low, high)`, " *
         "and not to `ends.both`", :(@kernel holder(low, high) = begin
             ends.both = (; low, high)
+            go!() = begin
+                low = high
+            end
+        end))
+    # The same in an arm of a choice that the build may know: each arm is an equation of its own.
+    refused("among a state's equations a named tuple of names is given to one name, as in `ends = (; low, high)`, " *
+        "and not to `ends.both`", :(@kernel holder(low, high, other, wide) = begin
+            ends.both = wide ? (; low, high) : other
             go!() = begin
                 low = high
             end

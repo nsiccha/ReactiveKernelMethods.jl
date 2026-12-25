@@ -157,7 +157,7 @@ code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
 ```
 
-`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. In a method built by `reactive_nuts_method` it has not, as said above.
+`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
 ## Another implicit step for Riemannian HMC
 
