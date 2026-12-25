@@ -128,7 +128,7 @@ function single_part(T, rule)
         return
     end
     for metric in (:diagonal, :dense), mode in (:native, :injected)
-        for (tname, d, step, D) in ((:gauss, 1, 0.9, 3), (:gauss, 3, 0.35, 6), (:gauss, 3, 0.35, 0), (:gauss, 5, 0.02, 4),
+        for (tname, d, step, D) in ((:gauss, 1, 0.9, 3), (:gauss, 3, 0.35, 6), (:gauss, 3, 0.35, 1), (:gauss, 5, 0.02, 4),
                 (:funnel, 4, 0.6, 6), (:quartic, 2, 1.7, 5), (:gauss, 2, 2.5, 1))
             single(T, rule, metric, mode, false, tname, d, step, D, tname === :funnel ? 60 : 25)
         end

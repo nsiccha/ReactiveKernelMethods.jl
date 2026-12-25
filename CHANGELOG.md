@@ -94,8 +94,11 @@ In the warm-up:
 
 In NUTS:
 
-- **A depth limit of 0 is refused** by every entry that builds a tree.
-- **Low-rank `metric_directions` that are not orthonormal are refused.** A
+- **A depth limit of 0 is refused** among the prototypes with which a method is
+  built, also where they only fix types, and by the C++ and JAX entries. A call
+  of a prepared transition or segment is not asked.
+- **Low-rank `metric_directions` that are not orthonormal are refused** among
+  these prototypes too, and by the C++ entries of a segment and of a search. A
   column that is not used is zero, as before.
 
 What each of the first five meets is counted on the tree of this version, by
@@ -2755,15 +2758,22 @@ the write, and `var` is gone without a word. The same for a spread, as in
 
 ### NUTS refuses a depth limit of 0
 
-- **Breaking: `max_depth = 0` is refused** by `reactive_nuts_prototypes`,
-  `nuts_segment_prototypes`, the C++ entries of a transition and of a segment
-  (status 1), `pack_inputs` of an emitted JAX module and `bind_nuts` of
-  `rkm_nuts`. All of these took it up to 0.1.96. The transition then took no
-  step: it stayed where it was and returned `NaN` as its acceptance rate,
-  which a segment that adapts gave on to its step size. The warm-ups and the
-  entry of one leaf refused it already, and DynamicHMC does.
+- **Breaking: `max_depth = 0` is refused** by `reactive_nuts_state`,
+  `reactive_nuts_prototypes`, `nuts_segment_prototypes`, the entries of a
+  transition and of a segment as a kernel (`nuts_transition_kernel`,
+  `nuts_segment_kernel`) and in C++ (status 1), `pack_inputs` of an emitted
+  JAX module and `bind_nuts` of `rkm_nuts`. All of these took it up to 0.1.96.
+  The transition then took no step: it stayed where it was and returned `NaN`
+  as its acceptance rate, which a segment that adapts gave on to its step size.
+  The warm-ups and the entry of one leaf refused it already, and DynamicHMC
+  does.
   - The refusal names the range, `max_depth must be in 1:62`, also for a limit
     that is too large. `bind_nuts` had no upper limit of its own.
+  - The examples from which a kernel or a C++ source is built only fix types,
+    and a limit of 0 among them is refused too. This is the one class of texts
+    that ran right and is refused.
+  - Not asked, as before: the inputs of a call of a prepared transition or
+    segment, and `assign!(state, :max_depth, 0)`. Both still give `NaN`.
   - What to change: a depth limit of at least 1. A chain that is not to move
     needs no transition.
   - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
@@ -2783,13 +2793,20 @@ the write, and `var` is gone without a word. The same for a spread, as in
     metric's along any of the columns. How much an error of the columns matters
     depends on `metric_variances`, about that error times the larger of `S`
     and `1 / S`. With the `Q` of a QR in single precision and variances
-    between 1e-4 and 1e4 the variance is 0.2 % off.
+    between 1e-4 and 1e4 the variance is up to about 0.2 % off, for 3000 ×
+    100, by a calculation in plain Julia.
   - The C++ entries of a segment and of a search ask the same of each call and
     return status 1. The kernels that another method binds
     (`nuts_segment_kernel`, `nuts_step_size_search_kernel`,
-    `nuts_advance_kernel`) check the shapes alone, as before.
+    `nuts_advance_kernel`) check the shapes alone, as before. So does a call
+    of a prepared segment, which can be given new directions each time.
+  - The examples from which a kernel or a C++ source is built only fix types,
+    and random directions among them are refused too, unless every variance is
+    1: the metric is then the diagonal one. This is the one class of texts that
+    ran right and is refused.
   - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
-    these directions.
+    these directions. In an example that only fixes types, columns of zeros
+    will do.
 
 ## 0.1.96
 

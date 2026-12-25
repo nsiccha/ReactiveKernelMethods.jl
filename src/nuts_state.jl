@@ -770,8 +770,9 @@ _nuts_metric_of(graph::MethodGraph) = haskey(graph.index, _LOWRANK_METRIC) ? :lo
     end
     errors
 end
-# What is allowed. The `Q` of a QR in single precision has 0.2 % with variances
-# between 1e-4 and 1e4.
+# What is allowed. The `Q` of a QR in single precision with variances between
+# 1e-4 and 1e4 had 0.17 % for 3000 × 100 and 0.02 % for 1000 × 20, by a
+# calculation in plain Julia.
 const _MOMENTUM_ERROR = 0.01
 function _check_directions(U::AbstractMatrix, S::AbstractVector)
     errors = _momentum_errors(U, S)
