@@ -3420,6 +3420,14 @@ end
         out = mean_of(kept_a)
     end
 end
+# The same order for a phase point: `init` is no phase point yet where `init.logdensity` is read.
+@kernel point_read_above(q, p, stepsize, target) = begin
+    level = init.logdensity
+    init = point(q, p, target)
+    step!() = begin
+        leapfrog!(init; stepsize)
+    end
+end
 # A state that gives the name of its input the fields that it has, with another value in `n`. The test fixes `n` of the
 # holder's `stats` with `constants`.
 @kernel recounts_given(a) = begin
@@ -4615,6 +4623,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws above owned(S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     @test_throws above owned(S.holds_shrunk_dotted_above, :fewer!,
         (; kept=(; a=(; mu=2.0, n=5)), kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    # The same for a phase point. The second call gives `hints` for `init`, as the build of `two_ends` above does: a
+    # wrong build would read `logdensity` of that example, as a field of another value under the name `init`.
+    point_above = "`init.logdensity` is read above the line `init = ...` that makes `init` a phase point here. There " *
+        "`init` is no phase point yet, so the dot would read a field of another value under the name `init`, and not " *
+        "the phase point's. Write `init = ...` above the first line that reads a field of it"
+    @test_throws point_above compile_state_transition(S.point_read_above, :step!, (; phase..., stepsize=h);
+        bindings, outputs=(:level,))
+    @test_throws point_above compile_state_transition(S.point_read_above, :step!, (; phase..., stepsize=h);
+        bindings, hints=(; init=hints), outputs=(:level,))
     # The same for a named tuple that an equation of the holder makes, where `hints` says its fields. Without `hints`
     # the build does not know that the value there is a named tuple, and the name would stand for one of the state's
     # own whatever its fields are, so the same fields are refused there too: `whole!` of `holds_computed`, which is
