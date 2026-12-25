@@ -58,6 +58,8 @@ In the text of a kernel or of a state:
 - **A name that holds a named tuple takes one with other fields only where
   the update owns the name,** and a name that holds one value takes no named
   tuple under a condition or in a loop that the run decides.
+- **A name that holds a named tuple takes no one value,** as what a function
+  of the module returned, or a number.
 
 In what is made of a built method:
 
@@ -85,7 +87,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last six of the same list meets is counted in its section.
+What each of the last seven of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -567,7 +569,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1306 texts in `src`, `ext` and `test`
+    without it, and for each of the 1311 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1574,8 +1576,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1391 texts under `@kernel` in this repository, with
-1765 methods of states and 232 free updates. Outside the tests these are
+Julia's parser finds 1396 texts under `@kernel` in this repository, with
+1792 methods of states and 234 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2308,6 +2310,57 @@ owns the name, and the line is refused where it does not.
     sections above, which come first.
   - A copy between two values that are no named tuples, as two arrays, is
     not asked.
+
+### A name that holds a named tuple takes no one value
+
+Where a name holds a named tuple whose fields the build knows, it holds each
+field as a value of its own. A line that gives the name one value then gave
+that value to the fields, by position:
+
+```julia
+t = (; mu=0.0)
+t = one_mean(x)      # a function of the module, which returns (; mu=...)
+out = t.mu
+```
+
+In a run of 0.1.96 `out` is the whole named tuple `(mu = 2.0,)`, without a
+word, where Julia gives 2.0. With two fields the same run stops while the
+method is built, with a `BoundsError` that names no line of the text.
+
+- **Breaking: the line is refused when the method is built.** "`t =
+  one_mean(x)` in `one_field!` gives one value to `t`, which holds a named
+  tuple with the fields (:mu,). The build does not know the fields of that
+  value, so it cannot write them there. Give the value a name of its own, as
+  `t_made`, and where it is a named tuple with these fields, write
+  `t = (; mu=t_made.mu)`".
+  - One value is what a function of the module returned, an expression, a
+    number, an entry of an array, what a function of `bindings` returned that
+    names no results, or a name of whose value the build knows no fields.
+  - The same for a target with a dot, as `pair.low = one_mean(x)`, for one of
+    several targets, for an input that is held by its fields, and for a state
+    that another state holds.
+  - The same where one `return` of a method gives a named tuple and another
+    one gives such a value. The words then show the value, since the text has
+    no name for what the method returns.
+  - **A text that Julia runs is refused with it.** `t = one_mean(x)` is right
+    in Julia, and so is an update that begins with that line, gives `t` a
+    named tuple after it, and is called twice in one method: `t` keeps the
+    named tuple between the two calls. What to change is in the words: one
+    more name, and the fields written out.
+  - What to change where the value is no named tuple, as a number: give it
+    another name. Julia stops at the next read of `t.mu`, and by reading its
+    source 0.1.96 gave the number to the field.
+- What stays as it was.
+  - A value of which the build knows that it is a named tuple with these
+    fields is written, as what an update returned, or a name with `hints`.
+  - `r = f(x)`, where `f` is a function of `bindings` that names its results,
+    writes these results.
+  - A name that holds one value takes another one.
+- No text has the form. Julia's parser finds no line outside the tests that
+  gives one value to a name which the same text gives a named tuple, or which
+  an equation of the state makes a state. Nor does it find one in the tests
+  of 0.1.96: four lines there read an entry of a bank into such a name, and
+  one calls a function that names its results, and both are as before.
 
 ## 0.1.96
 

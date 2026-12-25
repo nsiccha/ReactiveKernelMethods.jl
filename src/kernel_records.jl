@@ -823,6 +823,44 @@ Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbo
         "The state that holds this one would read the old value. Give the named tuple a name of its own"))
 end
 
+# `t = f(x)`, where `t` holds a named tuple whose fields the build has each as a quantity, and the right side gives one
+# value: what a function of the module returned, an expression, a number, an entry of an array, or a name of whose value
+# the build knows no fields. Up to 0.1.96 its value went to the fields by position: with one field that field took the
+# value whole, without a word, and with two the build stopped with a `BoundsError` that names no line.
+# A value of which the build knows that it is a named tuple with fields is stored (`_kernel_store!`).
+# `line` has the line in the author's words, its right side and its `targets`. A function that names its results gives
+# one value for each field, and is asked where the build knows the function (`_kernel_result_slots`).
+Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tuple), @nospecialize(line::Tuple))
+    for i in 1:nfields(targets)
+        target = getfield(targets, i)
+        held = target isa _Name ? _kernel_ref(s, target.name) : target
+        held isa NamedTuple && throw(ArgumentError(_one_value_said(s, held, line[1], line[2], line[3][i])))
+    end
+end
+Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTuple), said::String, value::String,
+        name::String)
+    update, fields = _kernel_update(s), fieldnames(typeof(held))
+    within = isnothing(update) ? "" : " in `$(update.name)`"
+    _holds_state(s, held) && return "$said$within gives one value to `$name`, a state with the fields $fields. The build " *
+        "does not know that the value has these fields, so it cannot write them there. Assign the fields that are meant " *
+        "one by one, or give the value a name of its own"
+    unknown = "The build does not know the fields of that value, so it cannot write them there."
+    taken(x) = "(; " * join(("$f=$x.$f" for f in fields), ", ") * ")"
+    named = Base.isidentifier(value)
+    # A name of the syntax pass, as that of what a method returns, is none of the author's, and has no line to write.
+    if !isnothing(update) && _said_local(update.name, update.made, Symbol(name)) !== Symbol(name)
+        advice = named ? "Where `$value` is a named tuple with these fields, write `$(taken(value))` in its place" :
+            "Give the value a name of its own, as `made = $value`, and where it is a named tuple with these fields, " *
+            "write `$(taken("made"))` in its place"
+        return "`$value`$within is one value, in a place that holds a named tuple with the fields $fields. $unknown $advice"
+    end
+    made = last(split(name, '.')) * "_made"
+    advice = named ? "Where `$value` is a named tuple with these fields, write `$name = $(taken(value))`" :
+        "Give the value a name of its own, as `$made`, and where it is a named tuple with these fields, write " *
+        "`$name = $(taken(made))`"
+    "$said$within gives one value to `$name`, which holds a named tuple with the fields $fields. $unknown $advice"
+end
+
 # Assign records and ordinary values together, from the values held before. `said` is the left side as the text has
 # it where the line itself makes the named tuple (`_kernel_literal!`), and empty for every other store. `left` and
 # `right` are the two sides of a line between names as the text has them, for the words of a refusal.

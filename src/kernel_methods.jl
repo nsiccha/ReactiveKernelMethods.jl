@@ -1952,20 +1952,23 @@ Base.@nospecializeinfer function _kernel_bound_record(s, home, @nospecialize(des
 end
 
 Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple),
-        @nospecialize(target=nothing), home=s)
+        @nospecialize(target=nothing), home=s, @nospecialize(line=nothing))
     actual = _kernel_called(s,name)::Symbol
     getfield(s.bindings,actual) isa Union{_KernelRoutine,_KernelLayer} && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
-    _kernel_bound_kernel(s,home,derived,dest,name,actual,_sampler_binding(actual,getfield(s.bindings,actual)),args,target)
+    _kernel_bound_kernel(s,home,derived,dest,name,actual,_sampler_binding(actual,getfield(s.bindings,actual)),args,target,
+        line)
 end
 
-# The call of the bound `kernel` that `name` stands for, whose hint is that of `actual`.
+# The call of the bound `kernel` that `name` stands for, whose hint is that of `actual`. `line` is the author's line for
+# one target of an update (`_check_one_value`), which takes the results of a function that names them and no one value.
 Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospecialize(dest), name, actual::Symbol,
-        @nospecialize(kernel), @nospecialize(args::Tuple), @nospecialize(target))
+        @nospecialize(kernel), @nospecialize(args::Tuple), @nospecialize(target), @nospecialize(line=nothing))
     if _names_results(kernel)
         derived || return _kernel_bound_record(s,home,dest,target,name,actual,kernel,args)
         dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
     end
+    isnothing(line) || _check_one_value(s,(target,),line)
     called = kernel
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
@@ -2237,13 +2240,14 @@ _kernel_passed_keywords(f) = throw(ArgumentError(
     "$f is given a function of `bindings`, and such a call takes its arguments by position; write them without keywords"))
 
 # `dest = f(args...)` in an update, for an `f` of `_kernel_calls_named`. `home`
-# is the scope of the statement and `s` the scope its arguments were computed in.
+# is the scope of the statement and `s` the scope its arguments were computed in. `line` is that of
+# `_kernel_bound_kernel`.
 Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @nospecialize(dest), f::Symbol,
-        @nospecialize(args::Tuple), @nospecialize(target))
+        @nospecialize(args::Tuple), @nospecialize(target), @nospecialize(line))
     operands = Any[args...]
     passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
-    bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home)
+    bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home,line)
     actual = bound ? _kernel_called(s,f)::Symbol : f
     given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,caller,f)
     # A kernel given in `bindings` arrives with its inputs and results chosen.
@@ -2254,12 +2258,12 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
         have = Symbol[something(have,getfield(spec,:have_names))...]
         results = Tuple(getfield(spec,:want_names))
         want = something(want,length(results) == 1 ? only(results) : NamedTuple{results}(results))
-        any(passed) && return _kernel_passed_call(s,home,dest,target,f,spec,have,want,operands)
-        return _kernel_bound_kernel(s,home,false,dest,f,actual,PureKernel(spec; have=Tuple(have),want),args,target)
+        any(passed) && return _kernel_passed_call(s,home,dest,target,f,spec,have,want,operands,line)
+        return _kernel_bound_kernel(s,home,false,dest,f,actual,PureKernel(spec; have=Tuple(have),want),args,target,line)
     end
     # Any other function of `bindings` arrives as it was given.
     given isa BlackBoxKernel && return _kernel_filled_call(s,home,dest,target,f,actual,
-        getfield(getfield(given,:native),:callable),operands,passed)
+        getfield(getfield(given,:native),:callable),operands,passed,line)
     throw(ArgumentError("$f is given a function of `bindings`, which a kernel defined with `@kernel` can take, " *
         "and a derivative kernel of ReactiveKernels given in `bindings`; $f is " *
         (isnothing(given) ? "neither in `bindings` nor a kernel of $caller" : "a $(nameof(typeof(given)))")))
@@ -2270,7 +2274,8 @@ end
 # call of `f` is the bound call, and `y` takes the value they have now. Several
 # results are a record, as those of any kernel that an update calls by name.
 Base.@nospecializeinfer function _kernel_passed_call(s, home, @nospecialize(dest), @nospecialize(target), f::Symbol,
-        spec::ReactiveKernels.KernelSpec, have::Vector{Symbol}, @nospecialize(want), operands::Vector{Any})
+        spec::ReactiveKernels.KernelSpec, have::Vector{Symbol}, @nospecialize(want), operands::Vector{Any},
+        @nospecialize(line))
     ctx = s.source
     # The names the update reads the results by, and the kernel's own for them.
     ports = want isa Symbol ? Any[want] : Any[want...]
@@ -2291,6 +2296,7 @@ Base.@nospecializeinfer function _kernel_passed_call(s, home, @nospecialize(dest
     stem = _free_slot(ctx,Symbol("#passed",length(ctx.index)+1))
     results = Symbol[get!(names,_field_id(spec,getfield(spec,:ports)[w]),Symbol(stem,:_,w)) for w in want]
     if length(want) == 1
+        isnothing(line) || _check_one_value(s,(target,),line)
         length(_source_names(ctx,dest)) == 1 || throw(ArgumentError(
             "$f returns $(only(want)), but the call assigns $(length(_source_names(ctx,dest))) names"))
         _attach_kernel!(ctx,spec,(; functions...); requested=want,names,prefix=stem)
@@ -2316,8 +2322,9 @@ _kernel_function(@nospecialize(x)) = x isa PureKernel ? getfield(x,:prepared) :
 # the functions and has the other arguments as its inputs. Its results are
 # read by position, and `hints` for `f` describe them as for any bound function.
 Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest), @nospecialize(target), f::Symbol,
-        actual::Symbol, @nospecialize(callable), operands::Vector{Any}, passed::Vector{Bool})
+        actual::Symbol, @nospecialize(callable), operands::Vector{Any}, passed::Vector{Bool}, @nospecialize(line))
     ctx = s.source
+    isnothing(line) || _check_one_value(s,(target,),line)
     all(a -> a isa Symbol,operands) || throw(ArgumentError(
         "$f is given a function of `bindings`, and one of its other arguments is a group of values; give it one value for each"))
     named = Pair{Symbol,Any}[:called => callable]
@@ -2796,6 +2803,25 @@ function _kr_unplaced_said(call::Expr, inputs::Vector{Symbol}, own::Vector{Symbo
         "takes its arguments by position",line isa LineNumberNode ? _place_said(line) : "","\n",advice)
 end
 
+# What `_check_one_value` asks of a line of an update, as code: the targets that can hold a named tuple, and the line in
+# the author's words, with its right side and the targets. `nothing` where no target can: an entry of an array, and a
+# name of the build's making for a part of the line.
+function _kr_one_value(lhs, said, env)
+    targets = _kr_whole_targets!(Any[],lhs)
+    isempty(targets) && return nothing
+    line = Expr(:tuple,_said_where(_kr_written(said)),_statement_said(_kr_written(last(_said_built(said).args))),
+        Expr(:tuple,string.(targets)...))
+    (_kr_targets(targets,env),line)
+end
+function _kr_whole_targets!(targets, lhs)
+    if Meta.isexpr(lhs,:tuple)
+        foreach(a -> _kr_whole_targets!(targets,a),lhs.args)
+    elseif _is_dotted_name(lhs) && !(lhs isa Symbol && startswith(String(lhs),'#'))
+        push!(targets,lhs)
+    end
+    targets
+end
+
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
     if derived && _is_record(rhs)
@@ -2822,6 +2848,11 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
     r = _kr_expr(rhs,env,caller)
     asked = _kr_asked(rhs,said,line,caller)
     equation = _src_assignment(ctx,l,r,derived,line,caller)
+    # The value of the line is one, however many fields a target has. A call by a name can give several: that of a
+    # function which names its results, for which the build asks where it knows the function (`_kernel_named_call`).
+    one = derived ? nothing : _kr_one_value(lhs,said,env)
+    checked(code) = isnothing(one) ? code : Expr(:block,_kr_call(:_check_one_value,env,one...),code)
+    equation = checked(equation)
     fallback = _kr_when_defined(equation,asked,env,caller)
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
         f,args... = rhs.args
@@ -2856,13 +2887,16 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         dest = _src_name(_kr_expr(lhs,scope,caller; target=true))
         target = lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,scope) : nothing
         bound = derived ? _kr_call(:_kernel_bound_call,scope,true,dest,QuoteNode(f),Expr(:tuple,operands...),target) :
-            _kr_call(:_kernel_named_call,scope,env,caller,dest,QuoteNode(f),Expr(:tuple,operands...),target)
+            _kr_call(:_kernel_named_call,scope,env,caller,dest,QuoteNode(f),Expr(:tuple,operands...),target,
+                isnothing(target) || isnothing(one) ? nothing : last(one))
         call = if isempty(temps)
             :(let $scope=$env; $bound; end)
         else
             _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,prelude...,bound)),env,
                 QuoteNode(Tuple(temps)),QuoteNode(ntuple(_ -> nothing,length(temps))))
         end
+        # Several targets take the results by position, one each.
+        isnothing(target) && (call = checked(call))
         return :($named_here ? $call : $fallback)
     end
     fallback
@@ -2930,8 +2964,8 @@ _kr_place(line::LineNumberNode) = isnothing(line.file) ? "" : "$(line.file):$(li
 _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,env) for t in targets)...)
 
 # An assignment between names moves whole records where they stand for one.
-# Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same.
-function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
+# Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same. `said` is that of `_kr_assign`.
+function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs))
     # `leaf = (; position = z.position, error)` in a state's equations puts
     # quantities under one name. Nothing is copied.
     if derived && lhs isa Symbol && _is_record(rhs)
@@ -2970,12 +3004,12 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
         # Entries of an array are written one by one, after every value is read.
         scope = gensym(:entries)
         held = [gensym(:entry) for _ in targets]
-        steps = [[_kr_assign_leaf(n,v,scope,line,caller,false) for (n,v) in zip(held,values)];
-            [_kr_assign_leaf(t,n,scope,line,caller,false) for (t,n) in zip(targets,held)]]
+        steps = [[_kr_assign_leaf(n,v,scope,line,caller,false,said) for (n,v) in zip(held,values)];
+            [_kr_assign_leaf(t,n,scope,line,caller,false,said) for (t,n) in zip(targets,held)]]
         _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
             QuoteNode(Tuple(held)),QuoteNode(ntuple(_ -> nothing,length(held))))
     else
-        _kr_assign(lhs,Meta.isexpr(rhs,:tuple) ? Expr(:tuple,values...) : only(values),env,line,caller,false)
+        _kr_assign(lhs,Meta.isexpr(rhs,:tuple) ? Expr(:tuple,values...) : only(values),env,line,caller,false,said)
     end
     items = filter(v -> Meta.isexpr(v,:ref),[targets; values])
     # `x[1]` can be an entry of an array or of a tuple of records.
@@ -3168,11 +3202,12 @@ function _kr_block(x, env, line, caller, derived)
                 end
             end
             function plain()
-                whole = _kr_names_assignment(x.args...,env,line,caller,derived)
+                said = _kr_said(Expr(:(=),x.args...),of)
+                whole = _kr_names_assignment(x.args...,env,line,caller,derived,said)
                 isnothing(whole) || return whole
                 instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
                 isnothing(instance) || return instance
-                _kr_assign(x.args...,env,line,caller,derived,_kr_said(Expr(:(=),x.args...),of))
+                _kr_assign(x.args...,env,line,caller,derived,said)
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
