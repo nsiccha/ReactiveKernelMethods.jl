@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### One name and a comma on the left of an assignment
+
+- **Breaking, and refused where the definition is read:** `a, = f(x)` and
+  `(a,) = f(x)` in an update, in a method of a state, and in an equation of a
+  state whose right side is no call. In Julia `a` is the first entry of what
+  stands on the right. Up to 0.1.96 such a line was read as `a = f(x)`, and
+  `a` took all of it. No text of this package or of PreWarmupHMC has the
+  form.
+  - **What to write:** `a, _ = f(x)` where the right side has two entries.
+    Or keep it under a name and read the entry, `r = f(x)` and `a = r[1]`.
+    `a = f(x)` without the comma takes all of it, as the line did before.
+  - **Built, with Julia's meaning:** `a, = f(x)` as an equation of a state,
+    where the right side is a call. Each name on the left takes its entry by
+    its index there, so `a` is the first result.
+  - `(a,) = (x,)`, the one entry of a tuple that the line writes, and
+    `(; a) = r`, a field by its name, are as they were.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

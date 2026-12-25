@@ -762,6 +762,17 @@ _is_statement_call(s, x) = first(x.args) isa Symbol &&
     (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
         (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
+# `a, = value`, or `(a,) = value`: in Julia `a` is the first entry of the value. One name beside one value is taken as
+# a plain assignment here (`_kr_names_assignment`, `_src_math`), which would give `a` the value whole, so the form is
+# refused where the definition is read. `(a,) = (x,)` is the one entry of a tuple that the text writes, and `(; a) = r`
+# is a field by its name: both mean what they mean in Julia.
+_takes_first_entry(lhs, rhs) = Meta.isexpr(lhs, :tuple, 1) && !Meta.isexpr(only(lhs.args), :parameters) &&
+    !(Meta.isexpr(rhs, :tuple, 1) && !Meta.isexpr(only(rhs.args), (:parameters, :(=), :kw)))
+_refuse_first_entry(lhs) = (name = only(lhs.args); throw(ArgumentError(
+    "in Julia `$name, = ...` gives `$name` the first entry of what stands on the right. Here the name would take all of " *
+    "it, so the form is not built. Write `$name, _ = ...` where the right side has two entries. Or keep it under a name " *
+    "and read the entry, as in `r = ...` and `$name = r[1]`. `$name = ...` without the comma takes all of it")))
+
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
@@ -775,6 +786,7 @@ function _lower_assignment!(s, out, x)
     elseif Meta.isexpr(lhs, :tuple) && any(t -> t === :_, lhs.args)
         lhs = Expr(:tuple, (t === :_ ? _fresh!(s, :dropped) : t for t in lhs.args)...)
     end
+    _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args

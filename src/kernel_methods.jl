@@ -1518,6 +1518,10 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
             end
         end
     end
+    # An equation with a call on the right has taken each name's entry by its index, just above: `a, = f(x)` gave `a`
+    # the first, as in Julia. Any other right side would give `a` all of it. In an update the lowering has asked
+    # (`_lower_assignment!`).
+    derived && _takes_first_entry(lhs,rhs) && _refuse_first_entry(lhs)
     fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said)
     eqs,callees = Pair{Symbol,Any}[],Symbol[]
     result = _kr_lift_calls!(eqs,callees,rhs;top=true)
