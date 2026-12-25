@@ -798,13 +798,17 @@ function _refuse_first_entry(lhs)
         "`$name = r.low`. One number: `$name = ...` without the comma"))
 end
 # `part` is `(b,)` in the left side `lhs`, as the text has it. The words name a form for a part that is an array and
-# for one that is one number. For a part that holds several values no form is known to build, and none is named.
+# for one that is one number. A part that holds several values is not taken apart by the build: what a function of
+# Julia returns together has a shape only where each of its parts is a number (`_joint_example`), and a tuple under a
+# name that several names take apart, `b, c = r`, stops in the first reading of a free update (`_source_copy` with
+# types alone) and is built by no test elsewhere. For such a part the words name the form with a name for each value.
 function _refuse_first_entry(part, lhs)
     name = only(part.args)
     throw(ArgumentError("`$part` on the left of `$(join(lhs.args, ", ")) = ...` is not built. In Julia it gives " *
         "`$name` the first entry of its part of the right side. Where that part is an array, give it a name of its " *
         "own, `r` in the place of `$part`, and read the entry in a line of its own, `$name = r[1]`. Where it is one " *
-        "number, write `$name` in the place of `$part`"))
+        "number, write `$name` in the place of `$part`. Where it holds several values, the build does not take it " *
+        "apart: let the right side return them side by side with its other values, and give each a name on the left"))
 end
 
 function _lower_assignment!(s, out, x)

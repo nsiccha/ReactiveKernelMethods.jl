@@ -4961,11 +4961,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end)),
         # One name with a comma as a part of a larger left side: in Julia `slope` is the first entry of the second
         # value. Beside a call of a method the lowering handed such a part its result whole, without the question.
+        # The words name a form for a part that is an array (`of_a_part!` builds it) and for one number. A part that
+        # holds several values is not taken apart by the build, and the words name the form with a name for each
+        # value, which `by_position!` builds for two and the sampler of src/mclmc.jl for three.
         "one name with a comma inside a larger left side, beside a call of a method" => ("`(slope,)` on the left of " *
             "`value, (slope,) = ...` is not built. In Julia it gives `slope` the first entry of its part of the right " *
             "side. Where that part is an array, give it a name of its own, `r` in the place of `(slope,)`, and read " *
             "the entry in a line of its own, `slope = r[1]`. Where it is one number, write `slope` in the place of " *
-            "`(slope,)`",
+            "`(slope,)`. Where it holds several values, the build does not take it apart: let the right side return " *
+            "them side by side with its other values, and give each a name on the left",
             :(@kernel first_of_a_part(x, rate, y) = begin
                 both() = begin
                     twice = 2x

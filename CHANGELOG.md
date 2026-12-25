@@ -46,6 +46,12 @@ this file. An entry that breaks something a dependant relies on says
     of an update. The refusal names a form for a part that is an array, a
     name of its own in the place of `(b,)` and `b = r[1]`, and for one that
     is a number, `b` in the place of `(b,)`.
+  - **A part that itself holds several values is not taken apart by the
+    build,** and the refusal says so: the right side returns its values side
+    by side, and the left side has a name for each, `a, b, c = f(x)`.
+    `a, r = f(x)` with `b, c = r` in a line of its own is not known to
+    build. What a function of Julia returns together has a shape only where
+    each of its parts is a number.
   - **An equation of a state with a call on the right** took each name's
     entry by its index, so `a` was the first. It gives the call's result the
     shape of the names on the left alone, and one name beside a call with
