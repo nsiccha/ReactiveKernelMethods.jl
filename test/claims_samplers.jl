@@ -54,22 +54,33 @@ const DIMENSIONS = (2, 5)
 # nothing in all eight cases and has no entry, and neither has a Metropolis or
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
 # draws. The rounds that adapt the centring allocate for every evaluation, in
-# the leaf score and in the cells' own maps. A leaf score prepared alone makes
-# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
-# window's number is the sum over its rounds. A window
-# with a fixed centring allocates nothing and has no entry. No round of that
-# window holds a draw. The rounds that do are a case of their own, "rounds with
-# draws", whose number is the sum over those rounds alone. With a fixed
-# centring it is 592 bytes a round, all of them made in the kernel of the
-# chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
-# objects, all made by the six `permutedims` of a held vector in that text (a
-# header and its shape for five of them, a bit matrix for the one of a
-# `BitVector`). ReactiveKernels is asked to keep them from one call to the
-# next, as it keeps a header for `reshape` and `vec`, so these bytes are not to
-# be removed by writing the kernel another way. The round of a restart counts
-# too. With adaptive centring the leaf score adds its bytes, and the rounds
-# are those of the chain's first epoch alone: the measurement ends where a
-# restart selects another control.
+# the leaf score and in the cells' own maps. A leaf score prepared alone made
+# 336 bytes at 2 cells with ReactiveKernels 0.2.267: the vector of unit
+# weights and one `permutedims`. A window's number is the sum over its rounds.
+# A window with a fixed centring allocates nothing and has no entry. No round
+# of that window holds a draw. The rounds that do are a case of their own,
+# "rounds with draws", whose number is the sum over those rounds alone. The
+# round of a restart counts too. With adaptive centring the leaf score adds
+# its bytes, and the rounds are those of the chain's first epoch alone: the
+# measurement ends where a restart selects another control.
+#
+# The rounds with draws and a fixed centring have no entry. That is written
+# for ReactiveKernels 0.2.328 or later, and it rests on no measurement of this
+# package. With 0.2.267 such a round made 592 bytes, whatever it held (1184
+# for 2 rounds at d=2, 2368 for 4 rounds at d=5), all of them in the kernel of
+# the chain's blocks (`_stream_block_update`): 12 small objects, made by the
+# six `permutedims` of a held vector in that text. That kernel, prepared alone
+# with ReactiveKernels 0.2.328 on Julia 1.10, was measured at 0 bytes a call.
+# So was the kernel of the candidates' frames (`_candidate_frames`), whose one
+# `permutedims` made 96 bytes a call before. Neither measurement ran a round
+# of this package. So the two cases are expected at zero and not known to be
+# there: a case that still allocates fails its zero assertion, which prints
+# the bytes, and gets its entry back with that number. The four entries with
+# adaptive centring are still the numbers of 0.2.267. They are expected to
+# shrink and not to reach zero: the window at d=2 made 43872 bytes in 56
+# evaluations at most, 783 an evaluation or more, and a leaf score made at
+# most 336 of them. Their second assertion holds for any number that is not
+# above the entry.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -85,8 +96,6 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, step with fresh draws" => 17824,
     "warmuphmc window, adaptive centring, d=2, 7 rounds" => 43872,
     "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
-    "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
-    "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
     "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
     "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
 )
