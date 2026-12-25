@@ -97,7 +97,7 @@ end
 end
 
 # The routines of this method that a binding may replace, each under the name
-# by which the method's text calls it (not public yet, kernel_extensions.jl).
+# by which the method's text calls it (`bindings`, kernel_extensions.jl).
 # `generalized_leapfrog!(z; step_size, max_iterations, tolerance)` takes one
 # step on the phase point `z` and returns whether its solves converged. The
 # routine bound in its place reads `z` and its arguments, writes of `z` what

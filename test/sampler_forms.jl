@@ -10,13 +10,14 @@ module SamplerForms
 #
 # Write the table again with
 #
-#     RKM_UPDATE_SAMPLER_FORMS=1 RKM_GPU_TESTS=1 RK_JAX_PYTHON=<python with JAX> \
+#     RKM_UPDATE_SAMPLER_FORMS=1 RKM_PYTHON_TESTS=1 RK_JAX_PYTHON=<python with JAX> \
 #         julia --project=test test/sampler_forms.jl
 #
 # Two parts need more than the default test environment and keep their
 # tracked cells without it: running the emitted modules needs `RK_JAX_PYTHON`,
-# and the SVI row, which BRM builds, runs with the other BRM SVI tests under
-# `RKM_GPU_TESTS`. Neither uses a GPU.
+# and the SVI row, which BRM builds, runs where the other test of BRM's SVI
+# iteration does (`brm_svi_iteration.jl`), under `RKM_PYTHON_TESTS`. Neither
+# uses a GPU.
 using Test
 using LinearAlgebra: Cholesky, dot
 using Random: Xoshiro
@@ -29,11 +30,11 @@ const ROOT = pkgdir(ReactiveKernelMethods)
 const TABLE = joinpath(ROOT, "generated", "sampler_forms.md")
 const UPDATE = get(ENV, "RKM_UPDATE_SAMPLER_FORMS", "") == "1"
 const PYTHON = get(ENV, "RK_JAX_PYTHON", "")
-const WITH_SVI = haskey(ENV, "RKM_GPU_TESTS")
+const WITH_SVI = haskey(ENV, "RKM_PYTHON_TESTS")
 WITH_SVI && include("sampler_forms_svi.jl")
 
-const ROWS = ("Metropolis", "HMC", "Riemannian HMC", "replica exchange pair", "NUTS", "WarmupHMC warm-up",
-    "SVI iteration")
+const ROWS = ("Metropolis", "HMC", "Riemannian HMC", "replica exchange pair", "NUTS", "MCLMC", "MCLMC tuning",
+    "WarmupHMC warm-up", "SVI iteration")
 const COLUMNS = (:prepared => "Julia, prepared", :jax => "JAX source", :jax_run => "JAX, run",
     :cpp => "C++ source", :kernel => "one kernel", :chains => "many chains, Julia",
     :jax_chains => "many chains, JAX", :evaluation => "one evaluation per call")
@@ -82,6 +83,10 @@ C++ and the one kernel read them with graph kernels
 functions (`:injected`) and takes the target kernel with its input types
 declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
+MCLMC and its tuning take such a kernel too. They draw inside the method from a
+stream, a record of a key and a counter, which is an input and an output of
+every form. The tuning's stages of 4, 15 and 8 steps are long enough for both
+of its estimates.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel. Its random draws are kernels of the package
@@ -117,6 +122,9 @@ same(a::AbstractFloat, b::Real) = isapprox(a, b; rtol=1e-9, atol=1e-11, nans=tru
 same(a::AbstractArray, b::AbstractArray) = size(a) == size(b) && all(map(same, a, b))
 same(a::Tuple, b::Tuple) = length(a) == length(b) && all(map(same, a, b))
 same(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && same(values(a), values(b))
+# A record that a JAX module returned: a dictionary, whose names have an order of their own, or a tuple.
+same(a::NamedTuple, b::AbstractDict) = issetequal(String.(keys(a)), keys(b)) && all(n -> same(a[n], b[String(n)]), keys(a))
+same(a::NamedTuple, b::Tuple) = same(values(a), b)
 same(a::Cholesky, b::Cholesky) = same(a.L, b.L)
 same(a, b) = a == b
 
@@ -235,6 +243,18 @@ function hmc_row()
     (; position, control) = start_point(2)
     transition_cells(hamiltonian_monte_carlo(TARGET; position, control, momentum=[0.3, -0.1], uniform=0.5,
         step_size=0.1, n_steps=4, inverse_mass=[1.0, 0.5], cached=gaussian(position, control)))
+end
+
+function mclmc_row()
+    (; position, control) = start_point(2)
+    transition_cells(mclmc_method(; value_and_gradient=TARGET, position, control, direction=[0.6, -0.8],
+        rng=random_stream(5), step_size=0.2, decoherence_length=1.5))
+end
+
+function mclmc_tuning_row()
+    (; position, control) = start_point(2)
+    transition_cells(mclmc_tuning_method(; value_and_gradient=TARGET, position, control, rng=random_stream(5),
+        step_size=0.2, n_step_size=4, n_scale=15, n_length=8))
 end
 
 function riemannian_row()
@@ -417,8 +437,8 @@ function warmup_row()
 end
 
 const BUILDERS = ("Metropolis" => metropolis_row, "HMC" => hmc_row, "Riemannian HMC" => riemannian_row,
-    "replica exchange pair" => replica_row, "NUTS" => nuts_row, "WarmupHMC warm-up" => warmup_row,
-    "SVI iteration" => svi_row)
+    "replica exchange pair" => replica_row, "NUTS" => nuts_row, "MCLMC" => mclmc_row,
+    "MCLMC tuning" => mclmc_tuning_row, "WarmupHMC warm-up" => warmup_row, "SVI iteration" => svi_row)
 
 # --- Running the emitted modules ------------------------------------------------------
 
@@ -431,6 +451,7 @@ wire(x::Bool) = Dict("k" => "bool", "v" => x)
 wire(x::Integer) = Dict("k" => "int", "v" => Int(x))
 wire(x::AbstractFloat) = Dict("k" => "float", "v" => number(x))
 wire(x::Tuple) = Dict("k" => "tuple", "v" => Any[wire(v) for v in x])
+wire(x::NamedTuple) = Dict("k" => "record", "v" => Dict(String(n) => wire(v) for (n, v) in pairs(x)))
 wire(x::AbstractArray{T}) where {T<:Union{Bool,Integer}} =
     Dict("k" => "array", "dtype" => dtype(T), "shape" => collect(size(x)), "v" => collect(flat(x)))
 wire(x::AbstractArray{T}) where {T<:AbstractFloat} =
@@ -439,6 +460,7 @@ wire(x) = throw(ArgumentError("no Python form of a $(typeof(x))"))
 
 function unwire(x)
     x["k"] == "tuple" && return Tuple(map(unwire, x["v"]))
+    x["k"] == "record" && return Dict{String,Any}(n => unwire(v) for (n, v) in x["v"])
     shape = Tuple(Int(n) for n in x["shape"])
     values = startswith(x["dtype"], "float") ? Float64[parse(Float64, v) for v in x["v"]] :
         x["dtype"] == "bool" ? Bool[v for v in x["v"]] : Int[v for v in x["v"]]
@@ -591,7 +613,7 @@ complete(table) = Dict((row, column) => get(table, (row, column), Cell("not run"
     # The header, the order and the notes are the file's too.
     @test isfile(TABLE) && read(TABLE, String) == render(complete(merge(table, computed)))
     isempty(PYTHON) && @test_skip "set RK_JAX_PYTHON to run the emitted modules"
-    WITH_SVI || @test_skip "set RKM_GPU_TESTS to try the SVI iteration, which BRM builds"
+    WITH_SVI || @test_skip "set RKM_PYTHON_TESTS to try the SVI iteration, which BRM builds"
 end
 
 end

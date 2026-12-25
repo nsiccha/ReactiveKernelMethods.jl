@@ -87,12 +87,21 @@ function _nuts_sized(@nospecialize(x), sizes, made)
     T, dims = first(typeof(x).parameters), map(n -> _nuts_size(sizes, n), x.dims)
     get!(() -> zeros(T, dims), made, (T, dims))
 end
+# The size here of an axis that has `n` entries at the example. An axis is read by that number alone, so
+# the refusal says the number it met and the numbers that are read: whatever the text of an observer
+# computed the size from, a number that is none of them has no size of the state to follow.
 _nuts_size(sizes, n) = get(sizes, n) do
-    throw(ArgumentError("a NUTS workspace array has an axis of $n entries at the example, " *
-        "which is neither its dimension nor its depth. A NUTS state sizes a value by those two alone, so a " *
-        "field of an observer that takes its shape from an array given in `inputs` is refused here: give " *
-        "the field its shape from the position or the depth, or hold it in a chain (`warmuphmc_method`, " *
-        "`fixed_dense_method`), which is built at its prototype"))
+    d, depth = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.max_depth
+    further = sort!(Int[k for k in keys(sizes) if k ∉ (1, d, depth, 1 << depth)])
+    throw(ArgumentError("a value that this NUTS method keeps has an axis of $n entries at the example the method " *
+        "was built at. A NUTS state reads an axis by its number of entries at that example and follows three " *
+        "sizes: $d entries are the dimension, $depth the depth and $(1 << depth) the `2^depth` states of the " *
+        "longest trajectory" * (isempty(further) ? "" :
+            " (this method's state follows $(join(further, " and ")) entries too, for sizes of its own)") *
+        ". An axis of 1 stays 1. $n is none of these, so a field of an observer with such an axis is refused here, " *
+        "whether its text takes the size from a fixed number or from a value given in `inputs`. Give the field one " *
+        "of the three sizes, or hold it in a chain (`warmuphmc_method`, `fixed_dense_method`), which is built at " *
+        "its prototype"))
 end
 
 # The names and layouts of the values that a NUTS method keeps for itself: all
@@ -164,18 +173,14 @@ function _added_inputs(graph::MethodGraph, inputs, known)
     isnothing(graph.layouts) && throw(ArgumentError("this method was not built by a NUTS constructor"))
     Tuple(name for name in inputs if name ∉ known && !haskey(graph.layouts, name))
 end
-# The type that an input had at the builder's example, read off a kernel of the
-# method that takes it. `nothing` where no kernel takes it with a type.
+# The type that an input had at the example which the method's builder was given. The graph keeps it for
+# every entry (`MethodGraph.entry_types`), so it is there whether or not a kernel takes the input: a flag
+# that a text reads as a bare condition has its type as an input that a kernel takes has. `nothing` for a
+# method that was built without examples.
 function _input_type(graph::MethodGraph, name::Symbol)
-    for q in graph.quantities
-        kernel = q.kernel
-        kernel isa PureKernel || continue
-        types = kernel.types
-        # A kernel that a method's text made holds the types of the source's quantities, by their names.
-        T = types isa _SourcePorts ? get(types.types, name, nothing) : nothing
-        T isa Type && T !== Any && return T
-    end
-    nothing
+    types = graph.entry_types
+    T = isnothing(types) ? nothing : get(types, name, nothing)
+    T isa Type && T !== Any ? T : nothing
 end
 # The examples that a builder's caller gives for the inputs of an extension's
 # own, as in `inputs=(; limit=0.5)`. A floating-point number, and an array of
@@ -331,7 +336,11 @@ end
 # to exist where they are scheduled (`_entry_reads`), so the method resolves
 # with this entry: every other source is scratch, which `resolve_method`
 # works out for itself.
-function _nuts_entry_list(method::MethodSpec, outputs, cached)
+_nuts_entry_list(method::MethodSpec, outputs, cached) = first(_nuts_entry_schedule(method, outputs, cached))
+# The list, and the schedule it is read off. That schedule reads no entry value
+# outside the list, so it is the schedule of a resolve with the list as well
+# (`_KeptSchedule`, resolve_method.jl).
+function _nuts_entry_schedule(method::MethodSpec, outputs, cached)
     foreach(n -> _require_quantity(method.graph, n), outputs)
     every = _nuts_sources(method, cached)
     foreach(n -> _require_quantity(method.graph, n), every)
@@ -342,7 +351,7 @@ function _nuts_entry_list(method::MethodSpec, outputs, cached)
     # asked at every call (`_check_entry`), though no step may read it, and
     # `resolve_method` refuses a resolve that leaves it out.
     union!(live, _condition_entries(method.graph))
-    Tuple(n for n in every if n in live)
+    Tuple(n for n in every if n in live), _KeptSchedule(found.code, found.repeated, found.copies_alone)
 end
 
 # Reading the entry off the schedule takes a resolve, and callers ask for the
@@ -353,6 +362,19 @@ end
 # and the loops around those instructions. Two methods of one text have each
 # their own vectors. A body of another form has no such name, and its entry
 # is read off its schedule at every call.
+#
+# The schedule that a list was read off is kept with it, for the resolve that
+# follows: `resolve_method(method; valid=nuts_inputs(method), outputs)` would
+# schedule the method a second time, and takes this one (`_kept_schedule`).
+# The schedule names quantities and holds the kernels of the method's
+# statements. It holds neither of the two vectors, so a list still goes when
+# its method does: at the next call for a list after the two vectors are
+# collected, or when `_NUTS_ENTRIES_KEPT` newer lists have been asked.
+#
+# One lock is around the kept lists. A call for a list holds it while it
+# schedules a method it has no list of, and a `resolve_method` takes it for
+# the lookup (`_kept_schedule`), so on another thread it waits that long.
+# The docstring of `nuts_inputs` says both to a caller.
 struct _NutsEntry
     quantities::WeakRef
     instructions::WeakRef
@@ -360,6 +382,7 @@ struct _NutsEntry
     outputs::Tuple{Vararg{Symbol}}
     cached::Bool
     entry::Tuple{Vararg{Symbol}}
+    schedule::_KeptSchedule
 end
 const _NUTS_ENTRIES = _NutsEntry[]
 const _NUTS_ENTRIES_LOCK = ReentrantLock()
@@ -380,9 +403,9 @@ function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached:
         i = findfirst(e -> e.quantities.value === quantities && e.instructions.value === instructions &&
             e.around === around && e.outputs === outputs && e.cached === cached, _NUTS_ENTRIES)
         if isnothing(i)
-            entry = _nuts_entry_list(method, outputs, cached)
+            entry, schedule = _nuts_entry_schedule(method, outputs, cached)
             length(_NUTS_ENTRIES) < _NUTS_ENTRIES_KEPT || popfirst!(_NUTS_ENTRIES)
-            push!(_NUTS_ENTRIES, _NutsEntry(WeakRef(quantities), WeakRef(instructions), around, outputs, cached, entry))
+            push!(_NUTS_ENTRIES, _NutsEntry(WeakRef(quantities), WeakRef(instructions), around, outputs, cached, entry, schedule))
             return entry
         end
         found = _NUTS_ENTRIES[i]
@@ -391,8 +414,29 @@ function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached:
         found.entry
     end
 end
+# The schedule that the list `valid` of this method was read off, for these
+# outputs, if that list is kept. A resolve asks at every call, with lists of
+# every length, so the two lists are `@nospecialize` and are compared as they
+# are, by `===`: a kept list is one that `_nuts_entry` gave out, in its order.
+# With a list for either value of `cached` the schedule is one for `valid`.
+Base.@nospecializeinfer function _kept_schedule(method::MethodSpec, @nospecialize(valid::Tuple), @nospecialize(outputs::Tuple))
+    identity = _body_identity(method.body)
+    isnothing(identity) && return nothing
+    instructions, around = identity
+    quantities = method.graph.quantities
+    lock(_NUTS_ENTRIES_LOCK)
+    try
+        for e in _NUTS_ENTRIES
+            e.quantities.value === quantities && e.instructions.value === instructions && e.around === around &&
+                e.outputs === outputs && e.entry === valid && return e.schedule
+        end
+        return nothing
+    finally
+        unlock(_NUTS_ENTRIES_LOCK)
+    end
+end
 """
-    nuts_inputs(method; cached=true)
+    nuts_inputs(method; cached=true, outputs=nuts_outputs(method))
 
 Ordered arguments to resolve_method for a NUTS transition: the values the
 transition reads at entry, in the order of the method's sources, then the
@@ -414,11 +458,39 @@ every value of the method. The list is for `nuts_outputs(method)` or any part
 of them; a resolve for another output that reads more at entry is refused with
 the name of the source it reads.
 
+`outputs` names what the resolve is for, where that is more than the
+method's own outputs: a field of an observer, as in
+`outputs = (nuts_outputs(method)..., :visited)`. The list is then the entry
+for those outputs, `resolve_method(method; valid=nuts_inputs(method; outputs), outputs)`
+resolves, and the list has the field where a call reads it as it was left.
+
 A caller that lists every source as `valid` instead, as this function did
 before, still gets the same program: an entry value the method does not read
 is checked against its example at each call and not used.
+
+The list is read off a schedule of the method, which takes as long as a
+resolve. So the 32 lists asked last are kept, of this function,
+[`nuts_segment_inputs`](@ref) and [`nuts_advance_inputs`](@ref) together, each
+with its schedule. A second call for the same method returns the kept list,
+and `resolve_method` with that list and the outputs it was read for takes the
+kept schedule and does not schedule the method again. The builders of a text
+fill the same 32 places, each with the list for the outputs it is asked:
+[`jax_nuts_source`](@ref), and the C++ sources, headers and kernels of a
+transition and of a segment ([`nuts_cpp_source`](@ref),
+[`nuts_segment_cpp_source`](@ref), [`nuts_transition_kernel`](@ref),
+[`nuts_segment_kernel`](@ref)).
+- **What a kept list keeps alive:** the kernels of the method's statements,
+  each with what it captured. It keeps neither the method nor its graph, and
+  so not the target, which is the kernel of an equation. It goes at the next
+  call for a list after the method is collected, or when 32 newer lists have
+  been asked.
+- **The lock:** the kept lists are behind one lock. A call for the list of a
+  method that has none kept holds it while it schedules the method, and
+  `resolve_method` takes it once at its start. A resolve on another thread
+  waits for that long.
 """
-nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
+nuts_inputs(method::MethodSpec; cached=true, outputs=nuts_outputs(method)) =
+    _nuts_entry(method, Tuple(outputs), cached)
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
@@ -432,14 +504,17 @@ end
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
-        tree_key=..., subtree_key=..., choice_key=...)
+        tree_key=..., subtree_key=..., choice_key=..., inputs=(;))
 
 Named entry values and shape exemplars for every intermediate, constructed without
 evaluating the target or drawing randomness. A diagonal inverse mass is a vector,
 a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
-shape (max_depth, length(position)).
+shape (max_depth, length(position)). `inputs` gives a value for every input
+that an extension added to the method, by name, as in `inputs=(; limit=0.5)`:
+it is taken at the type of the builder's example, and a value of another kind
+is refused.
 """
 function reactive_nuts_prototypes(method::MethodSpec; key, position, control, step_size,
         inverse_mass, max_depth::Integer=10, divergence_threshold=1000,
