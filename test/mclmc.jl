@@ -820,21 +820,43 @@ end
 #   covariance by at most sqrt(2 / n), both under 1.5%, the latter beside the
 #   bias: the 15% below is eight standard errors and more.
 #
-# What the first run found (24 December 2026, Julia 1.10.14, RKM 0.1.95): a
-# step of 1.06 and a decoherence length of 3.06, so 97_476 effective draws of
-# the slowest square where the estimate has 30_000 to 70_000; variances off by
-# 0.25% on average, where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25%
-# is no more than the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one
-# variance, so at 5e-5 the bias is below what this chain resolves. Both
-# tolerances held in that run with more room than the estimate gives them.
+# What two runs found, both on GitHub's runners with Julia 1.10.14. The set
+# prints these numbers; the first three are of the tuning and the chain at the
+# target 5e-5.
 #
-# That run had the effective sample size of 0.1.95: numpyro's rule on one
-# chain, with Stan's bound. That estimator counted the 97_476. In the tuning's
-# third stage it also set the decoherence length of each of the two chains,
-# 3.06 for the one at 5e-5, so both percentages are of chains that ran with a
-# length it gave. The step size takes no effective sample size. After 0.1.95
-# `effective_sample_size` is the sum of MCMCDiagnosticTools (src/diagnostics.jl),
-# and no run of this set with it is recorded here.
+#                                        RKM 0.1.95        RKM 0.1.96
+#                                        24 December 2026  25 December 2026
+#   step size                            1.0623            1.0544
+#   decoherence length                   3.0601            3.0377
+#   effective draws of the slowest
+#   square in 400_000 steps              97_476            97_290
+#   variances off on average, at 5e-5    0.254%            0.256%
+#   variances off on average, at 5e-2    2.200%            2.203%
+#
+# The estimate has 30_000 to 70_000 effective draws, and 2.3% at 5e-5. The
+# quarter of a percent found there is no more than the Monte Carlo error,
+# sqrt(2 / 97_000) = 0.45% for one variance, so at 5e-5 the bias is below
+# what this chain resolves. Both tolerances held in both runs with more room
+# than the estimate gives them.
+#
+# What differs between the two versions:
+#
+# - The effective sample size. In 0.1.95 it was numpyro's rule on one chain,
+#   with Stan's bound; in 0.1.96 `effective_sample_size` is the rule of
+#   MCMCDiagnosticTools 0.3.20 with every lag summed (src/diagnostics.jl). It
+#   counts the effective draws of the slowest square, and in the tuning's
+#   third stage it sets the decoherence length of each of the two chains. So
+#   every percentage is of a chain that ran with a length that its version's
+#   estimator gave.
+# - The second stage. In 0.1.95 it set the scale after its last step. In
+#   0.1.96 it sets the scale before the last fifth of its steps, and those
+#   try the step size at that scale. The step size takes no effective sample
+#   size, so its move is this stage's and not the estimator's.
+#
+# A step of a chain draws from the same stream in both runs, and so does the
+# tuning. So the second run is no independent measurement of the first one's
+# percentages: that the two agree to a hundredth of themselves says less
+# than two chains with draws of their own would.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
     started = time()
