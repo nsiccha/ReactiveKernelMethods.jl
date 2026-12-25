@@ -102,9 +102,8 @@ this file. An entry that breaks something a dependant relies on says
   can write the repository. The build before it, which installs the site's
   npm packages and runs them, has no token in its environment. In a local
   build `docs/deploy.jl` says that it found nothing to deploy and writes
-  nothing. `docs/make.jl` still builds and writes nothing outside
-  `docs/build`; on GitHub's runner, for `master`, it builds the pages for the
-  address under `dev/`.
+  nothing. `docs/make.jl` builds the pages and writes to no branch; on
+  GitHub's runner, for `master`, it builds them for the address under `dev/`.
 - `test/environment.jl` reads the tables for both: `collect_pins` takes the
   nearest tables as an argument, and the file's command line is read only
   where the file is the script that Julia was started with. For the tests,

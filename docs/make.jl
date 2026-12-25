@@ -45,5 +45,5 @@ makedocs(
     warnonly = false,
 )
 
-# This file builds and writes nothing outside `docs/build`. docs/deploy.jl
-# writes the built pages to the branch `gh-pages`.
+# This file builds the pages and writes to no branch. docs/deploy.jl writes
+# the built pages to the branch `gh-pages`.
