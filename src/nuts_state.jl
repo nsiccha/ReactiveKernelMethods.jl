@@ -278,11 +278,17 @@ function _unfit_said(rules, source, said)
     text = _unfit_equation(rules, source.layouts.values)
     isnothing(text) ? "a text of an extension ($said)" : "`$text`"
 end
-# The example that a NUTS method is built at, with the numbers that the caller gave and what `axes` says.
+# The example that a NUTS method is built at, with the numbers that the caller gave and what `axes` says. Where the
+# `:own` axes of an array went by the caller's numbers (`_first_built`), `declared` has the build's word `:example`
+# for them. The caller wrote `:own`, so that is shown, with the numbers.
 function _example_said(here::NamedTuple, declared::NamedTuple)
     counted(sizes) = join(sizes, " x ") * (sizes == (1,) ? " entry" : " entries")
-    arrays = ["`$name` " * (haskey(declared, name) ? "is given as `$(repr(declared[name]))`" : "has $(counted(size(here[name])))")
-        for name in keys(here) if here[name] isa AbstractArray && ndims(here[name]) > 0]
+    function said(name)
+        haskey(declared, name) || return "has $(counted(size(here[name])))"
+        words = map(word -> word === :example ? :own : word, declared[name])
+        "is given as `$(repr(words))`" * (words == declared[name] ? "" : " with $(counted(size(here[name])))")
+    end
+    arrays = ["`$name` " * said(name) for name in keys(here) if here[name] isa AbstractArray && ndims(here[name]) > 0]
     "It has $(_NUTS_EXAMPLE.dimension) coordinates and a depth of $(_NUTS_EXAMPLE.max_depth)" *
         (isempty(arrays) ? "" : ", and " * join(arrays, ", ", " and ") * " in `inputs`")
 end
@@ -467,14 +473,28 @@ end
 _axes_in(@nospecialize(x)) = x isa _AxesLayout ? collect(Any, x.axes) :
     x isa Union{Tuple,NamedTuple} ? reduce(vcat, map(_axes_in, Tuple(x)); init=Any[]) : Any[]
 # Of axes that a method takes for one size, for the refusal of values that have
-# several there.
+# several there. The way out is `:own` for each, unless `axes` has that word
+# already. An axis with that word is one size with another only where the build
+# went by the caller's numbers (`_first_built`). It then ties every axis of
+# that word, also one that no text combines, and the word parts no two axes
+# that have one number in the examples. An example with another number does.
 function _one_size_said(graph::MethodGraph, of, found="different numbers")
     axes_of(name) = ntuple(_ -> :own, ndims(_input_type(graph, name)))
-    "a value that this NUTS method keeps has the size of " *
-        "$(join(("axis $i of `$name`" for (name, i) in of), ", ", " and ")): the examples that its builder was given have " *
-        "one number of entries there. The values given here have $found. Give them one size. If no text combines them, " *
-        "give each a size of its own when the method is built, as " *
-        _axes_text(Pair{Symbol,Tuple}[name => axes_of(name) for name in unique(map(first, of))])
+    listed(these) = join(("axis $i of `$name`" for (name, i) in these), ", ", " and ")
+    own = [a for a in of if get(get(graph.entry_axes, first(a), ()), last(a), nothing) === :own]
+    another = "build the method with an example in which it has another number of entries"
+    way = if !isempty(own)
+        "`axes` says `:own` for $(listed(own)). A text of this method fits an axis with that word only at the number " *
+            "of its example, so the build took the axes that have one number in the examples for one size. If no text " *
+            "combines one of these with the others, $another"
+    elseif any(words -> :own in words, values(graph.entry_axes))
+        "If no text combines one of these with the others, $another"
+    else
+        "If no text combines them, give each a size of its own when the method is built, as " *
+            _axes_text(Pair{Symbol,Tuple}[name => axes_of(name) for name in unique(map(first, of))])
+    end
+    "a value that this NUTS method keeps has the size of $(listed(of)): the examples that its builder was given have " *
+        "one number of entries there. The values given here have $found. Give them one size. $way"
 end
 # The axes of the added inputs `names` that follow a size of the method because the caller of the builder said
 # so (`axes=`): the name, the axis and the word. A value that is given later has to have that size.

@@ -4741,6 +4741,36 @@ end
     @test read!(state, :misfit) ≈ [1.0, 2.0, 3.0] .- table * leaf
     @test occursin("has the size of axis 1 of `table` and axis 1 of `observed`",
         message(() -> ran(misfit, (; table, observed=zeros(4)))))
+    # The build then went by the numbers of the examples, for every axis that `axes` calls `:own`: also for one that no
+    # text combines with the others. The refusal names the arrays and says the way out, which is another example.
+    both(edges) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(keeps_misfit, over_edges),
+        inputs=(; table=zeros(4, 9), observed=zeros(4), edges), axes=(; table=(:own, :dimension), edges=(:own,)))
+    apart = (; table, observed=[1.0, 2.0, 3.0], edges=[0.1, 0.2])
+    @test occursin("has the size of axis 1 of `table`, axis 1 of `observed` and axis 1 of `edges`: the examples that its " *
+        "builder was given have one number of entries there. The values given here have 3, 3 and 2. Give them one size. " *
+        "`axes` says `:own` for axis 1 of `table` and axis 1 of `edges`. A text of this method fits an axis with that word " *
+        "only at the number of its example, so the build took the axes that have one number in the examples for one size. " *
+        "If no text combines one of these with the others, build the method with an example in which it has another " *
+        "number of entries", message(() -> ran(both(zeros(4)), apart)))
+    state, leaf, _ = ran(both(zeros(6)), apart)
+    @test size(read!(state, :over)) == (2,) && read!(state, :misfit) ≈ [1.0, 2.0, 3.0] .- table * leaf
+    # An axis of its own is told from the position and from the depth where its example has one of their numbers, 5
+    # and 18 or 7 and 8. Without a text that combines it, its number at the example does not count.
+    for n in (5, 7)
+        alone = built(over_edges, (; edges=zeros(n)); axes=(; edges=(:own,)))
+        @test size(read!(first(ran(alone, (; edges=[0.1, 0.2, 0.3]))), :over)) == (3,)
+    end
+    # With such a text it is the first of its two numbers, and the second is that of no size of the method.
+    for n in (5, 18, 7, 8)
+        numbered = built(keeps_misfit, (; table=zeros(n, 9), observed=zeros(n)); axes=(; table=(:own, :dimension)))
+        state, leaf, _ = ran(numbered, (; table, observed=[1.0, 2.0, 3.0]))
+        @test size(read!(state, :misfit)) == (3,) && read!(state, :misfit) ≈ [1.0, 2.0, 3.0] .- table * leaf
+    end
+    # A text that combines an axis of its own with the position fits an example of 5 entries there and nothing else.
+    said = message(() -> built(weighs_position, (; weights=ones(5)); axes=(; weights=(:own,))))
+    @test occursin(" fits the sizes of the example this NUTS method was built at, and no other. It has 5 coordinates and a " *
+        "depth of 7, and `weights` is given as `(:own,)` with 5 entries in `inputs`.", said)
+    @test occursin("say so when the method is built, as `axes=(; weights=(:dimension,))`", said)
     # An example of one entry: the field has one entry in every state, and `axes` gives it the array's size.
     kept = "of this NUTS method keeps the size that it had at the examples given to its builder, where axis 1 of the input "
     narrow = built(over_edges, (; edges=zeros(1)))

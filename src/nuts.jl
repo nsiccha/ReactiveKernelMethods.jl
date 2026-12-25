@@ -639,10 +639,13 @@ number such as `2.0` is no integer. `rule` is also a [`NUTSRule`](@ref).
 
 `axes` says what the axes of an array in `inputs` follow, by name and with one word for each axis, as in
 `inputs=(; eye=ones(1, 1)), axes=(; eye=(:dimension, :dimension))`. The words are `:dimension` for the length of
-the position, `:max_depth` for the depth limit and `:own` for a size of the array's own. Of the example only the
-element type and the number of axes count then, and a value given later that has another size is refused. An array
-that `axes` does not name has sizes of its own, and two axes with one number of entries in the examples count as
-one size.
+the position, `:max_depth` for the depth limit and `:own` for a size of the array's own. On an axis with one of the
+first two words the number of entries of the example does not count, and a value given later that has another number
+there is refused. An array that `axes` does not name has sizes of its own, and two axes with one number of entries in
+the examples count as one size. An axis with `:own` has the size of the value that a state is given, whatever its
+example has there. Where a text combines such an axis with another, as `observed .- table * z.position` does for
+`table` given as `(:own, :dimension)`, the two have to agree in the examples and in every state, and the method is
+built by the numbers of the examples on every axis with `:own` (manual: "Adding code to a sampler").
 """
 function reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,

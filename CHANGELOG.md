@@ -19,6 +19,10 @@ this file. An entry that breaks something a dependant relies on says
   The state refused it before, or took a number of the example for a size of
   its own. So a NUTS method can hold `welford`, whose matrix has the shape of
   its input `eye`.
+  - An axis with one entry in the example stays one entry, since Julia repeats
+    such an axis beside any other. A state that gives more entries there is
+    refused by the field's name. The way out is `axes=(; edges=(:own,))`, or
+    an example with more entries.
 - **A fixed number of entries is that number in every state,** as the 10 of
   `Vector{typeof(x)}(undef, 10)`, which was refused.
 - **Breaking: 5 entries are no longer the dimension, nor 7 the depth.** A
@@ -32,11 +36,41 @@ this file. An entry that breaks something a dependant relies on says
   - A field from an added array of 5 has the size of the array that the state
     is given. Give the state an array of the size that the field should have.
   - A text that fits the first example alone is refused when the method is
-    built, as one that multiplies the position entry by entry by an added
-    array of 5.
+    built. That is every text which compares an axis of an added array of 5
+    with the position: entry by entry, as `weights .* z.position`, in a sum of
+    arrays, in a matrix times the position, in `dot` and in a solve. The same
+    holds for 7 and the depth. Say what the axis follows, as
+    `axes=(; weights=(:dimension,))`; the refusal shows the equation and this
+    way out.
+  - By Julia's parser, on this branch: this repository calls
+    `reactive_nuts_method`, `nuts_advance_method` and `nuts_segment_method` at
+    170 places, 22 of them with `inputs=`, all in `test/extensions.jl` and
+    `test/resolver_methods.jl`. PreWarmupHMC 0.1.76 calls them at 3 places,
+    none with a text of an extension.
 - **Two added arrays with one number of entries in the example count as one
   size.** Where a field has that size and the values given later do not agree,
-  the state and the entries refuse them by name.
+  the state and the entries refuse them by name, and show the `axes` that gives
+  each array a size of its own.
+- **New: `axes` says what an axis of an added array follows.** The three
+  builders take it beside `inputs`, by name and with one word for each axis,
+  as in `axes=(; table=(:own, :dimension))`. An array that it does not name
+  is read by the numbers of its example, as above.
+  - `:dimension` and `:max_depth`: the axis has the length of the position or
+    the depth limit in every state, whatever its example has there. A value
+    with another number is refused by name, by the state and by the entries.
+  - `:own`: the axis has the size of the value that a state is given, also
+    where its example has one entry.
+  - A text that combines an `:own` axis with another ties the two, as
+    `observed .- table * z.position` does for `table` given as
+    `(:own, :dimension)`: they have to agree in the examples and in every
+    state. Such a method is built by the numbers of the examples on every
+    `:own` axis, so two of them with one number there are one size, also
+    where no text combines them. Where a state gives them different sizes,
+    the refusal names the arrays and says the way out: an example in which
+    the axis has another number of entries.
+  - A word that `axes` does not know, a name that `inputs` does not have and
+    a tuple of another length than the array has axes are refused where the
+    method is built.
 - The build of a method with an extension takes a little longer, since it
   works out every shape a second time. A method without one does not.
 
