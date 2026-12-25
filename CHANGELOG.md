@@ -3033,7 +3033,9 @@ it.
   - **A builder that takes examples,** as `reactive_nuts_method`, refuses an
     observer that defines the point: there the loop over transitions is the
     caller's.
-  - A chain without a listener there has the program that it had.
+  - A chain without a listener there calls nothing at the point. On the
+    warm-up the comparison that finds the first search, `restarts == 0`, stays
+    in the program.
 - **The manual page on code added to a sampler** lists `epoch_transitions` and
   `restarts` among the names that a header may take on the warm-up. They were
   offered since observers came, and only the part on step-size rules said so.
