@@ -22,7 +22,7 @@ A NUTS transition names two points. A point is a routine that the method calls a
 | Point | Where the method calls it | What it passes |
 | :-- | :-- | :-- |
 | `observe_initial!` | at the first state of a transition | `z` |
-| `observe_leaf!` | at every state that a leapfrog step adds, after the state is weighed | `z`, `energy_error`, `index` |
+| `observe_leaf!` | at every state that a leapfrog step adds, with that state's energy error | `z`, `energy_error`, `index` |
 
 - `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
 - `energy_error` is the energy of the transition's first state less the energy of this one. Under `:dynamichmc` and `:stan` it is `-Inf` for every state whose log density is not finite. Under `:blackjax`, which is also the rule of `fixed_dense_method`, it is `-Inf` where that difference is NaN, and `+Inf` for a state whose log density is `+Inf`. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states, so under `:blackjax` such a state counts there as accepted.
@@ -40,7 +40,7 @@ Every builder of a NUTS method takes observers by keyword: `reactive_nuts_method
 code("test/extensions.jl"; from=r"^\s*forward = method_text\(reactive_nuts_method\(; value_and_gradient=target, observers=\(energy_watch, leaf_count\)\)\)$")
 ```
 
-Observers run in the order given, which the test reads off the method's text. A point without a listener leaves no instruction in the program, and a listener is inlined like any other routine of the method.
+Observers run in the order given, which the test reads off the method's text. A point without a listener leaves no instruction in the program, and the statements of a listener stand in the method's text in the place of the point.
 
 ## What an observer reads and writes
 
@@ -110,7 +110,7 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
-In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record, and a field left unset is 0.
+In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record. A field that an initialiser of the record leaves out is 0, as C has it, and the call runs with 0. A record that is declared without an initialiser holds whatever its memory held, so its caller sets every field.
 
 ## Keep a running statistic
 
@@ -203,7 +203,7 @@ A rule may hold a state in its own text, and that state may be the package's dua
 code("test/extensions.jl"; from=r"^@kernel holds_averaging", to=r"^end$", limit=12)
 ```
 
-A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told.
+A rule's header may also name two counts of the chain. `epoch_transitions` is the number of transitions since the chain last restarted: the first `fit!` after a restart is told 1, and `restart!` itself is still told the count before it. `restarts` is the number of restarts, with the one under way. A window that closes without a restart changes neither count. An update of a rule writes the rule's own values, and not what it is told.
 
 A rule state is taken by `warmuphmc_method` and by `warmuphmc_prototype`. `fixed_dense_method` has no such keyword. `nuts_segment_method` has a keyword of the same name that takes another thing: a `PureKernel` that the segment calls after every transition, as `dual_averaging_rule(float_type)` is. It refuses a rule state.
 

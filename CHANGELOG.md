@@ -942,6 +942,19 @@ each with what to write. No default of a keyword changes.
   - **The words have a statement as Julia prints it,** which is not
     always as it is written: `2 * x` is printed `2x`.
 
+### The manual page on code added to a sampler: two sentences corrected
+
+- **What the warm-up tells a step-size rule.** The page said that
+  `epoch_transitions` counts the transitions of the current window, and
+  `restarts` the windows closed. Both count from restart to restart, and a
+  window that closes without one changes neither. The first `fit!` after a
+  restart is told 1, and `restart!` itself is still told the count before
+  it. The package computes what it computed.
+- **A field of the C record that is left unset.** The page said that it is 0.
+  That is so for a field that an initialiser of the record leaves out, or in a
+  zeroed record, as the comment in the emitted header has it. A record that is
+  declared without an initialiser holds whatever its memory held.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
