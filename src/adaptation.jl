@@ -139,8 +139,8 @@ end
     end
     # Take `x` in where `adds` holds, and `old` out where `drops` holds.
     replace!(x, adds, old, drops) = begin
-        added = ifelse.(adds, x .- shift, zero(shift))
-        dropped = ifelse.(drops, old .- shift, zero(shift))
+        added = ifelse.(adds, x .- shift, zero.(shift))
+        dropped = ifelse.(drops, old .- shift, zero.(shift))
         total = total .+ added .- dropped
         squares = squares .+ added .* added .- dropped .* dropped
     end
