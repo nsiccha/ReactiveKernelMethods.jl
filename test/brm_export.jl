@@ -495,10 +495,11 @@ end
                     [get(o, "centering_updates", nothing) for o in fit["outcomes"]])
                 for (chain, outcome) in enumerate(fit["outcomes"])
                     control = get(outcome, "control", [])
-                    # A chain whose controls all stayed at 0 is shown with its number. The script's
+                    # A chain whose controls all ended at 0 is shown with its number. The script's
                     # line for that chain has its centring updates, those it rejected and its
-                    # restarts: a chain that refused its updates has rejections, and one whose
-                    # updates chose 0 again has updates and no rejection.
+                    # restarts. Rejections and no update: every move it asked for was refused. No
+                    # update and no rejection: no selection asked for a move. Two updates or more:
+                    # it left 0 and came back.
                     @test (chain, control, any(!iszero, control)) == (chain, control, true)
                 end
                 hold_draws("warmuphmc, adaptive centring", fit,

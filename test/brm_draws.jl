@@ -34,14 +34,15 @@
 #   up to 1.5e-6 for a square at an ESS of 1000 (a scaled chi-square, by the
 #   Wilson-Hilferty approximation; 6.7e-7 at 8000). The 21 comparisons of the
 #   first two cases together: about 1.5e-5, one in 70,000. The third case
-#   keeps the chains that finish first. The most that leaving out one chain
-#   of four can do to a comparison is to leave out, every time, the chain
-#   with the largest mean. The kept mean is then off by 0.6 of its standard
-#   error, and outside 5 standard errors with probability 1.1e-6: 1.8e-5
-#   for the case's 16 comparisons. All 37 comparisons: about 3.3e-5, one in
-#   30,000. A rule that left out the chain at whichever end is further would
-#   give 2.3e-6 for a comparison and one in 19,000 for all 37. That is the
-#   chance of the 37 deviations alone, with every ESS taken as known. An
+#   keeps the chains that finish first. Leaving out, every time, the chain
+#   with the largest mean moves a kept mean most: by 0.6 of its standard
+#   error, and outside 5 standard errors with probability 1.1e-6. No rule
+#   gives a comparison more than 2.3e-6, which is the rule that leaves out
+#   the chain at whichever end is further: 3.7e-5 for the case's 16
+#   comparisons, and about 5.2e-5 for all 37, one in 19,000. The quorum
+#   leaves a chain out by its time and not by its values, so nothing says
+#   which rule it is nearer to; that number holds whatever it does. It is
+#   the chance of the 37 deviations alone, with every ESS taken as known. An
 #   estimated ESS has an error of its own, some 4 % to 9 % at 16,000 draws
 #   by a rough estimate, which moves the 5 by half of that and raises the
 #   chance by a tenth to a half. Each fit must also end: the first two with

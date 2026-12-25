@@ -78,9 +78,10 @@ ledger = run_fits(bundle, [job], output / "fit", batch_size=1, segment_draws=seg
 attempt = ledger["attempts"][job.fit_id]
 # Each chain's outcome before anything is asked of the fit: where the quorum
 # leaves a chain out, the log says which chain and in what state. Where a
-# chain's controls stayed at their start, the counts say why: a chain that
-# refused its centring updates has rejections, and one whose updates chose
-# the start again has updates and no rejection.
+# chain's controls ended at their start, the counts say why. Rejections and
+# no update: every move it asked for was refused. No update and no
+# rejection: no selection asked for a move. Two updates or more: it left the
+# start and came back.
 REPORTED = ("chain", "status", "phase", "retained_draws", "step_size", "sampling_divergences", "control",
             "centering_updates", "centering_rejections", "centering_restarts")
 outcomes = []
@@ -106,7 +107,7 @@ print(f"{label}: diagnostics {diagnostics.get('status')}, max_rhat {diagnostics.
 # A right fit reads `ok`, or `unchecked` where a chain that was left out could not be judged.
 # `disagree` says that the kept chains differ, or that a chain that was left out has settled
 # somewhere else: the comparisons of the kept draws cannot see that chain. `error` says that the
-# diagnostics threw, which they return and do not raise.
+# diagnostics threw, which they return and do not raise. `unavailable` and `nonfinite` fail too.
 assert diagnostics.get("status") in ("ok", "unchecked"), diagnostics
 record = dict(kind=kind, names=list(bundle.coordinates), draws=sampled.tolist(),
               chains=[int(c) for c in fit["chains"]], lengths=[int(n) for n in fit["lengths"]],
