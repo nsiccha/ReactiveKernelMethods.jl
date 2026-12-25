@@ -309,12 +309,13 @@ mutable struct _BuildFacts
     dropped::Dict{Any,Any}           # a record that a name of the update's own came to stand for => the name, the line and the fields it had before (`_own_anew`)
     unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
     said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
+    results::Dict{Symbol,Pair{Symbol,Symbol}} # a quantity that an update made for one result of `r = f(x)` => what the build calls `r`, and the result's name (`_listed`)
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
     Any[], (), nothing, Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
-    Pair{String,Symbol}[])
+    Dict{Symbol,Pair{Symbol,Symbol}}(), Pair{String,Symbol}[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -1968,14 +1969,20 @@ end
 
 # `r = f(x)` as an equation, of a state or of a pure kernel that is given `f`.
 # Every result is a quantity, and `r` is the named tuple of them, which other
-# equations read as one value.
+# equations read as one value. The quantity of all results together takes its
+# shape from the call, or from the results where `hints` gives an example of
+# each, as that of `a, b = f(x)` does from `a` and `b` (`_kr_assign`).
 Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, actual, @nospecialize(kernel::PureKernel),
         @nospecialize(args::Tuple))
     ctx = s.source
     fields = _julia_names(fieldnames(typeof(getfield(kernel,:want))))
     flat = _by_position(kernel)
     joint = _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
-    _bound_layout!(ctx,name,joint,args,flat)
+    # `a, b = f(x)` comes here with a rule from `a` and `b` to `dest` (`_kr_assign`). It takes a tuple apart, and an
+    # example of the results by name is none.
+    parted = !isnothing(ctx.layouts) && any(rule -> rule.infer === _layout_tuple && rule.outputs == (dest,),ctx.layouts.rules)
+    named = parted ? nothing : _NamedResults(dest,fields,actual,true)
+    _bound_layout!(ctx,name,joint,args,flat,named)
     _source_recipe(ctx,true,joint,flat,args)
     slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
     for (i,slot) in enumerate(slots)
@@ -1983,6 +1990,7 @@ Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, a
         _layout_rule!(xs -> only(xs)[i],ctx,(slot,),(joint,))
         ctx.projections[dest => fields[i]] = slot
     end
+    _layout_rule!(_layout_tuple,ctx,(joint,),Tuple(slots))
     _hint_results!(ctx,name,actual,slots,fields)
     record = _pack!(ctx,NamedTuple{Tuple(fields)}(Tuple(slots)))
     _source_recipe(ctx,true,dest,PureKernel(_phase_identity; have=(:x,),want=:value),(record,))
@@ -2003,7 +2011,7 @@ Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(des
     if held isa NamedTuple
         issetequal(_julia_names(fieldnames(typeof(held))),fields) && all(n -> getfield(held,n) isa Symbol,fields) ||
             throw(ArgumentError("$name returns the record $described, which a record with the fields $(keys(held)) cannot take"))
-        return Symbol[getfield(held,n) for n in fields]
+        return _result_slots!(s,target,held,fields)
     elseif target isa _Name && held isa Symbol && held !== :self && !_declared(ctx,held)
         record = NamedTuple{Tuple(fields)}(Tuple(Symbol[_free_slot(ctx,Symbol(held,:_,n)) for n in fields]))
         for scope in (home,s)
@@ -2014,13 +2022,23 @@ Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(des
         example isa NamedTuple && foreach(n -> isdefined(record,n) &&
                 _hand_example!(ctx,getfield(record,n),x -> getfield(_given_example(x,held),n)),
             _julia_names(fieldnames(typeof(example))))
-        return Symbol[getfield(record,n) for n in fields]
+        return _result_slots!(s,target,record,fields)
     elseif isnothing(target) && dest isa Tuple && nfields(dest) == length(fields)
         return Symbol[_source_names(ctx,dest)...]
     end
     throw(ArgumentError("$name returns the record $described; give it a name of its own, as in `r = $name(...)`, " *
         "or name its results, as in `$described = $name(...)`"))
 end
+
+# The quantities of the results `fields` in the record of `target`. The build writes down which result of which name each
+# of them is, for the words of a refusal. A field that is written with the dot, as `s.r = f(x)`, has no name here.
+Base.@nospecializeinfer function _result_slots!(s, @nospecialize(target), @nospecialize(record::NamedTuple), fields)
+    slots = Symbol[getfield(record,n) for n in fields]
+    target isa _Name && foreach((slot,n) -> s.source.build.results[slot] = _called_here(s,target.name) => n,slots,fields)
+    slots
+end
+# What the build calls `name`, a name that the update assigns: the update's own, or the state's.
+_called_here(s, name::Symbol) = get(s.source.build.frame.own,name,name)
 
 # `r = f(x)` in an update, for an `f` that names its results. Every result is a
 # quantity of its own, as every field of a record is, and `r` names the record:
@@ -2035,7 +2053,9 @@ Base.@nospecializeinfer function _kernel_bound_record(s, home, @nospecialize(des
     results = Tuple(slots)
     _hint_results!(ctx,name,actual,slots,fields)
     flat = _by_position(kernel)
-    _bound_layout!(ctx,name,results,args,flat)
+    # `a, b = f(x)` and `s.r = f(x)` have no `r` here.
+    named = target isa _Name ? _NamedResults(_called_here(s,target.name),fields,actual,false) : nothing
+    _bound_layout!(ctx,name,results,args,flat,named)
     _source_recipe(ctx,false,results,flat,args)
 end
 

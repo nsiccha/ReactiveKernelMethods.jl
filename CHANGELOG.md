@@ -662,9 +662,27 @@ What each of the last nine of the same list meets is counted in its section.
     a value that has no name in the text".
   - A result that is read by its name is said with the dot: of the equation
     `r = f(x)` with an `f` that names its results it said "for #joint7,
-    r_low, r_high, #record11, r", and says "for r.low, r.high, r". In an
-    update the fields of such an `r` are shown as before, `r_low`.
-  - The equation that it shows and the two ways out are as before.
+    r_low, r_high, #record11, r", and says "for r.low, r.high, r". So for
+    such a line in an update, where it said "for r_low, r_high".
+  - For a function that names its results the line is shown as the text has
+    it, `r = f(x)`: of an equation it showed `f(x)`, and in an update
+    `r_low, r_high = f(x)`.
+  - Every other equation that it shows is as before, and so are the two ways
+    out for it.
+- **The stop of a name without a shape names ways out that build for a
+  function that names its results.** With `r = f(x)`, an example of each
+  result does it, wherever the line stands: `hints=(; f=(; low=value,
+  high=value))`. In an update an earlier line does it too, as `r = (;
+  low=zero(x), high=zero(x))`. The words named `name = zero(x)` and
+  `hints=(; name=value)` for an equation, and the same with `r_low` for an
+  update. By reading, neither gives the call its results' shapes.
+- **An example in `hints` for a function that names its results builds
+  `r = f(x)` among the equations of a state too,** and `(; low, high) =
+  f(x)`. It gave the shapes of `r.low` and `r.high`, and the value of all
+  results together, which the build computes first, had its shape from the
+  call alone. So by reading such a text could not be built up to 0.1.96
+  where the build has no shape for what `f` returns; no build has shown it.
+  In an update the example gave each result its shape before.
 - **Words: the stop of values taken by their place** no longer says that
   `(; low, high) = f(x)` writes a field of the state where the names on the
   left are a called method's own. It says so where one of them is the
@@ -674,22 +692,25 @@ What each of the last nine of the same list meets is counted in its section.
   the state is defined.
 - **Shown as before:** a value that the build names from one of these, as a
   field of a record under a name of the method (`r_low`), except in the stop
-  of a name without a shape where a line reads the field; and a name that
-  this package made inside the right side of a line that a stop shows. Two
-  kinds of value keep the build's name, `#name_<number>`, which has no
-  method in it: an argument that was `nothing` when the method was built
-  and is assigned, and a name that takes a record with other fields.
+  of a name without a shape where a line reads the field or a function that
+  names its results gives it; and a name that this package made inside the
+  right side of a line that a stop shows. Two kinds of value keep the
+  build's name, `#name_<number>`, which has no method in it: an argument
+  that was `nothing` when the method was built and is assigned, and a name
+  that takes a record with other fields.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.
 - **Tested** on the functions that make the words, with names made by hand,
   for each of the four kinds and both stops; and by builds: the whole
-  message of the stop of a name without a shape for six texts whose value
-  has a name of the build's own; `left, right = f(x)` and `left, _ = f(x)` in a method without `!`; the stop of a name
-  without a shape for an own name, a kept argument, a value of an expression
-  and a result of two `return`s; both ways out for an own name of a
-  method without `!`, the earlier line and the example in `hints`; and the
-  form that the stop of values taken by their place names in a method
+  message of the stop of a name without a shape for ten texts whose value
+  has a name of the build's own; each way out for the results of a function
+  that names them, with the method's value beside Julia's on the interpreter
+  and in compiled Julia; `left, right = f(x)` and `left, _ = f(x)` in a
+  method without `!`; the stop of a name without a shape for an own name, a
+  kept argument, a value of an expression and a result of two `return`s;
+  both ways out for an own name of a method without `!`, the earlier line
+  and the example in `hints`; and the form that the stop of values taken by their place names in a method
   without `!` of a state which has those names. For the last three: an own
   name of a method without `!` that is given a transposed vector, a result
   of two `return`s that is one, and the function that finds the equation

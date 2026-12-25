@@ -2028,6 +2028,46 @@ end
         x = x .+ a .* b
     end
 end
+# The results of `parted` by their names in the other places: taken apart by an equation, and in updates.
+@kernel shapeless_fields(x) = begin
+    (; low, high) = parted(x)
+    go!() = begin
+        x = x .+ low .* high
+    end
+end
+@kernel handed_pair(x, shape) = begin
+    low = shape(x)
+    high = 2 .* low
+    return low, high
+end
+@kernel shapeless_results(x) = begin
+    record!() = begin
+        r = parted(x)
+        x = x .+ r.low
+    end
+    fields!() = begin
+        (; low, high) = parted(x)
+        x = x .+ low .* high
+    end
+    called!() = begin
+        x = x .+ least()
+    end
+    least() = begin
+        mine = parted(x)
+        result = 2 .* mine.low
+        return result
+    end
+    handed!() = begin
+        r = handed_pair(x, opaque)
+        x = x .+ r.low
+    end
+    # An earlier line starts the name.
+    started!() = begin
+        r = (; low=zero(x), high=zero(x))
+        r = parted(x)
+        x = x .+ r.low
+    end
+end
 
 @testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
     x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
@@ -2116,9 +2156,39 @@ end
             (:whole!, :b, stop("a, b", "a = opaque(x)", "a")))
         @test stopped(shapeless, update, (; x, v=[1.0, 2.0]), (output,), (; opaque)) == words
     end
-    parted = PureKernel(sorted_ends; have=(:x,), want=(; low=:low, high=:high))
-    @test stopped(shapeless_record, :go!, (; x), (:x,), (; parted)) == stop("r.low, r.high, r", "parted(x)", "name")
     @test stopped(shapeless_pair, :go!, (; x), (:x,), (; opaque)) == stop("a, b", "opaque(x)", "name")
+    # A function that names its results: the line is shown as the text has it, and the ways out are for all its results.
+    parted = PureKernel(sorted_ends; have=(:x,), want=(; low=:low, high=:high))
+    named(listed, line, way="") = "cannot infer sampler layout for $listed: the build knows no shape for the result of " *
+        "`$line`. $(way)Where the function that builds the method takes `hints`, an example of each result does it" *
+        "$(isempty(way) ? "" : " too"): `hints=(; parted=(; low=value, high=value))`"
+    start_line(within, name) = "$within, an earlier line can start the name from values whose shapes are known, as " *
+        "`$name = (; low=zero(x), high=zero(x))` does. "
+    @test stopped(shapeless_record, :go!, (; x), (:x,), (; parted)) == named("r.low, r.high, r", "r = parted(x)")
+    @test stopped(shapeless_fields, :go!, (; x), (:x,), (; parted)) == named("low, high", "parted(x)")
+    by_name(update) = stopped(shapeless_results, update, (; x), (:x,), (; parted, opaque))
+    @test by_name(:record!) == named("r.low, r.high", "r = parted(x)", start_line("In an update", "r"))
+    @test by_name(:fields!) == named("the value of `parted(x)` in `fields!`, low, high", "parted(x)", "In the text of " *
+        "`fields!`, the results can have a name, which an earlier line starts from values whose shapes are known, as " *
+        "`name = (; low=zero(x), high=zero(x))` does. ")
+    # `result` is a name of the text too: the list has every name without a shape.
+    @test startswith(by_name(:called!), "cannot infer sampler layout for mine.low, mine.high, result")
+    @test endswith(by_name(:called!), chopprefix(named("", "mine = parted(x)", start_line("In the text of `least`", "mine")),
+        "cannot infer sampler layout for "))
+    @test by_name(:handed!) == stop("r.low, r.high", "shape(x)", "name")
+    # Each way out builds, and the method has Julia's value.
+    ends = (; low=sort(x), high=sort(2 .* x))
+    @testset "a way out for the results of a function that names them: `$state`, `$update`" for (state, update, more, expected) in (
+            (shapeless_record, :go!, (; hints=(; parted=ends)), x .+ ends.low),
+            (shapeless_fields, :go!, (; hints=(; parted=ends)), x .+ ends.low .* ends.high),
+            (shapeless_results, :record!, (; hints=(; parted=ends)), x .+ ends.low),
+            (shapeless_results, :fields!, (; hints=(; parted=ends)), x .+ ends.low .* ends.high),
+            (shapeless_results, :called!, (; hints=(; parted=ends)), x .+ 2 .* ends.low),
+            (shapeless_results, :started!, (;), x .+ ends.low))
+        method = compile_state_transition(state, update, (; x); outputs=(:x,), bindings=(; parted, opaque), more...)
+        @test only(values(run!(method))) == expected
+        @test only(values(transition!(prepare_julia(method)))) == expected
+    end
     # The build writes the equation of a read at a vector of indices itself, with names of its own.
     read = R._MathLayout([:x, :i], Any[:(x[i, :])], R)
     @test R._equation_text(read, (:A, :rows), (:picked,)) == "picked = A[rows, :]"

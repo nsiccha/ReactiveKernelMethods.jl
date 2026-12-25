@@ -82,13 +82,14 @@ _own_layout(@nospecialize(kernel)) = nothing
 
 # The rule of `dest = name(deps...)` for a bound `kernel`. Every call has one, also
 # where its results have examples already: a transposed vector is looked for there.
-Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize(dest), @nospecialize(deps), @nospecialize(kernel))
+Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize(dest), @nospecialize(deps),
+        @nospecialize(kernel), results::Union{Nothing,_NamedResults}=nothing)
     isnothing(ctx.layouts) && return
     outputs, own = _source_names(ctx, dest), nothing
     all(n -> haskey(ctx.layouts.values, n), outputs) || (own = _own_layout(kernel))
     # `a, b = f(x)` takes the results of a kernel, each by its name.
     dest isa Symbol || own isa _CutLayout && length(own.wants) == length(outputs) || (own = nothing)
-    _layout_rule!(_CallLayout(name, something(own, kernel)), ctx, outputs, _source_names(ctx, deps))
+    _layout_rule!(_CallLayout(name, something(own, kernel), results), ctx, outputs, _source_names(ctx, deps))
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.

@@ -20,15 +20,28 @@ _layout_tuple(args) = Tuple(args)
 # their right sides. It takes the keyword `again`, for the second pass below.
 abstract type _EquationLayout <: Function end
 
+# What the text has of `r = f(x)`, for an `f` that names its results. The words of a refusal need it, and nothing else
+# asks (`_refuse_absent`). `of` is what the build calls `r`, and `fields` are the names of the results. `key` is the name
+# of `f` in `bindings`, under which `hints` takes an example of each. An `equation` is one of a state or a kernel, and
+# any other such line stands in an update.
+struct _NamedResults
+    of::Symbol
+    fields::Vector{Symbol}
+    key::Symbol
+    equation::Bool
+end
+
 # The rule of a call of the function `name` of `bindings`. `own` is the function's
 # own rule. Where the results have their examples from elsewhere, as from `hints`,
 # it is the kernel instead, and neither pass takes a shape from it. Both are asked
 # where a transposed vector is looked for (`_called_shapes`). A second producer of
-# a field has no name.
+# a field has no name. `results` is there for a function that names its results.
 struct _CallLayout <: _EquationLayout
     name::Union{Symbol,Nothing}
     own::Any
+    results::Union{Nothing,_NamedResults}
 end
+_CallLayout(name, own) = _CallLayout(name, own, nothing)
 (c::_CallLayout)(args; again::Bool=false) = c.own isa _EquationLayout ? c.own(args; again) :
     c.own isa _CallableLayout ? c.own(args) : _unknown_layout
 
@@ -297,7 +310,8 @@ _equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), ou
 # - The names are shown as the text has them, and a value without a name in the text by its words (`_listed`). A name of
 #   the build's own that has no words is left out, and where only such names lack a shape, the words say that the value
 #   has no name.
-# - The ways out are written for one of the names, with what the author can type (`_ways_out`).
+# - The ways out are written for one of the names, with what the author can type (`_ways_out`). Where the equation is
+#   the call of a function that names its results, they are written for all of its results.
 # - The name of a type is no name to start from a value, and has words of its own (`_type_read`).
 function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
     typed = _type_read(s, rules, absent)
@@ -315,21 +329,28 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         said in listed || push!(listed, said)
     end
     shown = isempty(listed) ? "it" : length(listed) == 1 ? "this name" : "any of these names"
+    results = nothing
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
-        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
+        isnothing(at) && continue
+        results = _named_results(rule)
+        outputs = isnothing(results) ? rule.outputs : (results.of,)
+        text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), outputs))
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
-    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. $(_ways_out(s, name))"))
+    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. " *
+        (isnothing(results) ? _ways_out(s, name) : _ways_out(s, results))))
 end
+_named_results(rule::_LayoutRule) = rule.infer isa _CallLayout ? rule.infer.results : nothing
 # The quantity `n` as that refusal lists it, or nothing for a name of the build's own that has no words, as `#joint7` for
 # the results of one call together. The text has no such name, and the number in it can be another one in the next session.
 # A field that is read of a named tuple is a quantity with a name of the build's own too, `r_low`. It is said as the text
-# reads it, `r.low`, and of a value that has words as a field of that.
+# reads it, `r.low`, and of a value that has words as a field of that. A result of `r = f(x)` in an update is said with
+# the dot too. Where the results together have words and no name, as in `(; low, high) = f(x)`, the words stand for all.
 function _listed(s, n::Symbol)
     said = get(s.build.said, n, nothing)
     said isa String && return said
@@ -338,6 +359,11 @@ function _listed(s, n::Symbol)
         of = _listed(s, whole)
         isnothing(of) && return nothing
         return occursin(' ', of) ? "the field `$field` of $of" : "$of.$field"
+    end
+    if haskey(s.build.results, n)
+        whole, field = s.build.results[n]
+        of = _listed(s, whole)
+        return isnothing(of) || occursin(' ', of) ? of : "$of.$field"
     end
     name = String(_text_name(s, n))
     occursin('#', name) ? nothing : name
@@ -388,6 +414,20 @@ function _ways_out(s, name::Symbol)
     end
     "In the text of `$update`, the value can have a name, which an earlier line starts from a value whose shape is " *
         "known, as `name = zero(x)` does"
+end
+# The same for the results of `r = f(x)`. An example in `hints` under the name of the function gives each of them, wherever
+# the call stands. In an update an earlier line can start `r` as a named tuple with these fields. No line starts the value
+# of an equation.
+function _ways_out(s, results::_NamedResults)
+    record(value) = "(; $(join(("$n=$value" for n in results.fields), ", ")))"
+    hinted(too) = "Where the function that builds the method takes `hints`, an example of each result does it$too: " *
+        "`hints=(; $(results.key)=$(record("value")))`"
+    results.equation && return hinted("")
+    update, name = _said_update(s, results.of), _text_name(s, results.of)
+    within = isnothing(update) ? "In an update" : "In the text of `$update`"
+    start = _plain_name(name) ? "an earlier line can start the name from values whose shapes are known, as `$name" :
+        "the results can have a name, which an earlier line starts from values whose shapes are known, as `name"
+    "$within, $start = $(record("zero(x)"))` does. " * hinted(" too")
 end
 
 # Record the layouts that `rule` gives, and wake the rules that waited for them.

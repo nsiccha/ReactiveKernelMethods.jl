@@ -11405,6 +11405,28 @@ end
     @test R._listed(fields, slot(:kept_low)) == "kept.low" && R._listed(fields, :r_low_far) == "r.low.far"
     @test R._listed(fields, slot(:arg_k_low)) == "the field `low` of the argument `k` of `gap`"
     @test R._listed(fields, Symbol("#joint7")) === R._listed(fields, Symbol("#joint7_low")) === nothing
+    # The results of a function that names them: `r = f(x)` is shown as the text has it, and both ways out are for all
+    # results. In an equation there is one, and where the results have no name, their words stand once for all of them.
+    facts.said[slot(:record)] = R._said_local(:gap, ((:record => "parted(x)"),), :record)
+    both(of) = (Symbol(of, :_low), Symbol(of, :_high))
+    foreach(of -> foreach((n, field) -> facts.results[n] = of => field, both(of), (:low, :high)), (:u, slot(:kept), slot(:record)))
+    parted(outputs, of, equation) = R._LayoutRule((:x,), outputs,
+        R._CallLayout(:parted, nothing, R._NamedResults(of, [:low, :high], :parted, equation)))
+    named(outputs, of, equation, absent...) = words(() -> R._refuse_absent(ctx, [parted(outputs, of, equation)], [0],
+        Symbol[outputs..., absent...]))
+    example = "`hints=(; parted=(; low=value, high=value))`"
+    hinted = "Where the function that builds the method takes `hints`, an example of each result does it"
+    @test named(both(:u), :u, false) == "cannot infer sampler layout for u.low, u.high: the build knows no shape for the " *
+        "result of `u = parted(x)`. In an update, an earlier line can start the name from values whose shapes are known, as " *
+        "`u = (; low=zero(x), high=zero(x))` does. $hinted too: $example"
+    @test occursin("for kept.low, kept.high: the build knows no shape for the result of `kept = parted(x)`. In the text of " *
+        "`gap`, an earlier line can start the name from values", named(both(slot(:kept)), slot(:kept), false))
+    @test named(both(slot(:record)), slot(:record), false, :low) == "cannot infer sampler layout for the value of " *
+        "`parted(x)` in `gap`, low: the build knows no shape for the result of `parted(x)`. In the text of `gap`, the results " *
+        "can have a name, which an earlier line starts from values whose shapes are known, as `name = (; low=zero(x), " *
+        "high=zero(x))` does. $hinted too: $example"
+    @test named((Symbol("#joint7"),), :half, true, :half) == "cannot infer sampler layout for half: the build knows no shape " *
+        "for the result of `half = parted(x)`. $hinted: $example"
     # The second producer of a field, as `@recipe` declares one, takes its shape from the field. The field alone is listed.
     second = [:half, Symbol("#second_half")]
     @test words(() -> R._refuse_absent(fields, [rule(:half)], [0], second)) == words(() -> R._refuse_absent(ctx, [rule(:half)], [0], [:half]))
