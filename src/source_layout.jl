@@ -48,9 +48,13 @@ struct _SourceLayouts
     # What an update had a copy of where it copies onto the whole of an argument, and the build did not know whether the
     # value is a named tuple: the quantity, the update and the argument (`_check_copied_onto`).
     copied::Vector{Tuple{Symbol,Symbol,Symbol}}
+    # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
+    # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
+    unsure::Dict{Symbol,Symbol}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
-    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol}[])
+    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol}[],
+    Dict{Symbol,Symbol}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}

@@ -633,7 +633,8 @@ _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
 _kernel_write!(writes, ::_Built) = nothing
 # A write is through a field of it (`_kernel_field`); whole, it is refused where the statement is built.
 _kernel_write!(writes, ::_KernelWhole) = nothing
-_kernel_write!(writes, x::_Part) = x.type === _Unheld || x.type === _Asked ? writes : push!(writes, x.of)
+_kernel_write!(writes, x::_Part) =
+    x.type === _Asked ? writes : x.type === _Unheld ? _may_write!(writes, x.of) : push!(writes, x.of)
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
@@ -644,10 +645,22 @@ end
 # the equations say that it is a named tuple (`_hands_unknown!`), and the write is one to it then.
 Base.@nospecializeinfer function _kernel_copied!(writes, s, @nospecialize(x))
     x isa _Part && x.type === _Asked && return push!(writes, _COPIED_ONTO)
-    x isa _Part && x.type === _Unheld && return _ask_fields!(s.source, x.of) ? push!(writes, x.of) : writes
+    x isa _Part && x.type === _Unheld && _ask_fields!(s.source, x.of) && return push!(writes, x.of)
     _kernel_write!(writes, x)
 end
 const _COPIED_ONTO = Symbol("#copied")
+# What an update can write, collected before a call of it is built (`_kernel_expand`). `open` are the values that it may
+# write besides: the default of an argument names one, a line writes the whole of the argument, and the build knows
+# nothing of the value yet. As long as it does not, the line writes a copy. Where a line of the update before that call
+# finds that the value is a named tuple, it writes the value. So whoever was told one of these holds it in a copy.
+struct _Writes
+    slots::Set{Symbol}
+    open::Set{Symbol}
+end
+_Writes() = _Writes(Set{Symbol}(), Set{Symbol}())
+Base.push!(writes::_Writes, slot::Symbol) = (push!(writes.slots, slot); writes)
+_may_write!(writes, ::Symbol) = writes
+_may_write!(writes::_Writes, slot::Symbol) = (push!(writes.open, slot); writes)
 # What a routine can write besides the streams that it draws from, which `_kernel_writes!` leaves out of it.
 struct _BesideDraws
     slots::Set{Symbol}
@@ -793,7 +806,8 @@ Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, @nospecialize(value))
     told, writes = copy(formals), Set{Symbol}()
     stand(@nospecialize(x)) = _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any))
-    told[name] = _map_record(stand, value)
+    # A field that no line has read yet is a part itself (`_kernel_peek`), and no record of parts.
+    told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
     _formal_writes!(writes, s, f, told, handed)
     _TOLD in writes
 end
@@ -932,15 +946,15 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # (`_check_own_argument`): the name is the method's own, which stands for nothing where its writes are collected
     # (`_formal_writes!`), so `_writes_told` does not see a draw from it.
     # The same where the build knows nothing of what the default names, and the routine writes a field of it or copies
-    # onto it (`_hands_unknown!`). Else an update is told it as with the argument written out (`_check_told_unknown`), also
-    # where the example of an input that shares its name had it handed over here.
+    # onto it (`_hands_unknown!`). That is not asked where the example of an input that shares its name has it handed
+    # over here. Else an update is told it as with the argument written out (`_check_told_unknown`), also in that case.
     unknown = Dict{Symbol,Symbol}()
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
         value = _unknown_default(s, f, formals, name, false)
-        hands = !isnothing(value) && _hands_unknown!(s, f, formals, handed, name, value)
-        isnothing(value) || !endswith(String(f.name), '!') || (unknown[name] = value)
         named = _named_default(s, f, formals, name, true)
+        hands = isnothing(named) && !isnothing(value) && _hands_unknown!(s, f, formals, handed, name, value)
+        isnothing(value) || (unknown[name] = value)
         isnothing(named) || !(name in f.assigned || _writes_told(s, f, formals, handed, name, named)) ||
             (formals[name] = _named_default(s, f, formals, name, false))
         haskey(formals, name) || !hands || (formals[name] = value)
@@ -948,6 +962,9 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     # What stands behind the prefix is a name of the update's text, for the words of a refusal (`_text_name`).
     push!(s.source.build.starts, String(prefix) => f.name)
+    for (name, value) in unknown
+        haskey(formals, name) || _keep_unsure!(s, Symbol(prefix, name), value)
+    end
     prelude = MethodInstruction[]
     # Passing a structured receiver preserves its reactive fields. For every
     # ordinary value argument, evaluate it now and hold it across the call
@@ -965,12 +982,14 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     read_first = Tuple{Symbol,Symbol,Int}[]
     # What the caller holds under each of them, before the value is held in a copy across the call.
     callers = Dict{Symbol,Symbol}()
-    owns = !isnothing(f.own)
+    owns, again = !isnothing(f.own), nothing
     if owns || !isempty(byvalue)
-        writes = Set{Symbol}()
+        writes = _Writes()
         _formal_writes!(writes,s,f,copy(formals),handed)
-        owns && _check_changes_nothing(s, f, writes, formals, args, kws)
-        whole = _wholes(s.source)
+        owns && _check_changes_nothing(s, f, writes.slots, formals, args, kws)
+        # What it may write is known once its body is built.
+        owns && !isempty(writes.open) && (again = copy(formals))
+        whole, changed = _wholes(s.source), union(writes.slots, writes.open)
         for name in byvalue
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
@@ -988,9 +1007,11 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             name in f.locals && continue # its private binding is initialized below
             # What the value is, is asked only where the method changes it: an answer by the example of an input has to
             # be true at the end of the build (`_check_told`).
-            if !_kernel_told_affected(s.source,slot,writes,whole) ||
-                    (!isnothing(_whole_type(s.source,slot; spare=true)) ? _writes_told(s,f,formals,handed,name,slot) :
-                    _unknown_value(s.source,slot) && _hands_unknown!(s,f,formals,handed,name,slot))
+            affected = _kernel_told_affected(s.source,slot,changed,whole)
+            known = affected && !isnothing(_whole_type(s.source,slot; spare=true))
+            unsure = affected && !known && _unknown_value(s.source,slot)
+            if !affected || (known ? _writes_told(s,f,formals,handed,name,slot) :
+                    unsure && _hands_unknown!(s,f,formals,handed,name,slot))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
@@ -998,6 +1019,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             else
                 push!(prelude, _kernel_hold(s, f, prefix, name, slot))
                 formals[name] = last(prelude).destination
+                unsure && _keep_unsure!(s, formals[name], slot)
             end
         end
     end
@@ -1020,16 +1042,32 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             given isa Symbol && haskey(callers, name) && endswith(String(f.name), '!') && (frame.callers[name] = given)
         end
     end
-    merge!(frame.callers, unknown)
+    endswith(String(f.name), '!') && merge!(frame.callers, unknown)
     for x in values(formals)
         _kernel_known!(frame, outer, x)
     end
     facts.frame = frame
-    try
-        return _kernel_expanded(s, f, formals, handed, prefix, prelude, read_first)
+    built = try
+        _kernel_expanded(s, f, formals, handed, prefix, prelude, read_first)
     finally
         facts.frame = outer
     end
+    # A line of a method without `!` can have found the fields of a value that an update writes after it, and then the
+    # method changes the value, as it does with `hints`.
+    if !isnothing(again)
+        writes = _Writes()
+        _formal_writes!(writes, s, f, copy(again), handed)
+        _check_changes_nothing(s, f, writes.slots, again, args, kws)
+    end
+    built
+end
+# Notes that `held` is the copy that an update has of the caller's `slot`, of which the build knows nothing at the call
+# (`_check_unsure`). Nobody else holds what the call itself made.
+function _keep_unsure!(s, held::Symbol, slot::Symbol)
+    layouts = s.source.layouts
+    isnothing(layouts) || _made_by_call(s.source.build.frame, slot) ||
+        (layouts.unsure[held] = get(layouts.unsure, slot, slot))
+    nothing
 end
 # A method of a state without `!` changes nothing but the streams that it draws from, and that is checked by
 # what its call can write and not by the name. A draw is no change that the name has to tell: `rand(rng)` of

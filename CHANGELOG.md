@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1335 texts in `src`, `ext` and `test`
+    without it, and for each of the 1341 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1420 texts under `@kernel` in this repository, with
-1880 methods of states and 247 free updates. Outside the tests these are
+Julia's parser finds 1426 texts under `@kernel` in this repository, with
+1909 methods of states and 248 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2014,7 +2014,7 @@ text had two results, by whether `hints` named the caller's quantity.
     argument, where `hints` does not name the value.
   - No text has the form. Outside the tests Julia's parser finds no update
     with an argument whose default is a name. In the tests it finds six
-    beside the eleven of this section, and two of them write a field: one of a
+    beside the nineteen of this section, and two of them write a field: one of a
     stream and one of a phase point, both of which the build knows.
 - **Breaking: `copy!(r, other)` writes the named tuple that the update was
   told, also where the build does not know its fields at the call.** With
@@ -2045,8 +2045,17 @@ text had two results, by whether `hints` named the caller's quantity.
     build holds each field, as `copy!(r, (; mu=5.0, n=6.0))`, was refused with
     names of the build ("incompatible reactive copy fields"). It is built
     where the equation says the fields. Where it does not, the words name the
-    line and two ways out: `hints`, or a line for each field, as in
-    `r.mu = other.mu`.
+    line and the way out, which is `hints` for the value.
+  - An update that is told `made` keeps what it was told where a line of it
+    finds the fields, as `copy!(stats, a)` does, and a later line calls an
+    update that writes `made` by the default of an argument. Without `hints`
+    it has a copy of `made` then.
+  - **Two lines after such a line are refused,** since they would write the
+    copy: `a = (; mu=0.0, n=1.0)` for an argument, and a draw from an
+    argument which the call leaves out. The words are "an argument that holds
+    a copy of `made`. The build did not know the fields of `made` where the
+    update was called", with `hints` as the way out. With `hints` for `made`
+    both lines write `made`.
   - **A method without `!` that writes a field of an argument which the call
     leaves out is refused,** as it is with `hints`: "the method `peeks` writes
     `made`, which its argument `r` names by default". Without `hints` it wrote
@@ -2056,10 +2065,11 @@ text had two results, by whether `hints` named the caller's quantity.
   - **What to make again:** results of an update that copies onto a named
     tuple which it is told, where `hints` does not name the caller's value.
   - No text outside the tests has one of these forms. Julia's parser finds 16
-    methods that copy onto the whole of an argument, beside those of this
+    methods that call `copy!` on the whole of an argument, beside those of this
     point, four of them in `src`. By reading, the package tells these four a
     point whose fields the build knows. It finds no method without `!` that
-    writes a field of an argument with a default.
+    writes a field of an argument with a default, and no text outside the tests
+    of this point with one of the two lines that are refused after a copy.
 - **Breaking: the same line in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's

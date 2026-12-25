@@ -150,6 +150,24 @@ Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
 end
 """The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
 Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
+    routine = _draw_routine(s, name, generator, like)
+    _check_unsure_draw(s, name, generator)
+    routine
+end
+# A draw moves its stream on. An argument that the call left out has a copy of what its default names where the build did
+# not know at the call that this is a stream, and a line of the update can have found it since (`_check_unsure`). The draw
+# would move the copy. Asked where the draw is built, since the build can cut the arm that it stands in.
+Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospecialize(generator))
+    ctx = s.source
+    generator isa Symbol && !isnothing(ctx.layouts) || return
+    for (held, caller) in ctx.layouts.unsure
+        _is_part_of(ctx, generator, held) || continue
+        update = _kernel_update(s)
+        throw(ArgumentError("`$name`$(isnothing(update) ? "" : " in `$(update.name)`") draws from an argument that " *
+            _unsure_said(caller, "the caller's stream would stay where it is")))
+    end
+end
+Base.@nospecializeinfer function _draw_routine(s, name::Symbol, @nospecialize(generator), @nospecialize(like))
     _is_stream(s, generator) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
@@ -163,7 +181,8 @@ end
 # writes nothing: `mine` of `mine = (; r..., counter=0)` has no value yet, and `p.rng` can be `nothing` under
 # `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`).
 Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
-    _is_stream(s, getfield(args, 1)) && _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+    generator, like = getfield(args, 1), nfields(args) > 1 ? getfield(args, 2) : nothing
+    _is_stream(s, generator) && _kernel_writes!(writes, s, _draw_routine(s, name, generator, like), args, (;))
     nothing
 end
 
