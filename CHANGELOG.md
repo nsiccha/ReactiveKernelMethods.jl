@@ -775,7 +775,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1421 texts in `src`, `ext` and `test`
+    without it, and for each of the 1422 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1892,7 +1892,7 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1506 texts under `@kernel` in this repository, with
+Julia's parser finds 1507 texts under `@kernel` in this repository, with
 1975 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
@@ -2399,9 +2399,9 @@ text had two results, by whether `hints` named the caller's quantity.
     function returns: "`clear!` assigns `r`, the name of one of its
     arguments", "and nothing else in it reads `r` after that". The same
     where the new named tuple differs from the one that the call made in
-    what is fixed when the method is built, as `on=false` for `on=true`.
-    With the fields that the value has, the line writes the value that
-    the call made, as before.
+    what is fixed when the method is built, as `on=false` for the
+    `on=table.on` of a table of `constants`. With the fields that the value
+    has, the line writes the value that the call made, as before.
   - No text has the form. Outside the tests Julia's parser finds no call
     of an update with a named tuple written in the call or a copy made in
     it, and no update there gives the name of an argument a named tuple.
