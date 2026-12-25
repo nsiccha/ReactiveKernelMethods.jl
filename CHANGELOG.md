@@ -9,6 +9,55 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### ReactiveKernels 0.2.345
+
+- **Breaking: the package needs ReactiveKernels 0.2.345 or later.** It needed
+  0.2.267. The pin is commit `026bc428`, and the recipe in the README names
+  it. A kernel of your own meets what ReactiveKernels changed between the two;
+  its changelog marks each such change **Breaking** and says what to write.
+  Four of them can reach a text written for this package:
+  - **A call of a function whose name ends in `!` counts as a write into its
+    first argument** (ReactiveKernels 0.2.305), and a write into an input, or
+    into an array that another statement made, is refused where the text is
+    defined. After `return`, such a call is still the Julia function's value
+    and no update, but `return doubled!(scale)` with an input `scale` is
+    refused now. Write the argument as a value that the statement makes
+    itself, `return doubled!(1 * scale)`, or give the function a name
+    without `!`.
+  - **In a function that a kernel defines, `g(p = 2a; q = 5.0) = ...` has an
+    optional argument `p`,** as in Julia (0.2.330). A call `g(p = b)` that
+    meant the keyword is now written `g(b)`.
+  - **`merge` and `compose` of two kernels refuse two different computations
+    of one name** (0.2.276), where one of the two was kept without a
+    message; `replace = (:y,)` takes the second kernel's `y`.
+  - **A JAX module is refused for a function or a kernel that stores into
+    an array and then reads that array under another name** (0.2.281,
+    0.2.316), where the store cannot be followed to that name. Store into
+    a `copy`, or read the name that was written.
+- A call of a Julia function with a keyword before the `;` and one after it,
+  as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
+  with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that
+  call with two parts after a `;`.
+- **`only_saves_work` is ReactiveKernels' name alone.** Up to 0.1.96 this
+  package defined it where ReactiveKernels had none, with a docstring of its
+  own. `?only_saves_work` now shows ReactiveKernels' docstring, which speaks
+  of the text of a kernel. What the mark means in a method of a state is in
+  the docstring of `check_only_saves_work` and in the README: which targets
+  run the guarded statements always, the exception around a call of the
+  model, and the fixed form. Nothing changes in what a method does.
+- **The package pins Treebars at `94ba7416` (0.1.18).** It pinned `36a24268`
+  (0.1.14), while its tests on our own hosts ran with a later commit. The
+  tests' environment now names the pinned commit, so every host builds with
+  what the recipe installs.
+- The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
+  ReactiveKernelsPPL 0.2.153 (`d5119c56`).
+- `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
+  the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
+  0.2.289 gives `zero(x)` of an array a step of its own there, which the
+  compiled Julia form does not write out.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
