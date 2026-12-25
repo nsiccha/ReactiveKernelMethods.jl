@@ -294,7 +294,8 @@ function _own_name(s, name::Symbol)
     !isnothing(update) && name in update.locals
 end
 # Whether `name` is an argument that the call gave, or whose default names a named tuple, and that the update does not
-# hold under a name of its own. What the update assigns to it is the caller's.
+# hold under a name of its own. What the update assigns to it is the caller's. An argument for which the call itself
+# made the value is none (`_kernel_expand`): nobody else holds that value.
 _told_name(s, name::Symbol) = name in s.source.build.frame.told && !_own_name(s, name)
 # Whether `name` is an input that the state of this scope was given by the state that holds it. In a held state
 # `groups` is that state's record (`_kernel_instance!`), which has the holder's value under the name of an input that
@@ -404,6 +405,39 @@ end
 function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x))
+end
+# Whether `name = ...` gives the record `value` to an argument for which the call itself made the value, as the literal
+# in `f!((; a=1.0))` or the copy in `f!(copy(x))`, where the name cannot take it in the fields that it has: `dest`,
+# which the name stands for, is a record with other fields as far down as the build knows them, or one value still,
+# which `_kernel_taking` left so for its other fields or for what is fixed in them. Nobody else holds what a call
+# made, so the name comes to stand for a named tuple of the update's own from here on, as the name of a value does of
+# which the build knows no fields, and the answer does not turn on whether it knows them. With the fields that it
+# has, the value that the call made is written as before.
+#
+# Which of the two the name stands for is decided when the method is built. So the line is refused under a condition
+# or in a loop of the run; and where nothing in the update reads the name after, in the words of the rule for an
+# argument that was told as a value (`_kernel_unread`), which waits here.
+Base.@nospecializeinfer function _made_anew(s, name::Symbol, @nospecialize(dest), @nospecialize(value))
+    value isa NamedTuple || return false
+    facts = s.source.build
+    haskey(facts.frame.ofcall, name) || return false
+    if dest isa Symbol
+        # A name that the update holds as its own, as each that a free update assigns, has a quantity of its own.
+        (_own_name(s, name) || isnothing(_whole_type(s.source, dest))) && return false
+    else
+        dest isa NamedTuple && isnothing(_kernel_held(s, dest)) || return false
+        isnothing(_fields_apart(s.source, dest, value)) && return false
+    end
+    waits = facts.frame.ofcall[name]
+    isnothing(waits) || throw(ArgumentError(waits))
+    if facts.depth > facts.frame.floor
+        update = _kernel_update(s)
+        said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
+        throw(ArgumentError("$said gives `$name` a named tuple with other fields under a condition or in a loop that " *
+            "the run decides, and which fields `$name` has is decided when the method is built; assign it before the " *
+            "condition or the loop, or give the new value a name of its own"))
+    end
+    true
 end
 # `name = ...` gives the record `value` to the name of an argument, in an update that was told a quantity of the
 # caller's for it of which the build knows nothing: no type, no example. The name would come to stand for a named tuple
@@ -551,6 +585,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                     "fixes others; give that record another name"))
                 facts.depth > facts.frame.floor && _built_refusal(target.name, nothing, "takes a record with other fields")
                 dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
+            elseif target isa _Name && _made_anew(s, target.name, dest, value)
+                # An argument that the call itself made takes any named tuple: its name stands for another record
+                # from here on.
+                dest isa Symbol || (dest = Symbol("#", target.name, "_", length(s.source.index) + 1))
             end
             if dest isa Symbol
                 target isa _Name && dest !== :self ||
@@ -565,8 +603,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
                 bound[target.name] = dest
                 # The name stands for a record of the update's own from here on, which takes any fields
-                # (`_check_other_record`): it held `nothing`, or a value of which the build knows no fields.
+                # (`_check_other_record`): it held `nothing`, a value of which the build knows no fields, or what the
+                # call itself made (`_made_anew`).
                 delete!(s.source.build.frame.told, target.name)
+                delete!(s.source.build.frame.ofcall, target.name)
             end
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)

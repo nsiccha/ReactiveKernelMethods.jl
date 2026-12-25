@@ -171,12 +171,13 @@ mutable struct _BuildFrame
     floor::Int                       # the branches and loops of the run that were open where the update began
     own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
-    told::Set{Symbol}                # the arguments that the call gives or whose default names a named tuple (`_kernel_taking`)
+    told::Set{Symbol}                # the arguments that the call gives, unless it made the value itself, or whose default names a named tuple (`_kernel_taking`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
     callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value (`_check_told_unknown`)
+    ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
-    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Symbol}())
+    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Symbol}(), Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -604,12 +605,17 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     facts = s.source.build
     outer = facts.frame
     frame = _BuildFrame(facts.depth)
-    union!(frame.told, keys(formals))
-    # An update is told which of its arguments are a caller's quantity. What the call itself made is none: the syntax
-    # pass holds that under a name of its own, which the caller's frame knows (`_kernel_made!`), and nobody else has it.
-    if endswith(String(f.name), '!')
-        for (name, slot) in callers
-            _made_by_call(outer, slot) || (frame.callers[name] = slot)
+    # What the call itself made is no value of the caller's: the syntax pass holds it under a name of its own, which
+    # the caller's frame knows (`_kernel_made!`), and nobody else has it. Its name in the routine is not told, so it
+    # takes any named tuple (`_made_anew`). An update is told which of its other arguments are a caller's quantity.
+    for name in keys(formals)
+        # What the caller holds, where the value is held in a copy across the call.
+        given = get(callers, name, formals[name])
+        if given isa Union{Symbol,NamedTuple} && _made_by_call(outer, given)
+            frame.ofcall[name] = nothing
+        else
+            push!(frame.told, name)
+            given isa Symbol && haskey(callers, name) && endswith(String(f.name), '!') && (frame.callers[name] = given)
         end
     end
     for x in values(formals)
@@ -654,6 +660,8 @@ Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_Kerne
     given = haskey(formals, name)
     if given
         _holds_named_tuple(s, formals[name]) || return
+        # What the call itself made has no caller whose value would stay as it is (`_kernel_expand`).
+        _free_takes_made(s, name, formals[name]) && return
     else
         isdefined(f.defaults, name) && !isnothing(_named_default(s, f, formals, name, true)) || return
     end
@@ -668,6 +676,12 @@ Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_Kerne
         "has every name that it assigns to itself, so $stays would stay as it is. Write `copy!($name, ...)` to give it " *
         "the fields of another value, assign the fields that change, as in `$name.field = value`, or give the new " *
         "value a name of its own, as in `mine = (; $name..., field=value)`"))
+end
+# Whether the argument `name` of a free update is a named tuple that the call itself made, as a record or as one value.
+# The name then stands for it, or for a copy of it. A state that another state holds is none.
+Base.@nospecializeinfer function _free_takes_made(s, name::Symbol, @nospecialize(given))
+    haskey(s.source.build.frame.ofcall, name) || return false
+    given isa Symbol || (given isa NamedTuple && isnothing(_kernel_held(s, given)))
 end
 # Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
 Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))
@@ -704,6 +718,9 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         haskey(formals, name) && formals[name] isa _KernelWhole && throw(ArgumentError(
             "`$name = ...` in $(f.name) would give the name a value of its own and leave the state that was handed " *
             "whole as it is; assign a field of it, as in `$name.field = value`"))
+        # Only a record that the call itself made comes here (`_check_free_argument`). Nobody else holds it, so the
+        # name stands for it and needs no copy.
+        haskey(formals, name) && formals[name] isa NamedTuple && continue
         slot = scope.arguments[name] = Symbol(prefix, name)
         if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
             _record_layout!(s.source,slot,s.source.layouts.values[name])
@@ -2557,13 +2574,20 @@ function _kernel_told_record(s, name::Symbol, private::Bool)
     !isnothing(_whole_type(s.source,given))
 end
 function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
-    _kernel_told_record(s,name,private) && return
-    throw(ArgumentError(
-        "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
+    said() = "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
         "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
         "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
         "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
-        "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."))
+        "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."
+    if _kernel_told_record(s,name,private)
+        # A named tuple that the call itself made has no caller to whom a write would arrive. With the fields that it
+        # has, the line writes it as before. Where the line gives the name other fields, the name comes to stand for a
+        # named tuple of the update's own, and the refusal speaks there (`_made_anew`).
+        ofcall = s.source.build.frame.ofcall
+        haskey(ofcall,name) && (ofcall[name] = said())
+        return
+    end
+    throw(ArgumentError(said()))
 end
 # The same for a write into an entry of an argument and for a copy onto it.
 function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)

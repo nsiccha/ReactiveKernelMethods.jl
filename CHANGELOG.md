@@ -146,7 +146,9 @@ The points, each with the point of 0.1.96 that it answers:
     can be widened to that without breaking a text.
 - What stays as it was. A named tuple that a function returned in the call
   itself, as in `widen!(moments(x))`, is held by nobody else, and an update
-  of a state may give its name other fields. An argument of such an update
+  of a state may give its name other fields. The section on the name of an
+  argument below says the same of every named tuple that the call itself
+  made, for both kinds of update. An argument of such an update
   that the call leaves out is the update's own, unless its default names a
   named tuple. The copy `t = (; t..., r=spare)` after which a result of a
   kernel is still the old one is built as in 0.1.96.
@@ -359,12 +361,59 @@ text had two results, by whether `hints` named the caller's quantity.
   `hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the
   fields that change, as in `r.field = value`; or give the new value a
   name of its own".
+- **A named tuple that the call itself made takes any fields, whether or
+  not the build knows them.** The call makes the value where its argument
+  is no name: a named tuple that is written in the call, a copy, or what a
+  function returns, as in `widen!((; mu=5.0, n=3.0))`, `widen!(copy(stats))`
+  and `widen!(moved_mean(stats))`. Nobody else holds such a value, so no
+  caller's value stays as it was. By reading its source, 0.1.96 built an
+  update that gives the name of its argument other fields where the build
+  knew no fields of the value, as for what a function returns. Where the
+  build knew them, 0.1.96 did not build the text. For one value, as the
+  copy of a named tuple that stands as one value, it refused in the words
+  of an argument that was told a named tuple. For a record, as the literal,
+  it stopped where the text read the new field ("no reactive field extra
+  declared by the state kernel"). The first section of this version asks
+  the same of a record as of one value, and would refuse both. Now all
+  three calls are built. The name of the argument stands for a named tuple
+  of the update's own from the assignment on, as in plain Julia: with
+  `r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)` and `out = r.mu + r.extra` in
+  `widen!(r)`, the first call above gives 7.0.
+  - The same in a free update. The first section refuses a free update
+    that assigns the name of an argument which holds a named tuple, since
+    the caller's value would stay as it is, and 0.1.96 refused it for a
+    record in other words. A named tuple that the call made has no caller,
+    and the free update is built.
+  - The build is told which arguments a call made itself, so it knows
+    such a value for what it is, and not by having no fields for it. The
+    same literal under a name of the text is the caller's: after
+    `named = (; mu=5.0, n=3.0)` the call `widen!(named)` is refused as
+    before.
+  - The build knows this for one call. An update that hands the value on
+    by the name of its argument holds it, and the update that it calls is
+    asked as for any caller's value. So is the routine under a layer that
+    hands its argument on to `next`.
+  - Which named tuple the name stands for is decided when the method is
+    built. Under a condition or in a loop that the run decides, the line
+    is refused where the build knows the fields of the value: "`r = ...` in
+    `widen_if!` gives `r` a named tuple with other fields under a condition
+    or in a loop that the run decides, and which fields `r` has is decided
+    when the method is built; assign it before the condition or the loop,
+    or give the new value a name of its own". By reading its source,
+    0.1.96 did not build that text either. Where the build knows no fields
+    of the value, the line is built there as in 0.1.96.
+  - Where nothing in the update reads the name after the line, the older
+    refusal speaks for the literal and the copy as it does for what a
+    function returns: "`clear!` assigns `r`, the name of one of its
+    arguments", "and nothing else in it reads `r` after that". With the
+    fields that the value has, the line writes the value that the call
+    made, as before.
+  - No text has the form. Outside the tests Julia's parser finds no call
+    of an update with a named tuple written in the call or a copy made in
+    it, and no update there gives the name of an argument a named tuple.
+    In the tests it finds none beside the nine calls of this point's own
+    tests, five with a literal and four with a copy.
 - What stays as it was.
-  - A value that the call itself made, as in `reset!(moved_mean(stats))`,
-    is held by nobody else. The update is built and gives its name any
-    named tuple. The build is now told which arguments a call made itself,
-    so it knows such a value for what it is, and not by having no fields
-    for it.
   - A line after which nothing in the update reads the name keeps the
     refusal that it had: "assigns `r`, the name of one of its arguments",
     "and nothing else in it reads `r` after that".
@@ -374,7 +423,7 @@ text had two results, by whether `hints` named the caller's quantity.
     number with an example, is handed over in a copy as before.
 - Julia's parser finds 14 assignments to the name of an argument in the
   methods of states and the free updates outside the tests. All are in
-  three free updates of `src/mclmc.jl`, and all assign numbers, so no text
+  five free updates of `src/mclmc.jl`, and all assign numbers, so no text
   outside the tests is refused. In the tests it finds 51, of which 24 give
   the name a named tuple that is written in the line. By reading, none of
   the 51 is told a caller's value whose fields the build does not know,

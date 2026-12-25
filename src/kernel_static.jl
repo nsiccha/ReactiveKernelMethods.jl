@@ -569,18 +569,19 @@ Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple))
     nothing
 end
 # The build is told the names in which the syntax pass holds what an argument of a call made itself, as the result of
-# `g(x)` in `f!(g(x))`. Nobody else holds such a value, so an update that is told it loses nothing of a caller's where
-# it gives the name of its argument another value (`_check_told_unknown`). The frame keeps the names with the table
-# in which the update's scope has their quantities: the call of a held state's update is built in that state's scope,
+# `g(x)` in `f!(g(x))`, the literal in `f!((; a=1.0))` and the copy in `f!(copy(x))`. Nobody else holds such a value, so
+# an update that is told it loses nothing of a caller's where it gives the name of its argument another value
+# (`_check_told_unknown`, `_made_anew`). The frame keeps the names with the table in which the update's scope has
+# what they stand for, a quantity or a record: the call of a held state's update is built in that state's scope,
 # which does not have them.
 Base.@nospecializeinfer function _kernel_made!(s, @nospecialize(names::Tuple))
     push!(s.source.build.frame.made, (s.arguments, _julia_names(names)))
     nothing
 end
-# Whether the quantity `slot` holds what an argument of a call made itself in the update of `frame`.
-function _made_by_call(frame::_BuildFrame, slot::Symbol)
+# Whether `value`, a quantity or a record, is what an argument of a call made itself in the update of `frame`.
+Base.@nospecializeinfer function _made_by_call(frame::_BuildFrame, @nospecialize(value))
     for (arguments, names) in frame.made, n in names
-        get(arguments, n, nothing) === slot && return true
+        get(arguments, n, nothing) === value && return true
     end
     false
 end
