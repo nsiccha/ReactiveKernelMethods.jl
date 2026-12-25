@@ -311,8 +311,8 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
 end
 # The first of the `absent` names that is a type in the module of an equation which reads it, and that equation as its
 # text has it; or nothing. The front end makes a quantity of every name in an equation beside those of the functions that
-# it calls (`_src_operands`), so `zero(Float64)` waits for a value of `Float64`. A name that another line gives is a value
-# of the text, whatever its module has under the name.
+# it calls (`_src_operands`), so `zero(Float64)` waits for a value of `Float64`. A name that another line gives, or that
+# another text of the state assigns, is a value of the text, whatever its module has under the name.
 function _type_read(s, rules, absent::Vector{Symbol})
     for rule in rules
         math = rule.infer
@@ -320,6 +320,7 @@ function _type_read(s, rules, absent::Vector{Symbol})
         for n in rule.inputs
             n in absent && !any(other -> n in other.outputs, rules) || continue
             name = _text_name(s, n)
+            name in s.build.assigned && continue
             isdefined(math.author, name) && getglobal(math.author, name) isa Type || continue
             text = _equation_text(math, rule.inputs, map(out -> _text_name(s, out), rule.outputs))
             return name, isnothing(text) ? "an equation" : "`$text`"

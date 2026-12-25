@@ -3530,17 +3530,18 @@ function _kr_reads!(reads::Set{Symbol}, x, names)
     foreach(a -> _kr_reads!(reads,a,names),x.head in (:kw,:(=)) ? x.args[2:end] : x.args)
     reads
 end
-# Whether `x` calls an update, draws, or calls `next`, which may be the update that the routine stands in place of.
-_kr_calls_update(x) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
-    (endswith(String(first(x.args)),'!') || first(x.args) === :next || first(x.args) in _DRAW_FUNCTIONS)) ||
-    any(_kr_calls_update,x.args))
+# Whether `x` calls an update or draws. In a routine that stands in place of another (`layered`) a call of `next` is one
+# of an update, since the routine it replaces may be. In every other text `next` is a name as any other.
+_kr_calls_update(x, layered::Bool) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
+    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS || layered && first(x.args) === :next)) ||
+    any(a -> _kr_calls_update(a,layered),x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
 # or, for a write into an entry and a copy, `:part`, with the name, the statement
 # and its line: the last one in the text comes first. `loop` holds what is read
 # where the loop around `x` ends and where its next round begins.
-function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, loop=nothing)
-    before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,loop)
+function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, layered::Bool, loop=nothing)
+    before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,layered,loop)
     x isa Expr || return _kr_reads!(copy(live),x,names)
     if x.head === :block
         at, lines = line, Any[]
@@ -3563,7 +3564,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         again = live
         while true
             trial = Any[]
-            pass(y, after) = _kr_live!(trial,y,after,names,caller,line,(; leave=live,again))
+            pass(y, after) = _kr_live!(trial,y,after,names,caller,line,layered,(; leave=live,again))
             entered = union(pass(body,again),live)
             x.head === :while && (entered = pass(head,entered))
             if issubset(entered,again)
@@ -3599,7 +3600,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         setdiff!(after,assigned)
         # The value of a name that nothing reads: what it is computed from is not read for that name's own sake.
         # An update that computes it may keep what it is told, so there each read counts.
-        own = (lhs isa Symbol || Meta.isexpr(lhs,:ref)) && !_kr_calls_update(rhs) ? union(unread,lost) : Set{Symbol}()
+        own = (lhs isa Symbol || Meta.isexpr(lhs,:ref)) && !_kr_calls_update(rhs,layered) ? union(unread,lost) : Set{Symbol}()
         haskey(_kr_updates,x.head) && union!(after,setdiff(assigned,own))
         # `a = b = x` gives `a` what `b` holds.
         Meta.isexpr(rhs,:(=)) && _kr_reads!(after,first(rhs.args),names)
@@ -3609,18 +3610,19 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         after = _kr_reads!(copy(live),from,names)
         name in live && return after
         push!(found,(:part,name,x,line))
-        return _kr_calls_update(from) ? after : setdiff(after,(name,))
+        return _kr_calls_update(from,layered) ? after : setdiff(after,(name,))
     end
     _kr_reads!(copy(live),x,names)
 end
 # What an update assigns and nothing reads: the first assignment to the name of an argument, or nothing, and for each
-# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. A routine
-# that a layer puts in place of another (`layered`) is asked like an update, whatever its name: it owns no name that it
-# assigns (`_kr_owns`). What the method's call gives it is not its to assign, and `_check_layer` refuses that
-# (kernel_extensions.jl), so what is left for this are the arguments that its own signature adds with a default.
+# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. `layered`
+# says that the text is read as a routine in place of another. Such a routine is asked like an update, whatever its name:
+# one of a layer owns no name that it assigns (`_kr_owns`). What the method's call gives it is not its to assign, and
+# `_check_layer` refuses that (kernel_extensions.jl), so what is left for this are the arguments that its own signature
+# adds with a default.
 function _kr_unread(name::Symbol, arguments, body, caller::Module, line, layered::Bool=false)
     found = Any[]
-    (layered || endswith(String(name),'!')) && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
+    (layered || endswith(String(name),'!')) && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line,layered)
     of(kind) = Any[f[2:4] for f in Iterators.reverse(found) if first(f) === kind]
     names = of(:name)
     isempty(names) ? nothing : first(names), unique(first,of(:part))
@@ -3639,7 +3641,7 @@ end
 function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     said() = "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
         "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
-        "what it was told, and not the caller's value. " * something(_replacing_ways(s,name), "Return the value and let the " *
+        "what it was told, and not the caller's value. " * something(_replacing_ways(s,name,statement), "Return the value and let the " *
         "caller take it, as in `$name = $update(...)`; assign a field of the state's own, under another name than the " *
         "argument's; or have the update handed the state that holds the value, and write through a dot, as in `s.$name = ...`.")
     if _kernel_told_record(s,name,private)
@@ -3661,14 +3663,24 @@ function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecial
     throw(ArgumentError("`$update` writes into `$name`, an argument that is a plain value in this call, in " *
         "`$(_statement_said(statement))`, and nothing else in it reads `$name` after that$(_place_said(line))\n" *
         "Such a write changes the update's copy of what it was told, and not the caller's value. " *
-        something(_replacing_ways(s,name), "Return the value and let the caller take it, as in `$name = $update(...)`; or have " *
+        something(_replacing_ways(s,name,statement), "Return the value and let the caller take it, as in `$name = $update(...)`; or have " *
         "the update handed the state that holds the value, and write through a dot, as in `$instead`.")))
 end
 # What to write in a routine that stands in place of another, for the words of the two refusals above, or `nothing` in
-# any other. Its caller is the method's text, which its author does not write.
-_replacing_ways(s, name::Symbol) = isnothing(_kernel_next(s)) ? nothing :
+# any other. Its caller is the method's text, which its author does not write. The words say to leave the assignment out
+# where nothing else goes with it: a call of an update stays, and they do not say it of a line that gives several names
+# their values, nor of one whose right side is more than such a call.
+function _replacing_ways(s, name::Symbol, @nospecialize(statement))
+    isnothing(_kernel_next(s)) && return nothing
+    copied, from = Meta.isexpr(statement,:call), last(statement.args)
+    what = copied ? "the copy" : "the assignment"
+    called = Meta.isexpr(from,:call) && first(from.args) isa Symbol && (first(from.args) === :next || _names_update(first(from.args)))
+    out = !copied && Meta.isexpr(first(statement.args),:tuple) ? "" :
+        called ? ", or leave $what out and keep the call `$(_statement_said(from))`" :
+        _kr_calls_update(from,true) ? "" : ", or leave $what out"
     "The method takes the result of a routine that stands in place of another, and no argument back. Read `$name` after " *
-    "that line, in the call of `next` or in what the routine returns, or leave the line out."
+        "that line, in the call of `next` or in what the routine returns$out."
+end
 
 # Arguments with a default are a name and the assignment that gives it. The
 # defaults stand in the order in which Julia computes them (`_in_order`).
@@ -4209,7 +4221,7 @@ function _kr_kernel(given, def, __source__, __module__)
         # macro has returned. They are expanded here, so that a refusal of that macro is one of its reading too.
         plain, layered = map((Set{Symbol}(), Set{Symbol}((:next,)))) do methods
             try
-                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods))
+                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods, layered=:next in methods))
             catch err
                 err isa InterruptException && rethrow()
                 # Julia wraps what a macro throws while it is expanded.
