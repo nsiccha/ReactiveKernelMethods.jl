@@ -1329,9 +1329,10 @@ each with what to write. No default of a keyword changes.
   health gates recorded, and this package has no such halvings.
 - `test/warmuphmc_inputs.jl` holds, for both limits and for a search that
   doubles and one that halves, that the step size after each of three
-  restarts passes the test of one leapfrog step and that twice it fails, and
+  restarts passes the test of one leapfrog step and that twice it fails,
   what the chain shows of its last two window ends before and after each
-  search.
+  search, and that an observer at the chain's start is called once, with the
+  position that the chain started from.
 
 ### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
 

@@ -223,6 +223,21 @@ end
 #
 # Two targets, from a start drawn with unit scale under a unit metric. On the wide one the first trial
 # step of 0.1 passes and the search doubles; on the narrow one it fails and the search halves.
+#
+# The chain calls the point of its start, `observe_chain_start!`, after its first search. A search after a
+# restart is no start: the observer below counts the calls and keeps the position of the last one, and
+# both stay those of the first search. Its count has to outlive a second call, so its own start stands
+# behind a flag, which is `false` in a new state. test/extensions.jl holds the point at the default limit.
+RKM.@kernel counts_starts() = begin
+    observe_chain_start!(; position) = begin
+        if !started
+            started = true
+            starts = 0
+        end
+        starts += 1
+        start_position = position
+    end
+end
 @testset "adaptation limits of 1 and 0: a chain samples with a step size that passed its search, after a restart too" begin
     d = 3
     wide = ScaledGaussian(exp.(range(-1, 1; length=d)))
@@ -247,7 +262,8 @@ end
 
     for (g, doubles) in ((wide, true), (narrow, false))
         # One method for both chains: the limit is a setting, which a chain's state takes from its prototype.
-        method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=prototype(0))
+        method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=prototype(0),
+            observers=(counts_starts,))
         round!(state) = (RKM._run!(state, method.method.body); RKM._between!(state, method); state)
         # Rounds of one evaluation until `reached` holds. The second value says whether the chain had the
         # step size `step` after every one of them.
@@ -285,8 +301,11 @@ end
             @test read!(state, :stepsize_adaptation_limit) == limit
             # A new chain searches at the start of its first round, under the key of step 0.
             @test read!(state, :phase) == 2
+            @test read!(state, :starts) == 0
             round!(state)
             step = searched!(state, 0, start, ones(d))
+            # That search is the chain's start: the point is called once, with the position the chain starts from.
+            @test read!(state, :starts) == 1 && read!(state, :start_position) == start
             # The step sizes of the chain's last two window ends, which the judgment of collapsed step sizes
             # compares. A new chain has no window end.
             window_steps(state) = (read!(state, :window_step), read!(state, :previous_window_step))
@@ -313,6 +332,9 @@ end
                 round!(state)
                 @test read!(state, :restarts) == restart
                 step = searched!(state, number, q, inverse_mass)
+                # A search after a restart is no start of the chain, which has moved on from where it started.
+                @test q != start
+                @test read!(state, :starts) == 1 && read!(state, :start_position) == start
                 # The search moves the two up: its own step size, and the one of the window end before.
                 @test isequal(window_steps(state), (step, shown[1]))
             end
