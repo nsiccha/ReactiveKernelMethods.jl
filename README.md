@@ -1043,9 +1043,9 @@ ReactiveKernels 0.2.267 and Julia 1.10, the target handed over through
 evaluations with every cell scored as a block of one, and 4880 to 5120 bytes
 more with the block's score (one block of two cells, Float64, the first
 window's six rounds); without a frame the same rounds allocated nothing in
-four of six and 592 bytes in two. No round with the target handed over as
-itself was measured. The same run measured 0.1.95, which compiled every
-target in, at the same numbers.
+four of six and 592 bytes in two. No round of this measurement had its
+target handed over as itself. The same run measured 0.1.95, which compiled
+in a target handed over as itself, at the same numbers.
 A scored leaf made 816 bytes: four of the six rounds are 816 times
 their 61 to 64 scored leaves, which the block's score counts at 80 bytes
 each, and the other two have 1552 and 4432 bytes more. Prepared alone, the
