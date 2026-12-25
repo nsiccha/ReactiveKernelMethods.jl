@@ -53,12 +53,13 @@ const CALLS = Dict(:joint => 0, :alone => 0)
 joint(q) = (CALLS[:joint] += 1; (sum(abs2, q) / 2, -q))
 energy_alone(q) = (CALLS[:alone] += 1; sum(abs2, q) / 2)
 
-@kernel unmarked(q) = begin
-    energy, force = joint(q)
+# A caller binds `both` to `joint`. The second producer is a function of this module.
+@kernel unmarked(q, both) = begin
+    energy, force = both(q)
     @recipe energy = energy_alone(q)
 end
-@kernel marked(q) = begin
-    energy, force = joint(q)
+@kernel marked(q, both) = begin
+    energy, force = both(q)
     @recipe (effectful = true) energy = energy_alone(q)
 end
 # Reads the energy alone, then writes what both producers read, before the force is read.
@@ -110,7 +111,7 @@ end
     function calls(state)
         q = [1.0, 2.0]
         step = compile_state_transition(state, A.use_energy!, (; q, dt=0.1); outputs=(:q, :force),
-            hints=(; energy=0.0, force=q))
+            bindings=(; both=A.joint), hints=(; energy=0.0, force=q))
         native = prepare_julia(step)
         foreach(n -> A.CALLS[n] = 0, (:joint, :alone))
         compiled = map(copy, transition!(native))
