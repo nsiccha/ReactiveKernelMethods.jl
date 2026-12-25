@@ -2445,9 +2445,7 @@ end
         value += 1
     end
 end
-# Takes a record apart by its fields' names, which an extension's text does not
-# take yet (the refusal is a false one and says what to write; the repair has
-# its own row), and the two spellings that work.
+# Takes a record apart by its fields' names, and two other spellings of it.
 @kernel splits_named() = begin
     observe_leaf!(; z, energy_error) = begin
         pair = (; a=energy_error, b=z.energy)
@@ -2467,6 +2465,52 @@ end
     observe_leaf!(; z, energy_error) = begin
         a, b = (energy_error, z.energy)
         total = a + b
+    end
+end
+# The same in an update of a state that an observer holds. The observer has an `a` of its own beside the held state's.
+@kernel adds_parts(parts_sum) = begin
+    add!(pair) = begin
+        (; a, b) = pair
+        parts_sum = parts_sum + a + b
+    end
+end
+@kernel holds_adder() = begin
+    adder = adds_parts(summed)
+    observe_initial!(; z) = begin
+        a = z.energy
+        summed = zero(z.energy)
+    end
+    observe_leaf!(; z, energy_error) = begin
+        pair = (; a=energy_error, b=z.energy)
+        add!(adder, pair)
+    end
+end
+# And in a layer, beside the same sum by the fields.
+@kernel splits_in_layer() = begin
+    observe_initial!(; z) = begin
+        by_name = zero(z.energy)
+        by_field = zero(z.energy)
+    end
+    blackjax_nuts.turns(p, rho) = begin
+        pair = (; own=dot(p, p), with_sum=dot(p, rho))
+        (; own, with_sum) = pair
+        by_name = by_name + own + 2 * with_sum
+        by_field = by_field + pair.own + 2 * pair.with_sum
+        return next(p, rho)
+    end
+end
+# Takes two values of the phase point by their names. The method has these names.
+@kernel splits_point() = begin
+    observe_leaf!(; z) = begin
+        (; energy, logdensity) = z
+        total = energy + logdensity
+    end
+end
+@kernel splits_point_by_field() = begin
+    observe_leaf!(; z) = begin
+        own_energy = z.energy
+        own_logdensity = z.logdensity
+        total = own_energy + own_logdensity
     end
 end
 # An input of its own with the name that the portable entry gives the dimension.
@@ -2671,17 +2715,36 @@ end
     state = reactive_nuts_state(counted; EXT_ARGS...)
     run!(state, counted)
     @test read!(state, :value) == read!(state, :n_states) > 0
-    # A record taken apart by names is not taken yet; the refusal says which spellings are.
-    text = message(() -> build(observers=(splits_named,)))
-    @test occursin("at the point `observe_leaf!` the observer `splits_named` writes `a`, which is not its own", text)
-    @test occursin("Write `a = record.a`, or take a tuple apart, `a, b = pair`", text)
-    for observer in (splits_by_field, splits_tuple)
+    # A record is taken apart by the names of its fields, field by field, and a tuple by the places.
+    for observer in (splits_named, splits_by_field, splits_tuple)
         apart = build(observers=(observer,))
         state = reactive_nuts_state(apart; EXT_ARGS...)
         run!(state, apart)
         # The energy error is the energy at the start less the leaf's, so the two parts sum to the first.
         @test read!(state, :total) ≈ read!(state, :energy0)
     end
+    # In a state that the observer holds, the names are that state's, and the observer's `a` stays what it was.
+    held = build(observers=(holds_adder,))
+    state = reactive_nuts_state(held; EXT_ARGS...)
+    run!(state, held)
+    @test read!(state, :a) ≈ read!(state, :energy0)
+    @test read!(state, :summed) ≈ read!(state, :n_states) * read!(state, :energy0)
+    # In a layer.
+    layered = build(rule=:blackjax, layers=(splits_in_layer,))
+    state = reactive_nuts_state(layered; EXT_ARGS...)
+    run!(state, layered)
+    @test read!(state, :by_name) == read!(state, :by_field) != 0
+    # A name that the method has is refused as in any other assignment, and the words say what to write for a field of
+    # a record that has such a name.
+    text = message(() -> build(observers=(splits_point,)))
+    @test occursin("the observer `splits_point` assigns `energy`, which is a quantity of the method; an extension may " *
+        "assign only its own fields, so give this one another name. Where `(; energy) = record` takes it out of a " *
+        "record, write `own_energy = record.energy`", text)
+    renamed = build(observers=(splits_point_by_field,))
+    state = reactive_nuts_state(renamed; EXT_ARGS...)
+    run!(state, renamed)
+    @test isfinite(read!(state, :total))
+    @test read!(state, :total) == read!(state, :own_energy) + read!(state, :own_logdensity)
 
     # The refusals that state a rule say what to write instead.
     @test occursin("is not open to an extension: it reaches one where the method's author passes it at a point or " *
@@ -3898,6 +3961,23 @@ end
     end
 end
 
+# A rule that takes its two numbers out of a record by their names, and keeps the same step beside it from the fields.
+@kernel rule_by_names(log_step, told; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+        by_field = log(step_size)
+    end
+    fit!(acceptance) = begin
+        pair = (; excess=acceptance - target, weight=1 / (10 + told))
+        (; excess, weight) = pair
+        log_step = log_step + weight * excess
+        by_field = by_field + pair.weight * pair.excess
+        told += 1
+    end
+end
+
 # The receiver gives a rule no more than a name does.
 @kernel rule_reads_self(log_step; target) = begin
     step = exp(log_step)
@@ -4058,6 +4138,15 @@ end
     # one restart so far, the start after the search, saw no window closed.
     @test 0 < read!(windowed.state, :da_seen) < read!(windowed.state, :epoch_transitions)
     @test read!(windowed.state, :da_window) == read!(windowed.state, :restarts) == 0
+
+    # The names by which a rule takes a record apart are its own fields, as with a line for each of them.
+    named_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=rule_by_names,
+        step_size_start=(; log_step=0.0, told=0))
+    named = rounds(named_prototype, 60; step_size_rule=rule_by_names)
+    @test read!(named.state, :da_told) > 1 && length(unique(named.steps)) > 3
+    @test read!(named.state, :da_log_step) == read!(named.state, :da_by_field)
+    @test read!(named.state, :da_weight) == 1 / (9 + read!(named.state, :da_told))
+    @test issubset((:da_excess, :da_weight), warmuphmc_carried(named.method))
 
     # What is refused, each with its message.
     @test occursin("the step-size rule `rule_without_fit` has no update `fit!`, which the state holding it calls; " *
