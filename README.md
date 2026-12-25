@@ -209,10 +209,13 @@ and a method's name says what the method does:
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
-  field, and a random stream moves with each draw. Where the caller's value
-  is to stay, give the new one a name of its own, as in
-  `moved = (; r..., counter=0)`. A name that a free update assigns is its
-  own.
+  field, and a random stream moves with each draw. The new value has the
+  fields of the named tuple that was told: one with other fields is refused
+  when the method is built. Where the caller's value is to stay, give the
+  new one a name of its own, as in `moved = (; r..., counter=0)`. A free
+  update has every name that it assigns to itself, so there an assignment
+  to the name of an argument that holds a named tuple or a random stream is
+  refused: assign the fields, or give the new value a name of its own.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
