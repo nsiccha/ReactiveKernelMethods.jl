@@ -13,7 +13,10 @@
 # (test/environment.jl). The built environment is cached under one key that all
 # groups share; a job that finds no cache builds everything itself. The packages
 # are compiled for one processor level (JULIA_CPU_TARGET below), so a job loads
-# the cached images whatever processor model it runs on.
+# the cached images whatever processor model it runs on. GitHub keeps the cache
+# by branch name: a run restores only what an earlier run on a branch of the
+# same name, or on the default branch, saved. The first run on a branch name
+# therefore builds everything, although the key is the same.
 #
 # What a job's log says, one line per file and one at the end:
 #   === FILE END <file> pass=… fail=… error=… broken=… skipped=… secs=…
