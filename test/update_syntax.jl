@@ -6285,6 +6285,386 @@ end
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end
 
+# ---- a `begin ... end` among the statements of a body ----------------------------------------------------------
+# A block opens no scope in Julia, so a text means the same with a `begin ... end` around some of its statements and
+# without it. A body that is filled with a quoted block arrives with the block inside the block of the body: that is
+# what Julia's parser gives for `name(n, x) = $BLOCK`. Up to 0.1.96 the macro looked for a state's methods among the
+# statements of the body alone. In `= $BLOCK` it found none, took the text for a kernel without methods and handed it
+# to `ReactiveKernels.@kernel` as it was. The round of 0.1.96 stopped so on `argument_order`, with an error of Julia's
+# about a header. The two states below are defined here and not in the module above, each by itself: a text that the
+# macro does not take then costs this set its tests and not the file its load.
+defined_alone(text) = try
+    Core.eval(UpdateSyntax, text)
+catch err
+    err isa LoadError ? err.error : err
+end
+# The methods of `argument_order`, as one block that is the body.
+ORDER_BLOCK_STATE = defined_alone(:(@kernel argument_order_in_a_block(n, x) = $(UpdateSyntax.ORDER)))
+# A method whose body is one block has the value of the block's last expression, with `!` and without.
+GAP_BLOCK = quote
+    a - k * b
+end
+GROW_BLOCK = quote
+    a += d
+    2a
+end
+VALUE_BLOCKS_STATE = defined_alone(:(@kernel values_in_blocks(a, b) = begin
+    gap(k) = $GAP_BLOCK
+    grow!(d) = $GROW_BLOCK
+    value!() = begin
+        a = gap(2.0)
+    end
+    grown!() = begin
+        b = grow!(1.0)
+    end
+end))
+# A method without `!` whose body ends in the call of an update that returns no value. The call is the method's
+# value, with the block and without it, and an update without a result has none to give.
+BUMP_BLOCK = quote
+    bump!()
+end
+ENDS_IN_AN_UPDATE_STATE = defined_alone(:(@kernel ends_in_an_update(a) = begin
+    bump!() = begin
+        a += 1
+    end
+    moved() = $BUMP_BLOCK
+    moved_plainly() = begin
+        bump!()
+    end
+    go!() = begin
+        moved()
+    end
+    go_plainly!() = begin
+        moved_plainly()
+    end
+end))
+
+@testset "a `begin ... end` among the statements of a body is read as its statements" begin
+    S = UpdateSyntax
+    at = LineNumberNode(1, :text)
+    # The macro's code for a state with this body, without the numbers of the names that the macro makes. The two
+    # texts of a pair are put together from the same statements, so they have the same lines.
+    code(body) = replace(string(Base.remove_linenums!(macroexpand(S, Expr(:macrocall, Symbol("@kernel"), at,
+        Expr(:(=), :(in_blocks(n, x)), body)); recursive=false))), r"#\d+" => "")
+    # What Julia's parser gives for `name(...) = $BLOCK`: the block inside the block of the body.
+    filled(block) = Expr(:block, at, block)
+    # The statements of the blocks one after the other, with no block around them.
+    plainly(blocks...) = Expr(:block, (a for b in blocks for a in b.args)...)
+    # A state with one method.
+    method(signature, body) = Expr(:block, at, Expr(:(=), signature, body))
+    two_methods = quote
+        tick!() = begin
+            n += 1
+            return 2n
+        end
+        weigh!(a; k) = begin
+            x = a + 10k
+        end
+    end
+    equations = quote
+        twice = 2n
+        half = n / 2
+    end
+    replacing = quote
+        other.turn!() = begin
+            n += 2
+        end
+    end
+    counted = quote
+        n += 1
+        2n
+    end
+    leave = quote
+        if n > 3
+            return 0.0
+        end
+    end
+    after = quote
+        n += 1
+        return 1.0 * n
+    end
+    value = quote
+        t = 2n
+        t + 1
+    end
+    last_if(arm) = Expr(:block, at, Expr(:if, :(n > 1), arm, Expr(:block, at, 0.0)))
+    ends_in_a_call = quote
+        tick!()
+    end
+    # The first method of `two_methods`, and a method without `!` with this body.
+    beside_tick(body) = Expr(:block, two_methods.args[1:2]..., Expr(:(=), :(ticked()), body))
+    # The fourth pair gave the same code up to 0.1.96 too: equations were read through a block already, where the
+    # body had a method. Every other pair differed, or its text with the block was refused.
+    @testset "$place" for (place, with, without) in (
+            ("the body is one block of methods, as `= \$BLOCK` gives it", filled(two_methods), plainly(two_methods)),
+            ("equations in the body, the methods in a block",
+                Expr(:block, equations.args..., two_methods), plainly(equations, two_methods)),
+            ("a method in the body, another in a block",
+                Expr(:block, two_methods.args[1:2]..., Expr(:block, two_methods.args[3:4]...)), plainly(two_methods)),
+            ("the methods in the body, the equations in a block",
+                Expr(:block, equations, two_methods.args...), plainly(equations, two_methods)),
+            ("a block in a block",
+                filled(Expr(:block, equations, Expr(:block, two_methods))), plainly(equations, two_methods)),
+            ("a routine in place of another state's, in a block",
+                Expr(:block, two_methods.args..., replacing), plainly(two_methods, replacing)),
+            ("the body of a method is one block, whose last expression is the method's value",
+                method(:(tick!()), filled(counted)), method(:(tick!()), counted)),
+            ("a `return` under an `if` ends a block, and statements follow the block",
+                method(:(go!()), Expr(:block, at, leave, after.args...)), method(:(go!()), plainly(leave, after))),
+            ("a block ends an arm of the last `if`",
+                method(:(pick()), last_if(filled(value))), method(:(pick()), last_if(value))),
+            ("the block of a method without `!` ends in the call of an update",
+                beside_tick(filled(ends_in_a_call)), beside_tick(ends_in_a_call)))
+        @test code(with) == code(without)
+    end
+    # Built and run. `argument_order_in_a_block` has the methods of `argument_order`, and `update!` gives what Julia
+    # gives (`julia_order`). `gap` and `grow!` return the last expression of their block: `a - k * b`, and `2a`
+    # after `a += d`.
+    @test ORDER_BLOCK_STATE isa ReactiveKernelMethods._KernelState
+    @test VALUE_BLOCKS_STATE isa ReactiveKernelMethods._KernelState
+    @test keys(ORDER_BLOCK_STATE.methods) == keys(S.argument_order.methods)
+    @testset "$update" for (state, update, inputs, outputs, expected) in (
+            (ORDER_BLOCK_STATE, :update!, (; n=0.0, x=0.0), (:x, :n), S.julia_order(:update!, 0.0, 0.0)),
+            (VALUE_BLOCKS_STATE, :value!, (; a=1.0, b=0.25), (:a,), (0.5,)),
+            (VALUE_BLOCKS_STATE, :grown!, (; a=1.0, b=0.25), (:a, :b), (2.0, 4.0)))
+        s = compile_state_transition(state, update, inputs; outputs)
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    # Where the block ends in the call of an update without a result, the method's value is one that the update
+    # does not have. Up to 0.1.96 the call in the block was a statement and the text was built. It is refused now
+    # where the method is built, in the words that the text without the block meets. They name the update that is
+    # called; what to change is the end of the method that calls it, an assignment or a `return`.
+    @test ENDS_IN_AN_UPDATE_STATE isa ReactiveKernelMethods._KernelState
+    @testset "$update: the call of an update without a result is no value" for update in (:go!, :go_plainly!)
+        @test_throws "bump! returns no value; end it with `return value`" compile_state_transition(
+            ENDS_IN_AN_UPDATE_STATE, update, (; a=1.0); outputs=(:a,))
+    end
+end
+
+# A method is looked for among the statements of a body alone. One under an `if`, in a `let`, in a loop or behind a
+# macro was not found: beside another method the definition stopped in words that named no method, and without one
+# the text was handed to `ReactiveKernels.@kernel` as it was. A body of one statement is a kernel of ReactiveKernels
+# whose value is that statement, and the statement may define a function for its own use. The three kernels below
+# do, and each is held to the same statement as plain Julia. They are defined here, each by itself (`defined_alone`).
+HELPER_UNDER_IF = :(if flag
+    twice(u) = 2u
+    twice(x)
+else
+    x
+end)
+HELPER_IN_LET = :(let
+    twice(u) = 2u
+    flag ? twice(x) : x
+end)
+HELPER_WITH_BANG = :(if flag
+    bump!(u) = u + 1
+    bump!(x)
+else
+    x
+end)
+HELPER_KERNELS = (
+    ("a helper that an arm of an `if` defines and calls", HELPER_UNDER_IF,
+        defined_alone(:(@kernel helper_under_if(x, flag) = $HELPER_UNDER_IF))),
+    ("a helper that a `let` defines and calls", HELPER_IN_LET,
+        defined_alone(:(@kernel helper_in_let(x, flag) = $HELPER_IN_LET))),
+    ("a helper whose name ends in `!`", HELPER_WITH_BANG,
+        defined_alone(:(@kernel helper_with_bang(x, flag) = $HELPER_WITH_BANG))))
+# A string in the line before a method makes the two one statement for Julia's parser. The text is parsed here as a
+# file is, so that the statement is what an author's file gives.
+DOCUMENTED_STATE = defined_alone(Meta.parse("""
+    @kernel documented(n) = begin
+        "Adds one."
+        tick!() = begin
+            n += 1
+        end
+    end"""))
+
+@testset "a method that does not stand among the statements of the body" begin
+    S = UpdateSyntax
+    at = LineNumberNode(1, :text)
+    R = ReactiveKernelMethods
+    # The methods inside a statement, each with the outermost place that the words name.
+    hidden(text) = [(string(R._kr_method_name(def)), place) for (def, place) in R._kr_hidden_methods!(Any[], Meta.parse(text))]
+    @testset "`$text`" for (text, found) in (
+            ("if c; f(u) = 2u; end", [("f", "under an `if`")]),
+            ("if c; x; elseif d; f(u) = 2u; else; g() = 1; end", [("f", "under an `if`"), ("g", "under an `if`")]),
+            ("c ? (f() = 1) : x", [("f", "under an `if`")]),
+            ("let; f(u) = 2u; end", [("f", "in a `let`")]),
+            ("let f(u) = 2u; f(x); end", [("f", "in a `let`")]),
+            ("for i in 1:2; f(u) = 2u; end", [("f", "in a `for` loop")]),
+            ("while c; function f(u); 2u; end; end", [("f", "in a `while` loop")]),
+            ("@inline f(u) = 2u", [("f", "behind `@inline`")]),
+            ("for i in 1:2; if c; f(u) = 2u; end; end", [("f", "in a `for` loop")]),
+            # ReactiveKernels lifts what stands behind `@node` out under a name of its own, a function too.
+            ("@node(f(u) = 2u)", [("f", "behind `@node`")]),
+            # `@doc` with a method alone has no text, and is a macro as any other.
+            ("@doc f(u) = 2u", [("f", "behind `@doc`")]),
+            # A docstring is no place: what stands under it is asked as if the text were not there.
+            ("@doc \"About f.\" @inline f(u) = 2u", [("f", "behind `@inline`")]),
+            ("if c; @doc \"About f.\" f(u) = 2u; end", [("f", "under an `if`")]))
+        @test hidden(text) == found
+    end
+    # A method among the statements is no hidden one, an equation's right side is its own, and the cells of
+    # ReactiveKernels' macros that read what they hold are ReactiveKernels' to read. A `@node` inside an equation
+    # or a call is no statement that holds a method.
+    @testset "`$text` has none" for text in ("f(u) = 2u", "y = let; f(u) = 2u; f(x); end", "y = 2x",
+            "@plate for i in 1:3; f(u) = 2u; f(x[i]); end", "@scan for i in 1:3; f(u) = 2u; f(x[i]); end",
+            "@recipe f(u) = 2u", "@recipe (a, b) = both(x)", "y = g(@node(h(x)))", "g(@node(h(x)))", "@node h(x)",
+            "if c; y = 1; else; y = 2; end")
+        @test isempty(hidden(text))
+    end
+    go = :(go!() = begin
+        n += 1
+    end)
+    stay = :(stay!() = begin
+        n += 0
+    end)
+    tick = :(tick!() = begin
+        n += 1
+    end)
+    under_if(x...) = Expr(:if, :flag, Expr(:block, at, x...))
+    in_let(x...) = Expr(:let, Expr(:block), Expr(:block, at, x...))
+    in_loop(head, x...) = Expr(head, head === :for ? :(i = 1:2) : :flag, Expr(:block, at, x...))
+    defined(name, statements...) = Expr(:macrocall, Symbol("@kernel"), at,
+        Expr(:(=), Expr(:call, name, :n, :flag), Expr(:block, at, statements...)))
+    # In a state, and in a body of several statements: the method and the place, and where to write it.
+    @testset "refused where the definition is written: $label" for (label, text, definition) in (
+            ("a method under an `if`, beside a method", "the method `go!` in `@kernel hidden` stands under an `if`, where " *
+                "a method is not looked for. Write it among the statements of the body of `hidden`",
+                defined(:hidden, under_if(go), stay)),
+            ("a method under an `if`, after a method", "the method `go!` in `@kernel hidden` stands under an `if`, where",
+                defined(:hidden, stay, under_if(go))),
+            ("a method in a `let`", "the method `go!` in `@kernel hidden` stands in a `let`, where",
+                defined(:hidden, in_let(go), stay)),
+            ("a method in a `for` loop", "the method `go!` in `@kernel hidden` stands in a `for` loop, where",
+                defined(:hidden, in_loop(:for, go), stay)),
+            ("a method in a `while` loop", "the method `go!` in `@kernel hidden` stands in a `while` loop, where",
+                defined(:hidden, in_loop(:while, go), stay)),
+            ("a method behind a macro", "the method `go!` in `@kernel hidden` stands behind `@inline`, where",
+                defined(:hidden, Expr(:macrocall, Symbol("@inline"), at, go), stay)),
+            ("a method behind `@node`", "the method `go!` in `@kernel hidden` stands behind `@node`, where a method is " *
+                "not looked for. Write it among the statements of the body of `hidden`",
+                defined(:hidden, Expr(:macrocall, Symbol("@node"), at, go), stay)),
+            ("a method behind `@doc` without a text", "the method `go!` in `@kernel hidden` stands behind `@doc`, where",
+                defined(:hidden, Expr(:macrocall, Symbol("@doc"), at, go), stay)),
+            ("a method under an `if` in a loop is said with the outer place",
+                "the method `go!` in `@kernel hidden` stands in a `for` loop, where",
+                defined(:hidden, in_loop(:for, under_if(go)), stay)),
+            ("a method under an `if`, in a body of several statements without another method",
+                "the method `go!` in `@kernel hidden` stands under an `if`, where a method is not looked for. Write it " *
+                "among the statements of the body of `hidden`",
+                defined(:hidden, :(y = 2n), under_if(go))),
+            # The last statement of a body of several statements, where it is `@node(...)`: ReactiveKernels takes
+            # it, and would make the function the kernel's value. Nothing in the statement reads the function's
+            # name, so it is a method that would be dropped.
+            ("a function in a last `@node` that nothing there reads", "the method `tick!` in `@kernel counter` stands " *
+                "behind `@node`, where a method is not looked for. Write it among the statements of the body of `counter`",
+                defined(:counter, :(m = 2n), Expr(:macrocall, Symbol("@node"), at, tick))),
+            ("a function in a `let` of a last `@node` that nothing there reads", "the method `twice` in `@kernel " *
+                "counter` stands behind `@node`, where a method is not looked for",
+                defined(:counter, :(m = 2n), Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :m)))),
+            # Every other statement of such a body has the rule of several statements: a helper that the statement
+            # calls is refused there too, since ReactiveKernels takes no such statement.
+            ("a helper in a `@node` that is not the last statement", "the method `twice` in `@kernel counter` stands " *
+                "behind `@node`, where a method is not looked for",
+                defined(:counter, Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :(twice(n)))), :(m = 2n))),
+            ("a helper in a `let` that is the last statement and no `@node`", "the method `twice` in `@kernel counter` " *
+                "stands in a `let`, where a method is not looked for",
+                defined(:counter, :(m = 2n), in_let(:(twice(u) = 2u), :(twice(m))))),
+            # `@doc f() = 1 g() = 2` is one statement for the parser, with the first definition where a docstring's
+            # text stands.
+            ("two definitions behind one `@doc`", "`@doc` stands before the definition of `stay!` and the definition " *
+                "of `go!` in one statement. Julia reads the first as the text of a docstring for the second, so it " *
+                "would be dropped without a word. Write each in a line of its own. A docstring is a string in the " *
+                "line before its method",
+                defined(:hidden, Expr(:macrocall, Symbol("@doc"), at, stay, go), tick)),
+            ("an assignment and a method behind one `@doc`", "`@doc` stands before `y = 2n` and the definition of " *
+                "`go!` in one statement",
+                defined(:hidden, Expr(:macrocall, Symbol("@doc"), at, :(y = 2n), go))),
+            ("two definitions behind one `@doc`, under an `if`", "`@doc` stands before the definition of `stay!` and " *
+                "the definition of `go!` in one statement",
+                defined(:hidden, under_if(Expr(:macrocall, Symbol("@doc"), at, stay, go)), tick)),
+            # A body of one statement without a method among its statements: a function that nothing in the statement
+            # reads is all that the text defines there.
+            ("a function under an `if` that nothing reads", "the function `tick!` in `@kernel counter` stands under an " *
+                "`if`, and nothing there reads its name. For a method of a state, write it among the statements of " *
+                "the body of `counter`. For a helper of the statement, call it there, as in `tick!(...)`",
+                defined(:counter, under_if(tick))),
+            ("a function in a `let` that nothing reads", "the function `tick!` in `@kernel counter` stands in a `let`, " *
+                "and nothing there reads its name",
+                defined(:counter, in_let(tick))),
+            ("a function behind a macro that nothing reads", "the function `tick!` in `@kernel counter` stands behind " *
+                "`@inline`, and nothing there reads its name",
+                defined(:counter, Expr(:macrocall, Symbol("@inline"), at, tick))),
+            # ReactiveKernels would make a kernel whose value is the function, without a word.
+            ("a function behind `@node` that nothing reads", "the function `tick!` in `@kernel counter` stands behind " *
+                "`@node`, and nothing there reads its name",
+                defined(:counter, Expr(:macrocall, Symbol("@node"), at, tick))),
+            ("a helper that is called, and a function that nothing reads", "the function `tick!` in `@kernel counter` " *
+                "stands under an `if`, and nothing there reads its name",
+                defined(:counter, Expr(:if, :flag, Expr(:block, at, :(twice(u) = 2u), :(twice(n))), Expr(:block, at, tick)))),
+            ("a function that calls itself alone", "the function `down` in `@kernel counter` stands under an `if`, and " *
+                "nothing there reads its name",
+                defined(:counter, under_if(:(down(u) = u > 0 ? down(u - 1) : u)))))
+        @test_throws text macroexpand(S, definition)
+    end
+    # The macro's code for a definition, without the numbers of the names that the macro makes.
+    code(definition) = replace(string(Base.remove_linenums!(macroexpand(S, definition; recursive=false))), r"#\d+" => "")
+    documented(x) = Expr(:macrocall, GlobalRef(Core, Symbol("@doc")), at, "Adds one.", x)
+    # A docstring before a method: the state is the one without it, beside another method and as the one statement.
+    @testset "a docstring before a method: $label" for (label, with, without) in (
+            ("beside another method", defined(:noted, documented(go), stay), defined(:noted, go, stay)),
+            ("after another method", defined(:noted, stay, documented(go)), defined(:noted, stay, go)),
+            ("the one statement of the body", defined(:noted, documented(go)), defined(:noted, go)))
+        @test code(with) == code(without)
+    end
+    # The same for every way to write the text, each as Julia's parser gives it: `@doc` with a string, a string macro,
+    # a string with `$` or a name. The text is not read.
+    @testset "a docstring written as `$text`" for text in ("@doc \"Adds one.\"", "@doc raw\"Adds \\alpha.\"",
+            "@doc md\"Adds *one*.\"", "@doc \"Adds \$n.\"", "@doc TEXT", "Core.@doc \"Adds one.\"")
+        parsed = Meta.parse("$text f() = 1")
+        @test R._kr_documents(parsed) && R._kr_undocumented(parsed) === parsed.args[4]
+        # The macro and the text as the parser gives them, before the method that the other definitions have: the
+        # macro's code holds the lines of a method's text.
+        written = Expr(:macrocall, parsed.args[1], at, parsed.args[3], go)
+        @test R._kr_undocumented(written) === go
+        @test code(defined(:noted, written, stay)) == code(defined(:noted, go, stay))
+        @test code(defined(:noted, written)) == code(defined(:noted, go))
+    end
+    # What ReactiveKernels reads itself is handed to it as before: a definition behind `@recipe`, which it refuses in
+    # its own words, and a statement with a `@node` in it.
+    handed(definition) = (x = macroexpand(S, definition; recursive=false);
+        Meta.isexpr(x, :macrocall) && first(x.args) == GlobalRef(ReactiveKernels, Symbol("@kernel")))
+    @test handed(defined(:counter, Expr(:macrocall, Symbol("@recipe"), at, tick)))
+    # A helper that a `@node` defines and calls has one answer in both places where ReactiveKernels takes the node: as
+    # the one statement of a body, and as the last of several.
+    helped = Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :(twice(n))))
+    @test handed(defined(:counter, helped))
+    @test handed(defined(:counter, :(m = 2n), helped))
+    # As the parser gives two definitions behind one `@doc`: one macro call, the first where the text stands.
+    doubled = Meta.parse("@doc f() = 1 g() = 2")
+    @test Meta.isexpr(doubled, :macrocall, 4) && all(R._kr_method, doubled.args[3:4])
+    @test_throws "`@doc` stands before the definition of `f` and the definition of `g` in one statement" R._kr_documents(doubled)
+    @test handed(defined(:counter, :(twice(@node(half(n))))))
+    @test handed(defined(:counter, :(y = twice(@node(half(n)))), :(return y)))
+    @test DOCUMENTED_STATE isa R._KernelState
+    @test keys(DOCUMENTED_STATE.methods) == (:tick!,)
+    @testset "the method under a docstring is built" begin
+        s = compile_state_transition(DOCUMENTED_STATE, :tick!, (; n=1.0); outputs=(:n,))
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
+    end
+    # A statement that reads the name of its function stays a kernel of ReactiveKernels, with Julia's value.
+    @testset "$label stays a kernel" for (label, statement, kernel) in HELPER_KERNELS
+        @test kernel isa ReactiveKernels.KernelSpec
+        julia = Core.eval(S, :((x, flag) -> $statement))
+        @testset "flag = $flag" for flag in (true, false)
+            @test ReactiveKernels.prepare(kernel)(3.0, flag) == Base.invokelatest(julia, 3.0, flag)
+        end
+    end
+end
+
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
     # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.

@@ -22,12 +22,20 @@ below, with the texts that it meets:
   into a field or an entry.
 - **`a, = f(x)` and `(a,) = f(x)` are refused,** also as a part of a larger
   left side.
+- **A `begin ... end` among the statements of a body is read as its
+  statements.** A method whose body ends in a block returns the block's
+  last expression.
+- **A function that a statement defines and nothing in it reads is
+  refused,** where the statement is the one statement of a body, or a
+  `@node(...)` that is the last of several.
+- **A docstring before a method is allowed,** and a body whose one
+  statement is a documented method is a state.
 
 What each meets is counted on the tree of this version, by Julia's parser
-over every text under `@kernel` of this package outside its tests, and for
-a refusal where the definition is read by this version's reading of each
-text. No method was built for a count. No refusal of this version meets a
-text of PreWarmupHMC.
+over the texts under `@kernel` of this package, outside its tests where an
+item does not say otherwise, and for a refusal where the definition is read
+by this version's reading of each text. No method was built for a count. No
+refusal of this version meets a text of PreWarmupHMC.
 
 ### A method without `!` owns the names that it assigns
 
@@ -348,6 +356,149 @@ text of PreWarmupHMC.
   what to write: leave the default out and give the input its value where the
   method is built, or declare the fields as inputs with defaults of their
   own. No text that was built up to 0.1.95 is refused by it.
+
+### A `begin ... end` among the statements of a body
+
+- **Breaking: a `begin ... end` among the statements of a body is read as
+  its statements**, as in Julia, where a block opens no scope. It holds for
+  the body of a definition under `@kernel`, of a method and of a free update,
+  for an arm of an `if` and for the body of a loop, at any depth. A body that
+  is filled with a quoted block arrives so: for Julia's parser
+  `name(x) = $BLOCK` has the block inside the block of the body. Up to
+  0.1.96 three things were looked for among the statements of a body alone.
+  - **The methods of a state.** In `@eval @kernel name(n, x) = $BLOCK`, with
+    a quoted block of methods, the macro found no method. It took the text
+    for a kernel without methods and handed it to `ReactiveKernels.@kernel`
+    as it was, with no word that a state was meant. The round of 0.1.96 met
+    this in a test, as a syntax error about a header, which named neither
+    the block nor this package. The text is a state now, the same one as
+    with its methods in the body. Whether ReactiveKernels built any text of
+    this form as a kernel is not known; one that it did build is a state
+    now, and is written with `ReactiveKernels.@kernel` to stay a kernel.
+  - **A method beside the methods of the body.** Where one method stood in
+    the body and another in a block, the one in the block was read as an
+    equation, and the definition stopped with "expected a quantity name or
+    tuple, got" and its header. It is a method of the state now. Equations
+    in a block were read as equations before, where the body had a method.
+  - **The value of a method. This is what changes for a text that was
+    built.** A method whose body ended in a block had no result. It now
+    returns the block's last expression where a body without the block
+    returns its last expression. What follows is by reading the source of
+    0.1.96; no such text was run.
+    - **Built before, and read as the method's value now:** the last
+      expression of the block where it is a number, or, in a method without
+      `!`, a name, a read with a dot or the call of an update that returns
+      a value. It was read as a statement, without a word. An example is
+      `moved() = $BLOCK` with a block of `step!(z)` and `z.position`: it
+      returns `z.position` now. A call that read the value of such a method
+      was refused, "returns no value", so no text that was built read one.
+    - **Refused before, and built now:** a block that ends in arithmetic,
+      as `a - k * b` in `gap(k) = $BLOCK`. Its last expression was read as
+      the call of an update, and the build stopped with "is an ordinary
+      Julia function, which cannot write a field".
+    - **Built before, and refused now,** each as the text without the
+      block is:
+      - a method without `!` whose block ends in the call of an update that
+        returns no value. The call is read as the method's value, and the
+        build stops with "returns no value; end it with `return value`".
+        These words name the update that is called; the way out is in the
+        method that calls it, as below;
+      - a method without `!` whose block ends in an `if` with a value at
+        the end of one arm and none at the end of another, "returns a
+        value on some paths only".
+    - **What to change:** a method that is to return nothing ends in an
+      assignment, or in `return`.
+    - No text of this package or of PreWarmupHMC has a method whose body
+      ends in a block.
+  - A method without `!` whose last `if` has an arm that ends in a block was
+    refused with "returns a value on some paths only" where another arm
+    ends in a value. Where no arm did, the method had no result. It is read
+    as the text without the block.
+  - `if c; return a; end` at the end of a block, with statements after the
+    block, was read with a mark that the `return` sets. It is read as the
+    text without the block is, with those statements as the other arm.
+  - No text of this package or of PreWarmupHMC writes a `begin ... end` as
+    a statement, or behind `&&` or `||`, where it is the arm of an `if` for
+    the build. One test text of this package gets blocks there by
+    interpolation, the free update `by_update!` in `test/random_draws.jl`;
+    the macro gives the same code for it with this reading of a block and
+    without it, and for each of the 1053 texts in `src`, `ext` and `test`
+    that hold no interpolation.
+  - **Not looked for, as before:** a method under an `if`, in a `let`, in a
+    loop or behind a macro. The next entry says what such a text meets.
+
+### A method that does not stand among the statements of the body
+
+- **Breaking: a body of one statement that defines a function which nothing
+  in the statement reads is refused.** Without a method among its
+  statements such a text was handed to `ReactiveKernels.@kernel` without a
+  word, as a kernel whose value is that statement. This is how a method
+  that was meant for a state went by:
+  `@kernel counter(n, flag) = begin if flag; tick!() = ...; end end`. The
+  refusal names the function and the place, and both ways out: the method
+  among the statements of the body, for a method of a state; a call of the
+  function in the statement, for a helper.
+  - A statement that reads the name of its function stays a kernel of
+    ReactiveKernels, as a helper that an arm of an `if` or a `let` defines
+    and calls, also where the helper's name ends in `!`.
+  - **What to change:** nothing in a text that was met. By Julia's parser no
+    statement of a body under `@kernel` holds a method under an `if`, in a
+    `let`, in a loop or behind a macro. No text of this package, of
+    PreWarmupHMC or of ReactiveKernels has the form.
+- **Words: a method under an `if`, in a `let`, in a loop or behind a macro
+  is refused with the method and the place,** in a state and in a body of
+  several statements, and the refusal says to write it among the statements
+  of the body. These texts were refused before, in words that named no
+  method: "expected a quantity name or tuple", "unsupported reactive method
+  statement", "a `for` loop stands among the equations of a state", and, by
+  reading its source, ReactiveKernels' "unsupported @kernel statement". One
+  such text was not refused: a function behind `@node` in the last
+  statement, which is the next point.
+- **Breaking: a function behind `@node` in the last statement of a body of
+  several statements is refused where nothing in that statement reads its
+  name,** as in `@kernel k(n) = begin m = 2n; @node(tick!() = m + 1) end`.
+  Up to 0.1.96 such a text was handed to `ReactiveKernels.@kernel`. By
+  reading its source, ReactiveKernels takes it: it lifts what stands behind
+  `@node` out under a name of its own, a function's definition too, and
+  gives that name as the kernel's value. So a method that was meant for a
+  state went by here as well. It is refused in the words for a method, with
+  `@node` as the place.
+  - **A helper that the node defines and calls goes to ReactiveKernels as
+    before,** as in `@node(let; f(u) = 2u; f(m); end)`. This is the rule of
+    a body of one statement, so the same node has one answer as the one
+    statement of a body and as the last of several.
+  - **A function behind a `@node(...)` that is another statement of such a
+    body** was refused by ReactiveKernels, by reading its source, and only
+    the words change. A `@node` inside an equation or a call is not asked.
+  - **What to change:** nothing in a text that was met. No text of this
+    package, of PreWarmupHMC or of ReactiveKernels has a statement that is
+    `@node(...)`.
+- **Breaking: a docstring before a method is allowed, and a body whose one
+  statement is a documented method is a state.** A string in the line
+  before a method makes the two one statement for Julia's parser. The
+  method is now read without it, and its text is dropped: a method of a
+  state is no name of a module, and nothing would show the text.
+  - `@doc text method` is the same statement as an author writes it, and is
+    read the same way whatever gives the text: a string, a string macro as
+    `raw"..."`, or a name.
+  - **What changes:** beside another method such a definition was refused,
+    and is built. As the one statement of a body it was handed to
+    `ReactiveKernels.@kernel` without a word, as a kernel whose value is
+    that statement, and is a state now. No text of this package or of
+    PreWarmupHMC has a docstring before a method.
+  - `@doc` with a method and no text is a macro as any other, and the
+    method is refused as one behind `@doc`.
+  - **`@doc` before two definitions in one statement is refused,** as
+    `@doc f() = 1 g() = 2`, in words that name both. Julia reads the first
+    as the text of a docstring for the second, so it would be dropped
+    without a word. The same holds for an assignment where the text stands.
+    No text of this package or of PreWarmupHMC has a `@doc`.
+- **Not looked for, as before:** a function on the right side of an
+  equation, which is that equation's own; one in a cell of ReactiveKernels'
+  `@plate`, `@scan` or `@recipe`, which ReactiveKernels reads itself; one
+  behind `&&` or `||`, in a `try` or declared `local`; and one in a free
+  update, a definition whose name ends in `!`, which is refused in older
+  words.
 
 ## 0.1.96
 

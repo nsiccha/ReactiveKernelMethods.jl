@@ -211,6 +211,20 @@ and a method's name says what the method does:
   inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
   state as a function, or giving it to `PureKernel`, `invoke_kernel` or
   `bindings`, is refused with this rule.
+- A `begin ... end` among the statements of a body is read as its
+  statements, as in Julia, where a block opens no scope. A method or an
+  equation in one stands in the body, and a method whose body ends in one
+  has the value of the block's last expression. A body that is filled with a
+  quoted block of methods, as in `@eval @kernel name(x) = $BLOCK`, defines a
+  state.
+- A method stands among the statements of the body. One under an `if`, in a
+  `let`, in a loop or behind a macro is not looked for, and the definition
+  is refused with the method and the place. A docstring before a method is
+  allowed, also one written with `@doc`: the method is read without it, and
+  its text is dropped. A body of one statement may define a function for
+  that statement's own use, as a helper that an arm of an `if` calls; a
+  function there that nothing in the statement reads is refused. A
+  `@node(...)` that is the last statement of a body has the same rule.
 - Every name that a method calls is defined by the time the method is built:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement

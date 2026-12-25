@@ -2575,6 +2575,95 @@ end
 # is for ReactiveKernels' `@kernel`: what a definition is does not depend on
 # how its methods are annotated.
 _kr_method(x) = x isa Expr && x.head in (:(=),:function) && Meta.isexpr(_kr_signature_call(first(x.args)),:call)
+_kr_method_name(def) = first(_kr_signature_call(first(def.args)).args)
+_kr_macro_name(m) = m isa Symbol ? m : m isa GlobalRef ? m.name :
+    Meta.isexpr(m,:.,2) && last(m.args) isa QuoteNode ? last(m.args).value : nothing
+# A string in the line before a method makes the two one statement for Julia's parser, `Core.@doc "text" method`.
+# The method is read as if the string were not there, and the text is dropped: a method of a state is no name of a
+# module, so nothing would show it. `@doc text method` is the same statement as an author writes it, and the text
+# there is whatever gives one: a string, one with `$`, a string macro as `raw"..."`, or a name. It is not read.
+#
+# `@doc f() = 1 g() = 2` is one statement for the parser too, and the first definition stands where the text does.
+# Read as a docstring it would be dropped without a word, so it is refused, and so is an assignment there.
+function _kr_documents(x)
+    Meta.isexpr(x,:macrocall,4) && _kr_macro_name(first(x.args)) === Symbol("@doc") || return false
+    text, documented = x.args[3], x.args[4]
+    Meta.isexpr(text,(:(=),:function)) || return true
+    said(d) = _kr_method(d) ? "the definition of `$(_kr_method_name(d))`" : "`$(Base.remove_linenums!(deepcopy(d)))`"
+    throw(ArgumentError("`@doc` stands before $(said(text)) and $(said(documented)) in one statement. Julia reads the " *
+        "first as the text of a docstring for the second, so it would be dropped without a word. Write each in a " *
+        "line of its own. A docstring is a string in the line before its method"))
+end
+_kr_undocumented(x) = _kr_documents(x) && _kr_method(x.args[4]) ? x.args[4] : x
+# The macros of ReactiveKernels that stand in the body of a kernel and read what they hold themselves: a function's
+# definition there is refused by ReactiveKernels, or is the cell's own. `@node` is none of them: ReactiveKernels lifts
+# whatever stands behind it out under a name of its own, a function's definition too, and says nothing.
+const _KR_KERNEL_MACROS = (Symbol("@plate"), Symbol("@scan"), Symbol("@recipe"))
+# The methods that stand inside the statement `x` and are no statements of the body: under an `if`, in a `let`, in a
+# loop or behind a macro, at any depth, each with the outermost of these places in the words of a refusal. The
+# methods of a definition are looked for among the statements of its body alone (`@kernel`), so none of these is
+# found. The right side of an assignment is not asked: an equation may define a function for its own use.
+function _kr_hidden_methods!(found, x, place=nothing)
+    x isa Expr || return found
+    if _kr_method(x)
+        isnothing(place) || push!(found,(x,place))
+        return found
+    end
+    here, inside = if x.head in (:if,:elseif)
+        "under an `if`", x.args[2:end]
+    elseif x.head === :let
+        "in a `let`", x.args
+    elseif x.head in (:for,:while)
+        "in a `$(x.head)` loop", x.args[2:end]
+    elseif x.head === :macrocall
+        name = _kr_macro_name(first(x.args))
+        name in _KR_KERNEL_MACROS && return found
+        # A docstring is no place: what it documents is asked as if the text were not there.
+        (_kr_documents(x) ? place : "behind `$(something(name,first(x.args)))`"), x.args[end:end]
+    elseif x.head === :block
+        place, x.args
+    else
+        return found
+    end
+    foreach(a -> _kr_hidden_methods!(found,a,something(place,here,Some(nothing))),inside)
+    found
+end
+# Whether the name `f` is read in `x` outside the definitions of `f` itself.
+function _kr_reads_name(x, f)
+    x === f && return true
+    x isa Expr && !(_kr_method(x) && _kr_method_name(x) == f) || return false
+    any(a -> _kr_reads_name(a,f),x.args)
+end
+# `parts` are the statements of the body of `kernel`, and `state` says whether a method stands among them.
+# - In a state, and in a body of several statements, such a statement is no equation and nothing that
+#   ReactiveKernels takes, so the text was refused before, in words that name no method.
+# - A body of one statement without a method among its statements is a kernel of ReactiveKernels whose value is
+#   that statement, and the statement may define a function for its own use, as a helper that an arm of an `if`
+#   calls. Where nothing in the statement reads the function's name, the function is all that the text defines
+#   there: a method that was meant for a state, which would be handed on without a word.
+# - The last statement of a body of several statements, where it is `@node(...)`, is the one such statement that
+#   ReactiveKernels takes: it lifts the node out under a name and gives that name as the kernel's value. So it has
+#   the rule of the one statement. A function in it whose name the statement reads is the node's own, and one
+#   that nothing reads there is a method that would be dropped.
+function _kr_refuse_hidden(kernel::Symbol, parts, state::Bool)
+    statements = filter(x -> !(x isa LineNumberNode),parts)
+    for (i,x) in enumerate(statements)
+        trailing_node = !state && i == length(statements) > 1 && Meta.isexpr(x,:macrocall) &&
+            _kr_macro_name(first(x.args)) === Symbol("@node")
+        for (def,place) in _kr_hidden_methods!(Any[],x)
+            f = _kr_method_name(def)
+            trailing_node && _kr_reads_name(x,f) && continue
+            if state || length(statements) > 1
+                throw(ArgumentError("the method `$f` in `@kernel $kernel` stands $place, where a method is not " *
+                    "looked for. Write it among the statements of the body of `$kernel`"))
+            elseif !_kr_reads_name(x,f)
+                throw(ArgumentError("the function `$f` in `@kernel $kernel` stands $place, and nothing there reads " *
+                    "its name. For a method of a state, write it among the statements of the body of `$kernel`. " *
+                    "For a helper of the statement, call it there, as in `$f(...)`"))
+            end
+        end
+    end
+end
 # A method is written without either. Its results have the types that its
 # equations give them for the example the method is built from, so a declared
 # return type would state that a second time, and nothing would compare the
@@ -3253,6 +3342,21 @@ A state is no kernel object of ReactiveKernels. Write a kernel object whose
 inner methods are its endpoints with `ReactiveKernels.@kernel`. Where a state
 is called as a function, or given to `PureKernel`, `invoke_kernel` or
 `bindings`, the error says so.
+
+A `begin ... end` among the statements of a body is read as its statements,
+as in Julia, where a block opens no scope. A method or an equation in one
+stands in the body, and a method whose body ends in one has the value of the
+block's last expression. A body that is filled with a quoted block of
+methods, as in `@eval @kernel name(x) = \$BLOCK`, defines a state.
+
+A method stands among the statements of the body. One under an `if`, in a
+`let`, in a loop or behind a macro is not looked for, and the definition is
+refused with the method and the place. A docstring before a method is
+allowed, also one written with `@doc`: the method is read without it, and
+its text is dropped. A body of one statement may define a function for that
+statement's own use, as a helper that an arm of an `if` calls; a function
+there that nothing in the statement reads is refused. A `@node(...)` that is
+the last statement of a body has the same rule.
 """
 macro kernel(given)
     def = _kr_semicolons(given)
@@ -3292,12 +3396,16 @@ function _kr_kernel(given, def, __source__, __module__)
         said(x) = x isa ArgumentError ? x.msg : x isa Exception ? sprint(showerror,x) : x
         return esc(Expr(:(=), name, _kr_call(:_kernel_readings,said(plain),said(layered))))
     end
-    parts = Meta.isexpr(body,:block) ? body.args : Any[body]
+    # A method or an equation in a `begin ... end` of the body stands in the body (`_statements`), and a method
+    # under a docstring is read without it (`_kr_undocumented`).
+    parts = Any[_kr_undocumented(x) for x in _statements(body)]
     # `state.routine(...) = ...` replaces that routine of the method the state is
     # given to as a layer (kernel_extensions.jl).
     replaces = Pair{Symbol,Symbol}[]
     parts = Any[_kr_replacing!(replaces,x) for x in parts]
     defs = filter(_kr_method,parts)
+    # A method under an `if`, in a `let`, in a loop or behind a macro is not among them.
+    _kr_refuse_hidden(name,parts,!isempty(defs))
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
     foreach(_kr_plain_signature,defs)
