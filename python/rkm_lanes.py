@@ -61,7 +61,7 @@ def shared_leaves(trees):
     (`stack_prepared`, `lane_inputs`). Under the lanes' map an index array
     that has a row for each fit makes every gather and scatter by it a batched
     one; one that every lane shares indexes as in a single fit. In the one
-    timing so far that made no difference to a round's seconds: 8 fits of a
+    timing so far that gained nothing in a round's seconds: 8 fits of a
     four-term panel on 4 lanes of a card, with one shared array of 8,640
     bytes (benchmark/shared_inputs/receipts). A model whose shared arrays
     are large is not measured.

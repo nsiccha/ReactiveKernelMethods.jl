@@ -3335,7 +3335,8 @@ it.
   earlier version began is refused with "restart identity mismatch (sources,
   data, starts, settings, environment or batching)", as 0.1.96 refuses an
   output of 0.1.95. Finish a running fit before the pin moves, or start it
-  anew.
+  anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
+  too.
 
 ## 0.1.96
 

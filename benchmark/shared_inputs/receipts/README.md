@@ -28,25 +28,26 @@ first run the first two of them are not timed, as the script says.
 The ratio of the medians, stacked over once, is 0.856. Above 1 would be a gain.
 
 - **The least round is the same:** 0.648 to 0.655 s in all four runs.
-- **The medians do not show a loss either.** The two runs of one arm differ by
-  as much as the two arms: 0.934 and 0.788 s for `once`, 0.757 and 0.721 s for
-  `stacked`. A round's seconds hold the host's part too (the reads for the
-  quorum, the admission, the writing of draws), and the host was under load.
+- **The medians show no gain.** Each run of `once` has a higher median than
+  each run of `stacked`. The two runs of `once` differ by more than the two
+  arms do, 0.934 and 0.788 s; those of `stacked` gave 0.757 and 0.721 s. A
+  round's seconds hold the host's part too (the reads for the quorum, the
+  admission, the writing of draws), and the host was under load.
 - **What the fits shared is small:** one of the model's two prepared arrays,
   the one of indices, 8,640 bytes, with the inputs
   `_ppl_pw_y_resp_lane_order`, `_ppl_pw_y_resp_lanes_1`,
   `_ppl_pw_y_resp_lanes_2` and `g_level`. The other array, 25,952 bytes a fit,
   holds the outcome and the covariates and is stacked in both arms.
 - **The first round** took 66.2 s in the first run of `once` and 28.2 s in the
-  first run of `stacked`: each compiles its round, and the first run of all
-  compiles what the two arms have in common too. An arm's second run takes its
-  kept round.
+  first run of `stacked`. Each compiles its round, and the first run of all
+  starts the device as well; the lines do not say how the 66.2 s divide. An
+  arm's second run takes its kept round: 0.758 and 0.779 s.
 
 The conditions:
 
 - **Host:** `gordito`, a shared AMD Ryzen 9 9950X with 32 threads on 16 cores.
-  Its 1-minute load was 57 to 75 during the 387 s of the four runs, and the
-  run had a quota of 4 CPUs.
+  Its 1-minute load was 57 at the start of the four runs and 75 at their end,
+  387 s later, and the run had a quota of 4 CPUs.
 - **Card:** an NVIDIA GeForce RTX 5060 Ti with 8 GB. No other compute process
   was on it in any of the 419 samples taken while the run held it, one every
   3 s. JAX ran without preallocation, in a share of 2 GB.

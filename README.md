@@ -1406,8 +1406,9 @@ each compared by itself.
 
 Passing an array once has shown no gain in time. In the one timing so far, 8
 fits of a four-term panel ran on 4 lanes of a card and shared one array of
-8,640 bytes beside 25,952 bytes a fit: a round took the same seconds with the
-array passed once and with a row for each fit. A model whose shared arrays are
+8,640 bytes beside 25,952 bytes a fit: the least round took the same 0.65 s
+with the array passed once and with a row for each fit, and the medians, 0.85 s
+and 0.73 s on a host under load, show no gain. A model whose shared arrays are
 large is not measured. `benchmark/shared_inputs/receipts` has the numbers.
 
 Batches with the same prepared shapes and length use one compilation if the same
