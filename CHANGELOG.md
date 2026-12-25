@@ -99,7 +99,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last eight of the same list meets is counted in its section.
+What each of the last nine of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -2519,9 +2519,9 @@ owns the name, and the line is refused where it does not.
     by one of the three names in the texts of states and free updates. By
     reading, 13 are between two values with the same fields, and each of
     the other 21 has a phase point, or a group that names its results, on
-    one side. In the tests it finds 62 beside those of this section. Five
-    of them are between two with other fields, and each of the five copies
-    into a state that another state holds.
+    one side. In the tests it finds 62 beside the 18 in the three texts of
+    this section's tests. Five of the 62 are between two with other fields,
+    and each of the five copies into a state that another state holds.
 - **Where one of the two is a state, a copy takes the fields that both
   have, as before.** What an equation of `to` gives follows the copy. The
   other inputs of `to` stay as they are. A field that `to` lacks is not
@@ -2583,10 +2583,12 @@ owns the name, and the line is refused where it does not.
   - What to change: write the copy, as in `copy!(gate, ruled)`.
   - No text has the form. Outside the tests Julia's parser finds 62
     assignments of one plain name to another where the left name has a
-    value from another line too, or is an argument or an input. By reading,
+    value from another line too, or is an argument or an input. The same
+    two names count once in each text. By reading,
     one of them is between two named tuples, `tree = waiting` in
     `src/nuts.jl`, and the two have the same fields. In the tests it finds
-    88 beside those of this section, none of them between a state and a
+    88 beside those of this section, with the one in the tests of the next
+    section, and none of them is between a state and a
     value with other fields.
 - **Breaking: a name that holds a named tuple takes another one as in Julia
   where the update owns the name, and with the same fields only everywhere
@@ -2627,9 +2629,10 @@ owns the name, and the line is refused where it does not.
     state or in one free update: `slope` in the method `station_term` of the
     SVI source, in the two arms of `isnothing(mapped) ? a : b`, of which the
     build takes one. In the tests six names are, beside those
-    of this section. Two are inputs of a state, and their lines are
-    refused before this in the words that they had. Each of the other four
-    gets the two in different methods of a state, of which a test builds one.
+    of this section and the names of arguments. Two are inputs of a state,
+    and their lines are refused before this in the words that they had. Each
+    of the other four gets the two in different methods of a state, of which
+    a test builds one. One of the four is in the tests of the next section.
 - **Breaking: under a condition or in a loop that the run decides, a name
   that holds one value takes no named tuple.** With
 
