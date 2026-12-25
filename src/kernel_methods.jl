@@ -2958,18 +2958,21 @@ function _kr_check_carried(name, text, carried, owned, arguments, line)
         place = _kr_place(declared)
         throw(ArgumentError("the method `$name` declares `local $n`$(isempty(place) ? "" : " (at $place)"), and the state " *
             "has a `$n` too: it is $(carried[n]). In Julia the declaration makes a `$n` of the method's own, which hides " *
-            "the state's for the rest of the method. The build makes no name of a method's own that the state carries " *
-            "too. Give the method's own value another name"))
+            "the state's in this method. The build makes no name of a method's own that the state carries too. Give the " *
+            "method's own value another name"))
     end
     throw(ArgumentError("the method `$name` assigns `$n`$(isempty(place) ? "" : " (at $place)"), which is $(carried[n]). " *
         "A method without `!` owns every name that it assigns, so the state's `$n` would stay as it is. Name the method " *
         "`$(name)!` if it is to set that one. Or give the method's own value another name"))
 end
 # The line of the first `local` in the author's text `x` that declares `n`, or `nothing`: `local n`, `local n = v`,
-# `local n::T`, and `n` as a part of a tuple on the left. What a closure or a generator declares is its own.
+# `local n::T`, and `n` as a part of a tuple on the left. What a closure or a generator declares is its own, and so
+# is what a function declares that the text defines, as `f(u) = ...`: the walk for an assignment leaves the same out
+# (`_kr_carried_assignment`), so the two agree on whose a name is.
 function _kr_local_declaration(line::Base.RefValue{LineNumberNode}, x, n::Symbol)
     x isa LineNumberNode && (line[] = x)
     x isa Expr && x.head ∉ (:->,:generator,:quote,:function) || return nothing
+    _kr_method(x) && return nothing
     if x.head === :local
         return any(a -> _kr_declares(Meta.isexpr(a,:(=)) ? first(a.args) : a, n), x.args) ? line[] : nothing
     end

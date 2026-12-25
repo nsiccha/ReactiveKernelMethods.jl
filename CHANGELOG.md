@@ -83,10 +83,11 @@ text of PreWarmupHMC.
     - **Refused too, in words of its own:** `local best = x` in such a
       method, and `local best` with an assignment below it. In Julia the
       declaration makes a `best` of the method's own, which hides the state's
-      for the rest of the method. The build makes no name of a method's own
-      that the state carries too, and the refusal says that, and not that the
-      state's `best` would stay. Up to 0.1.96 the line set the state's
-      `best`. Give the method's own value another name. No text of this
+      in this method. The build makes no name of a method's own that the
+      state carries too, and the refusal says that, and not that the state's
+      `best` would stay. Up to 0.1.96 the line set the state's `best`. Give
+      the method's own value another name. A `local` in a function that the
+      method defines is that function's, and is not asked. No text of this
       package or of PreWarmupHMC has the form.
     - **Not refused:** a name that only methods with `!` of the state assign.
       Two methods may use one working name, as `rows` or `d`. Of the 57

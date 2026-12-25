@@ -5612,7 +5612,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # state's `best` would stay is what the author wrote. Up to 0.1.96 the line set the state's `best`.
         "an input declared `local` with a value" => (r"the method `reset` declares `local best` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
             r"and the state has a `best` too: it is an input of the state\. In Julia the declaration makes a `best` of the " *
-            r"method's own, which hides the state's for the rest of the method\. The build makes no name of a method's own " *
+            r"method's own, which hides the state's in this method\. The build makes no name of a method's own " *
             r"that the state carries too\. Give the method's own value another name",
             :(@kernel hides_best(x, best) = begin
                 reset() = begin
@@ -5634,6 +5634,26 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 end
                 go!() = begin
                     x = again() + twice
+                end
+            end)),
+        # A function that the text of a method defines has names of its own, and a `local` in it declares none of the
+        # method's. So the assignment below it is refused as an assignment, with its own line, and not as a
+        # declaration with the line of the function. No function inside a method is built: without the assignment
+        # this text is refused in older words.
+        "a `local` inside a function that the method defines, and an assignment below it" => (
+            r"the method `reset` assigns `best` \(at [^)]*update_syntax\.jl:[0-9]+\), which is an input of the state\. " *
+            r"A method without `!` owns every name that it assigns, so the state's `best` would stay as it is\. ",
+            :(@kernel hides_inside(x, best) = begin
+                reset() = begin
+                    twice(u) = begin
+                        local best = 2 * u
+                        best
+                    end
+                    best = twice(x)
+                    return best
+                end
+                step!() = begin
+                    x = reset() + best
                 end
             end)),
         # In Julia `a, = f(x)` gives `a` the first entry. By the source of 0.1.96 an update gave `a` all of what `f`
@@ -5792,9 +5812,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test declared(text) isa LineNumberNode
         end
         @testset "`$text` declares no `a` with `local`" for text in (:(a = 1), :(local c = a), :(local c),
-                :(c = map(x -> (local a = x; a), v)))
+                :(c = map(x -> (local a = x; a), v)), :(f(u) = (local a = u; a)), :(f(u) = begin local a; a = u end),
+                :(function f(u) local a = u; a end))
             @test isnothing(declared(text))
         end
+        # The declaration in a function that the text defines is that function's, and the one below it is the text's.
+        inside = quote
+            f(u) = begin
+                local a = u
+                a
+            end
+            local a = f(1)
+        end
+        @test declared(inside).line == inside.args[end-1].line
+        # The two walks agree: neither takes what a function of the text assigns or declares.
+        @test isnothing(ReactiveKernelMethods._kr_carried_assignment(Ref(LineNumberNode(1, :here)),
+            :(f(u) = (local a = u; a)), ==(:a)))
         below = declared(quote
             c = 1
             local a = c
