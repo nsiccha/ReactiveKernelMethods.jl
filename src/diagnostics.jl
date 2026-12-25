@@ -437,7 +437,7 @@ the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixe
 a `Float64` before the two are mixed.
 
 Where the position is a whole number, the quantile is the value at that position itself, natively and in every
-emitted program: the rest of the position is then zero and is not computed.
+emitted program: the rest of the position is then taken as zero, whatever the subtraction gives.
 """
 @traceable function linear_quantile(v, o, q, n)
     at = (n - 1) * q
