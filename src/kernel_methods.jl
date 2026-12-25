@@ -457,8 +457,15 @@ end
 # (`_kr_later`). They are taken out of the scope `s` while that default is built (`_kr_before`), so that each is what
 # its name means outside the call, also where the call gives it. What they stood for is returned, for
 # `_kernel_show_later!`. A name that means nothing outside the call is refused: Julia stops at it with `UndefVarError`.
-function _kernel_hide_later!(s, routine::Symbol, n::Symbol, later::Tuple)
+# `called` are the later arguments that the text only calls, as `length` in `n = length(x)`. They are taken out of the
+# scope too, so that a call finds the update or the function of `bindings` that the name is outside the call. None is
+# refused here: a name that is neither is Julia's function of that name, which the scope does not know, and a name
+# that is nothing at all is refused where the call is built, or by Julia.
+function _kernel_hide_later!(s, routine::Symbol, n::Symbol, later::Tuple, called::Tuple)
     hidden = Dict{Symbol,Any}()
+    for k in _julia_names(called)
+        haskey(s.arguments, k) && (hidden[k] = pop!(s.arguments, k))
+    end
     for k in _julia_names(later)
         haskey(s.arguments, k) && (hidden[k] = pop!(s.arguments, k))
         _kernel_outside(s, k) && continue
@@ -2598,38 +2605,61 @@ function _kr_signature(args, what)
 end
 # The names that the text `x` of a default reads as names: not the field in `z.k`, not the name of a keyword in
 # `f(a; k=1)` or of a field in `(; k=1)`, not what `:k` quotes, and not the variables of an anonymous function or
-# of a generator in it.
-function _kr_default_reads!(names::Set{Symbol}, x)
+# of a generator in it. The name that a call calls goes to `called` and not to `names`, as `length` in `length(x)`
+# and in `length.(x)`: the build asks the scope for it only to find an update or a function of `bindings`
+# (`_callee_by_name`, `_kernel_called`), and any other is Julia's function of that name, whatever an argument is
+# called (`_kr_expr`). So does a function of `caller` that a reduction is handed first, as `abs` in `sum(abs, x)`,
+# which `_kr_expr` keeps as written.
+function _kr_default_reads!(names::Set{Symbol}, called::Set{Symbol}, x, caller::Module)
     x isa Symbol && return push!(names, x)
     x isa Expr || return names
+    inside(part, own) = begin
+        inner, calls = Set{Symbol}(), Set{Symbol}()
+        foreach(a -> _kr_default_reads!(inner, calls, a, caller), part)
+        union!(names, setdiff!(inner, own))
+        union!(called, setdiff!(calls, own))
+    end
     if x.head === :. && length(x.args) == 2 && x.args[2] isa QuoteNode
-        _kr_default_reads!(names, x.args[1])
+        _kr_default_reads!(names, called, x.args[1], caller)
     elseif x.head in (:kw, :(=)) && length(x.args) == 2 && x.args[1] isa Symbol
-        _kr_default_reads!(names, x.args[2])
+        _kr_default_reads!(names, called, x.args[2], caller)
     elseif x.head === :-> && length(x.args) == 2
-        inner = _kr_default_reads!(Set{Symbol}(), x.args[2])
-        union!(names, setdiff!(inner, _syntax_names!(Set{Symbol}(), x.args[1])))
+        inside(Any[x.args[2]], _syntax_names!(Set{Symbol}(), x.args[1]))
     elseif x.head === :generator
-        inner, own = Set{Symbol}(), Set{Symbol}()
-        foreach(a -> _kr_default_reads!(inner, a), x.args)
+        own = Set{Symbol}()
         clauses = length(x.args) == 2 && Meta.isexpr(x.args[2], :filter) ? x.args[2].args[2:end] : x.args[2:end]
         foreach(c -> Meta.isexpr(c, :(=), 2) && _syntax_names!(own, c.args[1]), clauses)
-        union!(names, setdiff!(inner, own))
+        inside(x.args, own)
+    elseif x.head === :call || (x.head === :. && length(x.args) == 2 && Meta.isexpr(x.args[2], :tuple))
+        f, args... = x.args
+        f isa Symbol ? push!(called, f) : _kr_default_reads!(names, called, f, caller)
+        handed = f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(args) >= 2 && first(args) isa Symbol &&
+            isdefined(caller, first(args)) && getglobal(caller, first(args)) isa Function
+        handed && push!(called, first(args))
+        foreach(a -> _kr_default_reads!(names, called, a, caller), handed ? args[2:end] : args)
     elseif x.head ∉ (:quote, :inert)
-        foreach(a -> _kr_default_reads!(names, a), x.args)
+        foreach(a -> _kr_default_reads!(names, called, a, caller), x.args)
     end
     names
 end
 # The arguments declared after `n` that the text `x` of its default names, in the order `arguments` in which Julia
-# computes defaults. As in Julia, the default does not see them (`_kernel_hide_later!`).
-_kr_later(arguments, n, x) = Tuple(k for k in arguments[findfirst(==(n), arguments)+1:end]
-    if k in _kr_default_reads!(Set{Symbol}(), x))
+# computes defaults: first those that it reads, then those that it only calls. As in Julia, the default sees neither
+# (`_kernel_hide_later!`).
+function _kr_later(arguments, n, x, caller::Module)
+    names, called = Set{Symbol}(), Set{Symbol}()
+    _kr_default_reads!(names, called, x, caller)
+    after = arguments[findfirst(==(n), arguments)+1:end]
+    Tuple(k for k in after if k in names), Tuple(k for k in after if k in called && k ∉ names)
+end
 # `built`, which builds a default or collects what it writes in the scope `env`, with the arguments `later` out of
-# that scope meanwhile. A default that names no later argument is built as it was.
+# that scope meanwhile: those that the default reads and those that it only calls (`_kr_later`). A default that
+# names no later argument is built as it was.
 function _kr_before(later, env, built, name, n)
-    isempty(later) && return built
+    read, called = later
+    isempty(read) && isempty(called) && return built
     hidden = gensym(:hidden)
-    Expr(:block, Expr(:(=), hidden, _kr_call(:_kernel_hide_later!, env, QuoteNode(name), QuoteNode(n), QuoteNode(later))),
+    Expr(:block, Expr(:(=), hidden, _kr_call(:_kernel_hide_later!, env, QuoteNode(name), QuoteNode(n), QuoteNode(read),
+            QuoteNode(called))),
         Expr(:try, Expr(:block, built), false, false, Expr(:block, _kr_call(:_kernel_show_later!, env, hidden))))
 end
 function _kr_defaults(defaults, env, line, caller, derived)
@@ -2781,7 +2811,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     named = Dict{Symbol,Any}(n => _default_path(x) for (n,x) in stated if x !== :nothing && _is_dotted_name(x))
     # As in Julia, a default sees the arguments declared before it. One declared after it that its text names is what
     # the name means outside the call, where the default is built and where its writes are collected (`_kr_before`).
-    later = Dict{Symbol,Any}(n => _kr_later([pos;kw],n,x) for (n,x) in stated if x !== :nothing)
+    later = Dict{Symbol,Any}(n => _kr_later([pos;kw],n,x,caller) for (n,x) in stated if x !== :nothing)
     assigned = filter(d -> !isnothing(last(d)),defaults)
     effects = Any[_kr_effects(body,env,writes,caller)]
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
