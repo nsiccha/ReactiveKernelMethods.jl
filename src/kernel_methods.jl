@@ -631,6 +631,26 @@ Base.@nospecializeinfer function _check_given_argument(s, f::_KernelRoutine, nam
         "`mine = (; $name..., field=value)`, and use that from there on; or name the method `$(f.name)!` if it is to " *
         "change what it is given"))
 end
+# A free update assigns `name`, and has every name that it assigns to itself (`f.locals`): the name gets a quantity of
+# its own, which starts as a copy of what the argument was told. For a number or an array that is the copy that every
+# update is handed. For a named tuple or a stream the caller's would stay as it is without a word, where an update of
+# a state writes the caller's with the same line (`_kernel_taking`). So the line is refused, whether the build holds
+# the named tuple as a record or as one value, and whether the call gave it or the default of the argument names it
+# (`_named_default`). A method of a state has only the temporaries of the syntax pass in `f.locals`, and none of them
+# is an argument.
+Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any}, name::Symbol)
+    given = haskey(formals, name)
+    if given
+        _holds_named_tuple(s, formals[name]) || return
+    else
+        isdefined(f.defaults, name) && !isnothing(_named_default(s, f, formals, name, true)) || return
+    end
+    whose = given ? "that was told a named tuple or a stream" : "whose default names a named tuple or a stream"
+    stays = given ? "the caller's value" : "the value that the default names"
+    throw(ArgumentError("`$name = ...` in `$(f.name)` gives another value to `$name`, an argument $whose. A free update " *
+        "has every name that it assigns to itself, so $stays would stay as it is. Assign the fields that change, as in " *
+        "`$name.field = value`, or give the new value a name of its own, as in `mine = (; $name..., field=value)`"))
+end
 # Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
 Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))
     told isa Symbol || return _holds_record(told)
@@ -661,9 +681,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         haskey(formals, name) && _check_given_argument(s, f, name, formals[name])
     end
     for name in _julia_names(f.locals)
-        haskey(formals, name) && _holds_record(formals[name]) && throw(ArgumentError(
-            "`$name = ...` in $(f.name) would name another record and leave the caller's as it is; " *
-            "write `copy!($name, ...)` to overwrite its fields"))
+        _check_free_argument(s, f, formals, name)
         # The state that handed itself to an update of a state it holds has no value to start the name from.
         haskey(formals, name) && formals[name] isa _KernelWhole && throw(ArgumentError(
             "`$name = ...` in $(f.name) would give the name a value of its own and leave the state that was handed " *
