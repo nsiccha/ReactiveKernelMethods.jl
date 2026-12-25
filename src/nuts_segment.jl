@@ -507,10 +507,9 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
 end
 
 # The names that this entry gives a start itself, beside the values that the
-# method keeps: what the randomness makes of the key, the counter of the
-# transitions, and the trace.
+# method keeps and the arrays of the trace (`_SEGMENT_TRACE`): what the
+# randomness makes of the key, and the counter of the transitions.
 const _REPLAY_KEYS = (:key, :tree_key, :subtree_key, :choice_key, :transition)
-const _SEGMENT_TRACE = (:positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
 
 # The workspace as the expressions of an emitted entry, where `d` names the
 # dimension and `max_depth` is an argument: those of the program's `inputs`
