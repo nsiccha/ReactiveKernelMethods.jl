@@ -375,6 +375,13 @@ each with what to write. No default of a keyword changes.
   chain of a batch holds with the same value, as a tuple or as one name. `warmuphmc_method` names
   `segment_evaluations`. A method that names none is built, run and emitted
   as before, and its emitted text is the same text.
+- No text of a method writes a quantity that the method names in `common`,
+  because the chains are asked once, where a quorum begins, whether they
+  agree. A method whose round, step between rounds or synchronization writes
+  one is refused where it is made, by that text: "the round writes clock, and
+  a common quantity is one that no text of the method writes". A quantity
+  named in `data` is refused the same way, as in "the step between rounds
+  writes rows, and data stays the same for a whole run".
 - The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
   common quantity from the first chain and give it to every chain as one
   value. The warm-up's evaluation loop then has one test for the batch. With
