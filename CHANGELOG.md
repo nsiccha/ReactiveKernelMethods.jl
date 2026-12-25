@@ -401,7 +401,7 @@ text had two results, by whether `hints` named the caller's quantity.
     when the method is built; assign it before the condition or the loop,
     or give the new value a name of its own". By reading its source,
     0.1.96 did not build that text either. Where the build knows no fields
-    of the value, the line is built there as in 0.1.96.
+    of the value, 0.1.96 built the line, and the next point refuses it.
   - Where nothing in the update reads the name after the line, the older
     refusal speaks for the literal and the copy as it does for what a
     function returns: "`clear!` assigns `r`, the name of one of its
@@ -413,6 +413,40 @@ text had two results, by whether `hints` named the caller's quantity.
     it, and no update there gives the name of an argument a named tuple.
     In the tests it finds none beside the nine calls of this point's own
     tests, five with a literal and four with a copy.
+- **Breaking: under a condition or in a loop that the run decides, the
+  name of an argument that the call itself made takes no named tuple,
+  also where the build knows no fields of the value.** With
+
+  ```julia
+  reset_if!(r) = begin
+      if x > 0
+          r = (; mu=0.0, n=r.n)
+      end
+      out = r.mu
+  end
+  ```
+
+  and the call `reset_if!(moved_mean(stats))`, the name `r` comes to stand
+  for a named tuple of the update's own when the method is built,
+  whichever way the run goes. By reading its source, 0.1.96 builds the
+  text, and `out = r.mu` reads a field of that named tuple also where the
+  run did not make the assignment. Plain Julia gives the `mu` of what
+  `moved_mean` returned there. No run of 0.1.96 is on record for the text.
+  Now it is refused when the method is built, in an update of a state and
+  in a free update: "`r = ...` in `reset_if!` gives `r` a named tuple under
+  a condition or in a loop that the run decides. The build knows no fields
+  of the value that `r` has there, so `r` stands for a named tuple of the
+  update's own from that line on, and which fields `r` has is decided when
+  the method is built; assign it before the condition or the loop, or give
+  the new value a name of its own".
+  - What to change: assign the name before the condition or the loop, or
+    give the new value a name of its own and read that.
+  - No text has the form. Outside the tests no update gives the name of an
+    argument a named tuple, and Julia's parser finds four lines there that
+    give any name a named tuple under a condition or in a loop, none of
+    them the name of an argument. In the tests it finds no such line for
+    an argument that a call made, beside the tests of this point and of
+    the one before.
 - What stays as it was.
   - A line after which nothing in the update reads the name keeps the
     refusal that it had: "assigns `r`, the name of one of its arguments",

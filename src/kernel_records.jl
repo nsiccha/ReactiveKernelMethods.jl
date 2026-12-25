@@ -407,23 +407,26 @@ function _unknown_value(ctx, x::Symbol)
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x))
 end
 # Whether `name = ...` gives the record `value` to an argument for which the call itself made the value, as the literal
-# in `f!((; a=1.0))` or the copy in `f!(copy(x))`, where the name cannot take it in the fields that it has: `dest`,
-# which the name stands for, is a record with other fields as far down as the build knows them, or one value still,
-# which `_kernel_taking` left so for its other fields or for what is fixed in them. Nobody else holds what a call
-# made, so the name comes to stand for a named tuple of the update's own from here on, as the name of a value does of
-# which the build knows no fields, and the answer does not turn on whether it knows them. With the fields that it
+# in `f!((; a=1.0))`, the copy in `f!(copy(x))` or the result in `f!(g(x))`, where the name cannot take it in the fields
+# that it has: `dest`, which the name stands for, is a record with other fields as far down as the build knows them,
+# or one value still. One value is what `_kernel_taking` left so, for its other fields or for what is fixed in them;
+# a value of which the build knows no fields; and the quantity that a free update has for a name that it assigns.
+# Nobody else holds what a call made, so the name comes to stand for a named tuple of the update's own from here on
+# (`_kernel_store!`), and the answer does not turn on whether the build knows the fields. With the fields that it
 # has, the value that the call made is written as before.
 #
-# Which of the two the name stands for is decided when the method is built. So the line is refused under a condition
-# or in a loop of the run; and where nothing in the update reads the name after, in the words of the rule for an
-# argument that was told as a value (`_kernel_unread`), which waits here.
+# Which of the two the name stands for is decided when the method is built, whichever way the run goes: a read after
+# a condition of the run would take a field of the new one also where the run did not make the assignment. So the
+# line is refused under a condition or in a loop of the run, whether or not the build knows the fields. Where nothing
+# in the update reads the name after, it is refused in the words of the rule for an argument that was told as a value
+# (`_kernel_unread`), which waits here for a value of known fields.
 Base.@nospecializeinfer function _made_anew(s, name::Symbol, @nospecialize(dest), @nospecialize(value))
     value isa NamedTuple || return false
     facts = s.source.build
     haskey(facts.frame.ofcall, name) || return false
+    known = true
     if dest isa Symbol
-        # A name that the update holds as its own, as each that a free update assigns, has a quantity of its own.
-        (_own_name(s, name) || isnothing(_whole_type(s.source, dest))) && return false
+        known = !isnothing(_whole_type(s.source, dest))
     else
         dest isa NamedTuple && isnothing(_kernel_held(s, dest)) || return false
         isnothing(_fields_apart(s.source, dest, value)) && return false
@@ -433,9 +436,13 @@ Base.@nospecializeinfer function _made_anew(s, name::Symbol, @nospecialize(dest)
     if facts.depth > facts.frame.floor
         update = _kernel_update(s)
         said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
-        throw(ArgumentError("$said gives `$name` a named tuple with other fields under a condition or in a loop that " *
-            "the run decides, and which fields `$name` has is decided when the method is built; assign it before the " *
-            "condition or the loop, or give the new value a name of its own"))
+        ends = "which fields `$name` has is decided when the method is built; assign it before the condition or the " *
+            "loop, or give the new value a name of its own"
+        known && throw(ArgumentError("$said gives `$name` a named tuple with other fields under a condition or in a " *
+            "loop that the run decides, and $ends"))
+        throw(ArgumentError("$said gives `$name` a named tuple under a condition or in a loop that the run decides. " *
+            "The build knows no fields of the value that `$name` has there, so `$name` stands for a named tuple of " *
+            "the update's own from that line on, and $ends"))
     end
     true
 end
