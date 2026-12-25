@@ -6914,6 +6914,11 @@ end
     end
     facts.states = (carries((:scale,), (:width,)),)
     @test words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept), slot(:dropped)])) == by_place
+    # The same where the state with such a name is one that a state of the build holds: its methods are built too.
+    push!(facts.held_states, :inner => (; state=carries((:high,), ())))
+    @test endswith(words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high),
+        [slot(:kept), slot(:dropped)])), "read each by its name, as in `r = f(x)` and `r.low`")
+    empty!(facts.held_states)
     facts.states = ()
     @test endswith(words(() -> R._refuse_by_place(ctx, rule(:left, slot(:dropped)), (:low, :high), [:left])), "`(; low, high) = f(x)` " *
         "takes them by name too, and where the state has a field of one of these names, it writes that field")

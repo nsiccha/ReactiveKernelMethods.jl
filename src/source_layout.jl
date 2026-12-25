@@ -376,29 +376,31 @@ end
 # - where the names on the left are those of an update that the method calls and that owns its names, the form
 #   assigns names of that update and writes no field of the state, so the words do not say that it does. In a
 #   method without `!` it is refused where the state is defined if the state carries one of the names
-#   (`_kr_check_carried`). So the words leave the form out where a state of the build has one of them.
+#   (`_kr_check_carried`). So the words leave the form out where a state of the build has one of them
+#   (`_states_have`).
 function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
     text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
     listed = join(names, ", ")
     by_name = ". `(; $listed) = f(x)` takes them by name too"
     more = any(n -> isnothing(_said_update(s, n)), rule.outputs) ?
         by_name * ", and where the state has a field of one of these names, it writes that field" :
-        _state_has(s, names) ? "" : by_name
+        _states_have(s, names) ? "" : by_name
     throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
         "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
         "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
         "`r.$(first(names))`$more"))
 end
-# Whether a state that the method is built from has one of `names`, as an input or as a name that its texts assign.
-# That is every name which such a state carries, and with them the names that only its methods with `!` give.
-function _state_has(s, names)
+# Whether a state of the build has one of `names`, as an input or as a name that its texts assign: a state that
+# the method is built from, or one that such a state holds, whose methods are built with it. That is every name
+# which such a state carries, and with them the names that only its methods with `!` give.
+function _states_have(s, names)
+    has(state) = state isa _KernelState &&
+        any(n -> n in getfield(state, :inputs) || n in getfield(state, :fields), names)
     states = s.build.states
     for i in 1:nfields(states)
-        spec = getfield(states, i)
-        spec isa _KernelState || continue
-        any(n -> n in getfield(spec, :inputs) || n in getfield(spec, :fields), names) && return true
+        has(getfield(states, i)) && return true
     end
-    false
+    any(held -> has(last(held).state), s.build.held_states)
 end
 
 # The layout of `name` as far as the equations written so far give it, or

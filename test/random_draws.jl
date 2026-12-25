@@ -814,7 +814,7 @@ end
     # argument `a` of `read_later!`", is asked by no emitter.
     for text in (jax_source(later), program_text(later.program))
         @test occursin("arg_a", text)
-        @test !occursin("the argument", text)
+        @test !occursin("of `read_later!`", text)
     end
     # The stream's counter at the call, not after the default's draw.
     noted = compile_state_transition(tally, note_counter!, (; n=0, rng=random_stream(0)); outputs=(:n, :coin, :rng))
