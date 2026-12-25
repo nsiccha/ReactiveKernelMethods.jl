@@ -705,9 +705,91 @@ const _LOWRANK_METRIC = :lowrank_metric
 _nuts_metric_entry(metric) = metric === :lowrank ? (:inverse_mass, _LOWRANK_ENTRY...) : (:inverse_mass,)
 _nuts_metric_of(graph::MethodGraph) = haskey(graph.index, _LOWRANK_METRIC) ? :lowrank : :diagonal
 
+# The draw of a momentum scales it by `S^-½` along each low-rank direction
+# (`_lowrank_momentum`), and the kinetic energy by `S` (`_lowrank_velocity`).
+# The draw, the energy and the draw once more give back what they are applied to
+# only where the columns of `U` are orthonormal, or zero where they are not
+# used. With other columns a chain has another distribution than the target.
+#
+# For each column this applies the three to it and gives the relative error of
+# what comes back: how far the variance of the momentum is from the metric's
+# there. How much an error of the columns matters depends on `S`, about that
+# error times the larger of `S` and `1 / S`. So this is asked and not a
+# tolerance of the columns. `U c` stands for the vectors here, by their
+# coefficients `c`, so the products `U'U` are all it needs. They are taken in
+# double precision. It stands in the emitted entries too, so it is written on
+# single elements.
+@traceable function _momentum_errors(U, S)
+    d = size(U, 1)
+    k = size(U, 2)
+    products = zeros(k, k)
+    for j in 1:k
+        for i in 1:j
+            total = 0.0
+            for n in 1:d
+                total = total + convert(Float64, U[n, i]) * convert(Float64, U[n, j])
+            end
+            products[i, j] = total
+            products[j, i] = total
+        end
+    end
+    errors = zeros(k)
+    moved = zeros(k)
+    along = zeros(k)
+    for j in 1:k
+        if products[j, j] != 0.0
+            for i in 1:k
+                moved[i] = 0.0
+            end
+            moved[j] = 1.0
+            for step in 1:4                      # the draw, the energy, the draw, and the length of what is left
+                if step == 4
+                    moved[j] = moved[j] - 1.0
+                end
+                for i in 1:k
+                    total = 0.0
+                    for n in 1:k
+                        total = total + products[i, n] * moved[n]
+                    end
+                    along[i] = total
+                end
+                if step < 4
+                    for i in 1:k
+                        variance = convert(Float64, S[i])
+                        scale = ifelse(step == 2, variance, 1.0 / sqrt(variance))
+                        moved[i] = moved[i] + (scale - 1.0) * along[i]
+                    end
+                end
+            end
+            squared = 0.0
+            for i in 1:k
+                squared = squared + moved[i] * along[i]
+            end
+            errors[j] = sqrt(abs(squared) / products[j, j])
+        end
+    end
+    errors
+end
+# What is allowed. The `Q` of a QR in single precision with variances between
+# 1e-4 and 1e4 had 0.17 % for 3000 × 100 and 0.02 % for 1000 × 20, by a
+# calculation in plain Julia.
+const _MOMENTUM_ERROR = 0.01
+function _check_directions(U::AbstractMatrix, S::AbstractVector)
+    errors = _momentum_errors(U, S)
+    all(errors .<= _MOMENTUM_ERROR) && return
+    j = argmax(errors)
+    products = [sum(Float64.(u) .* Float64.(view(U, :, j))) for u in eachcol(U)]
+    others = maximum(abs, products[1:end .!= j]; init=0.0)
+    throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used. " *
+        "Along column $j the variance of the momentum is $(round(100errors[j]; sigdigits=2)) % off: its squared length is " *
+        "$(products[j]), and its largest inner product with another column is $others. " *
+        "`Matrix(qr(U).Q)[:, 1:k]` makes k independent columns orthonormal"))
+end
+
 # Checked values of the low-rank metric's entry arguments for positions of
-# length `d`: `metric_directions` a d × k matrix, `metric_variances` k positive
-# finite variances. A metric other than `:lowrank` takes neither.
+# length `d`: `metric_directions` a d × k matrix with orthonormal or zero
+# columns, `metric_variances` k positive finite variances. A metric other than
+# `:lowrank` takes neither.
 function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions, metric_variances) where {T}
     if _nuts_metric_of(graph) !== :lowrank
         metric_directions === nothing && metric_variances === nothing ||
@@ -722,15 +804,30 @@ function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions
     U, S = convert(Matrix{T}, metric_directions), convert(Vector{T}, metric_variances)
     all(isfinite, U) && all(s -> isfinite(s) && s > 0, S) ||
         throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
+    _check_directions(U, S)
     (; metric_directions=U, metric_variances=S)
 end
 
-# The emitted entry's shape check of the low-rank metric's arguments.
-_lowrank_checks(graph::MethodGraph, d) = _nuts_metric_of(graph) === :lowrank ? quote
-    if size(metric_directions, 1) != $d || size(metric_directions, 2) != length(metric_variances)
-        throw(DimensionMismatch("metric directions must be a d × k matrix and metric variances a vector of length k"))
+# The emitted entry's checks of the low-rank metric's arguments: their shapes,
+# and with `directions` what `_check_directions` asks. A C++ entry asks it once
+# for a call. A kernel that another method binds leaves it out: that method may
+# call it for every transition, or be emitted to JAX, where a check of values is
+# a callback to the host in each compiled call. `_momentum_errors` is a name of
+# the entry's module (`_portable_entry`).
+function _lowrank_checks(graph::MethodGraph, d; directions::Bool)
+    _nuts_metric_of(graph) === :lowrank || return quote end
+    checks = quote
+        if size(metric_directions, 1) != $d || size(metric_directions, 2) != length(metric_variances)
+            throw(DimensionMismatch("metric directions must be a d × k matrix and metric variances a vector of length k"))
+        end
     end
-end : quote end
+    directions && push!(checks.args, quote
+        if !all(_momentum_errors(metric_directions, metric_variances) .<= $_MOMENTUM_ERROR)
+            throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used"))
+        end
+    end)
+    checks
+end
 
 # Every value a NUTS method could be given at entry: its sources, and the
 # target's value and gradient at the start when they are `cached`.
@@ -912,6 +1009,12 @@ function nuts_outputs(method::MethodSpec)
     haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
 end
 
+# The depth limits that an entry of NUTS takes. With a limit of 0 a transition
+# would take no step: it could not move, and its acceptance rate would be 0/0.
+const _NUTS_DEPTHS = 1:(8sizeof(Int) - 2)
+const _NUTS_DEPTH_REFUSAL = "max_depth must be in $_NUTS_DEPTHS"
+_nuts_depth(max_depth) = max_depth in _NUTS_DEPTHS ? Int(max_depth) : throw(ArgumentError(_NUTS_DEPTH_REFUSAL))
+
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
@@ -922,7 +1025,7 @@ evaluating the target or drawing randomness. A diagonal inverse mass is a vector
 a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
-shape (max_depth, length(position)). `inputs` gives a value for every input
+shape (max_depth, length(position)), and `max_depth` is at least 1. `inputs` gives a value for every input
 that an extension added to the method, by name, as in `inputs=(; limit=0.5)`:
 it is taken at the type of the builder's example, and a value of another kind
 is refused.
@@ -937,8 +1040,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    0 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("max_depth exceeds the integer tree capacity"))
-    depth = Int(max_depth)
+    depth = _nuts_depth(max_depth)
     expected = metric_type <: AbstractVector ? (d,) : (d, d)
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse_mass must have shape $expected"))
     mass = convert(metric_type, inverse_mass)

@@ -8960,7 +8960,7 @@ end))
     @testset "the build keeps the scratch names of a state's equations" begin
         ctx = ReactiveKernelMethods.MethodSource(; inputs=(; draws, k=2))
         ReactiveKernelMethods.kernel_method(ctx, S.given_draws, :entry!)
-        scratch = ctx.build.scratch
+        scratch = keys(ctx.build.scratch)
         @test Set(String(first(split(String(n), '#'; keepempty=false))) for n in scratch) == Set(["entry", "index"])
         scope = ReactiveKernelMethods._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
         @test all(n -> ReactiveKernelMethods._kernel_is_scratch(scope, n), scratch)
