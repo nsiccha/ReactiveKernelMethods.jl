@@ -633,15 +633,6 @@ end
         x += randn(made)
         drawn = a.counter
     end
-    # The build leaves the arm out once it has `rule`. It collects what the update writes before that, with the draw.
-    halts!(r) = begin
-        rule = (; on=false)
-        if rule.on
-            x += randn(r)
-        end
-        r = 2 * r
-        x += r
-    end
     by_default!() = begin
         made = stream_at(n)
         kick!()
@@ -676,14 +667,9 @@ end
         made = stream_at(n)
         keeps_by_name!(made)
     end
-    halted!() = begin
-        size_made = counted(n)
-        halts!(size_made)
-        drawn = size_made
-    end
 end
 finding(update; kw...) = compile_state_transition(draws_when_found, update, (; kept=random_stream(3), x=.5, n=1, drawn=0);
-    outputs=(:x, :drawn), bindings=(; counted=n -> 3 * n), kw...)
+    outputs=(:x, :drawn), kw...)
 # The counter is 1 before the draw and 2 after it.
 @testset "a draw from a stream of which the build knows no fields at the call: $update" for (update, drawn) in ((:told!, 2),
         (:by_default!, 2), (:by_method!, 2), (:alone!, 2), (:by_part!, 2), (:kept!, 1), (:kept_by_name!, 1)),
@@ -694,9 +680,27 @@ finding(update; kw...) = compile_state_transition(draws_when_found, update, (; k
         @test out.drawn == drawn
     end
 end
-# An update has a copy of a number, also where an arm that the build leaves out draws from the argument.
+# An update has a copy of a number, also where an arm that the build leaves out draws from the argument. The field `on` is
+# fixed by a table of `constants`. The build leaves the arm out once it has `rule`, and it collects what the update writes
+# before that, with the draw.
+@kernel draws_in_no_arm(x, n, table, drawn) = begin
+    halts!(r) = begin
+        rule = (; on=table.on, left=n)
+        if rule.on
+            x += randn(r)
+        end
+        r = 2 * r
+        x += r
+    end
+    halted!() = begin
+        size_made = counted(n)
+        halts!(size_made)
+        drawn = size_made
+    end
+end
 @testset "a draw in an arm that the build leaves out" for kw in ((;), (; hints=(; size_made=0)))
-    step = finding(:halted!; kw...)
+    step = compile_state_transition(draws_in_no_arm, :halted!, (; x=.5, n=1, drawn=0); outputs=(:x, :drawn),
+        bindings=(; counted=n -> 3 * n), constants=(; table=(; on=false)), kw...)
     @test values(run!(step)) == values(transition!(prepare_julia(step))) == (6.5, 3)
 end
 
@@ -733,6 +737,86 @@ end
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(5, 1)
         @test out.drawn == 2
+    end
+end
+
+# The same for a field of a named tuple that a default names. The build holds `pair` field by field and knows nothing of
+# `pair.rng`, and `p` has a copy of each field. `noted = made` says at the end what `made` holds, so nothing else stops the
+# build: by reading its source, 0.1.96 draws from the copy, and `drawn` is 1. `kick_again!` draws from the argument `q` and
+# from `r`, whose default names `q`. The call made the value of `q` itself, and the two names stand for one stream.
+@kernel draws_part_alike(noted, x, n, drawn) = begin
+    kick_part!(; p=pair) = begin
+        noted = p.rng
+        x += randn(p.rng)
+    end
+    kick_deep!(; p=nest) = begin
+        noted = p.pair.rng
+        x += randn(p.pair.rng)
+    end
+    kick_other!(; p=pair) = begin
+        x += p.n
+        noted = p.rng
+    end
+    kick_again!(q; r=q) = begin
+        noted = r
+        x += randn(r)
+        x += randn(q)
+    end
+    part!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_part!()
+        noted = made
+        drawn = pair.rng.counter
+    end
+    deep!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        nest = (; pair, n)
+        kick_deep!()
+        noted = made
+        drawn = nest.pair.rng.counter
+    end
+    # No line draws from the copy.
+    other!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_other!()
+        noted = made
+        drawn = pair.rng.counter
+    end
+    again!() = begin
+        made = opaque_stream(n)
+        kick_again!(copy(made))
+        drawn = made.counter
+    end
+end
+part_alike(update; kw...) = compile_state_transition(draws_part_alike, update, (; noted=random_stream(3), x=.5, n=1, drawn=0);
+    outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
+@testset "a draw from a copy of a field that a line of the update has found to be a stream: $update" for (update, name, field) in
+        ((:part!, "kick_part!", :pair_rng), (:deep!, "kick_deep!", :nest_pair_rng))
+    @test_throws "`randn` in `$name` draws from an argument that holds a copy of `$field`. The build did not know the fields " *
+        "of `$field` where the update was called, so the caller's stream would stay where it is. Say which fields `$field` " *
+        "has with `hints`" part_alike(update)
+    # The words advise the field by the name that the build has for it. The value that it was made of does as well.
+    for named in (field, :made)
+        step = part_alike(update; hints=NamedTuple{(named,)}((random_stream(0),)))
+        for out in (run!(step), transition!(prepare_julia(step)))
+            @test out.x ≈ .5 + random_normal(5, 1)
+            @test out.drawn == 2
+        end
+    end
+end
+@testset "a copy of a field from which nothing draws" for kw in ((;), (; hints=(; made=random_stream(0))))
+    step = part_alike(:other!; kw...)
+    @test values(run!(step)) == values(transition!(prepare_julia(step))) == (1.5, 1)
+end
+@testset "a draw from an argument whose default names another argument" begin
+    @test_throws "`randn` in `kick_again!` draws from an argument that holds a copy of" part_alike(:again!)
+    step = part_alike(:again!; hints=(; made=random_stream(0)))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1) + random_normal(5, 2)
+        @test out.drawn == 1
     end
 end
 

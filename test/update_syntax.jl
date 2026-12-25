@@ -5475,6 +5475,11 @@ end
         onto!(a, b)
         out += a.mu
     end
+    # Two names of one value, also where the call made it.
+    onto_both!(q, other; r=q) = begin
+        copy!(r, other)
+        out = q.mu
+    end
     onto_array!(r, other) = begin
         copy!(r, other)
         out = sum(r)
@@ -5554,6 +5559,12 @@ end
         made = opaque(x)
         spare = moments_of(y)
         onto_default!(spare)
+        out += made.mu
+    end
+    opaque_both_names!() = begin
+        made = opaque(x)
+        spare = moments_of(y)
+        onto_both!(copy(made), spare)
         out += made.mu
     end
     opaque_literal!() = begin
@@ -8442,6 +8453,13 @@ end))
         s = copying(update; known...)
         @test values(run!(s)) == (8.0,)
         @test values(transition!(prepare_julia(s))) == (8.0,)
+    end
+    # `r` is `q`, and `q.mu` is 4.0 after the line. `made` keeps its 2.0, since the call made the copy.
+    @testset "`copy!` onto an argument whose default names another argument" begin
+        @test_throws "`onto_both!` copies another value onto its argument `r`" copying(:opaque_both_names!)
+        s = copying(:opaque_both_names!; known...)
+        @test values(run!(s)) == (6.0,)
+        @test values(transition!(prepare_julia(s))) == (6.0,)
     end
     @testset "`copy!` of a written named tuple onto such a value is refused, and built with `hints`" begin
         @test_throws "`copy!(r, other)` in `onto!` copies between a named tuple with the fields (:mu, :n) and one value, of " *
