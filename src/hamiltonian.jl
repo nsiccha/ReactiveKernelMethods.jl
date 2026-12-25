@@ -11,6 +11,13 @@ end
     velocity = kinetic_velocity(inverse_mass, momentum)
     energy = dot(momentum, velocity) / 2 - logdensity
 end
+# The same point where the target reads the data of its model. They are an input of the method, as the metric and the
+# control are, so no copy of a point holds them.
+@kernel _data_phasepoint(position, momentum, inverse_mass, control, target, kinetic_velocity, data) = begin
+    logdensity, gradient = target(position, control, data)
+    velocity = kinetic_velocity(inverse_mass, momentum)
+    energy = dot(momentum, velocity) / 2 - logdensity
+end
 
 # The momentum M^½ ξ of standard normal numbers ξ for a matrix M⁻¹ = L L':
 # L'⁻¹ ξ has the covariance (L L')⁻¹ = M. A diagonal M⁻¹ has `_nuts_diagonal_momentum`.

@@ -118,6 +118,29 @@ end
     shelved!() = begin
         y = Shelf.takn(x)
     end
+    # The name is called in an arm of a choice. With `fast` in `constants` the build takes one arm, which is built as
+    # an assignment of its own. Beside the choice the call is of the statement, and under a computed condition the
+    # statement is built whole.
+    in_arm!() = begin
+        y = fast ? nowhere(x) : x
+    end
+    beside_arm!() = begin
+        y = (fast ? x : 2 * x) + nowhere(x)
+    end
+    computed!() = begin
+        y = sum(xs) > 0 ? nowhere(x) : x
+    end
+    # The same under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes such a
+    # choice apart before the build reads the text, and hands it an assignment for each arm.
+    absent_arm!() = begin
+        y = isnothing(x) ? x : nowhere(x)
+    end
+    typed_arm!() = begin
+        y = x isa Real ? nowhere(x) : x
+    end
+    sized_arm!() = begin
+        y = length(xs) > 1 ? nowhere(x) : x
+    end
 end
 @kernel asks_in_equation(x) = begin
     y = nowhere(x) + 1
@@ -289,6 +312,24 @@ end
         text = first_line(asked(:condition!))
         @test startswith(text, "ArgumentError: `condition!` calls `nowhere` in `")
         @test endswith(text, ", and nothing in its reach defines `nowhere`")
+    end
+    @testset "in an arm of a choice" begin
+        chosen(update; fast) = something(refused(() -> compile_state_transition(asks, update, inputs; outputs=(:y,),
+            constants=(; fast))), "")
+        # The arm that the build takes is an assignment that the author did not write: the words have the author's
+        # statement and the arm. The other arm calls nothing that is undefined, and is built.
+        @test first_line(chosen(:in_arm!; fast=true)) == "ArgumentError: `in_arm!` calls `nowhere` in the arm " *
+            "`nowhere(x)` of `y = fast ? nowhere(x) : x`, and nothing in its reach defines `nowhere`"
+        @test chosen(:in_arm!; fast=false) == ""
+        # A call beside the arm is of the statement, and a choice is said as it is written. The words are Julia's
+        # printing of the statement, which has `2x` for `2 * x`.
+        @test first_line(chosen(:beside_arm!; fast=true)) == said("beside_arm!", "nowhere", "y = (fast ? x : 2x) + nowhere(x)")
+        @test first_line(asked(:computed!)) == said("computed!", "nowhere", "y = sum(xs) > 0 ? nowhere(x) : x")
+        # Under `isnothing`, `isa` and a size the syntax pass made the arm an assignment before the build read it, and
+        # handed over nothing of the author's statement: the words have the assignment of the arm that is taken.
+        for update in (:absent_arm!, :typed_arm!, :sized_arm!)
+            @test first_line(asked(update)) == said(String(update), "nowhere", "y = nowhere(x)")
+        end
     end
     @testset "the default of an argument" begin
         @test first_line(asked(:leaves_out!)) == said("rated!", "nowhere", "rate = nowhere(x)")

@@ -94,7 +94,9 @@ function _is_dead_literal_compute(g, x::ResolvedCompute, live)
     x.quantity in live && return false
     q = g.quantities[g.index[x.quantity]]
     q.kernel isa PureKernel || return false
-    recipes = q.kernel.spec.graph.recipes
+    spec = q.kernel.spec
+    # A kernel's graph is read as a field; a specification of another kind is read as before (`_const_bool_recipe`).
+    recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 && only(recipes).source isa Union{Bool,Number}
 end
 

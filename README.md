@@ -536,13 +536,22 @@ it to explicit value/validity carries and `lax.fori_loop` / `lax.cond`.
 Pure numerical code is emitted by ReactiveKernels. A black-box implementation
 is imported from its declared Python module.
 
+The graph above is made by hand. Over the graph of a method that a `@kernel`
+text built, `MethodSpec` takes an instruction that writes the name an array's
+number of entries comes from (`n` in `rows = Vector{typeof(x)}(undef, n)`) only
+where the text has the same write: the build followed the length through the
+instructions it was given. Write such a step as a method of the text and build
+it together with the method.
+
 The generated module's `initialize(**values)` needs every source value. It
 computes missing derived shape/dtype prototypes once during setup, then marks
 derived caches invalid. Supplying explicit prototypes avoids those setup calls.
 For example, pass `next=0.0` with the three sources in the method above.
 `jax.jit(module.run)` returns a new state without changing the input state.
 `module.bind(name=callable)` replaces a declared black-box implementation before
-compilation. Cache structures, shapes and dtypes must remain fixed during a run.
+compilation. It raises a `TypeError` for a name that the module does not take,
+and says which names it takes. `module.BINDINGS` holds those names, as a tuple
+of strings. Cache structures, shapes and dtypes must remain fixed during a run.
 
 ## Fixed-metric NUTS
 
@@ -995,6 +1004,15 @@ With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
 chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
 schedule chains on their own lanes and have no such limit.
 
+A method can name source quantities that every chain of a batch holds with the
+same value: `QuorumMethod(...; common = (:steps,))`. `warmuphmc_method` names
+`segment_evaluations`, the number of evaluations in a round. `quorum_state`
+and the emitted `begin_quorum` refuse a batch whose chains differ in a common
+quantity. The emitted round reads it from the first chain and gives it to
+every chain as one value, so a loop that counts to it runs equally long in
+every chain. With a count per chain, `jax.vmap` selects every value such a
+loop carries, at each of its steps, by whether the chain still runs.
+
 ## WarmupHMC warm-up
 
 `warmuphmc_method` writes the diagonal warm-up of WarmupHMC 0.3.14 as one reactive
@@ -1038,11 +1056,24 @@ grouped HSGP levels) it also carries the later cells centred on the cell,
 block's factor, so no other cell's control enters a cell's score. This is
 BRM's rule for a block. A frame with such a block brings this score as
 `score`, and a warm-up that adapts its centring takes the whole frame:
-`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
-what `centering_kernels` or `brm_centering_kernels` returns. A frame written
-by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
-one without `score` is refused. A prototype with fixed centring takes the
-frame's map only, `to_model=k.map`.
+`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`,
+with `k` what `centering_kernels` or `brm_centering_kernels` returns. A frame
+written by hand is a named tuple with `map`, `from_model`, `geometry` and
+`score`; one without `score` is refused. A prototype with fixed centring takes
+the frame's map only, `to_model=k.map`.
+
+When a chain changes its controls, its retained halo rows go into the new
+frame. A row's position goes through the frame's two maps, and its gradient
+through their derivative: with `S` the map from the new frame back to the old
+one, the moved gradient is the gradient of `lj_new(x) - lj_old(S(x)) +
+dot(g_old, S(x))`. ReactiveKernels differentiates this number. `ad_backend`
+names the DifferentiationInterface backend for the native path, as in
+`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`;
+emitted JAX uses `jax.value_and_grad`. The backend's package must be loaded
+when the method is built, also where only JAX is emitted. The target is
+evaluated once per change, for the chain's current point. Through 0.1.96 it
+was evaluated at every retained row as well, up to 1,000 times per change with
+the default `recording_target`.
 
 An HSGP cell reads its spectral log scale as it is above -110 and floored
 smoothly at -150 below. A cell on that floor (spectral log scale at or below
@@ -1170,8 +1201,9 @@ before this record has no controls: its chains start at control zero, at its
 exported point of the model. Before, they started at that vector read in the
 sampler's frame.
 Whole-chain comparisons use up to 32 groups of walks and 500 rows per
-group. They evaluate the target in each trial frame, including the effects
-on parent coordinates. Dense exports still sample in model coordinates.
+group. A row's gradient in a trial frame is its stored gradient taken through
+the frame's maps, including the effects on parent coordinates; the target is
+not evaluated there. Dense exports still sample in model coordinates.
 
 To select the older per-innovation map, pass
 `cdar_coordinates=:innovations`.
@@ -1359,7 +1391,8 @@ still cost device time. On a GPU a round has at least two rows
 beside a row that stays idle. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
-`value_and_gradient` to `fixed_dense_method` and start each
+`value_and_gradient`, or with a model's `logdensity` and an `ad_backend`,
+to `fixed_dense_method` and start each
 `fixed_dense_state` with separate `key` and `sampling_key`.
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
@@ -1708,6 +1741,12 @@ window code in runs where the rule acts. The round-trip check has no such
 run: its test shows an update refused with an inverse that is made wrong for
 the test. The whole-chain check of level walks is tested with the level
 frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
+`test/warmuphmc_transport.jl` checks the centring transport by itself: the
+moved gradients against WarmupHMC's `_jointly_transport_halo!` and against the
+target evaluated again in the new frame, in a frame of two coupled cells
+against central differences, and that a change of centring evaluates the
+target once. The whole warm-up with that transport is compared with
+WarmupHMC's window code in `test/warmuphmc_rules.jl`.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares

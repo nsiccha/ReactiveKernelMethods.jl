@@ -522,7 +522,7 @@ function warmup_window(workspace, first_round, case)
 end
 # The rounds of a chain that hold draws. The window above ends before the step
 # size is fitted (50 transitions by default), so none of its rounds holds a
-# draw: `record_draw!` and `store_draw!` keep nothing, and `join_blocks!` does
+# draw: `record_draw!` keeps nothing, and `join_blocks!` does
 # not call the kernel of the chain's blocks. Here the same prepared round
 # starts with a `stepsize_adaptation_limit` of 2. The third transition then
 # keeps a draw, and the chain runs until it has its draws, any restart

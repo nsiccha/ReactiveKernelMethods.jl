@@ -1,11 +1,14 @@
-# The Python forms of the values that the entry makes (`_nuts_starts`).
-_jax_axis(n) = n === :dimension ? "d" : n === :max_depth ? "depth" : n === :tape ? "1 << max_depth" : string(n)
-_jax_start(name::Symbol) = String(name)
-_jax_start(x::Bool) = "flag"
-_jax_start(x::Integer) = "counter"
-_jax_start(x::AbstractFloat) = "zero"
-_jax_start(x::Tuple) = "(" * join(map(_jax_start, x), ", ") * (length(x) == 1 ? ",)" : ")")
-_jax_start(x::_KeyStart) = x.role === :tree ? "key" : x.role === :leaves ? "leaf_key" : "doubling_key"
+# The Python forms of the values that the entry makes (`_nuts_starts`). `added`
+# are the names of the added inputs, which the entry has in one tuple.
+_jax_axis(n, added) = n === :dimension ? "d" : n === :max_depth ? "depth" : n === :tape ? "1 << max_depth" :
+    n isa _ArgumentAxis ? _jax_axis(first(n.of), added) : string(n)
+_jax_axis((name, i)::Pair{Symbol,Int}, added) = "rk_added[$(findfirst(==(name), added) - 1)].shape[$(i - 1)]"
+_jax_start(name::Symbol, added) = String(name)
+_jax_start(x::Bool, added) = "flag"
+_jax_start(x::Integer, added) = "counter"
+_jax_start(x::AbstractFloat, added) = "zero"
+_jax_start(x::Tuple, added) = "(" * join(map(v -> _jax_start(v, added), x), ", ") * (length(x) == 1 ? ",)" : ")")
+_jax_start(x::_KeyStart, added) = x.role === :tree ? "key" : x.role === :leaves ? "leaf_key" : "doubling_key"
 # An added input as `pack_inputs` takes it, by the type of the builder's
 # example: its kind (`f`, `i` or `b`) and its number of dimensions. The module's
 # `_rk_added` takes what the Julia entry takes and refuses what it refuses
@@ -37,9 +40,9 @@ def _rk_added(name, value, kind, ndim, position):
         raise ValueError(said)
     return value.astype(bool if kind == "b" else jnp.asarray(0).dtype if kind == "i" else position.dtype)
 """
-function _jax_start(x::_Zeros)
+function _jax_start(x::_Zeros, added)
     dtype = x.eltype === Bool ? "bool" : x.eltype <: Integer ? "counter.dtype" : "position.dtype"
-    "jnp.zeros((" * join(map(_jax_axis, x.dims), ", ") * ",), dtype=" * dtype * ")"
+    "jnp.zeros((" * join(map(n -> _jax_axis(n, added), x.dims), ", ") * ",), dtype=" * dtype * ")"
 end
 
 """
@@ -83,6 +86,16 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     forms = map(name -> _jax_taken(name, _input_type(graph, name)), added)
     any(startswith("_rk_added("), forms) && print(out, _JAX_ADDED)
     taken = isempty(added) ? "" : "\n    rk_added = (" * join(forms, ", ") * (length(added) == 1 ? ",)" : ")")
+    for of in _entry_compares(graph, valid, added)
+        sizes = map(a -> _jax_axis(a, added), of)
+        taken *= "\n    if not (" * join(sizes, " == ") * "):\n        raise ValueError(" * repr(_one_size_said(graph, of)) * ")"
+    end
+    # The axes that the builder was told to follow the position or the depth, and those whose size at the builder's
+    # example a field keeps, once `d` and `depth` are known.
+    fits = join("\n    if $(_jax_axis(name => i, added)) != $(word === :dimension ? "d" : "max_depth"):" *
+        "\n        raise ValueError(" * repr(_axis_said(name, i, word)) * ")" for (name, i, word) in _said_sizes(graph, added))
+    fits *= join("\n    if $(_jax_axis(h.input => h.axis, added)) not in ($(join((_jax_axis(a, added) for a in allowed), ", ")),):" *
+        "\n        raise ValueError(" * repr(_held_said(graph, h)) * ")" for (h, allowed) in _entry_held(graph, valid, added))
     println(out, """
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
@@ -99,7 +112,7 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     counter = jnp.asarray(0)
     flag = jnp.asarray(False)
     # JAX traces the read in the leaf loop even when no doubling is allowed.
-    depth = max(1, max_depth)
+    depth = max(1, max_depth)$fits
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
@@ -120,7 +133,7 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     return (""")
     for (name, start) in _nuts_starts(graph, valid)
         at = findfirst(==(name), added)
-        println(out, "        ", isnothing(at) ? _jax_start(start) : "rk_added[$(at - 1)]", ",  # ", name)
+        println(out, "        ", isnothing(at) ? _jax_start(start, added) : "rk_added[$(at - 1)]", ",  # ", name)
     end
     println(out, "    )")
     _python_source(out)

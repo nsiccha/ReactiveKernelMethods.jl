@@ -4,7 +4,7 @@ using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernels
 
 module UpdateSyntax
-using ReactiveKernelMethods: @kernel
+using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale, position_scale, _joined_state
 using ReactiveKernels: @traceable
 using LinearAlgebra
 import ReactiveKernels
@@ -543,6 +543,47 @@ end
         total = total .+ added
     end
 end
+# A transposed vector times a vector is a number: beside a number, through a matrix, and for a branch on its
+# type, which the build decides. `scale` is a number, and so is `total`.
+@kernel weighed_by_transpose(x, y, A, scale) = begin
+    weigh!() = begin
+        total = zero(scale)
+        inner = transpose(x) * y
+        if inner isa Number
+            total = total + scale * inner
+        else
+            total = total - 1000
+        end
+        through = adjoint(x) * (A * y) + scale
+        total = total + through
+    end
+end
+# The same product by `dot`.
+@kernel weighed_by_dot(x, y, scale) = begin
+    weigh!() = begin
+        inner = dot(x, y)
+        total = scale * inner
+    end
+end
+# A kernel that names a transposed vector and goes on with it as Julia's own, in the text that calls it. Beside it
+# `x'`, and a product of three factors.
+ReactiveKernels.@kernel weight_by_row(x, y) = begin
+    r = 2 * transpose(x)
+    weight = r * y
+end
+@kernel weighed_by_row(x, y, A, scale) = begin
+    weigh!() = begin
+        inner = weight_by_row(x, y)
+        through = x' * A * y
+        total = scale * inner + through
+    end
+end
+# An input that is a transposed vector.
+@kernel turns_given(r, A) = begin
+    turn!() = begin
+        turned = 2 .* (r * A)
+    end
+end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
 ReactiveKernels.@kernel two_times(x) = begin
@@ -975,6 +1016,281 @@ end
     end
 end
 
+# ---- an update that a holder gives to a state it holds ---------------------
+# A walk offers every point it reaches to `observe!`, an update among its
+# inputs. A holder gives it one of its own updates where it holds the walk,
+# and that update runs on the holder's fields. A walk that is given none
+# calls nothing.
+@kernel walk(x, n; step, observe! = nothing) = begin
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(x, n)
+    end
+    go!(count) = begin
+        for _ in 1:count
+            advance!()
+        end
+    end
+end
+# A state between the two hands on the update it was given, and calls it too.
+@kernel relay(x, n; step, observe! = nothing) = begin
+    inner = walk(x, n; step, observe!)
+    twice!() = begin
+        go!(inner, 2)
+        observe!(x, 0)
+    end
+end
+# This walk asks its holder whether a point counts. The update is required.
+@kernel choosy_walk(x, n; step, keep!) = begin
+    kept = tally()
+    advance!() = begin
+        x += step
+        wanted = keep!(kept; position=x)
+        if wanted
+            n += 1
+        end
+    end
+end
+# This walk puts what it offers under one name, and an observer reads the
+# fields it needs.
+@kernel marked_walk(x, n; step, observe! = nothing) = begin
+    half = x / 2
+    mark = (; position = x, index = n, half)
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(mark)
+    end
+end
+# A free update, bound as the update of a state that is compiled alone.
+@kernel add_position!(t; position) = begin
+    t.total += position
+    return position > 1
+end
+@kernel watched(x, n, total, seen, last; step, limit) = begin
+    path = walk(x, n; step, observe! = see!)
+    relayed = relay(x, n; step, observe! = see!)
+    quiet = walk(x, n; step)
+    choosy = choosy_walk(x, n; step, keep! = above!)
+    marked = marked_walk(x, n; step, observe! = note!)
+    see!(position, index) = begin
+        if position > limit
+            total += position
+            seen += 1
+        end
+        last = index
+    end
+    # The walk passes the tally it holds; the update adds to it and answers.
+    above!(t; position) = begin
+        t.total += position
+        seen += 1
+        return position > limit
+    end
+    run!(count) = begin
+        go!(path, count)
+    end
+    run_relayed!() = begin
+        twice!(relayed)
+    end
+    run_quiet!(count) = begin
+        go!(quiet, count)
+    end
+    run_choosy!() = begin
+        advance!(choosy)
+        advance!(choosy)
+    end
+    note!(mark) = begin
+        total += mark.half
+        last = mark.index
+    end
+    run_marked!() = begin
+        advance!(marked)
+        advance!(marked)
+    end
+    # The holder reads the walk's record too.
+    read_marked!() = begin
+        advance!(marked)
+        total = marked.mark.half + marked.half
+    end
+end
+# A state whose updates make records of their own and change them, as the two
+# ends of a path. Its holder reads them and returns them.
+@kernel ends(x, v) = begin
+    seed!() = begin
+        left = (; x, v)
+        right = copy(left)
+    end
+    grow!() = begin
+        right = (; x=right.x + right.v, right.v)
+        grown += 1
+    end
+end
+@kernel spanned(x, v) = begin
+    path = ends(x, v)
+    run!() = begin
+        seed!(path)
+        grow!(path)
+        grow!(path)
+        width = path.right.x - path.left.x
+    end
+    # The path is handed on, and its record is read where it has been made.
+    run_handed!() = begin
+        seed_and_grow!(path)
+    end
+    seed_and_grow!(p) = begin
+        seed!(p)
+        grow!(p)
+        width = p.right.x - p.left.x
+    end
+end
+# Two states of one text, which both make a record under the same name before one of them is handed on.
+@kernel end_of(x) = begin
+    seed!() = begin
+        left = (; x)
+    end
+    grow!() = begin
+        left = (; x=left.x + 1)
+        x = left.x
+    end
+end
+@kernel held_twice(x) = begin
+    one = end_of(x)
+    two = end_of(x)
+    grow_it!(p) = begin
+        grow!(p)
+    end
+    run!() = begin
+        seed!(one)
+        x = x + 10
+        seed!(two)
+        grow_it!(one)
+        grow_it!(two)
+    end
+    # The second one, handed on before it has made its record.
+    run_second!() = begin
+        seed!(one)
+        x = x + 10
+        seed_and_grow!(two)
+    end
+    seed_and_grow!(p) = begin
+        seed!(p)
+        grow!(p)
+        reached = p.left.x
+    end
+end
+# A named tuple of the holder's that only the held state writes.
+@kernel shifted_mean(a) = begin
+    push_mean!() = begin
+        a.mu += 1.0
+    end
+end
+@kernel holds_shifted_mean(stats) = begin
+    held = shifted_mean(stats)
+    go!() = begin
+        push_mean!(held)
+    end
+end
+# A state that is held keeps its bank in the storage of its holder's transition.
+@kernel holds_bank(a, x, v, depth, heights) = begin
+    held = banked(a, x, v, depth, heights)
+    run!() = begin
+        field!(held)
+        root = held.root_value
+    end
+end
+# A state that holds `moments` carries its named tuple under the holder's name.
+@kernel summarized(x) = begin
+    stats = moments(; x)
+    spread = stats.sd
+    take!() = begin
+        push!(stats)
+        center = stats.a.mu
+    end
+end
+# Three states that are one text: the driver calls the counter's update by
+# name, and the counter calls an update that it takes as an input.
+@kernel counter(x; observe! = nothing) = begin
+    bump!() = begin
+        n += 1
+        sum += x
+        observe!(n)
+    end
+end
+@kernel driver(x, rounds) = begin
+    go!() = begin
+        for _ in 1:rounds
+            bump!()
+        end
+        done += 1
+    end
+end
+@kernel last_seen() = begin
+    observe!(index) = begin
+        last = index
+    end
+end
+const counting = _joined_state(counter, driver)
+# Joined with a state that defines the update, the counter calls that one.
+const counting_seen = _joined_state(counter, driver, last_seen)
+# A state whose update is required, and a state that defines it. Compiled
+# together they are one text, as the joined states are.
+@kernel asks(x; told!) = begin
+    step!() = begin
+        x += 1
+        told!(x)
+    end
+end
+@kernel hears() = begin
+    told!(value) = begin
+        heard = value
+    end
+end
+@kernel holds_counting(x, last; rounds) = begin
+    count = counting(x; rounds, observe! = see!)
+    see!(index) = begin
+        last = 10 * index
+    end
+    run!() = begin
+        go!(count)
+        mean = count.sum / count.n
+    end
+end
+@kernel unobserved(x, n; step) = begin
+    path = choosy_walk(x, n; step)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel observed_by_value(x, n; step) = begin
+    path = choosy_walk(x, n; step, keep! = x)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel update_for_value(x, n; step) = begin
+    path = walk(run!, n; step)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel unknown_observer(x, n; step) = begin
+    path = walk(x, n; step, observe! = nowhere!)
+    run!() = begin
+        advance!(path)
+    end
+end
+# The observer steps the walk that calls it.
+@kernel observer_recurses(x, n; step) = begin
+    path = walk(x, n; step, observe! = again!)
+    again!(position, index) = begin
+        advance!(path)
+    end
+    run!() = begin
+        advance!(path)
+    end
+end
+
 # ---- calls with keywords, and anonymous functions ------------------------
 @traceable shifted(x; scale, by=0.0) = scale * x + by
 @traceable combined(x, y; more=0.0) = x + 10y + 100more
@@ -1016,6 +1332,180 @@ end
     end
     bound_inside!() = begin
         y = map(u -> given(u), y)
+    end
+end
+
+# ---- the scale rule, held on the spreads of two sums ------------------------
+@kernel scale_window(n, scales, position, gradient) = begin
+    q = shifted_sums(; count=n)
+    g = shifted_sums(; count=n)
+    fit = diagonal_scale(q.sd, g.sd, scales)
+    alone = position_scale(q.sd, scales)
+    center = q.mean
+    # One point of the window.
+    see!() = begin
+        if n == 0
+            start!(q, position)
+            start!(g, gradient)
+        end
+        add!(q, position)
+        add!(g, gradient)
+        n += 1
+    end
+    # The end of the window.
+    refit!() = begin
+        skipped = fit.skipped
+        scales = fit.scale
+        empty!(q)
+        empty!(g)
+        n = 0
+        return skipped
+    end
+    refit_positions!() = begin
+        skipped = alone.skipped
+        scales = alone.scale
+        return skipped
+    end
+end
+# Sums that are not told how many values they hold.
+@kernel uncounted_sums(x) = begin
+    sums = shifted_sums()
+    take!() = begin
+        add!(sums, x)
+    end
+end
+
+# ---- arrays stored outside their branches --------------------------------
+# A ring of rows and a matrix of columns, each written where the rule says so.
+@kernel stored(rows, draws, slot, x, picked, n, count) = begin
+    # One row. The slot moves on after the write.
+    keep!() = begin
+        if picked
+            rows[slot] = x
+            slot = 1 + mod(slot, count)
+        end
+    end
+    # The row is read before it is written.
+    add!() = begin
+        if picked
+            old = rows[slot]
+            value = old .+ x
+            rows[slot] = value
+        end
+    end
+    # Two paths, with one write on each.
+    either!() = begin
+        if picked
+            if slot > 1
+                rows[slot] = x
+            else
+                value = 2 .* x
+                rows[count] = value
+            end
+        end
+    end
+    # A column in every other pass of a loop.
+    columns!() = begin
+        for k in 1:n
+            if isodd(k)
+                column = k .* x
+                draws[:, k] = column
+            end
+        end
+    end
+    # After an early exit, and after a pass that is skipped.
+    leave!() = begin
+        picked || return
+        rows[slot] = x
+    end
+    skip!() = begin
+        for k in 1:n
+            k == slot && continue
+            column = k .* x
+            draws[:, k] = column
+        end
+    end
+    # Refused when stored outside: two writes on one path, a read between the
+    # write and the store, a loop inside the branch, and another assignment.
+    twice!() = begin
+        if picked
+            rows[slot] = x
+            rows[count] = x
+        end
+    end
+    read_after!() = begin
+        if picked
+            rows[slot] = x
+            x = rows[count]
+        end
+    end
+    loop_inside!() = begin
+        if picked
+            for k in 1:n
+                rows[k] = x
+            end
+        end
+    end
+    whole!() = begin
+        if picked
+            rows[slot] = x
+        else
+            rows = zero(rows)
+        end
+    end
+    # Refused too: a row on one path and a column on the other, and a condition and a loop count that are
+    # computed from the array after the write.
+    two_axes!() = begin
+        if picked
+            row = draws[slot, :]
+            draws[slot, :] = row
+        else
+            draws[:, slot] = x
+        end
+    end
+    condition_after!() = begin
+        if picked
+            rows[slot] = x
+            if rows[1, 1] > 0
+                slot = 1
+            end
+        end
+    end
+    count_after!() = begin
+        if picked
+            rows[slot] = x
+            for k in 1:round(Int, rows[1, 1])
+                slot = k
+            end
+        end
+    end
+end
+# A function under a name that ends in `!`, given to a phase point: a function of the module, by position
+# and by keyword, and one of `bindings`. An update of the state is no function.
+@kernel measured_point(measure, q) = begin
+    value = measure(q)
+end
+double_it!(q) = 2q
+@kernel measures(x) = begin
+    first_point = measured_point(double_it!, x)
+    second_point = measured_point(; q=x, measure=double_it!)
+    third_point = measured_point(triple_it!, x)
+    look!() = begin
+        seen = first_point.value + second_point.value + third_point.value
+    end
+end
+@kernel measures_by_update(x) = begin
+    by_update = measured_point(look!, x)
+    look!() = begin
+        seen = by_update.value
+    end
+end
+
+# ---- operators that end in an exclamation mark ----------------------------
+@kernel negated(flags, done) = begin
+    turn!() = begin
+        flags = .!flags
+        done = !done
     end
 end
 
@@ -1242,6 +1732,20 @@ end
     end
     by_name!() = begin
         lead = width_by_name()
+    end
+end
+# A named tuple of names among a state's equations puts those quantities under one name, with the `;` and
+# without it: `ends.high` is the quantity `high`. Up to 0.1.96 both forms were refused.
+@kernel named_ends(low, high) = begin
+    ends = (; low, high)
+    go!() = begin
+        low = ends.high
+    end
+end
+@kernel named_ends_plain(low, high) = begin
+    ends = (low=low, high=high)
+    go!() = begin
+        low = ends.high
     end
 end
 
@@ -3582,6 +4086,50 @@ end
         seen = later.inner.owner.n
     end
 end
+# A state that gave itself whole to a state it holds, and whose update makes a record under a name of its
+# own. Its holder reads that record in the place of the name from then on, and a copy of the state is still
+# a copy of this one: the holder of `snap.inner` is `snap`.
+@kernel marks_part(n, out) = begin
+    inner = part(__self__)
+    mark!() = begin
+        at = (; n, out)
+    end
+end
+@kernel holds_marked(n, seen) = begin
+    m = marks_part()
+    copied!() = begin
+        mark!(m)
+        snap = m
+        m.n = seen
+        seen = snap.inner.owner.n
+    end
+    # The copy has the record that the update made, with the values it had at the copy.
+    copied_record!() = begin
+        mark!(m)
+        snap = m
+        m.n = seen
+        seen = snap.at.n
+    end
+end
+# A state that hands itself whole to the update which its holder gave it. `__self__` is the state in whose
+# text it is written, so `whole.n` in the holder's update is that state's `n`, here `steps_n`, and `n`
+# alone there is the holder's.
+@kernel shows_itself(by; observe! = nothing) = begin
+    step!() = begin
+        n += by
+        observe!(__self__)
+    end
+end
+@kernel sees_whole(n, by) = begin
+    steps = shows_itself(by; observe! = see!)
+    see!(whole) = begin
+        n += 10 * whole.n
+    end
+    go!() = begin
+        step!(steps)
+        step!(steps)
+    end
+end
 # A call with a dot finds the update of the held state, one dot deep in a free update as well. `hoist!` is an
 # update of the held state and a free one: `hoist!(t.inner)` is the held state's, as `hoist!(inner)` is.
 @kernel hoist!(t) = begin
@@ -4285,9 +4833,9 @@ end
 own_paths_line(part) = findfirst(line -> occursin(part, line), split(own_paths_text, '\n'))
 include_string(@__MODULE__, own_paths_text, "own_paths.jl")
 
-# States that keep nothing of their own. Two that are given the same values have one record, by which a state that is
-# handed on is known, so the call of an update on it could mean either. `doubles_named` is `doubles` with another
-# name for its input, and its record is another one.
+# States that keep nothing of their own. Two that are given the same values have one record. A call hands a state on
+# as itself where its text names the state, so each of the two runs its own update. `doubles_named` is `doubles` with
+# another name for its input, and its record is another one.
 @kernel adds_one(t) = begin
     step!() = begin
         t += 1
@@ -4317,6 +4865,10 @@ end
         step!(p)
     end
 end
+# A free update that is handed a state whole names a state which that one holds, with a dot.
+@kernel step_twice_of!(m) = begin
+    step!(m.twice)
+end
 @kernel two_rules(t, u, shown) = begin
     up = adds_one(t)
     twice = doubles(t)
@@ -4343,6 +4895,14 @@ end
     take!(p, q) = begin
         copy!(p, q)
     end
+    # The state goes through two updates.
+    pass_on!(p) = begin
+        run_it!(p)
+    end
+    # It is handed on under a keyword.
+    run_named!(; p) = begin
+        step!(p)
+    end
     hands_up!() = begin
         run_it!(up)
     end
@@ -4360,6 +4920,15 @@ end
     end
     hands_to_default!() = begin
         run_first!(up)
+    end
+    hands_on_twice!() = begin
+        pass_on!(up)
+    end
+    hands_by_keyword!() = begin
+        run_named!(; p=twice)
+    end
+    hands_itself!() = begin
+        step_twice_of!(__self__)
     end
     names_both!() = begin
         step!(up)
@@ -4391,6 +4960,40 @@ end
     hands_both!() = begin
         run_it!(left)
         run_it!(right)
+    end
+end
+# A state that is given another state where it is held, and hands it on. In its text `other` is an input and no name
+# of a state: what it hands on are the values that the input was given, and by those `up` is the same as `mine`.
+@kernel hands_its_input(t, other) = begin
+    mine = doubles(t)
+    run_it!(p) = begin
+        step!(p)
+    end
+    hand_on!() = begin
+        run_it!(other)
+    end
+end
+@kernel gives_a_state(t) = begin
+    up = adds_one(t)
+    taker = hands_its_input(t, up)
+    hands_given!() = begin
+        hand_on!(taker)
+    end
+end
+# A state with an update of the name that the state which its other update is handed has too.
+@kernel steps_its_own(t) = begin
+    step!(p) = begin
+        t += 100p.t
+    end
+    run_given!(p) = begin
+        step!(p)
+    end
+end
+@kernel hands_to_namesake(t) = begin
+    up = adds_one(t)
+    other = steps_its_own(t)
+    hands_over!() = begin
+        run_given!(other, up)
     end
 end
 end
@@ -4496,6 +5099,223 @@ _python(::Nothing) = "None"
 _python_output(x) = _python(x)
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
+# ---- An argument of a kernel's call that is no name --------------------------
+#
+# A kernel of the module with one result is called in an update, and its argument is an expression, as in
+# `total = times_sum(2 .* x)`. Such a statement stays one equation of ReactiveKernels (`_kernel_calls_named`), and
+# ReactiveKernels gives every argument that is no name a recipe of its own before it puts the kernel's equations
+# in the place of the call (`_kernel_constructed_endpoint` in its `src/authoring.jl`).
+#
+# The kernels are in a module of their own, with a function that counts its calls. The texts that call them are
+# defined one by one, and what a definition throws is kept for the test below: a text that is refused where it is
+# defined costs its own assertions and not this file.
+module KernelArguments
+using ReactiveKernelMethods: @kernel
+using LinearAlgebra
+const TALLY = Ref(0)
+tallied(x) = (TALLY[] += 1; 3 * x)
+# `times_sum` reads its argument in each of its two equations, and `more_than_square` three times in one. Twice a
+# vector gives four times the result of `times_sum`, so its value tells the argument `2 .* x` from the name `x`.
+# (The parts of a vector in its sum would not: those of `2 .* x` are those of `x`.)
+@kernel times_sum(v) = begin
+    whole = sum(v)
+    scaled = v .* whole
+end
+@kernel more_than_square(v) = begin
+    both = v * v + v
+end
+# An equation that has a number for a transposed vector and a vector, and one that the build has no shape for.
+@kernel weighs(r, y) = begin
+    weight = r * y
+end
+@kernel orders(r) = begin
+    ordered = sort(r)
+end
+end
+argument_text(text::Expr) = try
+    Core.eval(KernelArguments, text)
+    "defined"
+catch err
+    sprint(showerror, err)
+end
+const ARGUMENT_TEXTS = (;
+    # The argument is an expression. Beside it the two lines that name the argument first.
+    alone=argument_text(:(@kernel alone(x) = begin
+        go!() = begin
+            total = times_sum(2 .* x)
+        end
+    end)),
+    named=argument_text(:(@kernel named(x) = begin
+        go!() = begin
+            doubled = 2 .* x
+            total = times_sum(doubled)
+        end
+    end)),
+    # The call stands inside an expression, and its argument is one too.
+    inside=argument_text(:(@kernel inside(x, y) = begin
+        go!() = begin
+            total = y .+ times_sum(2 .* x) ./ 2
+        end
+    end)),
+    named_inside=argument_text(:(@kernel named_inside(x, y) = begin
+        go!() = begin
+            doubled = 2 .* x
+            part = times_sum(doubled)
+            total = y .+ part ./ 2
+        end
+    end)),
+    # The argument is a call of a kernel itself.
+    nested=argument_text(:(@kernel nested(x) = begin
+        go!() = begin
+            total = times_sum(times_sum(x))
+        end
+    end)),
+    # A function that counts its calls computes the argument. The build has no shape for what such a function
+    # returns, so the line before starts the name.
+    tallies=argument_text(:(@kernel tallies(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = more_than_square(tallied(x))
+        end
+    end)),
+    # A transposed vector in the place of an argument.
+    turned=argument_text(:(@kernel turned(x, y) = begin
+        go!() = begin
+            total = weighs(transpose(x), y)
+        end
+    end)),
+    unordered=argument_text(:(@kernel unordered(x) = begin
+        go!() = begin
+            total = orders(transpose(x))
+        end
+    end)),
+    # A call of a kernel in an arm of a choice, with a splat and with a keyword. The condition is computed, which the
+    # build never knows: the statement is built whole, and no arm is a statement of its own. The line before starts
+    # the name: the build has no shape for a choice.
+    splat_in_arm=argument_text(:(@kernel splat_in_arm(x, y, other) = begin
+        go!() = begin
+            total = zero(other)
+            total = sum(x) > 0 ? weighs((transpose(x), y)...) : other
+        end
+    end)),
+    keyword_in_arm=argument_text(:(@kernel keyword_in_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = sum(x) > 0 ? times_sum(v=x) : x
+        end
+    end)))
+# A kernel with a keyword of its own, defined as the texts are. ReactiveKernels takes no call of such a kernel where
+# it puts the kernel's equations in the place of the call, with the keyword or by position.
+const KEYWORD_KERNEL = argument_text(:(@kernel stretches(x; factor=2.0) = begin
+    stretched = factor .* x
+end))
+# A keyword and a splat among the arguments, each with a name and with an expression. ReactiveKernels gives no
+# argument of such a call a recipe, and this package refuses the call where the text is defined, in words that name
+# the kernel and the argument and say what to write. The call that the words give for `keyword_of_expression` is the
+# statement of `alone`, and the one for `splatted_expression` and for `keyword_beside` is that of `turned`.
+const REFUSED_ARGUMENT_TEXTS = (;
+    keyword=argument_text(:(@kernel keyword(x) = begin
+        go!() = begin
+            total = times_sum(v=x)
+        end
+    end)),
+    keyword_of_expression=argument_text(:(@kernel keyword_of_expression(x) = begin
+        go!() = begin
+            total = times_sum(v=2 .* x)
+        end
+    end)),
+    splatted=argument_text(:(@kernel splatted(both) = begin
+        go!() = begin
+            total = weighs(both...)
+        end
+    end)),
+    splatted_expression=argument_text(:(@kernel splatted_expression(x, y) = begin
+        go!() = begin
+            total = weighs((transpose(x), y)...)
+        end
+    end)),
+    # The call stands inside an expression; the keyword names no input of the kernel; one argument of two is a keyword.
+    keyword_inside=argument_text(:(@kernel keyword_inside(x, y) = begin
+        go!() = begin
+            total = y .+ times_sum(v=x) ./ 2
+        end
+    end)),
+    keyword_of_no_input=argument_text(:(@kernel keyword_of_no_input(x) = begin
+        go!() = begin
+            total = times_sum(w=x)
+        end
+    end)),
+    keyword_beside=argument_text(:(@kernel keyword_beside(x, y) = begin
+        go!() = begin
+            total = weighs(transpose(x), y=y)
+        end
+    end)),
+    # The arms of `splat_in_arm` and of `keyword_in_arm` under a condition that the build may know, here a name. Each
+    # arm is built as an assignment of its own when the text is read, so the call in it is refused there, whichever
+    # arm a method would take.
+    splat_in_known_arm=argument_text(:(@kernel splat_in_known_arm(x, y, flag, other) = begin
+        go!() = begin
+            total = zero(other)
+            total = flag ? weighs((transpose(x), y)...) : other
+        end
+    end)),
+    keyword_in_known_arm=argument_text(:(@kernel keyword_in_known_arm(x, flag) = begin
+        go!() = begin
+            total = zero(x)
+            total = flag ? times_sum(v=x) : x
+        end
+    end)),
+    # The same arm under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes
+    # such a choice apart before the build reads the text, into an `if` with an assignment in each arm, so the call is
+    # refused there too. In the last the choice stands inside a larger right side, and the syntax pass names it first.
+    keyword_in_absent_arm=argument_text(:(@kernel keyword_in_absent_arm(x, other) = begin
+        go!() = begin
+            total = zero(x)
+            total = isnothing(other) ? x : times_sum(v=x)
+        end
+    end)),
+    keyword_in_typed_arm=argument_text(:(@kernel keyword_in_typed_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = x isa AbstractVector ? times_sum(v=x) : x
+        end
+    end)),
+    keyword_in_sized_arm=argument_text(:(@kernel keyword_in_sized_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = length(x) > 2 ? times_sum(v=x) : x
+        end
+    end)),
+    keyword_in_named_arm=argument_text(:(@kernel keyword_in_named_arm(x, y, other) = begin
+        go!() = begin
+            total = zero(x)
+            total = y .+ (isnothing(other) ? times_sum(v=x) : x)
+        end
+    end)),
+    # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
+    keyword_in_keyword=argument_text(:(@kernel keyword_in_keyword(x, y) = begin
+        go!() = begin
+            total = weighs(r=transpose(times_sum(v=x)), y=y)
+        end
+    end)),
+    # `want` names a quantity of the kernel and no input of it; the kernel has a keyword of its own.
+    keyword_of_a_view=argument_text(:(@kernel keyword_of_a_view(x) = begin
+        go!() = begin
+            total = times_sum(; want=:whole)(x)
+        end
+    end)),
+    keyword_of_its_own=argument_text(:(@kernel keyword_of_its_own(x) = begin
+        go!() = begin
+            total = stretches(x; factor=3.0)
+        end
+    end)))
+# The kernel with a keyword of its own, called by position.
+const BY_POSITION_OF_ITS_OWN = argument_text(:(@kernel by_position_of_its_own(x) = begin
+    go!() = begin
+        total = stretches(x, 3.0)
+    end
+end))
+
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
     q, p, h = [0.25, -0.5], [1.0, 0.5], 0.125
@@ -4511,6 +5331,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
+    walked = (; x=0.0, n=0, total=0.0, seen=0, last=7, step=1.5, limit=2.0, choosy_kept_n=0.0, choosy_kept_total=0.0)
+    span = (; x=[1.0, 2.0], v=[0.5, -1.0], path_grown=0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
     binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
@@ -4523,6 +5345,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    rows, no_draws, x = [1.0 2.0; 3.0 4.0; 5.0 6.0], zeros(2, 4), [10.0, 20.0]
+    ring = (; rows, draws=no_draws, slot=2, x, picked=true, n=4, count=3)
+    with_row(i, v) = (r = copy(rows); r[i, :] = v; r)
+    with_columns(ks) = (d = copy(no_draws); foreach(k -> d[:, k] = k .* x, ks); d)
+    stored(update, inputs, outputs) = compile_state_transition(S.stored, update, inputs; outputs,
+        stored_outside=(:rows, :draws))
+    # A window of five points whose third coordinate never moves. The gradients
+    # are those of a Gaussian with the scales 0.5 and 2 in the first two.
+    points = [0.5 -1.0 2.0; 1.5 0.5 2.0; -0.5 2.0 2.0; 2.5 -2.5 2.0; 0.0 1.0 2.0]
+    slopes = -points .* [4.0 0.25 1.0]
+    sums(x) = (x[1, :], vec(sum(x .- x[1:1, :]; dims=1)), vec(sum(abs2, x .- x[1:1, :]; dims=1)))
+    sd(x) = sqrt(sum(abs2, x .- sum(x) / length(x)) / (length(x) - 1))
+    # The sums of the first `n` points, and the next point.
+    window(n) = (; n, scales=[1.0, 1.0, 9.0], position=points[min(n + 1, 5), :], gradient=slopes[min(n + 1, 5), :],
+        NamedTuple{(:q_shift, :q_total, :q_squares)}(sums(points[1:n, :]))...,
+        NamedTuple{(:g_shift, :g_total, :g_squares)}(sums(slopes[1:n, :]))...)
     columns, descended = (; X=[1.0 2.0 4.0; 4.0 5.0 5.0], w=[1.0, -1.0]), [2.5 3.5 4.5; 2.5 3.5 4.5]
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
@@ -4798,6 +5636,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # x - y = [0.5, 1.5], and half of its outer product.
         "kernel_with_one_result" => (owned(S.spreads, :add!, (; x=[1.0, 2.0], y=[0.5, 0.5]), (:total,)),
             ([0.125 0.375; 0.375 1.125],), 0),
+        # x'y = 11 and x'Ay = 3 + 2 * 2 * 4 = 19, with A = diag(1, 2): 2 * 11 + 19 + 2.
+        "product_of_two_vectors" => (owned(S.weighed_by_transpose, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0],
+            A=[1.0 0.0; 0.0 2.0], scale=2.0), (:total,)), (43.0,), 0),
+        "product_by_dot" => (owned(S.weighed_by_dot, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], scale=2.0), (:total,)),
+            (22.0,), 0),
+        # Twice x'y is 22, and x'Ay = 19 as above: 2 * 22 + 19.
+        "product_by_named_row" => (owned(S.weighed_by_row, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], A=[1.0 0.0; 0.0 2.0],
+            scale=2.0), (:total,)), (63.0,), 0),
+        # x'A is [1 4].
+        "input_transposed" => (owned(S.turns_given, :turn!, (; r=transpose([1.0, 2.0]), A=[1.0 0.0; 0.0 2.0]), (:turned,)),
+            ([2.0 8.0],), 0),
         # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
         "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
             values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),
@@ -4915,6 +5764,73 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        "member_observed" => (owned(S.watched, :run!, (; walked..., count=3), (:x, :n, :total, :seen, :last)),
+            (4.5, 3, 7.5, 2, 3), 0),
+        "member_observed_not_reached" => (owned(S.watched, :run!, (; walked..., count=1), (:x, :n, :total, :seen, :last)),
+            (1.5, 1, 0.0, 0, 1), 0),
+        "member_observed_handed_on" => (owned(S.watched, :run_relayed!, walked, (:x, :n, :total, :seen, :last)),
+            (3.0, 2, 6.0, 2, 0), 0),
+        "member_observed_by_none" => (owned(S.watched, :run_quiet!, (; walked..., count=3), (:x, :n, :total, :seen, :last)),
+            (4.5, 3, 0.0, 0, 7), 0),
+        "member_observer_answers" => (owned(S.watched, :run_choosy!, walked,
+            (:x, :n, :seen, :choosy_kept_total)), (3.0, 1, 2, 4.5), 0),
+        "member_observed_alone" => (owned(S.walk, :go!, (; x=0.0, n=0, step=1.5, count=3), (:x, :n)), (4.5, 3), 0),
+        "member_observer_reads_record" => (owned(S.watched, :run_marked!, walked, (:x, :n, :total, :last)),
+            (3.0, 2, 2.25, 2), 0),
+        "member_record_read" => (owned(S.watched, :read_marked!, walked, (:x, :total)), (1.5, 1.5), 0),
+        "member_record_alone" => (owned(S.marked_walk, :advance!, (; x=0.0, n=0, step=1.5), (:x, :n, :half)),
+            (1.5, 1, 0.75), 0),
+        "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
+            (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
+            bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
+        "member_record_made" => (owned(S.spanned, :run!, span, (:path_left, :path_right, :width, :path_grown)),
+            ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
+        "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
+            ((; x=[1.5, 1.0], v=[0.5, -1.0]), [0.5, -1.0]), 0),
+        # `one` starts at 0 and `two` at 10, and each grows by one. Both are handed on, so that taking the one
+        # for the other shows whichever of them is found first.
+        "member_two_of_one_text" => (owned(S.held_twice, :run!, (; x=0.0), (:x, :one_left, :two_left)),
+            (11.0, (; x=1.0), (; x=11.0)), 0),
+        "member_second_of_one_text" => (owned(S.held_twice, :run_second!, (; x=0.0), (:x, :one_left, :reached)),
+            (11.0, (; x=0.0), 11.0), 0),
+        "member_writes_given_tuple" => (owned(S.holds_shifted_mean, :go!, (; stats=(; n=2.0, mu=1.0)), (:stats,)),
+            ((; n=2.0, mu=2.0),), 0),
+        "member_bank" => (owned(S.holds_bank, :run!, bank, (:root, :held_root_moment)), Tuple(P.tree(xs, q)), 0),
+        "member_record_carried" => (owned(S.summarized, :take!, (; x=3.0, stats_a=(; n=1.0, mu=1.0, var=0.5)),
+            (:stats_a, :spread, :center)), ((; n=2.0, mu=2.0, var=2.25), 1.5, 2.0), 0),
+        "member_joined" => (owned(S.holds_counting, :run!, (; x=1.5, last=0, rounds=3, count_n=0, count_sum=0.0, count_done=0),
+            (:count_n, :count_sum, :count_done, :last, :mean)), (3, 4.5, 1, 30, 1.5), 0),
+        "joined_alone" => (owned(S.counting, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0), (:n, :sum, :done)),
+            (3, 4.5, 1), 0),
+        "joined_observed_inside" => (owned(S.counting_seen, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0),
+            (:n, :last)), (3, 3), 0),
+        # Several states compiled together, where one takes an update among its inputs: the update is the
+        # one that another of them defines, and without such a state the default `nothing` calls nothing.
+        "together_observed_inside" => (owned((S.counter, S.driver, S.last_seen), :go!,
+            (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0), (:n, :last)), (3, 3), 0),
+        "together_observed_by_none" => (owned((S.counter, S.driver), :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0),
+            (:n, :sum, :done)), (3, 4.5, 1), 0),
+        "together_required_update" => (owned((S.asks, S.hears), :step!, (; x=1.0, heard=0.0), (:x, :heard)),
+            (2.0, 2.0), 0),
+        "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
+        "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
+        "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),
+        "stored_either_high" => (stored(:either!, ring, (:rows,)), (with_row(2, x),), 0),
+        "stored_either_low" => (stored(:either!, (; ring..., slot=1), (:rows,)), (with_row(3, 2 .* x),), 0),
+        "stored_columns" => (stored(:columns!, ring, (:draws,)), (with_columns((1, 3)),), 0),
+        "stored_after_return" => (stored(:leave!, ring, (:rows,)), (with_row(2, x),), 0),
+        "stored_returned_early" => (stored(:leave!, (; ring..., picked=false), (:rows,)), (rows,), 0),
+        "stored_after_continue" => (stored(:skip!, ring, (:draws,)), (with_columns((1, 3, 4)),), 0),
+        "negation" => (owned(S.negated, :turn!, (; flags=[true, false, true], done=false), (:flags, :done)),
+            ([false, true, false], true), 0),
+        "scale_fit" => (owned(S.scale_window, :refit!, window(5), (:scales, :skipped, :n, :q_total)),
+            ([0.5, 2.0, 9.0], [false, false, true], 0, zeros(3)), 0),
+        "scale_fit_one_point" => (owned(S.scale_window, :refit!, window(1), (:scales, :skipped)),
+            ([1.0, 1.0, 9.0], [true, true, true]), 0),
+        "scale_fit_positions" => (owned(S.scale_window, :refit_positions!, window(5), (:scales, :skipped, :center)),
+            ([sd(points[:, 1]), sd(points[:, 2]), 9.0], [false, false, true], [0.8, 0.0, 2.0]), 0),
+        "scale_window_point" => (owned(S.scale_window, :see!, window(4), (:n, :q_total, :g_squares)),
+            (5, sums(points)[2], sums(slopes)[3]), 0),
         # A field through the receiver in a state that another state holds is the held state's own, by
         # `self.seen` and by `t.seen` in a free update given the state whole. Up to 0.1.94 both were the
         # holder's `seen`.
@@ -5087,6 +6003,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("copied_holder_read", () -> owned(S.holds_holder, :copied!, held_kept, (:seen, :m_n)), (5.0, 0.0)),
             ("copied_holder_written", () -> owned(S.holds_holder, :copy_written!, held_kept, (:seen, :m_n)), (1.0, 5.0)),
             ("copied_holder_copied", () -> owned(S.holds_holder, :copy_of_copy!, held_kept, (:seen, :m_n)), (5.0, 2.0)),
+            # The same for a holder whose update made a record under a name of its own before the copy: its
+            # holder reads the record in the place of the name, and the copy is still known as a copy of it.
+            # Taken for no copy of a held state, `snap.inner.owner` stays `m`, and this gives (0.0, 0.0).
+            ("copied_holder_with_made_record", () -> owned(S.holds_marked, :copied!,
+                (; n=7.0, seen=0.0, m_n=5.0, m_out=0.0, m_inner_total=0.0), (:seen, :m_n)), (5.0, 0.0)),
+            # The copy holds the record too: `mark!` took `m_n` as 5.0 into `at`, and the copy keeps that while
+            # `m.n` becomes 0.0. A copy without the record has no `snap.at`, and the build refuses the read.
+            ("copied_holder_copies_made_record", () -> owned(S.holds_marked, :copied_record!,
+                (; n=7.0, seen=0.0, m_n=5.0, m_out=0.0, m_inner_total=0.0), (:seen, :m_n)), (5.0, 0.0)),
+            # The state handed whole to the update that its holder gave it is the state that makes the call:
+            # `steps_n` is 1.0 and then 2.0 there. Read as the holder, `whole.n` is the holder's `n`, and
+            # this gives (60.5, 2.0).
+            ("given_update_handed_the_state", () -> owned(S.sees_whole, :go!, (; n=0.5, by=1.0, steps_n=0.0), (:n, :steps_n)),
+                (30.5, 2.0)),
             # One dot deep in a free update, where the held state and the module both have the update. In
             # 0.1.95 the free one ran, and gave 12.0.
             ("one_dot_call_own_update", () -> owned(S.holds_hoisted, :go!, (; x=0.0, inner_n=2.0), (:inner_n,)), (3.0,)),
@@ -5249,7 +6179,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         startswith(name, "member_") || continue
         kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
         result = kernel((s.inputs[n] for n in s.program.inputs)...)
-        @test isapprox_values(result isa NamedTuple ? values(result) : (result,), expected)
+        # A kernel with one output returns it as it is, a named tuple too.
+        @test isapprox_values(length(expected) == 1 ? (result,) : values(result), expected)
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
@@ -5339,6 +6270,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         bindings, hints, outputs=(:q,))
     @test_throws "the bank rows is declared twice, with depth and with heights entries" owned(S.banked, :declared_twice!, bank, (:v,))
     @test_throws "give the entry a name first, as in `entry = rows[i]`" owned(S.banked, :whole_inside!, bank, (:v,))
+    @test_throws "two of the joined states have an update `bump!`; give one of the two another name" ReactiveKernelMethods._joined_state(
+        S.counter, S.counter)
     @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
         (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
     @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)
@@ -5363,6 +6296,48 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
     @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
         outputs=(:inside_total,))
+    # An update among a held state's inputs.
+    walking = (; x=0.0, n=0, step=1.5)
+    @test_throws "path has no update for its input keep!; give it one, as in `keep! = see!`" owned(
+        S.unobserved, :run!, walking, (:x,))
+    @test_throws "the input keep! of path is an update; give it one by its name, as in `keep! = see!`" owned(
+        S.observed_by_value, :run!, walking, (:x,))
+    @test_throws "the input x of path is a value, and an update was given for it" owned(
+        S.update_for_value, :run!, walking, (:x,))
+    @test_throws "no update `nowhere!` is defined here to give to a state" owned(
+        S.unknown_observer, :run!, walking, (:x,))
+    @test_throws r"advance!.*calls itself" owned(S.observer_recurses, :run!, walking, (:x,))
+    @test_throws "the state has no update for its input `keep!`; bind one, as in `bindings=(; keep! = ...)`" owned(
+        S.choosy_walk, :advance!, (; walking..., kept_n=0.0, kept_total=0.0), (:x,))
+    # Nor is it given one by states compiled with it of which none defines the update.
+    @test_throws "the state has no update for its input `told!`; bind one, as in `bindings=(; told! = ...)`" owned(
+        (S.asks, S.counter), :step!, (; x=1.0), (:x,))
+    expanded(text) = macroexpand(S, Meta.parse(text))
+    @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
+        "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
+    @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
+        "@kernel named_twice(x; observe!) = begin\n observe!() = begin\n x += 1\n end\nend")
+    # Also under a name without `!`, which 0.1.96 took: the value where it is read, the update where it is called.
+    @test_throws "`rate` is an input of `named_twice` and one of its updates; give one of the two another name" expanded(
+        "@kernel named_twice(x, rate) = begin\n rate(v) = begin\n x += v * rate\n end\nend")
+    @testset "a phase point is given a function whose name ends in `!`" begin
+        s = compile_state_transition(S.measures, :look!, (; x=1.5); outputs=(:seen,),
+            bindings=(; triple_it! = q -> 3q))
+        @test only(values(run!(s))) == 10.5
+        @test only(values(transition!(prepare_julia(s)))) == 10.5
+        @test_throws "the input measure of by_update is a value, and an update was given for it" owned(
+            S.measures_by_update, :look!, (; x=1.5), (:seen,))
+    end
+    @test_throws "the record `mark` in a state's equations names quantities" expanded(
+        "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
+    @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
+        "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
+    # A carried count would stay what it was at entry, so the words say where a count is kept.
+    @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`. " *
+        "A carried value that no update writes stays what it was at entry. A value that the state only reads and that " *
+        "changes while the state is used is a field of the holder's own. The `count` of `shifted_sums` is one: the " *
+        "holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`" owned(
+        S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
     @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
     @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
         step!() = begin
@@ -6273,7 +7248,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 println(io, "import numpy as np\nCASES = (")
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
-                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
+                    # The black boxes that the program of the case calls, which are the names that `bind` of
+                    # its module takes. They are read off the program and not off the module's text, so a
+                    # module that loses a read of its target does not pass.
+                    takes = sort!(unique!([String(site.kernel) for site in resolved_kernel_sites(s.program)]))
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)...,
+                        "), (", map(t -> "\"$t\", ", takes)..., ")),")
                 end
                 println(io, ")")
                 # A case called with sizes that decide a branch of its build the other way.
@@ -6351,6 +7331,340 @@ end
         outputs=(:x, :rows), bindings)
     @test values(run!(late([1, 1]))) == (4.0, [2, 2])
     @test_throws "a line of the text was read by the example of the input `at`, `Int64`" late(1)
+end
+
+@testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin
+    K = KernelArguments
+    # What `f` gives, and what it throws in words. One of the two is empty.
+    attempt(f) = try
+        (f(), "")
+    catch err
+        (nothing, sprint(showerror, err))
+    end
+    # For a probe: what `f` gives, or the first words of what it throws.
+    probed(f) = try
+        string(f())
+    catch err
+        first(sprint(showerror, err), 300)
+    end
+    @testset "the text `$name` is defined" for name in keys(ARGUMENT_TEXTS)
+        @test ARGUMENT_TEXTS[name] == "defined"
+    end
+    # With a keyword or a splat among the arguments the call is refused where the text is defined, also where every
+    # argument is a name. The first line has the statement, the kernel, the argument and its kind, and the last says
+    # what to write: the value by position for a keyword, the arguments written out for a splat. The words give the
+    # call itself where the text says which value each input takes, and the inputs in their order where it does not.
+    # Where no call is known to build, they say what the argument or the kernel is and advise nothing.
+    by_position(statement, argument) = "`total = $statement` calls the kernel $argument, and a kernel takes its " *
+        "arguments by position\n"
+    # In an arm that the build made a statement of its own, the first line has the author's statement and the arm.
+    arm_line(arm, statement, argument) = "The arm `$arm` of `total = $statement` calls the kernel $argument, and a " *
+        "kernel takes its arguments by position\n"
+    refusals = (;
+        keyword=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_of_expression=(by_position("times_sum(v = 2 .* x)", "`times_sum` with the keyword `v = 2 .* x`"),
+            "\nWrite the value by position, as in `times_sum(2 .* x)`."),
+        splatted=(by_position("weighs(both...)", "`weighs` with the splat `both...`"),
+            "\nWrite each argument out. `weighs` takes its arguments in the order `r` and `y`."),
+        splatted_expression=(by_position("weighs((transpose(x), y)...)", "`weighs` with the splat `(transpose(x), y)...`"),
+            "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
+        keyword_inside=(by_position("y .+ times_sum(v = x) ./ 2", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_of_no_input=(by_position("times_sum(w = x)", "`times_sum` with the keyword `w = x`"),
+            "\n`times_sum` has no input `w`. `times_sum` takes one argument, `v`."),
+        keyword_beside=(by_position("weighs(transpose(x), y = y)", "`weighs` with the keyword `y = y`"),
+            "\nWrite the value by position, as in `weighs(transpose(x), y)`."),
+        splat_in_known_arm=(arm_line("weighs((transpose(x), y)...)", "flag ? weighs((transpose(x), y)...) : other",
+                "`weighs` with the splat `(transpose(x), y)...`"),
+            "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
+        keyword_in_known_arm=(arm_line("times_sum(v = x)", "flag ? times_sum(v = x) : x", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        # The syntax pass made each of these arms an assignment before the build read it, and handed over nothing of
+        # the author's statement: the words have the arm's assignment, and in the last the name the pass gave the choice.
+        keyword_in_absent_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_typed_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_sized_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_named_arm=("`choice = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
+            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
+                "`weighs` with the keywords `r = transpose(times_sum(v = x)), y = y`"),
+            "\nWrite the values by position, as in `weighs(transpose(times_sum(x)), y)`."),
+        keyword_of_a_view=(by_position("(times_sum(; want = :whole))(x)", "`times_sum` with the keyword `; want = :whole`"),
+            "\n`want` names no input of `times_sum`. Outside a text, `have` and `want` ask ReactiveKernels for a kernel " *
+            "that takes other inputs or gives other results than `times_sum`; a text calls a kernel with the inputs and " *
+            "the result of its definition."),
+        keyword_of_its_own=(by_position("stretches(x; factor = 3.0)", "`stretches` with the keyword `; factor = 3.0`"),
+            "\n`stretches` is defined with the keyword `factor` of its own, and ReactiveKernels takes a call of such a " *
+            "kernel in this place neither with a keyword nor by position."))
+    @test keys(refusals) == keys(REFUSED_ARGUMENT_TEXTS)
+    @testset "the text `$name` is refused where it is defined" for name in keys(REFUSED_ARGUMENT_TEXTS)
+        said, (first_line, advice) = REFUSED_ARGUMENT_TEXTS[name], refusals[name]
+        @test occursin(first_line, said)
+        @test occursin(advice, said)
+        @test !occursin("graph ports", said)
+    end
+    # In an arm that the build took for a statement the words name no assignment that it made of the arm, and where a
+    # keyword names no input or the kernel has a keyword of its own they say nothing to write.
+    @test !occursin("`total = times_sum(v = x)`", REFUSED_ARGUMENT_TEXTS.keyword_in_known_arm)
+    @test !occursin("`total = weighs((transpose(x), y)...)`", REFUSED_ARGUMENT_TEXTS.splat_in_known_arm)
+    for name in (:keyword_of_no_input, :keyword_of_a_view, :keyword_of_its_own)
+        @test !occursin("Write ", REFUSED_ARGUMENT_TEXTS[name]) && !occursin("as in", REFUSED_ARGUMENT_TEXTS[name])
+    end
+    # What the words rest on for a kernel: its inputs in the order of a call by position, the keywords of its own
+    # definition, and whether every input is an argument by position of that definition. ReactiveKernels keeps the
+    # last two in the type of the kernel's signature.
+    arguments = ReactiveKernelMethods._kr_kernel_arguments
+    @test arguments(K.times_sum) == ([:v], Symbol[], true)
+    @test arguments(K.weighs) == ([:r, :y], Symbol[], true)
+    @test KEYWORD_KERNEL == "defined"
+    isdefined(K, :stretches) && @test arguments(K.stretches) == ([:x, :factor], [:factor], false)
+    # The words for a kernel that this file defines none of, from what they rest on: one whose inputs are not just
+    # the arguments of its definition gets no order and no call, and a keyword that names no input is said first.
+    words(call, inputs, own, ordered) = last(split(ReactiveKernelMethods._kr_unplaced_said(call, inputs, own, ordered,
+        :(total = $call), nothing, K), '\n'))
+    @test words(:(lined(a=x, b=y)), [:a, :b], Symbol[], false) == "Write each value by position. `lined` has the inputs " *
+        "`a` and `b`, and its definition does not have just these as its arguments, so no order of a call is given here."
+    @test words(:(lined(both...)), [:a, :b], Symbol[], false) == "Write each argument out. `lined` has the inputs `a` " *
+        "and `b`, and its definition does not have just these as its arguments, so no order of a call is given here."
+    @test words(:(weighs(r=x, q=y)), [:r, :y], Symbol[], true) == "`weighs` has no input `q`. `weighs` takes its " *
+        "arguments in the order `r` and `y`."
+    @test words(:(weighs(; have=(:r,))), [:r, :y], Symbol[], true) == "`have` names no input of `weighs`. Outside a " *
+        "text, `have` and `want` ask ReactiveKernels for a kernel that takes other inputs or gives other results than " *
+        "`weighs`; a text calls a kernel with the inputs and the result of its definition."
+    # Every keyword of the call is said, with a `;` between them or without one.
+    kinds(call) = first(split(ReactiveKernelMethods._kr_unplaced_said(call, [:r, :y], Symbol[], true, :(total = $call),
+        nothing, K), '\n'))
+    @test kinds(:(weighs(r=x, y=y))) == "`total = weighs(r = x, y = y)` calls the kernel `weighs` with the keywords " *
+        "`r = x, y = y`, and a kernel takes its arguments by position"
+    @test kinds(:(weighs(r=x; y=y))) == "`total = weighs(r = x; y = y)` calls the kernel `weighs` with the keywords " *
+        "`r = x; y = y`, and a kernel takes its arguments by position"
+    @test kinds(:(weighs(x, y=y))) == "`total = weighs(x, y = y)` calls the kernel `weighs` with the keyword `y = y`, " *
+        "and a kernel takes its arguments by position"
+    # Where the text does not say which value an input of the inner call takes, no call is given, and none where a
+    # call with a keyword is left in an arm.
+    @test words(:(weighs(r=times_sum(both...), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
+        "`weighs` takes its arguments in the order `r` and `y`."
+    @test words(:(weighs(r=(c ? times_sum(v=x) : x), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
+        "`weighs` takes its arguments in the order `r` and `y`."
+    # Only a call that ReactiveKernels takes out of its statement as a recipe of its own is refused so: one in the
+    # condition of a choice, among the arguments of another call, in a tuple. A call in an arm that may not run, in a
+    # loop or in a function of the text is left as it was, and so is a dotted call and a call of a function of Julia.
+    # This is the walk over one right side. Where the build may know the condition of a choice, each arm is a right
+    # side of its own, and the walk goes over it too: the two texts with `known_arm` in their names, above.
+    unplaced(text) = ReactiveKernelMethods._kr_unplaced_call(text, K)
+    for text in (:(times_sum(v=x) > 0 ? x : y), :(weighs(times_sum(v=x), y)), :((times_sum(v=x), y)),
+            :(sort(x; by=times_sum(v=x))))
+        @test first(unplaced(text)) == :(times_sum(v=x))
+    end
+    for text in (:(c ? times_sum(v=x) : y), :(c && times_sum(v=x)), :(c || weighs(both...)),
+            :(sum(times_sum(v=z) for z in zs)), :(map(z -> times_sum(v=z), zs)), :(begin times_sum(v=x) end),
+            :(times_sum.(v=x)), :(sort(x; rev=true)), :(vcat(both...)), :(times_sum(2 .* x)))
+        @test isnothing(unplaced(text))
+    end
+    # The call that the words give holds no call that is refused in its turn.
+    calls_given = [match(r"as in `([^`]*)`", REFUSED_ARGUMENT_TEXTS[name]) for name in keys(REFUSED_ARGUMENT_TEXTS)]
+    @test count(!isnothing, calls_given) == 12
+    for call in calls_given
+        isnothing(call) || @test isnothing(unplaced(Meta.parse(only(call.captures))))
+    end
+    # A statement is said on one line, and a choice in it as it is written: Julia prints `c ? a : b` as an `if` over
+    # several lines. Parentheses stand where the choice is no whole right side, argument or arm.
+    said_as = ReactiveKernelMethods._statement_said
+    @test said_as(:(total = flag ? times_sum(v=x) : x)) == "total = flag ? times_sum(v = x) : x"
+    @test said_as(:(a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0))) == "a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0)"
+    @test said_as(:(a = f(c ? x : y, k=(d ? 1 : 2)))) == "a = f(c ? x : y, k = d ? 1 : 2)"
+    @test said_as(:(a = (c ? d : e) ? 1 : 2)) == "a = (c ? d : e) ? 1 : 2"
+    @test said_as(:(a = -(c ? 1 : 2))) == "a = -(c ? 1 : 2)"
+    @test said_as(:(y = 2 * nowhere(x))) == "y = 2 * nowhere(x)"
+    # Where Julia prints a call in parentheses of its own, the choice has that one pair.
+    @test said_as(:(y = (c ? a : b)')) == "y = (c ? a : b)'"
+    @test said_as(:(y = (c ? a : b)[1] + (c ? a : b).field)) == "y = (c ? a : b)[1] + (c ? a : b).field"
+    @test said_as(:(y = (c ? f : g)(x))) == "y = (c ? f : g)(x)"
+    # The words have a statement as Julia prints it, which is not always as it is written: a number before a name is
+    # printed without the `*`.
+    @test said_as(:(y = (fast ? x : 2 * x) + nowhere(x))) == "y = (fast ? x : 2x) + nowhere(x)"
+    built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
+    x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]
+    # By position the kernel with a keyword of its own is refused too, in the words of ReactiveKernels, where the text
+    # is defined or where its method is built. The words of `keyword_of_its_own` say so, and no run has shown it yet.
+    by_position_said = BY_POSITION_OF_ITS_OWN == "defined" ? last(built(:by_position_of_its_own, (; x))) :
+        BY_POSITION_OF_ITS_OWN
+    @test occursin("positional-only boundary", by_position_said)
+
+    # The shape of such a statement is the kernel's own for the shape of the argument. A kernel is asked in the
+    # second pass (`_layout_call_more`), so the first pass has none, as for a name in that place.
+    example(text, again) = ReactiveKernelMethods._kept_example(
+        ReactiveKernelMethods._MathLayout([:x, :y], Any[text], K)(Any[x, y]; again))
+    for text in (:(times_sum(2 .* x)), :(y .+ times_sum(2 .* x) ./ 2), :(times_sum(times_sum(x))))
+        @test example(text, false) === ReactiveKernelMethods._unknown_layout
+        @test example(text, true) isa Vector{Float64} && size(example(text, true)) == (3,)
+    end
+    @test example(:(weighs(transpose(x), y)), true) isa Float64
+    @test example(:(orders(transpose(x))), true) === ReactiveKernelMethods._unknown_layout
+
+    # Twice x is [2, 4, 10] and its sum is 16, so `times_sum` gives [32, 64, 160]. Handed `x` in the place of the
+    # argument it would give [8, 16, 40]: plain Julia holds first that the two differ, alone and inside the
+    # expression, where half of the result is added to y. `times_sum` of [8, 16, 40], whose sum is 64, is
+    # [512, 1024, 2560]. The last case is x'y, a number: the kernel's own equation has a transposed vector there, as
+    # `transpose(x) * y` in one equation has.
+    plain_times_sum(v) = v .* sum(v)
+    scaled = [32.0, 64.0, 160.0]
+    @test plain_times_sum(2 .* x) == scaled
+    @test plain_times_sum(x) == [8.0, 16.0, 40.0]
+    @test y .+ scaled ./ 2 == [16.5, 32.5, 81.0]
+    @test y .+ plain_times_sum(x) ./ 2 == [4.5, 8.5, 21.0]
+    @test plain_times_sum(plain_times_sum(x)) == [512.0, 1024.0, 2560.0]
+    cases = [("alone", (; x), scaled), ("named", (; x), scaled), ("inside", (; x, y), y .+ scaled ./ 2),
+        ("named_inside", (; x, y), y .+ scaled ./ 2), ("nested", (; x), [512.0, 1024.0, 2560.0]),
+        ("turned", (; x, y), 6.5)]
+    transitions = Tuple{String,Any,Any}[]
+    @testset "`$name` on the interpreter and as compiled Julia" for (name, inputs, expected) in cases
+        s, why = built(Symbol(name), inputs)
+        @test why == ""
+        isnothing(s) && continue
+        push!(transitions, (name, s, expected))
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+        # A probe, nothing asserted: the one kernel of ReactiveKernels that C++ is written from, and the text of the
+        # C++. This file runs neither for a text in which an update assigns a name of its own.
+        one_kernel() = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(
+            (s.inputs[n] for n in s.program.inputs)...)
+        as_one_kernel = probed(() -> (r = one_kernel(); only(r isa NamedTuple ? values(r) : (r,)) ≈ expected))
+        as_cpp = probed(() -> cpp_source(s; name=Symbol(:argument_, name)) isa String)
+        @info "probe: an update whose kernel takes an expression" name as_one_kernel as_cpp
+    end
+
+    # The argument is computed once where the kernel reads it twice: `tallied` counts its calls. Three times 2 is
+    # 6, and 6 * 6 + 6 is 42. The count starts behind the builds.
+    counted, why_counted = built(:tallies, (; x=2.0))
+    @test why_counted == ""
+    if !isnothing(counted)
+        native, why_native = attempt(() -> prepare_julia(counted))
+        @test why_native == ""
+        K.TALLY[] = 0
+        @test only(values(run!(counted))) == 42.0
+        @test K.TALLY[] == 1
+        isnothing(native) || @test only(values(transition!(native))) == 42.0
+        isnothing(native) || @test K.TALLY[] == 2
+    end
+
+    # A kernel whose own equation has no shape for the transposed vector is refused at the line that calls it,
+    # in the words for a name in that place.
+    unordered, said = built(:unordered, (; x))
+    @test isnothing(unordered) && occursin("cannot infer sampler layout for total: the build knows no shape for the " *
+        "result of `total = orders(transpose(x))`", said)
+
+    # A call of a kernel in an arm of a choice on a computed condition is no call that ReactiveKernels takes out of
+    # its statement, and the statement is built whole: neither package refuses it where the text is defined, and the
+    # two texts are among those that are defined, above. (Under a condition that the build may know the same arms are
+    # refused, among the refused texts.) What follows is read from the two packages and from Julia, and no run has
+    # shown it yet. It is for the interpreter alone. The sum of `x` is 8 and that of `-x` is -8.
+    #   - The kernel is called when the arm is taken. With a splat it gets the entries of the tuple and gives what
+    #     plain Julia gives, here x'y. Where the arm is not taken the statement has the other value.
+    #   - With a keyword the call finds no method of the kernel, which takes its arguments by position, and the run
+    #     stops there in Julia's words for it. Where the arm is not taken the method runs.
+    @test transpose(x) * y == 6.5 && sum(x) > 0 && !(sum(-x) > 0)
+    for (given, expected) in ((x, 6.5), (-x, 0.25))
+        in_arm, why_in_arm = built(:splat_in_arm, (; x=given, y, other=0.25))
+        @test why_in_arm == ""
+        isnothing(in_arm) || @test only(values(run!(in_arm))) == expected
+    end
+    left_alone, why_left_alone = built(:keyword_in_arm, (; x=-x))
+    @test why_left_alone == ""
+    isnothing(left_alone) || @test only(values(run!(left_alone))) == -x
+    taken, why_taken = built(:keyword_in_arm, (; x))
+    @test why_taken == ""
+    if !isnothing(taken)
+        ran, stopped = attempt(() -> run!(taken))
+        @test isnothing(ran)
+        @test occursin("MethodError", stopped) && occursin("unsupported keyword argument \"v\"", stopped)
+    end
+
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run these updates under JAX"
+    else
+        mktempdir() do dir
+            open(joinpath(dir, "cases.py"), "w") do io
+                println(io, "import numpy as np\nCASES = (")
+                for (name, s, expected) in transitions
+                    source, why_source = attempt(() -> jax_source(s))
+                    @test why_source == ""
+                    isnothing(source) && continue
+                    write(joinpath(dir, "case_$name.py"), source)
+                    # The names that `bind` of the module takes, read off the program as for the cases above.
+                    takes = sort!(unique!([String(site.kernel) for site in resolved_kernel_sites(s.program)]))
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", ), (",
+                        map(t -> "\"$t\", ", takes)..., ")),")
+                end
+                # The driver compares the shape of each result too: an array of one entry in the place of the
+                # number of `turned` would pass its comparison of the values.
+                println(io, ")\nSHAPES = True")
+            end
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
+        end
+    end
+end
+
+# Where a method writes `name` by index: `true` for a write inside a branch.
+function indexed_writes(x, name, inside=false, found=Bool[])
+    RKM = ReactiveKernelMethods
+    if x isa RKM.Sequence
+        foreach(i -> indexed_writes(i, name, inside, found), x.instructions)
+    elseif x isa RKM.Choose
+        indexed_writes(x.yes, name, true, found)
+        indexed_writes(x.no, name, true, found)
+    elseif x isa RKM.Repeat
+        indexed_writes(x.body, name, inside, found)
+    elseif x isa RKM.While
+        isnothing(x.test) || indexed_writes(x.test, name, inside, found)
+        indexed_writes(x.body, name, inside, found)
+    elseif x isa RKM.Transition && x.kernel isa RKM._ReplaceSlice && x.outputs == (name,)
+        push!(found, inside)
+    end
+    found
+end
+
+@testset "Indexed writes stored outside their branches" begin
+    S = UpdateSyntax
+    ring = (; rows=[1.0 2.0; 3.0 4.0; 5.0 6.0], draws=zeros(2, 4), slot=2, x=[10.0, 20.0], picked=true, n=4, count=3)
+    build(update, array; kw...) = compile_state_transition(S.stored, update, ring; outputs=(array,), kw...)
+    # As written, the write stands in its branch. Stored outside, each array
+    # has one store, after the outermost branch, and the same result.
+    @testset "$update" for (update, array, written) in ((:keep!, :rows, 1), (:add!, :rows, 1), (:either!, :rows, 2),
+            (:columns!, :draws, 1), (:leave!, :rows, 1), (:skip!, :draws, 1))
+        plain, outside = build(update, array), build(update, array; stored_outside=(:rows, :draws))
+        @test indexed_writes(plain.method.body, array) == fill(true, written)
+        @test indexed_writes(outside.method.body, array) == [false]
+        @test only(values(run!(plain))) == only(values(run!(outside)))
+    end
+    # An array that is not named keeps its write where it stands.
+    @test indexed_writes(build(:keep!, :rows; stored_outside=(:draws,)).method.body, :rows) == [true]
+    # What cannot be stored after the branch is refused, and builds as written.
+    @testset "$update is refused" for (update, message) in (
+            (:twice!, "two writes to it can run before the store: the write of `x` to `rows` at index `slot` and " *
+                "the write of `x` to `rows` at index `count`"),
+            (:read_after!, "the statement that assigns `x` reads `rows` before that"),
+            (:loop_inside!, "the write of `x` to `rows` at index `k` is in a loop inside the branch"),
+            (:whole!, "the branch also assigns `rows` as a whole"),
+            (:condition_after!, "reads `rows` before that"),
+            (:count_after!, "reads `rows` before that"))
+        @test build(update, :rows) isa SamplerTransition
+        @test_throws message build(update, :rows; stored_outside=(:rows, :draws))
+    end
+    @testset "two_axes! is refused" begin
+        @test build(:two_axes!, :draws) isa SamplerTransition
+        @test_throws "the branch writes it along two different axes or from two different first indices" build(
+            :two_axes!, :draws; stored_outside=(:draws,))
+    end
+    # A name that no branch writes by index is taken without a word: there is nothing to move.
+    @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
+    @test_throws "`stored_outside` names `absent`, which is no quantity of this method" build(:keep!, :rows;
+        stored_outside=(:absent,))
 end
 
 @testset "Calls with keywords and anonymous functions" begin
@@ -6791,32 +8105,24 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
     end
 end
 
-@testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
+@testset "a held state that is handed on runs its own update" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
-    # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
-    # The words name each state that has the update. A call in the default of an
-    # argument is said to be of the update whose argument it is.
-    either = "`step!(up)` or `step!(twice)`"
-    @testset "$name" for (name, begins, instead) in (
-            (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
-            (:hands_twice!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
-            (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed", either),
-            (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot", either),
-            (:hands_to_halve!, "`run_halve!` calls `halve!` on `p`, a state that it was handed", "`halve!(twice)`"),
-            (:hands_to_default!, "`run_first!` calls `step_and_tell!` on `p`, a state that it was handed", "`step_and_tell!(up)`"))
-        text = try
-            build(name)
-            ""
-        catch err
-            sprint(showerror, err)
-        end
-        @test startswith(text, "ArgumentError: $begins, and the build cannot tell which of these it is: " *
-            "`up`, a state `adds_one`; `twice`, a state `doubles`.")
-        @test occursin("by the state's name there, as in $instead; or give one of the definitions another input name or a " *
-            "field of its own.", text)
+    # `up` and `twice` have one record: both were given `t` and keep nothing of their own. Up to 0.1.95 a call on the
+    # one that was handed on ran the update of whichever the build met first, and 0.1.96 refused the call. A call
+    # hands a state on as itself where its text names the state, so each of these runs the update of the state that it
+    # names: by the state's name, to an update of another held state, with a dot, where only one of the two has the
+    # update, in the default of an argument, through two updates, under a keyword, and with a dot from the state that
+    # was handed whole.
+    @testset "$name" for (name, expected) in ((:hands_up!, (4.0, 5.0, 0.0)), (:hands_twice!, (6.0, 5.0, 0.0)),
+            (:hands_across!, (4.0, 5.0, 0.0)), (:names_with_a_dot!, (6.0, 5.0, 0.0)), (:hands_to_halve!, (1.5, 5.0, 0.0)),
+            (:hands_to_default!, (4.0, 5.0, 4.0)), (:hands_on_twice!, (4.0, 5.0, 0.0)), (:hands_by_keyword!, (6.0, 5.0, 0.0)),
+            (:hands_itself!, (6.0, 5.0, 0.0)))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
-    # Built: each state is called by its own name; the input has another name, or was given another value; and the
-    # fields of the state that is handed on are read, written or copied.
+    # Built in 0.1.96 too: each state is called by its own name; the input has another name, or was given another
+    # value; and the fields of the state that is handed on are read, written or copied.
     @testset "$name" for (name, expected) in ((:names_both!, (8.0, 5.0, 0.0)), (:hands_renamed!, (6.0, 5.0, 0.0)),
             (:hands_far!, (3.0, 10.0, 0.0)), (:shows!, (3.0, 5.0, 30.0)), (:raises!, (13.0, 5.0, 0.0)),
             (:takes!, (5.0, 5.0, 0.0)))
@@ -6827,6 +8133,28 @@ end
     twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
+    # A state that is handed to an update of another held state is that state there too. `other` has an update `step!` of
+    # its own, and holds no state. By reading its source, and with no run of it on record for this text: in 0.1.96 the
+    # call `step!(p)` in the text of `other` looks for the state among those that `other` holds, finds none, and takes
+    # `step!` for the update of `other`, with the values of `up` as its argument, which gives 3 + 100 * 3. The state's
+    # own update comes first, as it does where a state is handed on within the text that holds it.
+    namesake = compile_state_transition(UpdateSyntax.hands_to_namesake, :hands_over!, (; t=3.0); outputs=(:t,))
+    @test only(values(run!(namesake))) == 4.0
+    @test only(values(transition!(prepare_julia(namesake)))) == 4.0
+    # Still refused, in the words that 0.1.96 has for two states of one record: values of a state that reach the call
+    # with no name of a state. `taker` was given `up` as an input, and its text hands that input on. The update that
+    # takes it knows a state by its record there, and `mine`, which `taker` holds itself, has the same one. By reading
+    # its source 0.1.96 refuses this text too; no run of it is on record for it.
+    text = try
+        compile_state_transition(UpdateSyntax.gives_a_state, :hands_given!, (; t=3.0); outputs=(:t,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test startswith(text, "ArgumentError: `run_it!` calls `step!` on `p`, a state that it was handed, and the build cannot " *
+        "tell which of these it is: `up`, a state `adds_one`; `mine`, a state `doubles`.")
+    @test occursin("by the state's name there, as in `step!(up)` or `step!(mine)`; or give one of the definitions another " *
+        "input name or a field of its own.", text)
 end
 
 @testset "a refusal shows a value that the build named as the text has it" begin
@@ -7078,18 +8406,14 @@ end
         @test values(transition!(prepare_julia(s))) == values(expected)
     end
     @test isempty(intersect(UpdateSyntax.record_other_names.fields, (:low, :high)))
-    # What is no equation of a state.
-    refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
-    # The refusal shows the statement as its author wrote it, with the `;` or without.
-    for (ends, written) in (:((; low, high)) => "`ends = (; low, high)`: a state cannot declare",
-            :((low=low, high=high)) => "`ends = (low = low, high = high)`: a state cannot declare")
-        refused(written, :(@kernel holder(low, high) = begin
-                ends = $ends
-                go!() = begin
-                    low = ends.high
-                end
-            end))
+    # A named tuple of names is an equation of a state: the names under one name. 0.1.96 refused it ("a state cannot
+    # declare a named tuple as an equation").
+    for state in (UpdateSyntax.named_ends, UpdateSyntax.named_ends_plain)
+        s = compile_state_transition(state, :go!, (; low=1.0, high=3.5); outputs=(:low,))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 3.5
     end
+    # What is no equation of a state: a named tuple with an entry that is no name.
+    refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
     # The default of a state's input has words of its own.
     refused("`ends = (low = 1.0, high = 2.0)` in the signature of a state: the default of an input cannot be a named " *
         "tuple. Leave the default out and give `ends` its value where the method is built, or declare the fields as " *
@@ -7098,12 +8422,24 @@ end
                 x = ends.high
             end
         end))
-    for ends in (:((; low, high)), :((low=low, high=high)))
-        refused(": a state cannot declare a named tuple as an equation; declare its fields, and write the named tuple where it " *
-            "is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
+    for ends in (:((; low, high=high + 1.0)), :((low=low, high=high + 1.0)))
+        refused("the record `ends` in a state's equations names quantities, as in `(; position = z.position, error)`; " *
+            "give `high + 1.0` a name of its own first", :(@kernel holder(low, high) = begin
                 ends = $ends
                 go!() = begin
                     low = ends.high
+                end
+            end))
+    end
+    # Nor one that is given to something other than one name. The refusal shows the statement as its author wrote it,
+    # with the `;` or without.
+    for (both, written) in (:((; low, high)) => "`ends.both = (; low, high)`",
+            :((low=low, high=high)) => "`ends.both = (low = low, high = high)`")
+        refused(written * ": among a state's equations a named tuple of names is given to one name, as in " *
+            "`ends = (; low, high)`, and not to `ends.both`", :(@kernel holder(low, high) = begin
+                ends.both = $both
+                go!() = begin
+                    low = high
                 end
             end))
     end
