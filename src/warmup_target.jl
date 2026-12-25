@@ -55,9 +55,8 @@ Base.@nospecializeinfer function _known_result(@nospecialize(kernel::PureKernel)
     end
     value isa Union{Tuple,NamedTuple} && return :pair
     value isa Number && return number
-    value isa AbstractArray{<:Number} || return :unknown
-    # The layout of `transpose(q) * q` is an array of one entry, and its value a number.
-    length(value) == 1 ? "one value: the other part is missing" : array
+    # An array of any length, as the gradient of a chain of one coordinate is one of one entry.
+    value isa AbstractArray{<:Number} ? array : :unknown
 end
 
 # The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`, or
