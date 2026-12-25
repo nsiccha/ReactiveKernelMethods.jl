@@ -471,6 +471,8 @@ end
         y += r.value
     end
 end
+# An equation reads every name in it as a value of the run, so a type is named in a function that it calls.
+nearest_whole(x) = round(Int, x)
 # A sum over a generator. Its variables are names of the generator's own: `k`
 # is no quantity of the method. `init` is Julia's keyword: what an empty range
 # gives, and the value the terms are added to.
@@ -1567,7 +1569,7 @@ end
     count_after!() = begin
         if picked
             rows[slot] = x
-            for k in 1:round(Int, rows[1, 1])
+            for k in 1:nearest_whole(rows[1, 1])
                 slot = k
             end
         end
