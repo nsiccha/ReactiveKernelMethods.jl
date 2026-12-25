@@ -4213,6 +4213,10 @@ the write, and `var` is gone without a word. The same for a spread, as in
   kernel of 1 arguments and 1 results", in any method. The two numbers may
   differ now where one of them is 1. Two results for three names are still
   refused.
+  - The scheduler asks the same check whether a field that it computes a
+    second time is needed there. Beside such a call it had no answer, so a
+    computation that no path needs could stay, and `program_notes` gave an
+    empty list. The values were right.
 - 0.1.96 has both, read in its source; no build and no check of such a line
   has run.
 - **Tested,** and not run yet: both forms of the line, two calls against plain
