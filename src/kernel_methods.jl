@@ -859,11 +859,11 @@ Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,
 # back there would introduce a cycle.
 function _renamed_ports(env, spec)
     names = _phase_names(spec)
-    requested = copy(spec.port_order)
-    for port in spec.have_names
+    requested = copy(getfield(spec, :port_order))
+    for port in getfield(spec, :have_names)
         slot = _kernel_ref(env, port)
         if slot isa Symbol && slot !== port
-            names[_field_id(spec, spec.ports[port])] = slot
+            names[_field_id(spec, getfield(spec, :ports)[port])] = slot
             filter!(!=(port), requested)
         end
     end
@@ -1383,12 +1383,12 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
         "the cell of a comprehension calls a kernel, and $name is " *
         (isnothing(cell) ? "not defined" : cell isa Function ? "a Julia function; write the cell as a kernel of its own" :
             "a $(nameof(typeof(cell)))")))
-    have = something(have,Tuple(cell.have_names))
+    have = something(have,Tuple(getfield(cell,:have_names)))
     nfields(args) == length(have) || throw(ArgumentError(
         "$name takes $(join(have,", ")), and the comprehension gives it $(nfields(args)) values"))
     for r in results
-        haskey(cell.ports,r) && r ∉ have || throw(ArgumentError(
-            "$name has no result $r to read; it computes $(join(filter(∉(have),cell.port_order),", "))"))
+        haskey(getfield(cell,:ports),r) && r ∉ have || throw(ArgumentError(
+            "$name has no result $r to read; it computes $(join(filter(∉(have),getfield(cell,:port_order)),", "))"))
     end
     ctx = s.source
     deps = _source_names(ctx,args)
@@ -1595,7 +1595,7 @@ end
 Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbol, @nospecialize(given::Tuple))
     (_kernel_has_binding(s,f) || _kernel_given_function(s,given)) && return true
     spec = _kernel_of_module(s,caller,f)
-    !isnothing(spec) && length(spec.want_names) > 1
+    !isnothing(spec) && length(getfield(spec,:want_names)) > 1
 end
 # The same question where the module did not bind every called name when the text was read: a call that is
 # left to the equation is refused if nothing defines one of them (`_kernel_defined`).
@@ -1623,8 +1623,8 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
     spec, have, want = given isa PureKernel ? (getfield(given,:spec), getfield(given,:have), getfield(given,:want)) :
         (given, nothing, nothing)
     if spec isa ReactiveKernels.KernelSpec
-        have = Symbol[something(have,spec.have_names)...]
-        results = Tuple(spec.want_names)
+        have = Symbol[something(have,getfield(spec,:have_names))...]
+        results = Tuple(getfield(spec,:want_names))
         want = something(want,length(results) == 1 ? only(results) : NamedTuple{results}(results))
         any(passed) && return _kernel_passed_call(s,home,dest,target,f,spec,have,want,operands)
         return _kernel_bound_kernel(s,home,false,dest,f,actual,PureKernel(spec; have=Tuple(have),want),args,target)
@@ -1646,7 +1646,7 @@ Base.@nospecializeinfer function _kernel_passed_call(s, home, @nospecialize(dest
     ctx = s.source
     # The names the update reads the results by, and the kernel's own for them.
     ports = want isa Symbol ? Any[want] : Any[want...]
-    all(p -> p isa Symbol && haskey(spec.ports,p),ports) || throw(ArgumentError(
+    all(p -> p isa Symbol && haskey(getfield(spec,:ports),p),ports) || throw(ArgumentError(
         "$f is given a function of `bindings`; its results must be values the kernel names, and `bindings` selects $want"))
     fields = want isa NamedTuple ? Symbol[keys(want)...] : Symbol[ports...]
     want = Symbol[ports...]
@@ -1657,11 +1657,11 @@ Base.@nospecializeinfer function _kernel_passed_call(s, home, @nospecialize(dest
     names = Dict{ReactiveKernels.ValueId,Symbol}()
     functions = Pair{Symbol,Any}[]
     for (port,a) in zip(have,operands)
-        names[_field_id(spec,spec.ports[port])] = a
+        names[_field_id(spec,getfield(spec,:ports)[port])] = a
         _kernel_is_function(s,a) ? push!(functions,a => getfield(s.bindings,a)) : _source_slot(ctx,a)
     end
     stem = _free_slot(ctx,Symbol("#passed",length(ctx.index)+1))
-    results = Symbol[get!(names,_field_id(spec,spec.ports[w]),Symbol(stem,:_,w)) for w in want]
+    results = Symbol[get!(names,_field_id(spec,getfield(spec,:ports)[w]),Symbol(stem,:_,w)) for w in want]
     if length(want) == 1
         length(_source_names(ctx,dest)) == 1 || throw(ArgumentError(
             "$f returns $(only(want)), but the call assigns $(length(_source_names(ctx,dest))) names"))

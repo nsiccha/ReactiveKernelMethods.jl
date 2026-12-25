@@ -127,8 +127,8 @@ end
 function _phase_names(spec)
     # The original HAVE or the first authored field owns an alias group.
     names = Dict{ReactiveKernels.ValueId,Symbol}()
-    for n in reverse(union(spec.have_names, spec.port_order))
-        names[_field_id(spec,spec.ports[n])] = n
+    for n in reverse(union(getfield(spec, :have_names), getfield(spec, :port_order)))
+        names[_field_id(spec,getfield(spec, :ports)[n])] = n
     end
     names
 end
@@ -427,7 +427,7 @@ For a dense real SPD matrix, a published Cholesky factor is a
 `L` satisfying `A = L * L'`.
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
-        inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
+        inputs::NamedTuple; outputs=Tuple(getfield(state, :want_names)), bindings=(;), hints=(;), cache_mode=:auto)
     selected = _name_tuple(outputs)
     # The builder takes a named tuple. Whatever else gives names and functions
     # by `pairs`, a dictionary for one, is made into one here, as it always was.
@@ -444,8 +444,8 @@ function _alternative_inputs(spec)
     alternative(r) = all(r.outputs) do v
         any(o -> o !== r && any(w -> id(w) == id(v), o.outputs), graph.recipes)
     end
-    filter(spec.have_names) do n
-        input = _field_id(spec, spec.ports[n])
+    filter(getfield(spec, :have_names)) do n
+        input = _field_id(spec, getfield(spec, :ports)[n])
         readers = [r for r in graph.recipes if any(v -> id(v) == input, r.inputs)]
         !isempty(readers) && all(alternative, readers)
     end
@@ -473,14 +473,14 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
     bound = _julia_names(fieldnames(typeof(bindings)))
     any(n -> haskey(inputs,n), bound) && throw(ArgumentError("bind callable fields separately from numeric inputs"))
-    absent = filter(n -> !haskey(inputs,n) && n ∉ bound, collect(Symbol,state.have_names))
+    absent = filter(n -> !haskey(inputs,n) && n ∉ bound, collect(Symbol,getfield(state, :have_names)))
     missed = setdiff(absent, _alternative_inputs(state))
     for name in (Base.tail(update!.positional)..., update!.keywords...)
         haskey(inputs,name) || name in bound || haskey(update!.defaults,name) ||
             throw(ArgumentError("missing update argument $name"))
     end
     names = _phase_names(state)
-    fields = (; (n => names[_field_id(state,state.ports[n])] for n in state.port_order)...)
+    fields = (; (n => names[_field_id(state,getfield(state, :ports)[n])] for n in getfield(state, :port_order))...)
     group = NamedTuple{(first(update!.positional),)}((fields,))
     all(n -> n isa Symbol,selected) && allunique(selected) ||
         throw(ArgumentError("outputs must select distinct names"))
@@ -524,7 +524,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     bound = _julia_names(fieldnames(typeof(bindings)))
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
-    for (name,spec) in pairs(phases), n in spec.have_names
+    for (name,spec) in pairs(phases), n in getfield(spec, :have_names)
         haskey(inputs,n) || n in bound || throw(ArgumentError("missing input $n of the phase point $name"))
     end
     for state in states

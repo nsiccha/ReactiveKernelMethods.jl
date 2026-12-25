@@ -122,11 +122,11 @@ Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::Pure
     any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,), whole), (deps..., outputs...)) || out in deps, outputs) &&
         return nothing
     spec, types = getfield(kernel, :spec), getfield(kernel, :types)
-    given = Dict(_field_id(spec, spec.ports[h]) => i for (i, h) in enumerate(have))
+    given = Dict(_field_id(spec, getfield(spec, :ports)[h]) => i for (i, h) in enumerate(have))
     parts = MethodInstruction[]
     for (out, w) in zip(outputs, want)
-        id = _field_id(spec, spec.ports[w])
-        producers = [r for r in spec.graph.recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
+        id = _field_id(spec, getfield(spec, :ports)[w])
+        producers = [r for r in getfield(spec, :graph).recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
         length(producers) == 1 && !haskey(given, id) || return nothing
         recipe = only(producers)
         reads = sort!(unique!([get(given, _field_id(spec, v), 0) for v in recipe.inputs]))

@@ -487,7 +487,7 @@ end
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
     ctx = s.source
-    have = spec.have_names
+    have = getfield(spec, :have_names)
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
     actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))
@@ -515,9 +515,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             ids[id] = _free_slot(ctx, Symbol(name, :_, port))
         end
         for port in sources
-            _source_slot(ctx, ids[_field_id(spec, spec.ports[port])])
+            _source_slot(ctx, ids[_field_id(spec, getfield(spec, :ports)[port])])
         end
-        slot(port) = ids[_field_id(spec, spec.ports[port])]
+        slot(port) = ids[_field_id(spec, getfield(spec, :ports)[port])]
         _attach_kernel!(ctx, spec, (; (slot(port) => f for (port, f) in bindings)...); names=ids, prefix=name)
         ctx.instances[key] = _phase_record(spec, ids, first.(bindings))
     else
@@ -671,8 +671,8 @@ Base.@nospecializeinfer function _kernel_outward(scope, actual::Dict{Symbol,Any}
 end
 
 function _phase_record(spec, names, bound)
-    ports = filter(n -> n ∉ bound, unique([spec.have_names; spec.port_order]))
-    NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, spec.ports[n])], Tuple(ports)))
+    ports = filter(n -> n ∉ bound, unique([getfield(spec, :have_names); getfield(spec, :port_order)]))
+    NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, getfield(spec, :ports)[n])], Tuple(ports)))
 end
 
 # In a state's equations, `b = a` names the same phase point again, while
