@@ -2624,7 +2624,7 @@ end
     @test startswith(text, "ArgumentError: `turns` assigns `factor`, the name of one of its arguments, in `factor = 2.0`, and " *
         "nothing else in it reads `factor` after that")
     @test endswith(text, "The method takes the result of a routine that stands in place of another, and no argument back. Read " *
-        "`factor` after that line, in the call of `next` or in what the routine returns, or leave the line out.")
+        "`factor` after that line, in the call of `next` or in what the routine returns, or leave the assignment out.")
 
     # Where the method calls the routine under `only_saves_work`, it writes no field of its own either: the
     # count would differ between the targets that test the guard and those that do not, and a method whose
@@ -3728,6 +3728,22 @@ end
     step_size = next(z; step_size, max_iterations, tolerance)
     return true
 end
+# As the words advise there: the call stays, and the assignment alone is gone.
+@kernel kept_step!(z; step_size, max_iterations, tolerance) = begin
+    step_size = step_size / 2
+    next(z; step_size, max_iterations, tolerance)
+    return true
+end
+# A line that gives another name its value too, and one whose right side is more than the call of `next`. Without
+# either of them more than the lost value would be gone.
+@kernel paired_step!(z; step_size, max_iterations, tolerance) = begin
+    shorter, step_size = step_size / 2, 0.0
+    return next(z; step_size=shorter, max_iterations, tolerance)
+end
+@kernel counted_step!(z; step_size, max_iterations, tolerance) = begin
+    max_iterations = 2 * next(z; step_size, max_iterations, tolerance)
+    return true
+end
 
 rm_joint(q, control) = (-dot(q, q) / 2, -q)
 function rm_geometry(q, control)
@@ -3776,14 +3792,21 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         "which is not its own and which the routine it replaces does not write",
         refusal(bindings=(; generalized_leapfrog! = loud_step!)))
     # An argument that it assigns and loses is refused, with the line that loses it and what such a routine can do.
-    for (step, name, line) in ((forgetful_step!, "forgetful_step!", "step_size = step_size / 2"),
-            (mistaken_step!, "mistaken_step!", "step_size = next(z; step_size, max_iterations, tolerance)"))
+    # The words say to leave the assignment out where that loses nothing else, and to keep a call of `next`.
+    called = "next(z; step_size, max_iterations, tolerance)"
+    for (step, name, argument, line, out) in (
+            (forgetful_step!, "forgetful_step!", "step_size", "step_size = step_size / 2", ", or leave the assignment out."),
+            (mistaken_step!, "mistaken_step!", "step_size", "step_size = $called",
+                ", or leave the assignment out and keep the call `$called`."),
+            (paired_step!, "paired_step!", "step_size", "(shorter, step_size) = (step_size / 2, 0.0)", "."),
+            (counted_step!, "counted_step!", "max_iterations", "max_iterations = 2 * $called", "."))
         text = refusal(bindings=(; generalized_leapfrog! = step))
-        @test startswith(text, "ArgumentError: `$name` assigns `step_size`, the name of one of its arguments, in `$line`, and " *
-            "nothing else in it reads `step_size` after that")
-        @test endswith(text, "Read `step_size` after that line, in the call of `next` or in what the routine returns, or " *
-            "leave the line out.")
+        @test startswith(text, "ArgumentError: `$name` assigns `$argument`, the name of one of its arguments, in `$line`, and " *
+            "nothing else in it reads `$argument` after that")
+        @test endswith(text, "Read `$argument` after that line, in the call of `next` or in what the routine returns$out")
     end
+    # With the call kept, the step is the one of half the size.
+    @test run!(build(0.125, 3; bindings=(; generalized_leapfrog! = kept_step!))) == replaced
 end
 
 # ---- Case 3: another step-size rule for the warm-up ------------------------

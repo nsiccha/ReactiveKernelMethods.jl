@@ -5970,6 +5970,41 @@ end
 end
 end
 
+# A module with a function of its own named `next`. Each round reads `total` for its own next value alone, so the sum is
+# lost, as in `told.total!`. `next` is no update here, and nothing keeps what it is told.
+module UpdateSyntaxNext
+using ReactiveKernelMethods: @kernel
+next(total, x) = total + x
+@kernel gather!(total, terms) = begin
+    for i in eachindex(terms)
+        total = next(total, terms[i])
+    end
+end
+@kernel gather_while!(total, terms) = begin
+    k = 1
+    while k <= 2
+        total = next(total, terms[k])
+        k += 1
+    end
+end
+@kernel told(a, xs) = begin
+    gather_here!(total, terms) = begin
+        for i in eachindex(terms)
+            total = next(total, terms[i])
+        end
+    end
+    gathers!() = begin
+        gather!(a, xs)
+    end
+    gathers_while!() = begin
+        gather_while!(a, xs)
+    end
+    gathers_here!() = begin
+        gather_here!(a, xs)
+    end
+end
+end
+
 module UpdateSyntaxPlain
 quadratic(q) = (-sum(abs2, q) / 2, -q)
 energy(q, p) = sum(abs2, p) / 2 - quadratic(q)[1]
@@ -9875,6 +9910,10 @@ end
     # A name that another line gives is a value of the text, also where the module has a type under it.
     @test startswith(words(() -> R._refuse_absent(ctx, [typed, rule(:Float64)], [1, 0], [:half, :Float64])), "cannot infer " *
         "sampler layout for half, Float64: the build knows no shape for the result of `Float64 = widened(ends, scale)`")
+    # And so is a name that a text of the state assigns, where the update that is built does not come to that line.
+    push!(facts.assigned, :Float64)
+    @test startswith(words(() -> R._refuse_absent(ctx, [typed], [1], [:Float64])), "cannot infer sampler layout for Float64: ")
+    delete!(facts.assigned, :Float64)
     @test !any(occursin('#', words(f)) for f in (() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept)]),
         () -> R._refuse_absent(ctx, [rule(slot(:kept))], [0], absent)))
     # The other refusals that name a quantity ask the same. One of them, of a value whose field the method writes:
@@ -10121,6 +10160,21 @@ end
             "state's own, under another name than the argument's; or have the update handed the state that holds the value, " *
             "and write through a dot, as in `s.$argument = ...`.", text)
     end
+    # A function of the author's own named `next` is a function as any other: a sum that a loop makes with it is lost too.
+    @testset "$name" for (name, update, index) in ((:gathers!, "gather!", "i"), (:gathers_while!, "gather_while!", "k"),
+            (:gathers_here!, "gather_here!", "i"))
+        @test_throws "`$update` assigns `total`, the name of one of its arguments, in `total = next(total, terms[$index])`, and " *
+            "nothing else in it reads `total` after that" compile_state_transition(UpdateSyntaxNext.told, name,
+            (; a=1.0, xs=[1.0, 2.0]); outputs=(:a,))
+    end
+    # Where a routine stands in place of another, `next` is the routine it replaces. That one may keep what it is told,
+    # so what the next round hands it is not lost.
+    rounds = :(for i in 1:2
+        total = next(z, total)
+    end)
+    unread(layered) = first(ReactiveKernelMethods._kr_unread(:go!, [:z, :total], rounds, @__MODULE__, LineNumberNode(1), layered))
+    @test first(unread(false)) === :total
+    @test isnothing(unread(true))
     # Built: the name is read after the assignment, in the next round of a loop, or in an arm that the build
     # cuts; the update returns it; or it is handed the state whole, and the write arrives.
     @testset "$name" for (name, expected) in ((:uses!, 20.0), (:rounds!, 8.0), (:cuts!, 6.0), (:gives!, 2.0),
