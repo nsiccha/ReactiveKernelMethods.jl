@@ -207,12 +207,14 @@ defined_below(x) = 3x
 end
 # One choice that the run decides, and behind it three that the build decides, side by side and inside an arm of the
 # first. The arms that the build cuts call a function that nothing defines, so a method is built only where the build
-# has decided all three.
+# has decided all three. The first line of each starts `y`, since the build has no shape for a choice of the run.
 @kernel armed_behind(x, up) = begin
     beside!() = begin
+        y = zero(x)
         y = (up ? x : -x) + (near ? 1.0 : never_bound(x)) + (mid ? 2.0 : never_bound(x)) + (far ? 4.0 : never_bound(x))
     end
     within!() = begin
+        y = zero(x)
         y = up ? x + (near ? 1.0 : never_bound(x)) + (mid ? 2.0 : never_bound(x)) + (far ? 4.0 : never_bound(x)) : x
     end
 end
