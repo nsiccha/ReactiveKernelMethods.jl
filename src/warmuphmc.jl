@@ -1046,11 +1046,13 @@ _whmc_root_key(_, key) = key
 # - `density` says that the call shown has a log density, which needs its
 #   backend with every prototype.
 # - `owed` is a sentence for a call that the method refuses for its target
-#   next, in the words of that refusal.
+#   next. It says what that refusal says, and it names the call that was
+#   refused: an answer may show a call with a target just before the sentence,
+#   and "this call" would read as the call shown.
 function _frame_target(gradient_given::Bool, density_given::Bool)
     owed = gradient_given != density_given ? "" :
         ". Give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, " *
-        (density_given ? "and not as both" : "and this call has neither")
+        (density_given ? "and not as both" : "and the call that was refused has neither")
     (; keyword=density_given ? "logdensity" : "value_and_gradient", density=density_given, owed)
 end
 const _BACKEND_LOADED = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
