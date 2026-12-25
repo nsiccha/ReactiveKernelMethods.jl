@@ -446,10 +446,11 @@ each with what to write. No default of a keyword changes.
   built as it was. No text has the form. Outside the tests Julia's parser
   finds one call of an update on a name with a dot, in this package or in
   PreWarmupHMC: `refresh_momentum!!(state.init; rng)` in
-  `docs/examples/archived_nuts_kernel.jl`, the text of the archived compiler
-  that the page on HMC shows a part of and that nothing builds. It is a free
-  update on a phase point that the state was given, and no state that
-  another holds. The tests have no such call on a state that is held so.
+  `docs/examples/archived_nuts_kernel.jl`, a NUTS text that was written for
+  the archived compiler, which the page on HMC shows a part of and which
+  nothing builds. It is a free update on a phase point that the state was
+  given, and no state that another holds. The tests have no such call on a
+  state that is held so.
   Through what the package exports, a state comes to be held in place of
   another by the warm-up's `step_size_rule` alone, in a text of the package:
   the `bindings` of a compiled transition take no state. `kernel_method`,
