@@ -4772,11 +4772,11 @@ end
         "depth of 7, and `weights` is given as `(:own,)` with 5 entries in `inputs`.", said)
     @test occursin("say so when the method is built, as `axes=(; weights=(:dimension,))`", said)
     # An example of one entry: the field has one entry in every state, and `axes` gives it the array's size.
-    kept = "of this NUTS method keeps the size that it had at the examples given to its builder, where axis 1 of the input "
+    kept = "of this NUTS method keeps the size that it had at the examples given to its builder, where axis "
     narrow = built(over_edges, (; edges=zeros(1)))
     @test size(read!(first(ran(narrow, (; edges=[0.1]))), :over)) == (1,)
     said = message(() -> ran(narrow, (; edges=[0.1, 0.2, 0.3])))
-    @test occursin(kept * "`edges` had 1 entry. The value given here has 3 there. Build the method with " *
+    @test occursin(kept * "1 of the input `edges` had 1 entry. The value given here has 3 there. Build the method with " *
         "`axes=(; edges=(:own,))`, or with an example that has more entries there", said)
     wide = built(over_edges, (; edges=zeros(1)); axes=(; edges=(:own,)))
     @test size(read!(first(ran(wide, (; edges=[0.1, 0.2, 0.3]))), :over)) == (3,)
@@ -4789,9 +4789,11 @@ end
     @test read!(state, :shifted) ≈ sum(vec(given.table) .+ given.offsets) * off
     joins = built(joins_tables, (; table=zeros(2, 3), offsets=zeros(6)))
     @test read!(first(ran(joins, (; table=ones(2, 3), offsets=ones(6)))), :joined) == fill(2.0, 6)
+    # The table of `given` has 2 rows, as the example has, and 2 columns where the example has 3. So the state stops
+    # at axis 2, and the words say which axis and both numbers.
     said = message(() -> ran(joins, given))
-    @test occursin("the field `joined` " * kept, said)
-    @test occursin("Build the method with examples of the sizes that are given here", said)
+    @test occursin("the field `joined` " * kept * "2 of the input `table` had 3 entries. The value given here has 2 there. " *
+        "Build the method with examples of the sizes that are given here", said)
     # What `axes` itself may say.
     takes = "It takes a tuple with one word for each axis: `:dimension` for the length of the position, `:max_depth` for the " *
         "depth limit, or `:own` for a size of the array's own"
