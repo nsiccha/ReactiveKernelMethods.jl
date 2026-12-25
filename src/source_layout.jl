@@ -122,13 +122,31 @@ function _record_layout!(s, name::Symbol, @nospecialize(value))
         value = _kept_example(value, name in s.entries)
     end
     if haskey(layouts, name)
-        _same_layout(layouts[name], value) || throw(ArgumentError(
-            "inconsistent sampler layout for $name: $(typeof(layouts[name])) and $(typeof(value)) must agree in type and array axes"))
+        _same_layout(layouts[name], value) || throw(ArgumentError(_layouts_apart_said(s, name, layouts[name], value)))
         return false
     end
     layouts[name] = value
     s.types[name] = typeof(value)
     true
+end
+# Two layouts of `name` that do not agree. The results of a function together have a name of the build's own and are a
+# tuple of the results that the text names (`_layout_tuple`). There the words are about the first result that differs,
+# by the name that the text has for it, and by its name in the function where the text has none (`_listed`).
+@noinline function _layouts_apart_said(s, name::Symbol, @nospecialize(held), @nospecialize(value))
+    said = _listed_or_value(s, name)
+    rules = s.layouts.rules
+    at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
+    parts = isnothing(at) ? () : rules[at].inputs
+    if held isa Tuple && value isa Tuple && length(parts) == nfields(held) == nfields(value)
+        i = findfirst(i -> !_same_layout(getfield(held,i), getfield(value,i)), 1:length(parts))
+        if !isnothing(i)
+            held, value, listed = getfield(held,i), getfield(value,i), _listed(s, parts[i])
+            called = findfirst(rule -> rule.outputs == (name,) && !isnothing(_named_results(rule)), rules)
+            said = !isnothing(listed) ? listed : isnothing(called) ? _listed_or_value(s, parts[i]) :
+                "the result `$(_named_results(rules[called]).fields[i])` of `$(rules[called].infer.name)`"
+        end
+    end
+    "inconsistent sampler layout for $said: $(typeof(held)) and $(typeof(value)) must agree in type and array axes"
 end
 # The example of `name` as it was given, for another name that takes it over: with Julia's own row in it.
 _given_example(layouts::_SourceLayouts, name::Symbol) = haskey(layouts.rows, name) ? layouts.rows[name] : layouts.values[name]
@@ -368,6 +386,7 @@ function _listed(s, n::Symbol)
     name = String(_text_name(s, n))
     occursin('#', name) ? nothing : name
 end
+_listed_or_value(s, n::Symbol) = something(_listed(s, n), "a value that has no name in the text")
 # The first of the `absent` names that is a type in the module of an equation which reads it, and that equation as its
 # text has it; or nothing. The front end makes a quantity of every name in an equation beside those of the functions that
 # it calls (`_src_operands`), so `zero(Float64)` waits for a value of `Float64`. A name that another line gives, or that
@@ -435,7 +454,7 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
     result === _unknown_layout && return
     values = length(rule.outputs) == 1 ? (result,) : result
     values isa Tuple && length(values) == length(rule.outputs) ||
-        throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
+        throw(DimensionMismatch("sampler layout result for " * join((_listed_or_value(s, n) for n in rule.outputs), ", ")))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
         haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s,n)

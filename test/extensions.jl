@@ -1998,6 +1998,11 @@ reach_of(ends) = maximum(ends.a) - minimum(ends.x)
     low = sort(x)
     high = sort(2 .* x)
 end
+# The same results, whose shapes the build finds itself.
+@kernel scaled_ends(x) = begin
+    low = 3 .* x
+    high = 2 .* x
+end
 @kernel handed_on(x, shape) = begin
     value = shape(x)
 end
@@ -2147,8 +2152,8 @@ end
     # words say that it has no name. A result that an equation reads by its name is said with the dot. Each text is
     # held by the whole message, so no name that the build made stands in it, and no number of the session.
     opaque = u -> 2 .* u
-    stopped(state, update, inputs, outputs, bindings) = try
-        compile_state_transition(state, update, inputs; outputs, bindings)
+    stopped(state, update, inputs, outputs, bindings; more...) = try
+        compile_state_transition(state, update, inputs; outputs, bindings, more...)
         "a method was built"
     catch err
         err isa ArgumentError ? err.msg : rethrow()
@@ -2183,6 +2188,14 @@ end
     @test endswith(by_name(:called!), chopprefix(named("", "mine = parted(x)", start_line("In the text of `least`", "mine")),
         "cannot infer sampler layout for "))
     @test by_name(:handed!) == stop("r.low, r.high", "shape(x)", "name")
+    # An example of the results that does not fit the shapes which the build finds itself: the words name the result that
+    # differs as the text has it, or by its name in the function.
+    known = PureKernel(scaled_ends; have=(:x,), want=(; low=:low, high=:high))
+    @testset "an example that does not fit: `$state`" for (state, name) in ((shapeless_record, "r.high"),
+            (shapeless_places, "b"), (shapeless_fields, "the result `high` of `parted`"))
+        @test stopped(state, :go!, (; x), (:x,), (; parted=known); hints=(; parted=(; low=x, high=[1, 2, 3]))) ==
+            "inconsistent sampler layout for $name: Vector{Int64} and Vector{Float64} must agree in type and array axes"
+    end
     # Each way out builds, and the method has Julia's value.
     ends = (; low=sort(x), high=sort(2 .* x))
     @testset "a way out for the results of a function that names them: `$state`, `$update`" for (state, update, more, expected) in (

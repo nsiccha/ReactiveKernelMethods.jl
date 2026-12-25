@@ -434,7 +434,8 @@ Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
 `r.value`, `(; value, slope) = f(x)` names them, and `value, slope = f(x)`
 takes them in that order. An equation `r = f(x)`, of the state or of a pure
-kernel that is given `f`, holds them as a named tuple.
+kernel that is given `f`, holds them as a named tuple, and an equation
+`value, slope = f(x)` takes them in that order too.
 A kernel that the calling module defines is the same thing in an update as
 that kernel given in `bindings`: a name is looked up in `bindings` first and
 in the module second, and the several results of such a kernel are a record

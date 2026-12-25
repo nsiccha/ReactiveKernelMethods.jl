@@ -669,6 +669,14 @@ What each of the last nine of the same list meets is counted in its section.
     `r_low, r_high = f(x)`.
   - Every other equation that it shows is as before, and so are the two ways
     out for it.
+- **Words: the stop of two shapes that do not agree** names a value as the
+  stop of a name without a shape does. For a function among the equations of
+  a state that names its results, with an example in `hints` that does not
+  fit the shapes which the build finds itself, it names the result that
+  differs: "inconsistent sampler layout for r.high: Vector{Int64} and
+  Vector{Float64} must agree in type and array axes" for `r = f(x)`, where
+  it said "for r_high", and "for the result `high` of `f`" for `(; low,
+  high) = f(x)`.
 - **The stop of a name without a shape names ways out that build for a
   function that names its results.** With `r = f(x)`, an example of each
   result does it, wherever the line stands: `hints=(; f=(; low=value,
@@ -710,11 +718,13 @@ What each of the last nine of the same list meets is counted in its section.
   method without `!`; the stop of a name without a shape for an own name, a
   kept argument, a value of an expression and a result of two `return`s;
   both ways out for an own name of a method without `!`, the earlier line
-  and the example in `hints`; and the form that the stop of values taken by their place names in a method
-  without `!` of a state which has those names. For the last three: an own
-  name of a method without `!` that is given a transposed vector, a result
-  of two `return`s that is one, and the function that finds the equation
-  which does not fit other sizes, asked by itself.
+  and the example in `hints`; the whole message of the stop of two shapes
+  that do not agree, for three texts; and the form that the stop of values
+  taken by their place names in a method without `!` of a state which has
+  those names. For the last three: an own name of a method without `!` that
+  is given a transposed vector, a result of two `return`s that is one, and
+  the function that finds the equation which does not fit other sizes, asked
+  by itself.
 
 ### A function that names one result, and two results that an equation takes by their place
 
