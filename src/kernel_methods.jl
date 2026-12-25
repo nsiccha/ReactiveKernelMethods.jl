@@ -4468,11 +4468,11 @@ function _kr_kernel(given, def, __source__, __module__)
     layered = first.(replaces)
     # The names of the state, which every method reads as quantities: its inputs, and what an equation or a method
     # gives a value. An argument of a method is none, and neither is a name that a method without `!` owns.
-    given = _given_names!(Set{Symbol}((pos...,keywords...)),equations)
+    state_names = _given_names!(Set{Symbol}((pos...,keywords...)),equations)
     for d in defs
         _kr_owns(d,layered) && continue
         arguments, options, _ = _kr_signature(first(d.args).args[2:end],"kernel argument")
-        union!(given,setdiff!(_given_names!(Set{Symbol}(),last(d.args)),arguments,options))
+        union!(state_names,setdiff!(_given_names!(Set{Symbol}(),last(d.args)),arguments,options))
     end
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
@@ -4488,7 +4488,7 @@ function _kr_kernel(given, def, __source__, __module__)
     foreach(n -> carried[n] = "given by an equation of the state",_state_fields(equations,(),inputs))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered),
-            layered=first(first(x.args).args) in layered,fields=given)) for x in defs)...))
+            layered=first(first(x.args).args) in layered,fields=state_names)) for x in defs)...))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records([last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
     fields = _state_fields(equations,defs,inputs,layered)
