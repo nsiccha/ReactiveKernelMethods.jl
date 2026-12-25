@@ -216,7 +216,11 @@ end
             step = read!(state, :step_size)
             threshold = read!(state, :log_acceptance_threshold)
             p = search_momentum(number, q, inverse_mass)
-            @test read!(state, :phase) == 1
+            # The round of a search also takes its one evaluation, which starts a transition. A transition
+            # that ends in that evaluation is a draw where the limit is 0, and the chain then samples.
+            kept = read!(state, :draw_index)
+            @test kept == 0 || read!(state, :stepsize_adaptation_limit) == 0
+            @test read!(state, :phase) == (kept == 0 ? 1 : 3)
             @test read!(state, :initial_step) == step
             @test step != 1
             @test trial_ratio(g, q, p, inverse_mass, step) >= threshold
@@ -232,7 +236,12 @@ end
             @test read!(state, :phase) == 2
             round!(state)
             step = searched!(state, 0, start, ones(d))
+            # The step sizes of the chain's last two window ends, which the judgment of collapsed step sizes
+            # compares. A new chain has no window end.
+            window_steps(state) = (read!(state, :window_step), read!(state, :previous_window_step))
+            @test all(isnan, window_steps(state))
             for restart in 1:3
+                shown = window_steps(state)
                 # Up to the restart the chain keeps the step size of its search. With a limit of 1 the first
                 # transition of the epoch reads the step size to keep, and no update has run before it.
                 reached, steady = advance!(state -> read!(state, :restarts) == restart, state, step)
@@ -243,11 +252,18 @@ end
                 @test read!(state, :phase) == 2
                 @test !read!(state, :in_transition)
                 @test read!(state, :epoch_transitions) == 0
+                # The window end of a restart leaves the two step sizes as they are: the step size of that
+                # end is the one of the search to come, as WarmupHMC publishes it. Moved up at the window
+                # end, both would be the step size before the restart, and the judgment between the two
+                # rounds would decide on one step size.
+                @test isequal(window_steps(state), shown)
                 q, inverse_mass = copy(read!(state, :position)), copy(read!(state, :inverse_mass))
                 number = read!(state, :transitions) + restart
                 round!(state)
                 @test read!(state, :restarts) == restart
                 step = searched!(state, number, q, inverse_mass)
+                # The search moves the two up: its own step size, and the one of the window end before.
+                @test isequal(window_steps(state), (step, shown[1]))
             end
             # Every transition draws under a key of its own, also after a search that took a number: the
             # transition under way is step `transitions + restarts`.
