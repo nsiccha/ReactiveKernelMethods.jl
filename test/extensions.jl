@@ -2471,14 +2471,14 @@ end
     R._run!(once, paced.method.body)
     @test read!(once, :paced_epoch) == read!(once, :epoch_transitions) > 0
     @test read!(once, :paced_restarts) == read!(once, :restarts) == 0
-    # A zero is also what a field has that nothing wrote. A chain that starts with a count of 3 keeps it through
+    # A zero is also what a field has that nothing wrote. A chain that starts with a count of 9 keeps it through
     # this round, which compares the count with the copy it takes at its start and adds to it at a window's end
-    # alone, and the observer has that 3.
-    later = warmuphmc_state(paced, merge(prototype, (; restarts=3)); key=UInt64(5), position=[0.25, -0.5],
+    # alone, and the observer has that 9. It is no count of trees either: 8 evaluations begin at most 8.
+    later = warmuphmc_state(paced, merge(prototype, (; restarts=9)); key=UInt64(5), position=[0.25, -0.5],
         inverse_mass=ones(2))
     R._run!(later, paced.method.body)
     @test read!(later, :paced_epoch) == read!(later, :epoch_transitions) > 0
-    @test read!(later, :paced_restarts) == read!(later, :restarts) == 3
+    @test read!(later, :paced_restarts) == read!(later, :restarts) == 9
     # The tuple of names that the chains took is refused with the form to write.
     @test occursin("`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
         "it is a `Tuple{Symbol}`", refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
