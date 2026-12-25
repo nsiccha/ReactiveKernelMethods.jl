@@ -496,8 +496,9 @@ end
 
 # The centring frame is checked before the target, and its answers show a call. A caller who gave a log density is
 # shown `logdensity` there with its backend, and not `value_and_gradient`, which they do not have. A call with
-# neither keyword, or with both, is told so in the words of the refusal that it would meet next. Every answer
-# comes before a target is read.
+# neither keyword, or with both, is told what the refusal that it would meet next says. The sentence names the call
+# that was refused, because the answer may have just shown another call, which has a target. Every answer comes
+# before a target is read.
 @testset "the answers of the centring frame show the target that the caller gave" begin
     m, k = OneCellFunnel(1.5, 0.5), one_cell_kernels()
     data = one_cell_data(m)
@@ -509,7 +510,7 @@ end
     loaded = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
     backend = "`ad_backend` the backend that differentiates the log density, $loaded"
     either = ". Give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, "
-    neither, both = either * "and this call has neither", either * "and not as both"
+    neither, both = either * "and the call that was refused has neither", either * "and not as both"
     one_target(text) = !occursin("its target as", text)
 
     # A keyword that the frame replaced: each kind of prototype, with each target.
