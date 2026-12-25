@@ -28,8 +28,8 @@
 #
 # `===` between two values of the run is not decided here. Between two numbers
 # it is computed when the method runs, as Julia computes it: by their bits, so
-# `-0.0 === 0.0` is false and `NaN === NaN` is true. Between two arrays, or two
-# records, it is refused where the method is built (`_kernel_same_object`).
+# `-0.0 === 0.0` is false and `NaN === NaN` is true. Where the build does not
+# know both sides to be numbers it is refused (`_kernel_identity!`).
 #
 # Nothing else is. A `Bool` or an integer of a table that `constants` does not
 # name is a value of the run, and its branch has both arms. So is every name
@@ -486,52 +486,273 @@ function _kr_leaves(c)
 end
 
 # ---- `a === b` that the build does not decide ------------------------------------
+#
+# Julia's `===` asks of two numbers whether they are of one type and have the same bits, and of two arrays or two
+# records whether they are one object. A run can say the first. A kernel text has no answer to the second: every value
+# is a copy here, so `v = w` gives `v` an array of its own where Julia hands on the same one. So `===` and `!==` are
+# built between two numbers alone, and are refused everywhere else.
+#
+# A record is known where the equation is built, and is refused there (`_kernel_compares_records`). Any other side is
+# asked for its example, by a rule of the layouts that has no result (`_IdentityRule`): it waits for the examples of
+# the names in both sides, wherever the equations that give them stand. A build without examples asks nothing of it.
+# That is the first of the two builds of a free update, which finds the fields that the update reads
+# (`_requested_fields`) and is never run. The second one asks.
 
-# The calls of `===` and `!==` between two names in the right side `x`, each as the code that asks the build what
-# the two names stand for (`_kernel_same_object`). A name or a field is asked for: what a call or an index gives
-# is a value of its own. Not inside a function or a comprehension, where a name can be the function's own.
-function _kr_same_object!(asked, x, env)
-    x isa Expr && x.head ∉ (:->, :generator, :comprehension, :typed_comprehension, :quote, :kr_map) || return asked
-    if x.head === :call && length(x.args) == 3 && first(x.args) in _IDENTITY_COMPARISONS
-        a, b = x.args[2], x.args[3]
-        # One name is one object in Julia and one value here: `w === w` holds in both.
-        _is_dotted_name(a) && _is_dotted_name(b) && a != b &&
-            push!(asked, _kr_call(:_kernel_same_object, env, QuoteNode(x), _kr_known(a, env), _kr_known(b, env)))
+# The functions of Base that hand an anonymous function the entries of what stands after it.
+const _OVER_ENTRIES = (:map, :sum, :prod, :maximum, :minimum, :any, :all, :count)
+
+# Every `a === b` in the right side `x`, with the anonymous functions and the generators that it stands in, the
+# outermost first. Each of these is the names that it binds and what they go over, or `nothing` where that is not known.
+function _identities!(found, x, caller, around=())
+    x isa Expr && x.head ∉ (:quote, :kr_map) || return found
+    inside(part, names, over) = _identities!(found, part, caller, (around..., (names, over)))
+    if x.head === :generator
+        term, condition, variables, ranges = _generator_parts(x)
+        names, over = _generator_names(x), all(v -> v isa Symbol, variables) ? ranges : nothing
+        inside(term, names, over)
+        inside(condition, names, over)
+        foreach(range -> _identities!(found, range, caller, around), ranges)
+        return found
+    elseif x.head === :->
+        return inside(x.args[2], _kr_own_names(x.args[1]), nothing)
     end
-    foreach(y -> _kr_same_object!(asked, y, env), x.args)
+    mapper = nothing
+    if x.head === :call
+        f = x.args[1]
+        f in _IDENTITY_COMPARISONS && length(x.args) == 3 && push!(found, (x, around))
+        given = filter(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
+        if f in _OVER_ENTRIES && length(given) >= 2 && Meta.isexpr(given[1], :->) &&
+                _layout_names_base(f, Dict{Symbol,Any}(), caller)
+            mapper = given[1]
+            inside(mapper.args[2], _kr_own_names(mapper.args[1]), given[2:end])
+        end
+    end
+    foreach(a -> a === mapper || _identities!(found, a, caller, around), x.args)
+    found
+end
+
+# The code that asks the build about every `a === b` in `rhs`, in front of the equation that holds it.
+#
+# Two kinds are not asked. No value of the run is `nothing`, `missing` or a `Symbol`, so a comparison with one that the
+# text writes is false whatever the other side is. And one name is one object in Julia and one value here, so
+# `w === w` holds in both.
+function _kr_identities(rhs, env, caller)
+    asked = Any[]
+    for (written, around) in _identities!(Any[], rhs, caller)
+        a, b = written.args[2], written.args[3]
+        any(x -> x isa QuoteNode || x === :nothing || x === :missing, (a, b)) && continue
+        a == b && _is_dotted_name(a) && continue
+        bound = Symbol[]
+        foreach(part -> append!(bound, first(part)), around)
+        outer(x) = _is_dotted_name(x) && _kr_root(x) ∉ bound
+        known(x) = outer(x) ? _kr_known(x, env) : x isa Number ? x : _src_ref(:_not_built)
+        (outer(a) || outer(b)) &&
+            push!(asked, _kr_call(:_kernel_compares_records, env, QuoteNode(written), known(a), known(b)))
+        # The two sides, and what the functions around them go over, with ports in the place of the quantities, as an
+        # equation has them (`_src_math`). The names of the functions called are all known before a port gets one.
+        names, ports, used, own = Any[], Symbol[], Set{Symbol}(bound), Symbol[]
+        operand(x) = (x = _kr_expr(x, env, caller, Tuple(own)); _src_globals!(used, x); x)
+        entries = Any[]
+        for (inner, over) in around
+            before = Tuple(own)
+            push!(entries, (Tuple(inner), isnothing(over) ? nothing : Any[operand(x) for x in over], before))
+            append!(own, inner)
+        end
+        sides = Any[operand(a), operand(b)]
+        ported(x, own) = _src_operands(x, names, ports, used, caller, own)
+        entries = Any[(inner, isnothing(over) ? nothing : Tuple(Any[ported(x, before) for x in over]))
+            for (inner, over, before) in entries]
+        sides = Any[ported(x, Tuple(own)) for x in sides]
+        push!(asked, _kr_call(:_kernel_identity!, env, QuoteNode(written), QuoteNode(Tuple(ports)), Expr(:tuple, names...),
+            QuoteNode(Tuple(sides)), QuoteNode(Tuple(entries)), caller))
+    end
     asked
 end
 
-# What the build knows the name to stand for, where that is of a kind that Julia compares by the object: the example
-# of an array, or a record, which a text writes in place as Julia writes a mutable object. `nothing` for a number,
-# for a value of the build, and where the equations written so far do not say what the name holds.
-Base.@nospecializeinfer function _object_held(s, @nospecialize(x))
-    x === () && return nothing                                  # a local, while collecting what an update can write
-    x isa Union{NamedTuple,Tuple} && return x
+# The names that the lowering made in `code` and what the author wrote in the place of each, told to the build ahead of
+# it. A text without `===` tells none.
+function _kr_told_written(texts, env, code)
+    isempty(texts) && return code
+    names, written = Symbol[], Any[]
+    for (name, text) in texts
+        push!(names, name)
+        push!(written, text)
+    end
+    Expr(:block, _kr_call(:_kernel_written!, env, QuoteNode(Tuple(names)), QuoteNode(Tuple(written))), code)
+end
+Base.@nospecializeinfer function _kernel_written!(s, @nospecialize(names::Tuple), @nospecialize(texts::Tuple))
+    written = s.source.build.frame.written
+    for i in 1:nfields(names)
+        written[getfield(names, i)::Symbol] = getfield(texts, i)
+    end
+    nothing
+end
+# `x` as the author wrote it: each name that the lowering made gives way to the text that it stands for.
+function _as_written(written::Dict{Symbol,Any}, @nospecialize(x))
+    x isa Symbol && return haskey(written, x) ? _as_written(written, written[x]) : x
+    x isa Expr || return x
+    args = Any[_as_written(written, a) for a in x.args]
+    x.head === :kr_at && return Expr(:ref, args...)
+    x.head === :call && args[1] in values(_DRAW_METHODS) || return Expr(x.head, args...)
+    # The syntax pass calls a draw by its form, as `randn(rng, length(x))`, with the stream and `x` after it.
+    stands = Dict{Symbol,Any}(:rng => args[2])
+    length(args) == 3 && (stands[:x] = stands[:n] = args[3])
+    _with_names(Meta.parse(String(args[1])), stands)
+end
+
+# The type of what a name stands for, `Any` where the equations written so far do not say it.
+Base.@nospecializeinfer function _known_type(s, @nospecialize(x))
     x isa Symbol && (x = _known_example(s, x))
-    x isa _Example && x.value isa Union{AbstractArray,NamedTuple,Tuple} ? x.value : nothing
+    x isa Union{_Built,_Example} && return typeof(x.value)
+    x isa Union{Number,NamedTuple,Tuple} ? typeof(x) : Any
+end
+
+# What `===` between two sides comes to. An abstract type can be a number too, as `Union{Int,Float64}` is.
+function _compared_kind(@nospecialize(T))
+    T === Union{} && return :unknown
+    T <: Number ? :number : T <: AbstractArray ? :array : T <: Union{NamedTuple,Tuple} ? :record :
+        isconcretetype(T) ? :other : :unknown
+end
+
+# The words that refuse `written`, whose sides are of the types `T` and `U`, or `nothing` for two numbers. `free` is a
+# name that the method does not have, for the advice, or `nothing` inside a function, where no line can stand before.
+function _identity_refused(written::Expr, @nospecialize(T), @nospecialize(U), free)
+    op, a, b = written.args
+    kinds = (_compared_kind(T), _compared_kind(U))
+    kinds === (:number, :number) && return nothing
+    said = _text_said(written)
+    if :array in kinds || :record in kinds
+        a_kind(kind) = kind === :array ? "an array" : kind === :record ? "a record" : kind === :number ? "a number" : "another value"
+        asks = kinds[1] !== kinds[2] ? "$(a_kind(kinds[1])) and $(a_kind(kinds[2]))" : "two $(kinds[1])s"
+        words = "`$said` asks whether $asks are one object, and a kernel text has no answer to that: every value is a copy " *
+            "here, so after `v = w` the two are equal and are not the same"
+        equal(x, y) = _text_said(Expr(:call, op in (:(===), :≡) ? :(==) : :(!=), x, y))
+        if kinds === (:record, :record)
+            part = _common_part(T, U)
+            return isnothing(part) ? words :
+                "$words. Compare what they hold, field by field, as in `$(equal(part(a), part(b)))`"
+        end
+        # An array is equal to no number and to no record, so there the words advise nothing.
+        return :number in kinds || :record in kinds ? words : "$words. Compare what they hold, as in `$(equal(a, b))`"
+    end
+    # The first side that is not known to be a number.
+    side, kind = kinds[1] === :number ? (b, kinds[2]) : (a, kinds[1])
+    shown = _text_said(side)
+    kind === :other && return "`$said`: `$op` is built between two numbers alone, and `$shown` is none"
+    words = "`$said`: `$op` is built between two numbers alone, and the build does not know here whether `$shown` is a number"
+    isnothing(free) || _is_dotted_name(side) ? words : "$words. Give it a name in a line before, as in `$free = $shown`, " *
+        "and compare `$free`: where the build has no shape for it, its refusal says how to give one"
+end
+# How to read the first field that two records have, or `nothing` where they share none.
+function _common_part(@nospecialize(T), @nospecialize(U))
+    isconcretetype(T) && isconcretetype(U) || return nothing
+    if T <: NamedTuple && U <: NamedTuple
+        theirs = _julia_names(fieldnames(U))
+        shared = filter(n -> n in theirs, _julia_names(fieldnames(T)))
+        return isempty(shared) ? nothing : x -> Expr(:., x, QuoteNode(first(shared)))
+    end
+    T <: Tuple && U <: Tuple && fieldcount(T) > 0 && fieldcount(U) > 0 ? x -> Expr(:ref, x, 1) : nothing
+end
+# A part of the text in the words of a refusal. Julia prints `c ? a : b` as an `if` of five lines.
+function _text_said(@nospecialize(x))
+    choices = Pair{String,String}[]
+    function named(y)
+        y isa Expr || return y
+        y = Expr(y.head, Any[named(a) for a in y.args]...)
+        Meta.isexpr(y, :if, 3) && !any(a -> Meta.isexpr(a, :block), y.args) || return y
+        push!(choices, "choice_$(length(choices) + 1)_of_the_text" => "($(y.args[1]) ? $(y.args[2]) : $(y.args[3]))")
+        Symbol(first(last(choices)))
+    end
+    said = _statement_said(named(x))
+    for (name, choice) in Iterators.reverse(choices)
+        said = replace(said, name => choice)
+    end
+    said
+end
+
+# `a === b` where one of the two names stands for a record of several quantities. That is no value of an equation, so
+# it is refused before the equation is built. A named tuple in one quantity has an example, as an array has.
+Base.@nospecializeinfer function _kernel_compares_records(s, written::Expr, @nospecialize(a), @nospecialize(b))
+    record(x) = x isa Union{NamedTuple,Tuple} && x !== ()       # `()` is a local, while collecting what an update can write
+    record(a) || record(b) || return nothing
+    written = _as_written(s.source.build.frame.written, written)
+    throw(ArgumentError(_identity_refused(written, _known_type(s, a), _known_type(s, b), nothing)))
 end
 
 """
-`a === b` or `a !== b` between two names, where the equation that holds it is built.
+Ask of `a === b` or `a !== b` whether both sides are numbers, once the build has an example of every name in them.
 
-Julia asks of two arrays, and of two records, whether they are one object. A kernel text has no answer to that:
-every value is a copy here, so `v = w` gives `v` an array of its own where Julia hands on the same one. Such a
-comparison is refused where the build knows both names to be arrays, or both to be records. Two numbers are compared
-when the method runs, by their bits, and the two operators have Julia's meaning there.
+`written` is the comparison as the text has it. `sides` are its two sides with `ports` in the place of the quantities
+`names`, and `around` the functions that it stands in, each with its own names and what they go over.
 """
-Base.@nospecializeinfer function _kernel_same_object(s, written::Expr, @nospecialize(a), @nospecialize(b))
-    held, other = _object_held(s, a), _object_held(s, b)
-    record(x) = x isa Union{NamedTuple,Tuple}
-    (held isa AbstractArray && other isa AbstractArray) || (record(held) && record(other)) || return nothing
-    equal = first(written.args) in (:(===), :≡) ? :(==) : :(!=)
-    # The first field of a record, where it has one: a record is compared by what its fields hold.
-    part(x) = record(held) && !isempty(held) ?
-        (held isa NamedTuple ? Expr(:., x, QuoteNode(first(keys(held)))) : Expr(:ref, x, 1)) : x
-    advised = Expr(:call, equal, part(written.args[2]), part(written.args[3]))
-    throw(ArgumentError("`$written` asks whether two $(record(held) ? "records" : "arrays") are one object, and a " *
-        "kernel text has no answer to that: every value is a copy here, so after `v = w` the two are equal and are " *
-        "not the same. Compare what they hold" * (record(held) ? ", field by field," : ",") * " as in `$advised`"))
+Base.@nospecializeinfer function _kernel_identity!(s, written::Expr, @nospecialize(ports::Tuple), @nospecialize(names::Tuple),
+        @nospecialize(sides::Tuple), @nospecialize(around::Tuple), author::Module)
+    ctx = s.source
+    isnothing(ctx.layouts) && return nothing
+    for i in 1:nfields(names)
+        # What is no quantity is refused where the equation reads it.
+        getfield(names, i) isa Symbol || return nothing
+    end
+    written = _as_written(ctx.build.frame.written, written)
+    free = isempty(around) ? :t : nothing
+    used = _syntax_names!(Set{Symbol}(), written)
+    while !isnothing(free) && (free in used || _declared(ctx, free))
+        free = Symbol(free, :_)
+    end
+    _layout_rule!(_IdentityRule(written, _julia_names(ports), sides, around, author, free), ctx, (), names)
+end
+
+struct _IdentityRule <: Function
+    written::Expr
+    ports::Vector{Symbol}
+    sides::Tuple
+    around::Tuple
+    author::Module
+    free::Union{Nothing,Symbol}
+end
+function (r::_IdentityRule)(examples)
+    env = _kernel_arguments(r.ports, examples)
+    for part in r.around
+        names, over = _julia_names(part[1]), part[2]
+        # An entry of an array of numbers, or an index. Every range is read before a name of this function is there.
+        entries = Any[]
+        for i in eachindex(names)
+            push!(entries, over isa Tuple && i <= nfields(over) ? _layout_range_entry(getfield(over, i), env, r.author) : _unknown_layout)
+        end
+        for i in eachindex(names)
+            env[names[i]] = entries[i]
+        end
+    end
+    refused = _identity_refused(r.written, _side_type(r.sides[1], env, r.author), _side_type(r.sides[2], env, r.author), r.free)
+    isnothing(refused) || throw(ArgumentError(refused))
+    ()
+end
+
+# The type of a side, `Any` where nothing says it. An example says it where the side has a layout, in the first pass or
+# in the second. A few sides have none in an equation and are known all the same: a choice whose arms are known, and
+# the result of a function by Julia's inference, which reads the function's code and does not run it.
+function _side_type(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    x = _strip_block(x)
+    found = _layout_expr(x, env, author)
+    found === _unknown_layout && (found = _layout_expr(x, merge(env, Dict{Symbol,Any}(_SECOND_PASS => true)), author))
+    found === _unknown_layout || return typeof(found)
+    x isa Expr || return Any
+    if x.head in (:if, :elseif) && length(x.args) == 3
+        T, U = _side_type(x.args[2], env, author), _side_type(x.args[3], env, author)
+        # An arm that is an array or a record is enough to refuse the choice.
+        return _compared_kind(T) in (:array, :record) ? T : _compared_kind(U) in (:array, :record) ? U : Union{T,U}
+    elseif x.head in (:&&, :||)
+        return _side_type(x.args[1], env, author) === Bool ? Union{Bool,_side_type(x.args[2], env, author)} : Any
+    elseif x.head in (:vect, :hcat, :vcat, :comprehension, :typed_comprehension)
+        return Array
+    elseif x.head === :call && x.args[1] isa Symbol && !haskey(env, x.args[1])
+        any(a -> Meta.isexpr(a, (:parameters, :kw, :..., :->, :generator)), x.args) && return Any
+        f = _layout_callee(author, x.args[1])
+        f isa Union{Function,Type} || return Any
+        T = Base.promote_op(f, Any[_side_type(a, env, author) for a in x.args[2:end]]...)
+        return T === Union{} ? Any : T
+    end
+    Any
 end
 
 # ---- The branch ----------------------------------------------------------------

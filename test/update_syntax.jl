@@ -1718,7 +1718,7 @@ end
 # Two arrays, and two records. Julia asks whether the two are one object. Every value is a copy in a kernel text, so
 # that has no answer there: `u = w` gives `u` an array of its own, where in Julia `u === w` holds after it. The
 # three comparisons with `===` or `!==` are refused where the method is built, and the words advise the comparison
-# of what the two hold, which the last three updates are.
+# of what the two hold, which the last three updates are. The two records share `n` alone, so the advice names it.
 const SAME_OBJECT = quote
     arrays!() = begin
         x = w === v ? 1.0 : 2.0
@@ -1757,6 +1757,158 @@ end
     $(SAME_OBJECT.args...)
     (; arrays!, copied!, records!, equal!, copied_differs!, fields_equal!)[update]()
     (x,)
+end
+
+# `===` where a side is no plain name, where a step stands after it, and inside a function or a generator. A text whose
+# two sides are numbers is built and has Julia's value. Beside each stands the same form with an array, which is refused.
+# The syntax pass puts names of its own in the place of `raised(n)`, and of `n` in front of `tick!()`. The words of a
+# refusal have the text as it is written here. Of `unsure` Julia's inference says nothing.
+unsure(a) = Base.inferencebarrier(a)
+const COMPARED = quote
+    raised(a) = begin
+        r = a + 1
+        return r
+    end
+    doubled(a) = begin
+        r = 2 .* a
+        return r
+    end
+    tick!() = begin
+        n += 1
+        return n
+    end
+    renew!() = begin
+        w = 2 .* w
+        return w
+    end
+    same_twice!(a, b) = begin
+        x = a === b ? 1.0 : 2.0
+    end
+    # Two numbers.
+    of_method!() = begin
+        x = raised(n) === u ? 1.0 : 2.0
+    end
+    before_step!() = begin
+        x = n === tick!() ? 1.0 : 2.0
+    end
+    of_function!() = begin
+        x = abs(v) === u ? 1.0 : 2.0
+    end
+    of_array!() = begin
+        x = sum(w) === 3u ? 1.0 : 2.0
+    end
+    chosen!() = begin
+        x = (flag ? u : v) === u ? 1.0 : 2.0
+    end
+    named_first!() = begin
+        t = unsure(u)
+        x = t === u ? 1.0 : 2.0
+    end
+    in_sum!() = begin
+        x = sum(a -> a === u ? 1.0 : 0.0, w)
+    end
+    in_any!() = begin
+        x = any(a -> a === u, w) ? 1.0 : 2.0
+    end
+    in_generator!() = begin
+        x = sum(a for a in w if a !== u)
+    end
+    # One name on both sides, and `nothing` as a side of a value of the run.
+    itself!() = begin
+        x = w === w ? 1.0 : 2.0
+    end
+    never_nothing!() = begin
+        flag = u === nothing
+        x = flag ? 1.0 : 2.0
+    end
+    # An array on a side, or a side of which the build knows nothing.
+    of_method_array!() = begin
+        x = doubled(w) === y ? 1.0 : 2.0
+    end
+    before_step_array!() = begin
+        x = w === renew!() ? 1.0 : 2.0
+    end
+    of_function_array!() = begin
+        x = identity(w) === w ? 1.0 : 2.0
+    end
+    chosen_array!() = begin
+        x = (flag ? w : y) === w ? 1.0 : 2.0
+    end
+    with_number!() = begin
+        x = w === u ? 1.0 : 2.0
+    end
+    unknown!() = begin
+        x = unsure(u) === u ? 1.0 : 2.0
+    end
+    in_sum_array!() = begin
+        x = sum(a -> w === y ? 1.0 : 0.0, w)
+    end
+    in_any_array!() = begin
+        x = any(a -> w === y, w) ? 1.0 : 2.0
+    end
+    in_generator_array!() = begin
+        x = sum(a for a in w if w !== y)
+    end
+    handed_twice!() = begin
+        same_twice!(w, w)
+    end
+end
+@eval @kernel compared(n, u, v, w, y, flag, x) = begin
+    $(COMPARED.args...)
+end
+@eval function julia_compared(update, n, u, v, w, y, flag, x)
+    $(COMPARED.args...)
+    (; of_method!, before_step!, of_function!, of_array!, chosen!, named_first!, in_sum!, in_any!, in_generator!, itself!,
+        never_nothing!, of_method_array!, before_step_array!, of_function_array!, chosen_array!, with_number!, unknown!,
+        in_sum_array!, in_any_array!, in_generator_array!, handed_twice!)[update]()
+    x
+end
+# A side that is the result of a function of `bindings`, which the build calls in an equation of its own.
+@kernel compared_bound(u, v, w, x) = begin
+    number!() = begin
+        x = 2.0
+        if given(u) === v
+            x = 1.0
+        end
+    end
+    array!() = begin
+        x = 2.0
+        if given(w) === w
+            x = 1.0
+        end
+    end
+end
+# An equation of a state that stands before the one which gives `late`: the build has no example of `late` there yet.
+@kernel compared_late(u, x) = begin
+    same = u === late
+    late = 2u
+    read!() = begin
+        x = same ? 1.0 : 2.0
+    end
+end
+@kernel compared_late_arrays(w, x) = begin
+    same = w === late
+    late = 2 .* w
+    read!() = begin
+        x = same ? 1.0 : 2.0
+    end
+end
+# A free update is built twice: once from types alone, where the build knows nothing of a computed name, to find the
+# fields that it reads, and once with examples.
+@kernel two_sides(a, b, w) = begin
+    total = a + b + sum(w)
+end
+@kernel compares_numbers!(z; limit) = begin
+    t = abs(limit)
+    z.a = z.b === t ? 1.0 : 2.0
+end
+@kernel compares_arrays!(z; limit) = begin
+    t = limit .* z.w
+    z.a = z.w === t ? 1.0 : 2.0
+end
+@kernel compares_no_object!(z; limit) = begin
+    t = abs(limit)
+    z.a = z.b == t ? 1.0 : 2.0
 end
 
 # ---- a name that an update assigns is a value of the run -------------------
@@ -4424,7 +4576,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # Two arrays, and two records (0.1.97): `===` and `!==` are refused where the method is built. Julia's answers
     # for the three texts: two equal arrays are two objects, a name assigned from an array is that array, and two
     # records are two objects. What the words advise is built, and gives Julia's value.
-    objects = (; w=[1.0, 2.0], v=[1.0, 2.0], m=(; n=1.0), q=(; n=1.0), x=0.0)
+    objects = (; w=[1.0, 2.0], v=[1.0, 2.0], m=(; k=2.0, n=1.0), q=(; n=1.0), x=0.0)
     object(update) = owned(S.same_object, update, objects, (:x,))
     julia_object(update) = S.julia_same_object(update, [1.0, 2.0], [1.0, 2.0], S.BesideRecord(1.0), S.BesideRecord(1.0), 0.0)
     @test julia_object(:arrays!) == (2.0,)
@@ -4442,6 +4594,55 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test only(values(run!(s))) == value
         @test only(values(transition!(prepare_julia(s)))) == value
     end
+    # The same where a side is no plain name, before a later step, and inside a function or a generator. Every text runs
+    # in plain Julia, and the ones with two numbers are built and give the same value.
+    compared_inputs = (; n=3.0, u=4.0, v=-4.0, w=[4.0, 8.0], y=[4.0, 8.0], flag=true, x=0.0)
+    compared(update; more...) = compile_state_transition(S.compared, update, compared_inputs; outputs=(:x,), more...)
+    julia_compared(update) = S.julia_compared(update, values(deepcopy(compared_inputs))...)
+    both_values(s; given...) = (only(values(run!(s; given...))), only(values(transition!(prepare_julia(s); given...))))
+    @testset "compared_$(chop(string(update)))" for (update, value, more) in (
+            (:of_method!, 1.0, (;)), (:before_step!, 2.0, (;)), (:of_function!, 1.0, (;)), (:of_array!, 1.0, (;)), (:chosen!, 1.0, (;)),
+            (:named_first!, 1.0, (; hints=(; t=1.0))), (:in_sum!, 1.0, (;)), (:in_any!, 1.0, (;)), (:in_generator!, 8.0, (;)),
+            (:itself!, 1.0, (;)), (:never_nothing!, 2.0, (;)))
+        @test julia_compared(update) == value
+        @test both_values(compared(update; more...)) == (value, value)
+    end
+    one_object(text, what) = "`$text` asks whether $what are one object, and a kernel text has no answer to that"
+    @testset "compared_$(chop(string(update)))" for (update, value, words, advised) in (
+            (:of_method_array!, 2.0, one_object("doubled(w) === y", "two arrays"), "as in `doubled(w) == y`"),
+            (:before_step_array!, 2.0, one_object("w === renew!()", "two arrays"), "as in `w == renew!()`"),
+            (:of_function_array!, 1.0, one_object("identity(w) === w", "two arrays"), "as in `identity(w) == w`"),
+            (:chosen_array!, 1.0, one_object("(flag ? w : y) === w", "two arrays"), "as in `(flag ? w : y) == w`"),
+            (:with_number!, 2.0, one_object("w === u", "an array and a number"), nothing),
+            (:unknown!, 1.0, "`unsure(u) === u`: `===` is built between two numbers alone, and the build does not know here whether " *
+                "`unsure(u)` is a number", "Give it a name in a line before, as in `t = unsure(u)`"),
+            (:in_sum_array!, 0.0, one_object("w === y", "two arrays"), "as in `w == y`"),
+            (:in_any_array!, 2.0, one_object("w === y", "two arrays"), "as in `w == y`"),
+            (:in_generator_array!, 12.0, one_object("w !== y", "two arrays"), "as in `w != y`"),
+            # Two names of one array: the text does not say that they are one, so it is refused whatever the call hands it.
+            (:handed_twice!, 1.0, one_object("a === b", "two arrays"), "as in `a == b`"))
+        @test julia_compared(update) == value
+        @test_throws words compared(update)
+        isnothing(advised) ? (@test_throws r"are not the same$" compared(update)) : @test_throws advised compared(update)
+    end
+    compared_bound(update, given; more...) = compile_state_transition(S.compared_bound, update, (; u=2.0, v=4.0, w=[1.0, 2.0], x=0.0);
+        bindings=(; given), outputs=(:x,), more...)
+    @test both_values(compared_bound(:number!, a -> 2a)) == (1.0, 1.0)
+    @test_throws one_object("given(w) === w", "two arrays") compared_bound(:array!, a -> 2 .* a; hints=(; given=[0.0, 0.0]))
+    known_late = owned(S.compared_late, :read!, (; u=0.0, x=0.0), (:x,))
+    @test both_values(known_late) == (1.0, 1.0)
+    @test both_values(known_late; u=1.0) == (2.0, 2.0)
+    @test_throws one_object("w === late", "two arrays") owned(S.compared_late_arrays, :read!, (; w=[0.0], x=0.0), (:x,))
+    # A free update. Its first build is silent, and the words of the second one reach the author.
+    compared_freely(update) = compile_state_transition(S.two_sides, update, (; a=0.0, b=1.5, w=[1.0, 2.0], limit=-1.5); outputs=(:a,))
+    @test both_values(compared_freely(S.compares_numbers!)) == (1.0, 1.0)
+    @test both_values(compared_freely(S.compares_no_object!)) == (1.0, 1.0)
+    @test_throws one_object("z.w === t", "two arrays") compared_freely(S.compares_arrays!)
+    # The question waits for the examples of both sides. One that never got them is refused, not passed over: here
+    # `gone` is no quantity of the source.
+    unanswered = ReactiveKernelMethods.MethodSource(; inputs=(; u=1.0))
+    ReactiveKernelMethods._kernel_identity!((; source=unanswered), :(u === gone), (:u, :gone), (:u, :gone), (:u, :gone), (), S)
+    @test_throws "whether `gone` is a number" ReactiveKernelMethods._resolve_layouts!(unanswered)
     # The route to one kernel tests the same ahead of its first step: the form of
     # the method has a check for each comparison of sizes, and its inputs have
     # the types of the example. Its cases are in resolved_front_end.jl.

@@ -21,6 +21,7 @@ struct _SyntaxScope
     kept::Vector{Symbol}          # those among `early` that hold a name where the text keeps a name (`_hold_name!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
+    written::Dict{Symbol,Any}     # what the author wrote where one of `fresh` stands now, for the words of a refusal (`_as_written`)
 end
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
@@ -149,8 +150,9 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 
 # ---- Expressions ---------------------------------------------------------
 
-function _save!(s, out, x, stem=:value)
+function _save!(s, out, x, stem=:value, written=x)
     name = _fresh!(s, stem)
+    s.written[name] = written
     _lower_choices!(s, out, name, x)
     name
 end
@@ -181,6 +183,7 @@ end
 # `===` and `!==`, also as `≡` and `≢`. A size is an `Int`, and of two `Int`s they mean `==` and `!=` (`_static_compare`).
 const _IDENTITY_COMPARISONS = (:(===), :(!==), :≡, :≢)
 const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, _IDENTITY_COMPARISONS...)
+_holds_identity(x) = x isa Expr ? any(_holds_identity, x.args) : x in _IDENTITY_COMPARISONS
 _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
     (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
 
@@ -210,6 +213,7 @@ function _lower_choices!(s, out, lhs, rhs)
     isnothing(choice) && return push!(out, Expr(:(=), lhs, rhs))
     if choice !== rhs
         name = _fresh!(s, :choice)
+        s.written[name] = choice
         _lower_choices!(s, out, name, choice)
         return _lower_choices!(s, out, lhs, _replace_node(rhs, choice, name))
     end
@@ -317,7 +321,7 @@ _reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_
 function _lift!(s, out, x)
     _holds_step(s, x) || return x
     if x.head in (:&&, :||)
-        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds)
+        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds, x)
         rest = Any[]
         push!(rest, Expr(:(=), name, _lift!(s, rest, x.args[2])))
         push!(out, Expr(:if, x.head === :&& ? name : Expr(:call, :!, name), _block(rest)))
@@ -325,6 +329,7 @@ function _lift!(s, out, x)
     elseif x.head in (:if, :elseif)
         length(x.args) == 3 || _refuse("the value of an `if` without `else`", "give both branches a value")
         name = _fresh!(s, :value)
+        s.written[name] = x
         condition = _lift!(s, out, _strip_block(x.args[1]))
         arms = Any[]
         for arm in x.args[2:3]
@@ -340,12 +345,13 @@ function _lift!(s, out, x)
         # A local takes its layout from a quantity of the same name, so a draw's
         # result is not named `value`, which states often call a field.
         name = _fresh!(s, first(x.args) in values(_DRAW_METHODS) ? :draw : :value)
+        s.written[name] = x
         push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
         return name
     elseif _broadcasts_method(s, x)
         _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
     elseif _is_entry_field(x)
-        return _save!(s, out, _entry_field!(s, out, x), :entry)
+        return _save!(s, out, _entry_field!(s, out, x), :entry, x)
     elseif x.head === :generator
         # A step has one place in the order of the method. The term of a
         # generator has one for every element of its range.
@@ -1160,14 +1166,16 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, the
-private names it added, and those of them that `_hold!` made. `reserved` holds
-names the pass must not add again: those of the same update's other parts,
-such as the defaults of its arguments.
+private names it added, those of them that `_hold!` made, those of these that
+hold a name, and for a body with `===` or `!==` the names it added with what the
+author wrote in their place. `reserved` holds names the pass must not add again:
+those of the same update's other parts, such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[], Symbol[],
-        Ref{Union{Nothing,Symbol}}(nothing))
+        Ref{Union{Nothing,Symbol}}(nothing), Dict{Symbol,Any}())
+    identity = _holds_identity(body)
     _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
@@ -1200,5 +1208,6 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(s.kept)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(s.kept),
+        identity ? collect(Pair{Symbol,Any}, s.written) : Pair{Symbol,Any}[]
 end

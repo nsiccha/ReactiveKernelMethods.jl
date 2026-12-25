@@ -178,9 +178,10 @@ mutable struct _BuildFrame
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
     told::Set{Symbol}                # the arguments that the call gives or whose default names a named tuple (`_kernel_taking`)
     kept::Set{Symbol}                # those of `early` that hold a name where the text keeps a name (`_hold_name!`, `_kernel_keeps`)
+    written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_as_written`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
-    Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
+    Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -1584,8 +1585,9 @@ function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said
             _kr_call(:_kernel_refused,refused))
     end
     push!(instructions,_kr_assign_leaf(lhs,rhs,scope,line,caller,derived,said))
-    _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,instructions...)),env,
+    temps = _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,instructions...)),env,
         QuoteNode(Tuple(first.(eqs))),QuoteNode(Tuple(callees)))
+    _holds_identity(rhs) || any(eq -> _holds_identity(last(eq)),eqs) ? _kr_told_written(eqs,env,temps) : temps
 end
 
 function _kr_assign(lhs, rhs, env, line, caller, derived)
@@ -1997,8 +1999,8 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
         isnothing(write) || return write
     end
-    # `a === b` between two names is asked of the build in front of the equation that holds it (kernel_static.jl).
-    same = _kr_same_object!(Any[],rhs,env)
+    # `a === b` is asked of the build in front of the equation that holds it (kernel_static.jl).
+    same = _holds_identity(rhs) ? _kr_identities(rhs,env,caller) : Any[]
     asking(code) = isempty(same) ? code : Expr(:block,same...,code)
     ctx = _kr_scope_field(env,:source)
     l = _kr_expr(lhs,env,caller; target=true)
@@ -2288,12 +2290,14 @@ function _kr_block(x, env, line, caller, derived)
                 rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
                 if !isempty(eqs)
                     # One by one: a comprehension over `eqs` is a call on values of unknown type.
-                    made = Symbol[]
+                    made, texts = Symbol[], Pair{Symbol,Any}[]
                     for eq in eqs
                         push!(made, first((eq::Expr).args)::Symbol)
+                        push!(texts, last(made) => last((eq::Expr).args))
                     end
-                    return Expr(:block, _kr_call(:_kernel_scratch!, env, QuoteNode(Tuple(made))),
+                    equations = Expr(:block, _kr_call(:_kernel_scratch!, env, QuoteNode(Tuple(made))),
                         _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true))
+                    return _holds_identity(rhs) ? _kr_told_written(texts, env, equations) : equations
                 end
             end
             function plain()
@@ -2822,7 +2826,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
-    body, returns, added, early, kept = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    body, returns, added, early, kept, texts = _lower_method(caller,name,[pos;kw],body; methods,pure)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
@@ -2837,13 +2841,14 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
     stated, defaults, held, held_names = defaults, Pair{Symbol,Any}[], Dict{Symbol,Any}(), Dict{Symbol,Any}()
+    stated_texts = Dict{Symbol,Any}()
     for (n,x) in stated
         # `rng = nothing`: the caller may leave the argument out, and it then has no value.
         if x === :nothing
             push!(defaults,n => nothing)
             continue
         end
-        block, _, fresh, held[n], held_names[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        block, _, fresh, held[n], held_names[n], stated_texts[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
         append!(reserved,fresh)
         append!(locals,fresh)
         push!(defaults,n => block)
@@ -2873,7 +2878,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
     built = _kr_mark_known(body,once,added,env)
     # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
-    built = _kr_block(Expr(:kr_early,early,built,kept),env,line,caller,false)
+    built = _kr_told_written(texts,env,_kr_block(Expr(:kr_early,early,built,kept),env,line,caller,false))
     # The names that hold a value in the text of a default, as in the body.
     map!(((n,block),) -> n => isnothing(block) ? block : Expr(:kr_early,held[n],block,held_names[n]),defaults,defaults)
     # The updates whose text holds a value before a later step, for the test that counts them (`_HELD_BESIDE`).
@@ -2891,7 +2896,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,with_name(n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) :
-                    _kr_before(later[n],env,_kr_block(block,env,line,caller,false),name,n))))
+                    _kr_before(later[n],env,_kr_told_written(stated_texts[n],env,_kr_block(block,env,line,caller,false)),name,n))))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
         QuoteNode(written))
 end

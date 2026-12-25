@@ -212,21 +212,36 @@ this file. An entry that breaks something a dependant relies on says
   `constants` was compared when the method ran, with both arms built. A
   `Symbol` of `constants` and a part that is `nothing` are no values of a
   run, so a text that compared one with `===` was not built.
-- **Between two numbers of a run** `===` and `!==` are computed in the run,
-  by equal bits, as before: `-0.0 === 0.0` is false and `NaN === NaN` is
-  true. The JAX target refuses `===` of values that depend on data, in its
-  own words. Write `==` there.
-- **Breaking: `===` and `!==` between two arrays, or between two records, are
-  refused where the method is built.** Julia asks whether the two are one
+- **`===` and `!==` are built between two numbers.** Where the build does not
+  decide them, the run compares the two by equal bits, as before:
+  `-0.0 === 0.0` is false and `NaN === NaN` is true. A side can be any
+  expression that the build knows to be a number, as in `abs(v) === u`, and
+  the comparison can stand in an anonymous function or in a generator, as in
+  `any(a -> a === u, w)`. The JAX target refuses `===` of values that depend
+  on data, in its own words. Write `==` there.
+- Two forms are built whatever the sides are. One name compared with itself,
+  `w === w`, is true. And no value of a run is `nothing`, `missing` or a
+  `Symbol`, so `===` with one of these that the text writes is false.
+- **Breaking: every other `===` and `!==` is refused where the method is
+  built.** Julia asks of two arrays or two records whether they are one
   object, and a kernel text has no answer to that, since every value is a
   copy there: after `v = w`, `v === w` holds in Julia, and here `v` is an
-  array of its own. The refusal says so and advises the comparison of what
-  the two hold, `v == w`, or field by field for a record, `m.n == q.n`. In
-  0.1.96 such a text went to the run as it was written, and what it gave
-  there depended on whether a copy was made. One name compared with itself,
-  `w === w`, is built as before.
-  - It is refused where the build knows both names to be arrays, or both to
-    be records.
+  array of its own. In 0.1.96 such a text went to the run as it was written,
+  and what it gave there depended on whether a copy was made.
+  - Where a side is an array or a record, the refusal says so. For two
+    arrays it advises the comparison of what they hold, `v == w`, and for two
+    records that of a field which both have, `m.n == q.n`. An array is equal
+    to no number, so for `w === u` it advises nothing.
+  - It does not turn on the caller. `a === b` between two array arguments of
+    an update is refused also where a call hands one array twice, as
+    `same!(w, w)` does.
+  - Two numbers are refused too where the build does not know them to be
+    numbers: in `f(u) === u`, with an `f` whose result Julia's inference does
+    not find. Write `t = f(u)` in a line before, and compare `t`.
+  - The check needs an example of both sides. The first of the two builds of
+    an update that is defined outside a state has types alone and is silent:
+    it only finds the fields that the update reads and is never run, and the
+    second build asks.
   - No text of this package compares with `===`, `!==`, `≡` or `≢` outside
     the tests of this entry, and none of PreWarmupHMC, by Julia's parser.
 
