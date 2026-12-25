@@ -2361,6 +2361,19 @@ end
         add!(gate)
     end
 end
+# A free update that assigns the name of an argument, told a state that another state holds. `take_all!` above is the
+# text that gives `gate` the values of `spare`.
+@kernel name_state!(t, other) = begin
+    t = other
+end
+@kernel names_state(a, b) = begin
+    gate = switched(; a, enabled=fast)
+    spare = switched(; a=b, enabled=fast)
+    go!() = begin
+        name_state!(gate, spare)
+        add!(gate)
+    end
+end
 # Two names of `constants`. The build decides by the value, so the copy is built where the two have one value, and
 # refused where they have two.
 @kernel holds_two_names(a, b) = begin
@@ -5362,8 +5375,15 @@ end
                     outputs=(:out, :p))))
         @test_throws "`to = ...` in `name_another!` gives another value to `to`, an argument that was told a named tuple or " *
             "a stream. A free update has every name that it assigns to itself, so the caller's value would stay as it is. " *
-            "Assign the fields that change, as in `to.field = value`, or give the new value a name of its own" refused()
+            "Write `copy!(to, ...)` to give it the fields of another value, assign the fields that change, as in " *
+            "`to.field = value`, or give the new value a name of its own" refused()
     end
+    # The same for a state that another state holds, which the words call a state. `copy!` is what `t = other` means
+    # there, and the words name it first.
+    @test_throws "`t = ...` in `name_state!` gives another value to `t`, an argument that was told a state that another " *
+        "state holds. A free update has every name that it assigns to itself, so the caller's state would stay as it is. " *
+        "Write `copy!(t, ...)` to give it the fields of another value" compile_state_transition(
+            UpdateSyntax.names_state, :go!, (; a=1.0, b=2.0); outputs=(:a,), constants=(; fast=true))
 end
 
 @testset "a method without `!` does not assign the name of an argument that holds a stream, and does not write into it" begin

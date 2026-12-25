@@ -570,7 +570,8 @@ end
         (("a record", starts_anew), ("one value", starts_anew_whole))
     @test_throws "`r = ...` in `start_anew!` gives another value to `r`, an argument whose default names a named tuple or a " *
         "stream. A free update has every name that it assigns to itself, so the value that the default names would stay as " *
-        "it is. Assign the fields that change, as in `r.field = value`, or give the new value a name of its own" compile_state_transition(
+        "it is. Write `copy!(r, ...)` to give it the fields of another value, assign the fields that change, as in " *
+        "`r.field = value`, or give the new value a name of its own" compile_state_transition(
             state, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
 end
 
