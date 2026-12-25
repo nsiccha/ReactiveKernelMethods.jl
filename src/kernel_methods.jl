@@ -1728,6 +1728,26 @@ function _kr_name_entries!(eqs, x; whole=false)
     Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
 end
 
+# `(; a, b) = pair` among a state's equations is an equation for each name, `a = pair.a` and `b = pair.b`. A value that
+# has no name, as in `(; a, b) = f(x)`, is taken once, under a name that the build makes of the names on the left: the
+# same in every session, and one for each such line, since a state gives a name its value in one equation. With these
+# equations comes that name, in a tuple, or none (`_kernel_scratch!`). `nothing` for every other line. A named tuple that
+# stands on the right as it is written has words of its own (`_kr_assign_leaf`).
+function _kr_field_equations(lhs, rhs)
+    Meta.isexpr(lhs,:tuple,1) && Meta.isexpr(only(lhs.args),:parameters) && !_is_record(rhs) || return nothing
+    names = only(lhs.args).args
+    !isempty(names) && all(n -> n isa Symbol,names) || throw(ArgumentError(
+        "`$lhs = $(_kr_written(rhs))` stands among the equations of a state, where such a line gives names their values: " *
+        "write plain names between the `;` and the `)`, as in `(; low, high) = ends`"))
+    whole = _is_dotted_name(rhs) ? rhs : Symbol("#record#",join(names,'#'))
+    made = whole === rhs ? () : (whole,)
+    # A refusal of the equation that takes the value shows the author's line (`_kr_written`).
+    table = get(task_local_storage(),_AS_WRITTEN,nothing)
+    isnothing(table) || foreach(n -> table[Expr(:(=),n,rhs)] = Expr(:(=),lhs,_kr_written(rhs)),made)
+    made, Expr(:block,(Expr(:(=),n,rhs) for n in made)...,
+        (Expr(:(=),n,Expr(:.,whole,QuoteNode(n))) for n in names)...)
+end
+
 # `own` are the names that belong to the anonymous functions and the generators
 # around `x`. With `target`, `x` is the left side of an assignment: the
 # quantities it writes.
@@ -2946,8 +2966,10 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
         fields = map(entries) do e
             k, v = e isa Symbol ? (e,e) : Meta.isexpr(e,:.,2) && e.args[2] isa QuoteNode ? (e.args[2].value,e) :
                 Meta.isexpr(e,(:kw,:(=)),2) && first(e.args) isa Symbol ? (e.args[1],e.args[2]) : (nothing,e)
+            # The value of `(; a, b) = c ? (; a=x, b=y) : z` has a name of the build's making (`_kr_field_equations`).
             k isa Symbol && _is_dotted_name(v) || throw(ArgumentError(
-                "the record `$lhs` in a state's equations names quantities, as in `(; position = z.position, error)`; " *
+                (startswith(String(lhs),'#') ? "the record `$(_kr_written(rhs))`" : "the record `$lhs`") *
+                " in a state's equations names quantities, as in `(; position = z.position, error)`; " *
                 "give `$v` a name of its own first"))
             Expr(:kw,k,_kr_member(v,env))
         end
@@ -3223,6 +3245,9 @@ function _kr_block(x, env, line, caller, derived)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
+        fields = derived && x.head === :(=) ? _kr_field_equations(x.args...) : nothing
+        isnothing(fields) || return Expr(:block,_kr_call(:_kernel_scratch!,env,QuoteNode(first(fields))),
+            _kr_block(last(fields),env,line,caller,true))
         return _kr_chosen(x,env,derived) do x, of
             if derived
                 eqs = Any[]

@@ -493,6 +493,27 @@ What each of the last six of the same list meets is counted in its section.
   interpreter and as compiled Julia, for each form, for a swap and for `_`;
   and the two refusals.
 
+### An equation that takes a value apart by the names of its fields
+
+- **`(; low, high) = ends` among the equations of a state** gives each name
+  the field of that name, as the line does in an update and in a kernel
+  without methods. The value can be a name, a field, or what a function, a
+  kernel or another state gives, as in `(; hi, width) = span(low, x)`, which
+  is taken once. Up to 0.1.96 the line was refused with "expected a quantity
+  name or tuple" and an expression of the package's own.
+  - It means the same as `low = ends.low` and `high = ends.high`, and is
+    built as these two equations. Each name is a field of the state.
+  - Between the `;` and the `)` stand plain names. An entry, as in
+    `(; low, x[1]) = ends`, and a name with a type are refused, in words that
+    show the line.
+  - Refused as before: a named tuple written on the right, as in
+    `(; a, b) = (; a=x, b=y)`, and `(; a, b)` as a part of a larger left
+    side.
+- **Tested,** and not run yet: such a state beside the same one with an
+  equation for each name and beside plain Julia, two calls each, alone and
+  held by another state that has values of its own under two of the names, on
+  the interpreter and as compiled Julia; and the refusals.
+
 ### Values under names that a line takes by their place
 
 - **The words of a stop.** `left, right = f(x)`, where `f` returns its values
@@ -682,7 +703,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1348 texts in `src`, `ext` and `test`
+    without it, and for each of the 1354 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1772,8 +1793,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1433 texts under `@kernel` in this repository, with
-1814 methods of states and 234 free updates. Outside the tests these are
+Julia's parser finds 1439 texts under `@kernel` in this repository, with
+1820 methods of states and 234 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names

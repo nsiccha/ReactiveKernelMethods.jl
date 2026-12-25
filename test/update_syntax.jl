@@ -6030,6 +6030,43 @@ end
         add!(sums, given)
     end
 end
+# Equations that take a value apart by the names of its fields: an input, what a kernel gives, what a function gives and
+# another state. `takes_each_field` has an equation for each name.
+@kernel takes_fields(pair, x, seen) = begin
+    (; low, high) = pair
+    (; hi, width) = span(low, x)
+    (; mu, n) = moments_of(high)
+    (; wide) = keeps_span(low, x)
+    look!() = begin
+        seen = seen + low + 10 * hi + 100 * width + 1000 * mu + 10000 * n + 100000 * wide
+        x = x + 1
+    end
+end
+@kernel takes_each_field(pair, x, seen) = begin
+    low = pair.low
+    high = pair.high
+    reach = span(low, x)
+    hi = reach.hi
+    width = reach.width
+    stats = moments_of(high)
+    mu = stats.mu
+    n = stats.n
+    kept = keeps_span(low, x)
+    wide = kept.wide
+    look!() = begin
+        seen = seen + low + 10 * hi + 100 * width + 1000 * mu + 10000 * n + 100000 * wide
+        x = x + 1
+    end
+end
+# A state that holds it, with values of its own under two of the names.
+@kernel holds_takes_fields(pair, x, seen, low, mu) = begin
+    held = takes_fields(pair, x, seen)
+    go!() = begin
+        look!(held)
+        low = low + 1
+        mu = mu + low
+    end
+end
 # Lines that take a tuple or a named tuple apart with a named tuple among the values. The fields of `s` stand in another
 # order than those of `r`, which the state holds as a record.
 @kernel takes_apart(r, u, v, low, high, rest) = begin
@@ -9881,6 +9918,48 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 return a * b * c
             end
         end))
+end
+
+@testset "an equation that takes a value apart by the names of its fields" begin
+    S = UpdateSyntax
+    pair = (; high=5.0, low=2.0)
+    function look(x, seen)
+        (; low, high) = pair
+        (x + 1, seen + low + 10 * x + 100 * (x - low) + 1000 * 2 * high + 10000 * high + 100000 * (x - low))
+    end
+    @test first(two_plain_calls(look, 7.0, 0.0)) == (8.0, 560572.0)
+    @testset "$(getfield(state, :name))" for state in (S.takes_each_field, S.takes_fields)
+        @test two_calls(state, :look!, (; pair, x=7.0, seen=0.0), (:x, :seen)) == two_plain_calls(look, 7.0, 0.0)
+    end
+    go(x, seen, low, mu) = (look(x, seen)..., low + 1, mu + low + 1)
+    @test two_calls(S.holds_takes_fields, :go!, (; pair, x=7.0, seen=0.0, low=30.0, mu=40.0), (:x, :seen, :low, :mu)) ==
+        two_plain_calls(go, 7.0, 0.0, 30.0, 40.0)
+    # The names are fields of the state, and the name that the build makes for the whole value is none.
+    @test getfield(S.takes_fields, :fields) == (:low, :high, :hi, :width, :mu, :n, :wide)
+    @test_throws "`(; low, x[1]) = pair` stands among the equations of a state, where such a line gives names their values: " *
+        "write plain names between the `;` and the `)`, as in `(; low, high) = ends`" macroexpand(S,
+        :(@kernel takes_an_entry(pair, x) = begin
+            (; low, x[1]) = pair
+            go!() = begin
+                x = low
+            end
+        end))
+    @test_throws "the record `(; a = x, b = x + 1)` in a state's equations names quantities, as in " *
+        "`(; position = z.position, error)`; give `x + 1` a name of its own first" macroexpand(S,
+        :(@kernel takes_of_written(choice, x, other) = begin
+            (; a, b) = choice ? (; a=x, b=x + 1) : other
+            go!() = begin
+                x = a + b
+            end
+        end))
+    # A refusal of the value shows the line as it is written.
+    missing_function = Core.eval(S, :(@kernel takes_of_nothing(x) = begin
+        (; low, high) = no_such_function(x)
+        go!() = begin
+            x = low + high
+        end
+    end))
+    @test_throws "(; low, high) = no_such_function(x)" compile_state_transition(missing_function, :go!, (; x=1.0); outputs=(:x,))
 end
 
 @testset "a line that takes a value apart gives a named tuple by the names of its fields" begin
