@@ -170,6 +170,30 @@ this file. An entry that breaks something a dependant relies on says
   by Julia's parser. A test asks it of every text of the package when its
   texts are read.
 
+### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
+
+- Between two values that the build knows, `===` and `!==` are decided where
+  the method is built, and only the chosen arm is built, as for `==`. Such a
+  value is a `Bool`, an integer or a `Symbol` that `constants` gives by name,
+  a literal of these, and `nothing`. `≡` and `≢` are the same two operators.
+  Each has Julia's meaning: `flag === 1` is false where `flag` is `true`, and
+  `flag == 1` is true.
+- `x === nothing` and `x !== nothing` are `isnothing(x)` and `!isnothing(x)`,
+  with `nothing` on either side: for a part that is not there, for an
+  argument that the call leaves out, and for a quantity of the run, which is
+  none. `program_text` prints the decision as `isnothing(x)`.
+- A size is an `Int`, so `length(x) === 0` is `length(x) == 0`, and the
+  method tests that comparison at entry. `length(x) === 0x02` is false
+  whatever the length is, as in Julia.
+- Up to 0.1.96 the build decided none of these. A `Bool` or an integer of
+  `constants` was compared when the method ran, with both arms built. A
+  `Symbol` of `constants` and a part that is `nothing` are no values of a
+  run, so a text that compared one with `===` was not built.
+- **Between two numbers of a run** `===` and `!==` are computed in the run,
+  by equal bits, as before: `-0.0 === 0.0` is false and `NaN === NaN` is
+  true. The JAX target refuses `===` of values that depend on data, in its
+  own words. Write `==` there.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

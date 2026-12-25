@@ -158,9 +158,10 @@ end
 # ---- A choice that the build decides -------------------------------------
 
 # A condition that the build of a method decides whatever its names hold
-# (kernel_static.jl): `isnothing(x)`, `x isa T`, a size compared with an
-# integer, and `!`, `&&`, `||` of these. A name alone can hold a value of the
-# run, so `c ? a : b` on a name stays a value (`_kr_chosen`).
+# (kernel_static.jl): `isnothing(x)`, also written `x === nothing`, `x isa T`,
+# a size compared with an integer, and `!`, `&&`, `||` of these. A name alone
+# can hold a value of the run, so `c ? a : b` on a name stays a value
+# (`_kr_chosen`).
 function _is_build_condition(c)
     c = _strip_block(c)
     c isa Expr || return false
@@ -168,13 +169,18 @@ function _is_build_condition(c)
         f, args = c.args[1], c.args[2:end]
         f === :! && length(args) == 1 && return _is_build_condition(args[1])
         f === :isnothing && length(args) == 1 && return _is_dotted_name(args[1])
+        # `x === nothing` and `x !== nothing`, with `nothing` on either side.
+        f in _IDENTITY_COMPARISONS && length(args) == 2 && :nothing in args &&
+            return all(a -> a === :nothing || _is_dotted_name(a), args)
         f === :isa && length(args) == 2 && return _is_dotted_name(args[1])
         return f in _SIZE_COMPARISONS && length(args) == 2 && any(_is_size, args) &&
             all(a -> a isa Integer || _is_size(a), args)
     end
     c.head in (:&&, :||) && all(_is_build_condition, c.args)
 end
-const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥)
+# `===` and `!==`, also as `≡` and `≢`. A size is an `Int`, and of two `Int`s they mean `==` and `!=` (`_static_compare`).
+const _IDENTITY_COMPARISONS = (:(===), :(!==), :≡, :≢)
+const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, _IDENTITY_COMPARISONS...)
 _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
     (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
 

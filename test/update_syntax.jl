@@ -1613,6 +1613,109 @@ end
     end
 end
 
+# `===` and `!==`. Between two values that the build knows they are decided where the method is built, with Julia's
+# meaning: `flag === 1` is false where `flag` is `true`, and `flag == 1` is true. `x === nothing` is `isnothing(x)`,
+# with `nothing` on either side. A size is an `Int`: `length(x) === 2` is `length(x) == 2`, and no `0x02` is `===` to
+# it. `family`, `flag` and `rounds` are names of `constants`, and keywords of the same text in plain Julia.
+const IDENTICAL = quote
+    symbol!() = begin
+        if family === :normal
+            a += 1
+        else
+            a += 10
+        end
+    end
+    other_symbol!() = begin
+        a = family !== :normal ? a + 1 : a + 10
+    end
+    bool_identical!() = begin
+        a = flag === 1 ? a + 1 : a + 10
+    end
+    bool_equal!() = begin
+        a = flag == 1 ? a + 1 : a + 10
+    end
+    integer!() = begin
+        if rounds === 3
+            a += 1
+        else
+            a += 10
+        end
+    end
+    other_integer!() = begin
+        a = rounds !== 3 ? a + 1 : a + 10
+    end
+    absent!() = begin
+        if part === nothing
+            a += 2
+        else
+            a += part
+        end
+    end
+    present!() = begin
+        a = part !== nothing ? a + part : a + 2
+    end
+    nothing_first!() = begin
+        nothing === part || return
+        a += 3
+    end
+    # An argument that the call leaves out, with the default `nothing`, and one that is given a quantity of the run.
+    plus_shift(v, shift=nothing) = begin
+        r = shift === nothing ? v + 2 : v + shift
+        return r
+    end
+    left_out!() = begin
+        a = plus_shift(b)
+    end
+    given!() = begin
+        a = plus_shift(b, a)
+    end
+    size!() = begin
+        if length(x) === 2
+            a += x[1]
+        end
+        size(x, 1) !== 2 && return
+        a += 10
+    end
+    other_integer_type!() = begin
+        a = length(x) === 0x02 ? a + 100 : a + 1
+    end
+end
+@eval @kernel identical(a, b, x, part) = begin
+    $(IDENTICAL.args...)
+end
+@eval function julia_identical(update, a, b, x, part; family, flag, rounds)
+    $(IDENTICAL.args...)
+    updates = (; symbol!, other_symbol!, bool_identical!, bool_equal!, integer!, other_integer!, absent!, present!,
+        nothing_first!, left_out!, given!, size!, other_integer_type!)
+    updates[update]()
+    (a,)
+end
+# Two numbers of the run. The build decides nothing here, and the run compares the two by their bits, as Julia does:
+# `-0.0 === 0.0` is false where `-0.0 == 0.0` is true, and `NaN === NaN` is true where `NaN == NaN` is false.
+const SAME_BITS = quote
+    same!() = begin
+        x = u === v ? 1.0 : 2.0
+    end
+    differ!() = begin
+        if u !== v
+            x = 1.0
+        else
+            x = 2.0
+        end
+    end
+    equal!() = begin
+        x = u == v ? 1.0 : 2.0
+    end
+end
+@eval @kernel same_bits(u, v, x) = begin
+    $(SAME_BITS.args...)
+end
+@eval function julia_same_bits(update, u, v, x)
+    $(SAME_BITS.args...)
+    (; same!, differ!, equal!)[update]()
+    (x,)
+end
+
 # ---- a name that an update assigns is a value of the run -------------------
 # The build takes no knowledge from an assignment. In each text below a name is assigned from a size,
 # and is written again before the branch reads it, or its assignment does not run. While the build
@@ -4093,6 +4196,39 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     beside_step(update) = compile_state_transition(S.fixed_beside_a_step, update, (; a=1.0, n=2, bucket=(; weight=0.5));
         outputs=(:a,), constants=(; bucket=(; structured=true, rounds=3)))
     under(fast) = compile_state_transition(S.constant_named_by_build, :add!, (; a=1.0, b=5.0); outputs=(:a,), constants=(; fast))
+    # `===` and `!==` between two values that the build knows (0.1.97). Each line is an update of `identical`, what
+    # `constants` gives it other than `identical_constants`, what `part` is, and the value of the same text in plain
+    # Julia, which is the same from 1.10.12 to 1.14.0-beta2. `flag === 1` is false where `flag` is `true`, and
+    # `flag == 1` is true.
+    identical_inputs = (; a=1.0, b=5.0, x=[1.0, 2.0])
+    identical_constants = (; family=:normal, flag=true, rounds=3)
+    identical(update, given=(;), absent=nothing) = compile_state_transition(S.identical, update,
+        (; identical_inputs..., part=absent); outputs=(:a,), constants=(; identical_constants..., given...))
+    identical_texts = [
+        ("symbol", :symbol!, (;), nothing, 2.0),
+        ("symbol_other", :symbol!, (; family=:other), nothing, 11.0),
+        ("not_symbol", :other_symbol!, (;), nothing, 11.0),
+        ("not_symbol_other", :other_symbol!, (; family=:other), nothing, 2.0),
+        ("bool_and_integer", :bool_identical!, (;), nothing, 11.0),
+        ("bool_equal_integer", :bool_equal!, (;), nothing, 2.0),
+        ("integer", :integer!, (;), nothing, 2.0),
+        ("integer_other", :integer!, (; rounds=4), nothing, 11.0),
+        ("not_integer", :other_integer!, (;), nothing, 11.0),
+        ("not_integer_other", :other_integer!, (; rounds=4), nothing, 2.0),
+        ("nothing", :absent!, (;), nothing, 3.0),
+        ("nothing_given", :absent!, (;), 4.0, 5.0),
+        ("not_nothing", :present!, (;), nothing, 3.0),
+        ("not_nothing_given", :present!, (;), 4.0, 5.0),
+        ("nothing_first", :nothing_first!, (;), nothing, 4.0),
+        ("default_left_out", :left_out!, (;), nothing, 7.0),
+        ("default_given", :given!, (;), nothing, 6.0),
+        ("size", :size!, (;), nothing, 12.0),
+        ("size_other_type", :other_integer_type!, (;), nothing, 2.0),
+    ]
+    @testset "julia_identical_$name" for (name, update, given, absent, value) in identical_texts
+        @test S.julia_identical(update, identical_inputs.a, identical_inputs.b, identical_inputs.x, absent;
+            identical_constants..., given...) == (value,)
+    end
     decided = [
         "build_constant" => (build(:constant!), (2.0,), 0),
         "build_constant_value" => (build(:constant_value!), (2.0,), 0),
@@ -4123,6 +4259,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_fixed_in_default" => (beside_step(:default!), (7.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
+        ("build_identical_$name" => (identical(update, given, absent), (value,), 0)
+            for (name, update, given, absent, value) in identical_texts)...,
     ]
     @test all(branches(s.method.body) == 0 for (_, (s, _, _)) in decided)
     # The build takes no knowledge from an assignment, nor from a literal `true` or `false` that a call
@@ -4216,6 +4354,30 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws r"built for size\(x\) == \(2,\): a size of x, which the method computes, decided a branch" run!(written; x=[1.0, 2.0, 3.0])
     @test_throws r"built for size\(mean\) == \(2,\)" run!(computed; x=[1.0, 2.0], mean=[2.0, 3.0, 4.0])
     @test_throws r"built for size\(bucket.loading, 1\) > 1" run!(field; bucket=(; loading=[1.0], weight=0.5))
+    # A size compared with `===` is kept as the comparison with `==`, which every way of running the method tests.
+    # `length(x) === 0x02` is false whatever the length is, so nothing of it is tested at entry. `part === nothing` is
+    # kept as `isnothing(part)`.
+    same_size = identical(:size!)
+    @test holds(same_size) == ["length(x) == 2", "size(x, 1) == 2"]
+    @test isempty(holds(identical(:other_integer_type!)))
+    @test_throws DimensionMismatch run!(same_size; x=[1.0, 2.0, 3.0])
+    @test holds(identical(:absent!)) == ["isnothing(part)"]
+    @test "!isnothing(part)" in holds(identical(:present!, (;), 4.0))
+    # Two numbers of the run (0.1.97). The build decides nothing, and the run compares the two by their bits, as Julia
+    # does: `-0.0 === 0.0` is false and `NaN === NaN` is true, where `==` says the opposite of each. The values are
+    # those of the same text in plain Julia, 1.10.12 to 1.14.0-beta2.
+    @testset "same_bits_$(chop(string(update)))" for (update, zeros_value, nans_value, equal_value) in
+            ((:same!, 2.0, 1.0, 1.0), (:differ!, 1.0, 2.0, 2.0), (:equal!, 1.0, 2.0, 1.0))
+        @test S.julia_same_bits(update, -0.0, 0.0, 0.0) == (zeros_value,)
+        @test S.julia_same_bits(update, NaN, NaN, 0.0) == (nans_value,)
+        @test S.julia_same_bits(update, 1.5, 1.5, 0.0) == (equal_value,)
+        s = owned(S.same_bits, update, (; u=-0.0, v=0.0, x=0.0), (:x,))
+        for run in ((s; given...) -> run!(s; given...), (s; given...) -> transition!(prepare_julia(s); given...))
+            @test only(values(run(s))) == zeros_value
+            @test only(values(run(s; u=NaN, v=NaN))) == nans_value
+            @test only(values(run(s; u=1.5, v=1.5))) == equal_value
+        end
+    end
     # The route to one kernel tests the same ahead of its first step: the form of
     # the method has a check for each comparison of sizes, and its inputs have
     # the types of the example. Its cases are in resolved_front_end.jl.

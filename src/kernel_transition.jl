@@ -360,7 +360,11 @@ not read when the method runs, and a call that gives another value there is
 not refused. A `Symbol` names a field, as in `values[family.scale]`. A branch
 is decided at build, and only its chosen arm is built, where its condition is
 such a value, `isnothing(x)`, `x isa T`, a size compared with an integer
-(`size(x, 1) > 0`, `length(x) == 0`), or `!`, `&&` and `||` of these. `if`,
+(`size(x, 1) > 0`, `length(x) == 0`), or `!`, `&&` and `||` of these. `===`
+and `!==` between two such values are decided too, with Julia's meaning:
+`family === :normal`, `flag === 1`, which is false where `flag` is `true`, and
+`x === nothing`, which is `isnothing(x)`. Between two numbers of the run they
+are computed when the method runs, by their bits. `if`,
 `c ? a : b` and `c && return x` mean the same. The arms can then differ in
 shape and read a part that the other does not have. A part that is not there
 is `nothing`: an input, a name that an equation of the state gives `nothing`,

@@ -215,8 +215,9 @@ and a method's name says what the method does:
   own.
 
 A method is built for the example it is given. Where its text asks
-`isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
-decides the branch for that example and builds only the chosen arm.
+`isnothing(x)` or `x === nothing`, `x isa T`, or compares `size(x, d)` or
+`length(x)`, the build decides the branch for that example and builds only
+the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one

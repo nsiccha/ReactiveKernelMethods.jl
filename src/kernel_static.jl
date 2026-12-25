@@ -10,15 +10,25 @@
 #      `Symbol` for its value. `constants=(; bucket=(; structured=true))` fixes
 #      `bucket.structured`, and the other fields of an input `bucket` stay
 #      values of the run. A `Symbol` names a field: `values[family.scale]`;
-#   2. `isnothing(x)` and `x isa T`: every quantity has one type, that of its example;
+#   2. `isnothing(x)` and `x isa T`: every quantity has one type, that of its example.
+#      `x === nothing` and `x !== nothing` are `isnothing(x)` and `!isnothing(x)`;
 #   3. a size compared with an integer or with another size: `size(x, d) > 0`,
-#      `length(x) == 0`, `length(rows) < length(gradient)`.
+#      `length(x) == 0`, `length(rows) < length(gradient)`. A size is an `Int`,
+#      so `length(x) === 0` is `length(x) == 0`.
 #      What 2 and 3 decide holds for the example. The method tests at entry
 #      that what it is given decides the same way (`_entry_conditions`);
 #   4. a parameter that the call leaves out and whose default is `nothing`, and
 #      a name that an equation of the state gives `nothing`: `x = nothing`, or
 #      a choice that 2 decides, as in `isnothing(prior) ? nothing : prior.shift`;
-#   5. `!`, `&&` and `||` of these.
+#   5. two values of 1 and 4 compared, or one of them and a literal, with
+#      Julia's meaning: two integers with `<`, `<=`, `>` and `>=`, and any two
+#      with `==`, `!=`, `===` and `!==`, as in `family === :normal`.
+#      `flag == 1` holds where `flag` is `true`, and `flag === 1` does not;
+#   6. `!`, `&&` and `||` of these.
+#
+# `===` between two values of the run is not decided here. Between two numbers
+# it is computed when the method runs, as Julia computes it: by their bits, so
+# `-0.0 === 0.0` is false and `NaN === NaN` is true.
 #
 # Nothing else is. A `Bool` or an integer of a table that `constants` does not
 # name is a value of the run, and its branch has both arms. So is every name
@@ -202,7 +212,15 @@ end
 
 Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
     (a === _not_built || b === _not_built) && return _not_built
+    identical = op === (===) || op === (!==)
     if a isa _BuiltSize || b isa _BuiltSize
+        if identical
+            # A size is an `Int`. Nothing of another type is `===` to it, whatever the size is: no `Bool`, no
+            # integer of another type, no `Symbol`. Of two `Int`s `===` is `==`, and that is the comparison the
+            # method tests at entry.
+            all(x -> x isa Union{_BuiltSize,Int}, (a, b)) || return op === (!==)
+            op = op === (===) ? (==) : (!=)
+        end
         sized(x) = x isa _BuiltSize || (x isa Integer && !(x isa Bool))
         sized(a) && sized(b) || return _not_built
         holds = op(_size_number(a), _size_number(b))::Bool
@@ -210,8 +228,9 @@ Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospe
         push!(s.source.build.reading, _SizeTest(holds ? nameof(op) : _SIZE_OPPOSITES[nameof(op)], side(a), side(b)))
         return holds
     end
+    # `true == 1` holds and `true === 1` does not: each operator has Julia's meaning.
     a isa Integer && b isa Integer && return op(a, b)::Bool
-    (op === (==) || op === (!=)) && a isa _BuiltValue && b isa _BuiltValue && return op(a, b)::Bool
+    (identical || op === (==) || op === (!=)) && a isa _BuiltValue && b isa _BuiltValue && return op(a, b)::Bool
     _not_built
 end
 
@@ -402,7 +421,7 @@ end
 
 # ---- The condition as written -------------------------------------------------
 
-const _STATIC_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥)
+const _STATIC_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, _IDENTITY_COMPARISONS...)
 _is_not_built(code) = code isa GlobalRef && code.name === :_not_built
 
 # What a name or a path stands for when the method is built.
@@ -437,6 +456,10 @@ function _kr_static(x, env)
             return _kr_call(:_static_size, env, _kr_known(args[1], env), args[2])
         elseif f === :length && length(args) == 1 && _is_dotted_name(args[1])
             return _kr_call(:_static_size, env, _kr_known(args[1], env), 0)
+        elseif f in _IDENTITY_COMPARISONS && length(args) == 2 && :nothing in args && any(_is_dotted_name, args)
+            # `x === nothing` is `isnothing(x)`, also for a quantity of the run, of which it is false.
+            known = _kr_call(:_static_isnothing, env, _kr_known(args[findfirst(_is_dotted_name, args)], env))
+            return f in (:(===), :≡) ? known : _kr_call(:_static_not, known)
         elseif f in _STATIC_COMPARISONS && length(args) == 2
             a, b = _kr_static(args[1], env), _kr_static(args[2], env)
             (_is_not_built(a) || _is_not_built(b)) && return unknown
