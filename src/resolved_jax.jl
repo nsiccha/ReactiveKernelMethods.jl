@@ -40,8 +40,10 @@ const _JAX_RESERVED = union(_JAX_KEYWORDS, split("""
     __debug__ float jax jnp checkify bindings callbacks SimpleNamespace transition
     INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
 
+# `##joint#225` is `joint`: the number is the session's. So is `##joint#225#2`, the name that the same equation has where
+# the method builds it a second time (`_kernel_scratch!`).
 function _jax_stem(name)
-    s = replace(String(name), r"^##([^#]+)#\d+$" => s"\1")
+    s = replace(String(name), r"^##([^#]+)(#\d+)+$" => s"\1")
     s = replace(s, r"[^A-Za-z0-9_]+" => "_")
     isempty(s) && return "value"
     occursin(r"^[A-Za-z_]", s) ? s : "value_" * s
