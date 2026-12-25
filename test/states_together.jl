@@ -124,6 +124,10 @@ end
     in_arm!() = begin
         y = fast ? nowhere(x) : x
     end
+    # A named tuple in the arm, written without a `;`.
+    in_arm_with_parts!() = begin
+        y = fast ? nowhere((low=x, high=2x)) : x
+    end
     beside_arm!() = begin
         y = (fast ? x : 2 * x) + nowhere(x)
     end
@@ -169,6 +173,13 @@ end
 # The syntax pass does not read the equations of a state.
 @kernel asks_in_equation_arm(x) = begin
     y = x isa Real ? nowhere(x) : x
+    read_it!() = begin
+        z = y
+    end
+end
+# The same with a named tuple that is written without a `;`.
+@kernel asks_with_parts(x) = begin
+    y = nowhere((low=x, high=2x), x)
     read_it!() = begin
         z = y
     end
@@ -352,6 +363,11 @@ end
         @test first_line(chosen(:in_arm!; fast=true)) == "ArgumentError: `in_arm!` calls `nowhere` in the arm " *
             "`nowhere(x)` of `y = fast ? nowhere(x) : x`, and nothing in its reach defines `nowhere`"
         @test chosen(:in_arm!; fast=false) == ""
+        # The front end reads a named tuple without a `;` as one with it. The words show the arm and the statement as
+        # they are written.
+        @test first_line(chosen(:in_arm_with_parts!; fast=true)) == "ArgumentError: `in_arm_with_parts!` calls `nowhere` " *
+            "in the arm `nowhere((low = x, high = 2x))` of `y = fast ? nowhere((low = x, high = 2x)) : x`, " *
+            "and nothing in its reach defines `nowhere`"
         # A call beside the arm is of the statement, and a choice is said as it is written. The words are Julia's
         # printing of the statement, which has `2x` for `2 * x`.
         @test first_line(chosen(:beside_arm!; fast=true)) == said("beside_arm!", "nowhere", "y = (fast ? x : 2x) + nowhere(x)")
@@ -394,6 +410,10 @@ end
         text = something(refused(() -> compile_state_transition(asks_in_equation_arm, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `nowhere` in the arm `nowhere(x)` of " *
             "`y = x isa Real ? nowhere(x) : x`, and nothing in its reach defines `nowhere`"
+        # The front end reads a named tuple without a `;` as one with it. The refusal shows the statement as it is written.
+        text = something(refused(() -> compile_state_transition(asks_with_parts, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere((low = x, high = 2x), x)`, " *
+            "and nothing in its reach defines `nowhere`"
         text = something(refused(() -> compile_state_transition(own_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `raised` in `y = raised(x)`, " *
             "and nothing in its reach defines `raised`"

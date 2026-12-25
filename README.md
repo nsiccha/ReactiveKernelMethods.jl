@@ -181,11 +181,28 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
-- **A method named with a final `!` changes the state.** A method without
-  changes nothing and returns its value; it can hold a loop and can be the
-  entry of `compile_state_transition`. Where an argument of it holds a stream
-  or another named tuple, it does not assign that name and writes no field of
-  it: a new value takes a name of its own, as in `mine = (; r..., counter=0)`.
+- **A method named with a final `!` changes the state.** A name that it
+  assigns and that is none of its arguments is a field of the state.
+- **A method without `!` returns its value and changes nothing but a stream
+  that it draws from.** It can hold a loop. The names it assigns are its own,
+  as in a function of Julia: one set for each call, for the whole body. None
+  of them is an input of the state or a name that one of its equations gives:
+  the state's value would stay as it is, so such a definition is refused, in
+  words that name both ways out. A name that only methods with `!` give may
+  be the method's own too, and the state's value of it stays. A read of such
+  a name before its first assignment is refused. So is a method that writes a
+  field of the state, an entry of an argument (`v[1] = x`) or a field of a
+  stream (`rng.counter = 0`), also through a routine it calls, and one that
+  assigns the name of an argument that holds a stream or another named tuple:
+  a new value takes a name of its own, as in `mine = (; r..., counter=0)`. It
+  may draw, `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call
+  of such a method that stands alone as a statement and changes nothing, no
+  stream either, is refused: use what it returns, or give the method a name
+  with `!`. So is one that stands alone while the method assigns a name that
+  the state has.
+- A method without `!` can be the entry of `compile_state_transition`. Its
+  outputs are what it returns and the values that the state has. A name that
+  it assigns and does not return is no output.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is
@@ -194,6 +211,22 @@ and a method's name says what the method does:
   inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
   state as a function, or giving it to `PureKernel`, `invoke_kernel` or
   `bindings`, is refused with this rule.
+- A `begin ... end` among the statements of a body is read as its
+  statements, as in Julia, where a block opens no scope. A method or an
+  equation in one stands in the body, and a method whose body ends in one
+  has the value of the block's last expression. A body that is filled with a
+  quoted block of methods, as in `@eval @kernel name(x) = $BLOCK`, defines a
+  state.
+- A method stands among the statements of the body. One under an `if`, in a
+  `let`, in a loop or behind a macro is not looked for, and the definition
+  is refused with the method and the place. A docstring before a method is
+  allowed, also one written with `@doc`: the method is read without it, and
+  its text is dropped. A body of one statement may define a function for
+  that statement's own use, as a helper that an arm of an `if` calls; a
+  function there that nothing in the statement reads is refused. A
+  `@node(...)` that is the last statement of a body of several statements
+  has the same rule where no method stands among those statements. In a
+  state a function behind `@node` is refused, read or not.
 - Every name that a method calls is defined by the time the method is built:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
@@ -209,10 +242,38 @@ and a method's name says what the method does:
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
-  field, and a random stream moves with each draw. Where the caller's value
-  is to stay, give the new one a name of its own, as in
-  `moved = (; r..., counter=0)`. A name that a free update assigns is its
-  own.
+  field, and a random stream moves with each draw. The new value has the
+  fields of the named tuple that was told: one with other fields is refused
+  when the method is built. Where the caller's value is to stay, give the
+  new one a name of its own, as in `moved = (; r..., counter=0)`. A free
+  update has every name that it assigns to itself, so there an assignment
+  to the name of an argument that holds a named tuple or a random stream is
+  refused: write `copy!(r, q)`, assign the fields, or give the new value a
+  name of its own.
+- `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
+  named tuples of values take the same fields: with other fields the copy is
+  refused when the method is built. Where one of the two is a state, the copy
+  takes the fields that both have: what an equation of `to` gives follows the
+  copy, the other inputs of `to` stay as they are, and a field that `to`
+  lacks is not copied. A state is here a state that the text holds, as in
+  `gate = switched(...)`, a phase point, for which the method is given a
+  kernel, a group that names results of such a kernel, and a named tuple of
+  which the equations of the state give a field. A named tuple that an
+  update makes with `(; ...)` is one of values, and so is a copy of it under
+  another name: a field of it that an equation of a state gave keeps its
+  value where another field is written. A copy of a state, as in
+  `y = copy(x)`, is a state of the update's own: a field of it that has an
+  equation follows a write to the copy's inputs, and `x` stays as it is. An
+  assignment gives a name the whole of the other value, so
+  `to = from` between a state and a value with other fields is refused, in
+  words that name the copy. A name that a free update assigns is its own,
+  as is one that a method without `!` assigns, and takes another named tuple
+  as in Julia: from the line on it stands for the new one, and a read of a
+  field that the new one lacks is refused. Under a condition or in a loop
+  that the run decides it takes the same fields only. So does a name that a
+  method with `!` assigns, which is the state's. A name that holds one value
+  there, as what a function returned, takes no named tuple under such a
+  condition.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build

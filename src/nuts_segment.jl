@@ -368,9 +368,9 @@ reads at entry, in the order of the method's sources, then the start's
 (`variates`, `position`, `step_size`, the metric, `adaptation`, `control`,
 `n_transitions`, `max_depth`, `divergence_threshold`), the arrays of its
 trace, which it fills one transition at a time, and the values of the tree
-that the schedule cannot show to be written first (`pending_...`,
-`half_weight`, `half_accept`). Take the names from this list and their values
-from [`nuts_segment_prototypes`](@ref).
+that the schedule cannot show to be written first (`pending_...`). Take the
+names from this list and their values from
+[`nuts_segment_prototypes`](@ref).
 
 Every other source of the method is workspace that the segment writes before
 it reads it. It needs no entry value and no call lists it:

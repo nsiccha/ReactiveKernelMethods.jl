@@ -18,8 +18,10 @@ struct _SyntaxScope
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
+    made::Vector{Symbol}          # those among them that hold what an argument of a call made itself (`_method_call!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
+    texts::Dict{Symbol,Any}       # one of `fresh` => the expression whose value it holds, for the words of a refusal (`_made_text`)
 end
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
@@ -53,7 +55,19 @@ const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
 _strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
     _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
-_statements(x) = Meta.isexpr(x, :block) ? copy(x.args) : Any[x]
+# The statements of a body, of an arm or of a loop. A `begin ... end` that stands among them is read as its own
+# statements in its place, at any depth: a block opens no scope in Julia, so the text means the same with it and
+# without it. A body that is filled with a quoted block, as in `@eval @kernel name(x) = $BLOCK`, arrives with the
+# block inside the block of the body. Whoever looks for something among the statements of a body asks here: the
+# methods and the equations of a state (`@kernel`), the last expression that is a method's value (`_implicit_return`),
+# and what follows a `return` under an `if` (`_lower_statements!`). A block without a statement stays as it is.
+_statements(x) = Meta.isexpr(x, :block) ? _open_blocks!(Any[], x.args) : Any[x]
+function _open_blocks!(out, xs)
+    for x in xs
+        Meta.isexpr(x, :block) && any(a -> !(a isa LineNumberNode), x.args) ? _open_blocks!(out, x.args) : push!(out, x)
+    end
+    out
+end
 _block(xs) = Expr(:block, xs...)
 
 const _COPIES = (:copy!, :copy!!, :copyto!)
@@ -152,10 +166,49 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 
 # ---- Expressions ---------------------------------------------------------
 
-function _save!(s, out, x, stem=:value)
+# `text` is the expression that a refusal shows for the value (`_made_text`): `x` where the author wrote it, the
+# author's whole expression where `x` is a part of it, and `_NO_TEXT` where this pass wrote `x`.
+function _save!(s, out, x, stem=:value; text=x)
     name = _fresh!(s, stem)
+    text === _NO_TEXT || (s.texts[name] = text)
     _lower_choices!(s, out, name, x)
     name
+end
+# The text of the expression whose value the name `n` of `fresh` holds, as the author wrote it, or `nothing` where
+# there is none to show: a refusal says a value that has no name in the text by its expression (`_said_name`).
+# - The names that this pass put into the expression are written out again, each as its own expression.
+# - There is no text where one of them has none, as the counter of a loop; where the expression holds a form of
+#   this pass or a draw, which the author did not write so; and where it prints on several lines, as a value
+#   with `if` does, which a sentence of a refusal cannot hold.
+# - The number of rounds of a loop has none: this pass computes it from the range, as `length(v)` for `x in v` and
+#   `max(n - 1, 0)` for `2:n`, and the author wrote neither.
+# - The name for `a && f!(z)` holds the value of the whole, so its text is the whole and not the left side that it
+#   is first given.
+struct _NoText end
+const _NO_TEXT = _NoText()
+function _made_text(s::_SyntaxScope, n::Symbol)
+    x = _written_out(s, get(s.texts, n, _NO_TEXT), Symbol[n])
+    x === _NO_TEXT && return nothing
+    text = string(x)
+    occursin('\n', text) ? nothing : text
+end
+# `open` are the added names that are being written out, so that none is written out inside itself.
+function _written_out(s::_SyntaxScope, @nospecialize(x), open::Vector{Symbol})
+    if x isa Symbol
+        Base.isidentifier(x) || Base.isoperator(x) || return _NO_TEXT
+        x in s.fresh || return x
+        haskey(s.texts, x) && x ∉ open || return _NO_TEXT
+        return _written_out(s, s.texts[x], Symbol[open; x])
+    end
+    x isa Expr || return x isa Union{Number,AbstractString,AbstractChar,QuoteNode,Nothing} ? x : _NO_TEXT
+    startswith(String(x.head), "kr_") && return _NO_TEXT
+    args = Any[]
+    for a in x.args
+        a = _written_out(s, a, open)
+        a === _NO_TEXT && return _NO_TEXT
+        push!(args, a)
+    end
+    Expr(x.head, args...)
 end
 
 # ---- A choice that the build decides -------------------------------------
@@ -288,7 +341,7 @@ _reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_
 function _lift!(s, out, x)
     _holds_step(s, x) || return x
     if x.head in (:&&, :||)
-        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds)
+        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds; text=x)
         rest = Any[]
         push!(rest, Expr(:(=), name, _lift!(s, rest, x.args[2])))
         push!(out, Expr(:if, x.head === :&& ? name : Expr(:call, :!, name), _block(rest)))
@@ -311,6 +364,7 @@ function _lift!(s, out, x)
         # A local takes its layout from a quantity of the same name, so a draw's
         # result is not named `value`, which states often call a field.
         name = _fresh!(s, first(x.args) in values(_DRAW_METHODS) ? :draw : :value)
+        s.texts[name] = x
         push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
         return name
     elseif _broadcasts_method(s, x)
@@ -347,6 +401,7 @@ function _record_literal(s, out, x)
         _is_copy(v) && return last(v.args)
         if _is_record(v)
             name = _fresh!(s, stem)
+            s.texts[name] = v
             push!(out, Expr(:(=), name, _record_literal(s, out, v)))
             return name
         end
@@ -361,18 +416,27 @@ function _record_literal(s, out, x)
 end
 _is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) && _is_dotted_name(last(x.args))
 
-# A method takes names: evaluate every other argument first.
+# A method takes names: evaluate every other argument first. An argument that the author gave by a name is a value
+# that someone holds under that name. Every other argument is a value that the call itself made, and the build is
+# told the name that this pass gives it (`s.made`, `_kernel_made!`): nobody else holds it.
 function _method_call!(s, out, x)
     function argument(a, stem)
+        named = _is_dotted_name(a)
         a = _lift!(s, out, a)
-        _is_dotted_name(a) && return a
+        if _is_dotted_name(a)
+            named || a isa Symbol && push!(s.made, a)
+            return a
+        end
         Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args) && return a
         if _is_record(a) || _is_copy(a)
             name = _fresh!(s, stem)
+            s.texts[name] = a
             _lower_assignment!(s, out, Expr(:(=), name, a))
-            return name
+        else
+            name = _save!(s, out, a, stem)
         end
-        _save!(s, out, a, stem)
+        push!(s.made, name)
+        name
     end
     positional, keywords = Any[], Any[]
     for a in x.args[_in_order(x.args, 2:length(x.args))]
@@ -766,12 +830,69 @@ _is_statement_call(s, x) = first(x.args) isa Symbol &&
     (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
         (first(x.args) ∉ _COPIES && _names_update(first(x.args))))
 
+# `a, = value`, or `(a,) = value`: in Julia `a` is the first entry of the value. One name beside one value is taken as
+# a plain assignment here (`_kr_names_assignment`, `_src_math`), which would give `a` the value whole. An equation of
+# a state with a call on the right takes each name's entry by its index, and gives the call's result the layout of
+# the names on the left alone (`_kr_assign`), so one name beside a call with two results is not known to build. The
+# form is refused where the definition is read, in an update and in an equation. `(a,) = (x,)` is the one entry of a
+# tuple that the text writes, and `(; a) = r` is a field by its name: both mean what they mean in Julia.
+_takes_first_entry(lhs, rhs) = Meta.isexpr(lhs, :tuple, 1) && !Meta.isexpr(only(lhs.args), :parameters) &&
+    !(Meta.isexpr(rhs, :tuple, 1) && !Meta.isexpr(only(rhs.args), (:parameters, :(=), :kw)))
+# The same form as a part of a larger left side, as `(b,)` in `a, (b,) = value`, at any depth: in Julia `b` is the
+# first entry of that part's value. The build takes the names of a left side one after the other (`_source_names!`),
+# and the lowering of a call of an update hands a part that is no plain name its result whole (`_lower_assignment!`),
+# so `b` would take all of it. `(; b)` as a part is a field by its name and is none.
+function _first_entry_part(lhs)
+    Meta.isexpr(lhs, :tuple) || return nothing
+    for part in lhs.args
+        Meta.isexpr(part, :tuple) || continue
+        Meta.isexpr(part, :tuple, 1) && !Meta.isexpr(only(part.args), :parameters) && return part
+        found = _first_entry_part(part)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# What to write in its place depends on what stands on the right, which only the build knows. The words name, for
+# each kind of right side, a form that the tests build, and none that stops for one of them: `a, _ = ...` stops for
+# an array and for values under names whose target has no shape, `a = r[1]` has no shape for one number, one name
+# does not take the several results of an update, and several names do not take a tuple under a name apart
+# (`a, b = r`, see below).
+function _refuse_first_entry(lhs)
+    name = only(lhs.args)
+    throw(ArgumentError("`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the " *
+        "right. What to write depends on the right side. A call with several results: a name for each other one, as " *
+        "in `$name, b = ...`, and in an update a `_` drops one, `$name, _ = ...`. A tuple or an array under a name: " *
+        "read the entry, as in `$name = r[1]`. An array that the right side computes: keep it under a name first, as " *
+        "in `r = ...` and `$name = r[1]`. Values under names: keep them under a name and read the first by its name, " *
+        "as in `r = ...` and `$name = r.low`. One number: `$name = ...` without the comma"))
+end
+# `part` is `(b,)` in the left side `lhs`, as the text has it. The words name a form for a part that is an array and
+# for one that is one number. A part that holds several values is not taken apart by the build: what a function of
+# Julia returns together has a shape only where each of its parts is a number (`_joint_example`), and a tuple under a
+# name that several names take apart, `b, c = r`, stops in the first reading of a free update (`_source_copy` with
+# types alone) and is built by no test elsewhere. For such a part the words name the form with a name for each value.
+# A part that stands inside another part, as `(c,)` in `a, (b, (c,)) = ...`, is inside a part with several values,
+# and a name in its place would leave that one: the words name the same form alone.
+function _refuse_first_entry(part, lhs)
+    name = only(part.args)
+    said = "`$part` on the left of `$(join(lhs.args, ", ")) = ...` is not built. In Julia it gives `$name` the first " *
+        "entry of its part of the right side. "
+    side_by_side = "let the right side return its values side by side, and give each a name on the left"
+    any(p -> p === part, lhs.args) || throw(ArgumentError(said * "It stands inside another part of the left side, " *
+        "and the build does not take a part with several values apart: $side_by_side"))
+    throw(ArgumentError(said * "Where that part is an array, give it a name of its own, `r` in the place of `$part`, " *
+        "and read the entry in a line of its own, `$name = r[1]`. Where it is one number, write `$name` in the place " *
+        "of `$part`. Where it holds several values, the build does not take it apart: $side_by_side"))
+end
+
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
         _lower_assignment!(s, out, rhs)
         rhs = first(rhs.args)
     end
+    part = _first_entry_part(lhs)
+    isnothing(part) || _refuse_first_entry(part, lhs)
     # `a, _ = f(x)` drops that result: each `_` is a name of its own that
     # nothing reads. A line that keeps no result computes nothing of the method.
     if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, lhs.args))
@@ -779,6 +900,7 @@ function _lower_assignment!(s, out, x)
     elseif Meta.isexpr(lhs, :tuple) && any(t -> t === :_, lhs.args)
         lhs = Expr(:tuple, (t === :_ ? _fresh!(s, :dropped) : t for t in lhs.args)...)
     end
+    _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args
@@ -931,6 +1053,21 @@ function _iteration!(s, out, target, range, k)
         "loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, `eachrow(X)`, `enumerate(...)` or a vector")
 end
 
+# The author's name for the number of the round, where the loop has one: that of `1:n`, of `eachindex(v)` and of
+# `axes(X, d)`, and the first of the two of `enumerate(...)`. The loop then counts with it, and nothing copies it.
+function _round_name(target, range)
+    range = _strip_block(range)
+    Meta.isexpr(range, :call) || return nothing
+    f = first(range.args)
+    if f === :enumerate
+        # The loop needs a name here, since the second one is read with it.
+        name = Meta.isexpr(target, :tuple, 2) ? first(target.args) : nothing
+        return name isa Symbol && name !== :_ ? name : nothing
+    end
+    counts = f in (:eachindex, :axes) || (f === :(:) && length(range.args) == 3 && range.args[2] === 1)
+    counts && target isa Symbol ? target : nothing
+end
+
 function _lower_loop!(s, out, x, outer)
     head, body = x.args
     if x.head === :for && Meta.isexpr(head, :block)
@@ -955,17 +1092,18 @@ function _lower_loop!(s, out, x, outer)
     end
     if x.head === :for
         target, range = head.args
-        simple = target isa Symbol && Meta.isexpr(range, :call, 3) && range.args[1] === :(:) && range.args[2] === 1
-        k = simple && !leaves ? target : _fresh!(s, :index)
+        # A loop that the text can leave counts by itself, in a name of its own: the author's may be assigned in a round.
+        own = leaves ? nothing : _round_name(target, range)
+        k = isnothing(own) ? _fresh!(s, :index) : own
         n, begins = _iteration!(s, out, target, range, k)
-        target === :_ && (begins = Any[])
-        filter!(b -> b.args[1] !== b.args[2], begins)
+        # A part that the text calls `_` is not read, as in `for (_, x) in enumerate(v)`.
+        filter!(b -> b.args[1] !== :_ && b.args[1] !== b.args[2], begins)
         if !leaves
-            n = _is_dotted_name(n) ? n : _save!(s, out, n, :count)
+            n = _is_dotted_name(n) ? n : _save!(s, out, n, :count; text=_NO_TEXT)
             push!(out, Expr(:for, Expr(:(=), target === :_ ? :_ : k, Expr(:call, :(:), 1, n)), body_block(begins)))
             return _FALLS
         end
-        n = _save!(s, out, n, :count)
+        n = _save!(s, out, n, :count; text=_NO_TEXT)
         push!(out, Expr(:(=), k, 0))
         condition = Expr(:call, :<, k, n)
         begins = Any[Expr(:(=), k, Expr(:call, :+, k, 1)), begins...]
@@ -1055,22 +1193,34 @@ function _drop_unread(x, flags)
     _block(kept)
 end
 
-# `layered` names the methods that a layer puts in place of a routine, each
-# written `state.routine(...) = ...`. In the text of such a method `next(...)`
-# calls the routine it replaces, which may write (kernel_extensions.jl). In
-# every other method `next` is a name as any other.
+# The methods of a state, and those among them whose call writes nothing of the state, streams included.
+#
+# A method without `!` is one unless it draws or calls something that may write, in its body or in a default.
+# The names it assigns are its own, and the build checks at every call that it writes nothing else but the
+# streams it draws from (`_check_changes_nothing`, kernel_methods.jl). A method with `!` is none, whatever
+# its body.
+#
+# `layered` names the methods that a layer puts in place of a routine, each written
+# `state.routine(...) = ...`. Such a method assigns the fields of the state it is written in, also where
+# the routine it replaces has a name without `!`, so its body is asked: it writes nothing if it assigns
+# nothing, draws nothing and calls nothing that writes. In its text `next(...)` calls the routine it
+# replaces, which may write (kernel_extensions.jl). In every other method `next` is a name as any other.
 function _pure_methods(defs, layered=())
-    names = Set{Symbol}(first(first(d.args).args) for d in defs)
-    pure = copy(names)
+    name(d) = first(first(d.args).args)
+    names = Set{Symbol}(name(d) for d in defs)
+    pure = Set{Symbol}(n for n in names if n in layered || !endswith(String(n), "!"))
+    assigns(x) = x.head in (:(=), :.=) || haskey(_kr_updates, x.head)
     # A draw advances its generator.
-    writes(x) = x isa Expr && x.head ∉ (:->, :generator) && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
-        (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
-            (first(x.args) in names || _names_update(first(x.args)) ||
-                (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
-    passes_on(d) = first(first(d.args).args) in layered && _kr_calls_next(last(d.args))
+    calls(x) = x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
+        (first(x.args) in names || _names_update(first(x.args)) ||
+            (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))
+    # `fields`: an assignment of a name is one of a field.
+    writes(x, fields) = x isa Expr && x.head ∉ (:->, :generator) &&
+        ((fields && assigns(x)) || calls(x) || any(a -> writes(a, fields), x.args))
+    passes_on(d) = _kr_calls_next(last(d.args))
     while true
-        impure = [first(first(d.args).args) for d in defs
-            if first(first(d.args).args) in pure && (writes(last(d.args)) || passes_on(d))]
+        impure = [name(d) for d in defs if name(d) in pure &&
+            (any(x -> writes(x, name(d) in layered), d.args) || (name(d) in layered && passes_on(d)))]
         isempty(impure) && return names, pure
         setdiff!(pure, impure)
     end
@@ -1080,14 +1230,16 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, the
-private names it added, and those of them that `_hold!` made. `reserved` holds
-names the pass must not add again: those of the same update's other parts,
-such as the defaults of its arguments.
+private names it added, those of them that `_hold!` made, for each added name
+the text of the expression whose value it holds, or `nothing` (`_made_text`),
+and those of the added names that hold what an argument of a call made itself
+(`_method_call!`). `reserved` holds names the pass must not add again: those of
+the same update's other parts, such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
-        Ref{Union{Nothing,Symbol}}(nothing))
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[], Symbol[],
+        Ref{Union{Nothing,Symbol}}(nothing), Dict{Symbol,Any}())
     _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
@@ -1101,6 +1253,8 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
             v = only(first(values, 1))
             keep = length(values) == 1 && v isa Symbol && v ∉ s.results
             push!(s.results, keep ? v : _fresh!(s, :result))
+            # What every `return` gives in this place, where it is one expression, is what the result holds.
+            keep || length(values) != 1 || (s.texts[last(s.results)] = v)
         end
     end
     out = Any[]
@@ -1117,5 +1271,5 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(n => _made_text(s, n) for n in s.fresh), Tuple(s.made)
 end

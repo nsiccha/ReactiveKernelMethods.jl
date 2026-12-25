@@ -58,7 +58,7 @@ function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
     lengths = _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
-        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths)
+        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths, unassigned=s.build.unassigned)
 end
 
 function _source_slot(s, n::Symbol)

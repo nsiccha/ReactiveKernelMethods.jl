@@ -155,13 +155,18 @@ function _field_call_source(x, params, captures, author)
     Expr(x.head, (_field_call_source(a, params, captures, author) for a in x.args)...)
 end
 
+# The text of a call as ReactiveKernels recorded it of a kernel. No `@kernel` of this package has read it, so it passes
+# the rewrite of a named tuple without a `;` here (`_kr_semicolons`), before its names are looked up: the names of the
+# fields are no names of the kernel.
+_field_call_text(source, params, captures, author) = _field_call_source(_kr_semicolons(source), params, captures, author)
+
 function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     rk = ReactiveKernels
     op = recipe.op
     params = _recipe_parameters(recipe)
     # RK can wrap the whole call in split metadata for its argument expressions.
     captures = rk._source_captures(rk._source_record(op.f))
-    rhs = _field_call_source(recipe.source, params, captures, op.mod)
+    rhs = _field_call_text(recipe.source, params, captures, op.mod)
     output = gensym(:result)
     scope = gensym(:scope)
     arguments = _kernel_arguments(params, inputs)
@@ -564,11 +569,12 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
+    selected = _name_tuple(outputs)
+    _check_own_outputs(states, update, selected)
     ctx = MethodSource(; inputs, hints)
     kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
     method = MethodSpec(method_graph(ctx, body), body)
-    selected = _name_tuple(outputs)
     slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)

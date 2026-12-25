@@ -1031,24 +1031,8 @@ end
 
 # Every input in the header of an extension is an input of the method: one the
 # method has, or one that the builder was given an example of for the extension.
-# The two names that the lowering gives the value of a routine. A method's
-# layouts are kept by name, so an input of either name would meet a routine's
-# value there and be refused with a text about layouts. Until the layouts keep
-# the two apart, the header says it.
-const _ROUTINE_VALUE_NAMES = (:result, :value)
 function _check_header(s, reader::_KernelReader)
     state = reader.owner
-    for name in _julia_names(state.inputs)
-        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
-            "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header: the method's own text uses " *
-            "`result` and `value` for a routine's value; choose another name for the input"))
-    end
-    # A field meets the same layouts as an input does.
-    for name in _own_fields(state)
-        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
-            "the $(_extension_kind(state)) `$(state.name)` keeps a field named `$name`: the method's own text uses " *
-            "`result` and `value` for a routine's value; choose another name for the field"))
-    end
     for name in _julia_names(state.inputs)
         name in s.source.entries && continue
         name in reader.offered && haskey(reader.theirs, name) && continue
@@ -1518,6 +1502,7 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
     length(parts) == 1 ? only(parts) : Sequence(parts...)
 end
 Base.@nospecializeinfer function _kernel_writes!(writes, s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
+    writes isa _Changes && (writes.any = true)      # also where nothing listens in this build
     for listener in p.listeners
         _kernel_writes!(writes, _kernel_reading(s, listener.reader), listener.routine,
             _listener_arguments(p, listener, args, kws)...)
@@ -1561,6 +1546,25 @@ Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecial
 end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))
+# What the extensions of the method that is being built write as their own: the fields of each state that
+# brings a layer or a listener. A method without `!` writes no field of its state
+# (`_check_changes_nothing`, kernel_methods.jl). A layer in place of a routine that it calls, and a listener
+# at a point that it opens, write there what `_check_layer` and `_check_listener` let them write, and that
+# is no change of the method's state. A layer stands in the routine table, or among `bindings` where a
+# builder bound a free routine in place of one; a free routine has no fields.
+function _extensions_own(s)
+    own = Set{Symbol}()
+    theirs(reader) = !isnothing(reader) && reader.owner isa _KernelState && union!(own, _extension_own(s, reader.owner))
+    for table in (s.methods, s.bindings), i in 1:nfields(table)
+        entry = getfield(table, i)
+        entry isa _KernelPoint && foreach(listener -> theirs(listener.reader), entry.listeners)
+        while entry isa _KernelLayer
+            theirs(entry.reader)
+            entry = entry.next
+        end
+    end
+    own
+end
 Base.@nospecializeinfer _kernel_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     _layer_active(() -> _kernel_writes!(writes, _kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
 _kernel_routine(layer::_KernelLayer) = layer.routine

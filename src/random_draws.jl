@@ -119,6 +119,14 @@ end
     return drawn
 end
 const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normals32!)
+# Whether the routine `f` is what a draw calls. All of its writes move a stream on.
+const _DRAW_ROUTINES = Any[_COUNTER_DRAWS..., _COUNTER_DRAWS32...]
+function _is_draw(@nospecialize(f))
+    for draw in _DRAW_ROUTINES      # a closure over `f` would be of a type of its own for each routine
+        draw === f && return true
+    end
+    false
+end
 
 # ---- The update a draw calls ---------------------------------------------
 
@@ -144,7 +152,7 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
     single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) &&
-        get(s.source.types, like, Any) <: AbstractArray{Float32}
+        _type_so_far(s.source, like) <: AbstractArray{Float32}
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
