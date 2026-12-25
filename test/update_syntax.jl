@@ -3358,6 +3358,36 @@ end
         out = stats.mu
     end
 end
+# An update that is told a named tuple of which the build knows no fields, and assigns the name of its argument. An
+# equation of the state makes `stats`, as in `holds_computed`. `reset!` and the free update `reset_told!` read the name
+# after the assignment, and `forget!` does not. `made!` tells `reset!` what a function returned in the call itself.
+@kernel reset_told!(s, r) = begin
+    r = (; mu=0.0, n=r.n)
+    s.out = r.mu
+end
+@kernel resets_computed(x, out) = begin
+    stats = moments_of(x)
+    reset!(r) = begin
+        r = (; mu=0.0, n=r.n)
+        out = r.mu
+    end
+    forget!(r) = begin
+        r = (; mu=0.0, n=r.n)
+    end
+    go!() = begin
+        reset!(stats)
+    end
+    free!() = begin
+        reset_told!(__self__, stats)
+    end
+    unread!() = begin
+        forget!(stats)
+        out = stats.mu
+    end
+    made!() = begin
+        reset!(moved_mean(stats))
+    end
+end
 # A state that assigns the name of its input a named tuple with other fields. Three states hold it and give it their
 # `stats`: an input that the build holds as one value, the same as a record, since `nudged!` writes a field of it, and a
 # named tuple that an equation makes, of which the build knows no fields unless `hints` says them.
@@ -4727,6 +4757,41 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(run!(s)), (7.0, (; mu=1.0, n=3)))
         @test isapprox_values(values(transition!(prepare_julia(s))), (7.0, (; mu=1.0, n=3)))
     end
+    # An update that is told a named tuple of which the build knows no fields: an equation of the state makes `stats`.
+    # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
+    # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
+    # of a state and in a free update, and the words name the caller's quantity. By reading its source, 0.1.96 builds
+    # both: `out` is 0.0, and `stats` stays `(; mu=2.0, n=1.0)`.
+    told_computed(update; hints=(;)) = compile_state_transition(S.resets_computed, update, (; x=1.0, out=0.0);
+        outputs=(:out, :stats), hints)
+    unknown = "gives a named tuple with the fields (:mu, :n) to `r`, an argument that was told `stats`. The build does not " *
+        "know that the value there is a named tuple with these fields"
+    @test_throws "`r = ...` in `reset!` $unknown, so `r` would stand for a named tuple of the update's own, and the " *
+        "caller's value would stay as it is. Say which fields `stats` has with `hints`, as in " *
+        "`hints=(; stats=(; field=0.0))`, or give the new value a name of its own" told_computed(:go!)
+    @test_throws "`r = ...` in `reset_told!` $unknown. A free update has every name that it assigns to itself, so the " *
+        "caller's value would stay as it is. Say which fields `stats` has with `hints`, as in " *
+        "`hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the fields that change, as in " *
+        "`r.field = value`; or give the new value a name of its own" told_computed(:free!)
+    # With `hints` the update of the state writes the caller's value. The free update is then refused in the words that
+    # it has for a named tuple, which advise the same.
+    @testset "with `hints` an update of a state writes the caller's named tuple" begin
+        s = told_computed(:go!; hints=(; stats=(; mu=0.0, n=0.0)))
+        @test isapprox_values(values(run!(s)), (0.0, (; mu=0.0, n=1.0)))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (0.0, (; mu=0.0, n=1.0)))
+    end
+    @test_throws "`r = ...` in `reset_told!` gives another value to `r`, an argument that was told a named tuple or a " *
+        "stream. A free update has every name that it assigns to itself, so the caller's value would stay as it is" told_computed(
+            :free!; hints=(; stats=(; mu=0.0, n=0.0)))
+    # What the call itself made is held by nobody else. The same update is built for it, and `stats` stays as it is.
+    @testset "an update takes a named tuple for what a function returned in the call, of unknown fields" begin
+        s = told_computed(:made!)
+        @test isapprox_values(values(run!(s)), (0.0, (; mu=2.0, n=1.0)))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (0.0, (; mu=2.0, n=1.0)))
+    end
+    # Where nothing reads the name after the assignment, the older refusal speaks, and its words are true here.
+    @test_throws "`forget!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, n = r.n)`, and nothing " *
+        "else in it reads `r` after that" told_computed(:unread!)
     # A state that another state holds assigns the name of an input that it was given. With other fields than the named
     # tuple there has, the name would come to stand for a named tuple of the state's own, and the holder's would stay
     # as it is. It is refused in the same words where the holder's is one value and where it is a record.
