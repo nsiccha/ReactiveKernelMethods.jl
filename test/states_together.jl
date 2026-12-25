@@ -96,6 +96,9 @@ end
     dotted!() = begin
         ys = nowhere.(xs)
     end
+    dotted_into!() = begin
+        ys .= nowhere.(xs)
+    end
     condition!() = begin
         if nowhere(x) > 0
             y = x
@@ -131,7 +134,7 @@ end
         y = sum(xs) > 0 ? nowhere(x) : x
     end
     # The same under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes such a
-    # choice apart before the build reads the text, and hands it an assignment for each arm.
+    # choice apart before the build reads the text, and hands it an assignment for each arm, with the author's statement.
     absent_arm!() = begin
         y = isnothing(x) ? x : nowhere(x)
     end
@@ -158,6 +161,54 @@ end
     end
     beside_step_arm!() = begin
         y = sum(xs) > 0 ? nowhere(x) : given!()
+    end
+    # The choice stands inside a larger right side, where the syntax pass gives it a name; and a call beside it there.
+    inside_known_arm!() = begin
+        y = 2 + (x isa Real ? nowhere(x) : x)
+    end
+    beside_known_arm!() = begin
+        y = (x isa Real ? x : 2 * x) + nowhere(x)
+    end
+    # An arm of several statements has its value on a line of its own.
+    long_arm!() = begin
+        y = if x isa Real
+            twice = 2 * x
+            nowhere(twice)
+        else
+            x
+        end
+    end
+    # No choice: a step that the syntax pass takes out of the statement, in an assignment, as an argument of an update,
+    # in a condition and in `+=`; and `+=` without one.
+    beside_step!() = begin
+        y = nowhere(x) + given!()
+    end
+    beside_argument!() = begin
+        applied!(nowhere(x))
+    end
+    beside_condition!() = begin
+        if nowhere(x) > given!()
+            y = x
+        end
+    end
+    adds_step!() = begin
+        y += nowhere(x) * given!()
+    end
+    adds!() = begin
+        y += nowhere(x)
+    end
+    # What a method without `!` returns, with `return` and as its last expression.
+    by_return() = begin
+        return x isa Real ? nowhere(x) : x
+    end
+    takes_by_return!() = begin
+        y = by_return()
+    end
+    last_value() = begin
+        x isa Real ? nowhere(x) : x
+    end
+    takes_last!() = begin
+        y = last_value()
     end
 end
 @kernel asks_in_equation(x) = begin
@@ -337,6 +388,7 @@ end
     end
     @testset "a dotted call" begin
         @test first_line(asked(:dotted!, (:ys,))) == said("dotted!", "nowhere", "ys = nowhere.(xs)")
+        @test first_line(asked(:dotted_into!, (:ys,))) == said("dotted_into!", "nowhere", "ys .= nowhere.(xs)")
     end
     @testset "in the condition of a branch" begin
         # The condition has a name of the build's making, so the statement is said without a left side.
@@ -356,14 +408,15 @@ end
         # printing of the statement, which has `2x` for `2 * x`.
         @test first_line(chosen(:beside_arm!; fast=true)) == said("beside_arm!", "nowhere", "y = (fast ? x : 2x) + nowhere(x)")
         @test first_line(asked(:computed!)) == said("computed!", "nowhere", "y = sum(xs) > 0 ? nowhere(x) : x")
-        # Under `isnothing`, `isa` and a size the syntax pass made the arm an assignment before the build read it, and
-        # handed over nothing of the author's statement: the words have the assignment of the arm that is taken.
-        for update in (:absent_arm!, :typed_arm!, :sized_arm!)
-            @test first_line(asked(update)) == said(String(update), "nowhere", "y = nowhere(x)")
-        end
-        # Such a condition does not decide the words alone: where the syntax pass leaves the choice, they have the
-        # statement and the arm.
-        for (update, statement) in (:sized_by_name_arm! => "y = length(xs) > least ? nowhere(x) : x",
+        # The words are the same whichever pass takes the choice apart. The syntax pass does it under `isnothing`, `isa`
+        # and a size, also inside a larger right side, and for a choice that holds a step. The build does it for the
+        # last three.
+        for (update, statement) in (:absent_arm! => "y = isnothing(x) ? x : nowhere(x)",
+                :typed_arm! => "y = x isa Real ? nowhere(x) : x",
+                :sized_arm! => "y = length(xs) > 1 ? nowhere(x) : x",
+                :inside_known_arm! => "y = 2 + (x isa Real ? nowhere(x) : x)",
+                :beside_step_arm! => "y = sum(xs) > 0 ? nowhere(x) : given!()",
+                :sized_by_name_arm! => "y = length(xs) > least ? nowhere(x) : x",
                 :half_computed_arm! => "y = isnothing(x) && sum(xs) > 0 ? x : nowhere(x)",
                 :typed_inner_arm! => "y = fast ? x isa Real ? nowhere(x) : x : x")
             text = something(refused(() -> compile_state_transition(asks, update, inputs; outputs=(:y,),
@@ -371,8 +424,32 @@ end
             @test first_line(text) == "ArgumentError: `$update` calls `nowhere` in the arm `nowhere(x)` of " *
                 "`$statement`, and nothing in its reach defines `nowhere`"
         end
-        # Where it writes out a choice that holds a step, they have the name that it gave the choice.
-        @test first_line(asked(:beside_step_arm!)) == said("beside_step_arm!", "nowhere", "value = nowhere(x)")
+        # Beside a choice that the syntax pass takes out of the statement the call is of the statement too.
+        @test first_line(asked(:beside_known_arm!)) ==
+            said("beside_known_arm!", "nowhere", "y = (x isa Real ? x : 2x) + nowhere(x)")
+        # The value of an arm of several statements is said by itself, and the place is its line.
+        text = asked(:long_arm!)
+        @test first_line(text) == said("long_arm!", "nowhere", "nowhere(twice)")
+        written = findfirst(l -> strip(l) == "nowhere(twice)", readlines(@__FILE__))
+        @test occursin("states_together.jl:$written", text)
+    end
+    @testset "in a statement that a step is taken out of" begin
+        # No name that the syntax pass gave a step is in the words: they have the statement, or the condition, as the
+        # author wrote it.
+        for (update, statement) in (:beside_step! => "y = nowhere(x) + given!()",
+                :beside_argument! => "applied!(nowhere(x))",
+                :beside_condition! => "nowhere(x) > given!()",
+                :adds_step! => "y += nowhere(x) * given!()",
+                :adds! => "y += nowhere(x)")
+            @test first_line(asked(update)) == said(String(update), "nowhere", statement)
+        end
+    end
+    @testset "in what a method returns" begin
+        for (update, method, statement) in ((:takes_by_return!, "by_return", "return x isa Real ? nowhere(x) : x"),
+                (:takes_last!, "last_value", "x isa Real ? nowhere(x) : x"))
+            @test first_line(asked(update)) == "ArgumentError: `$method` calls `nowhere` in the arm `nowhere(x)` of " *
+                "`$statement`, and nothing in its reach defines `nowhere`"
+        end
     end
     @testset "the default of an argument" begin
         @test first_line(asked(:leaves_out!)) == said("rated!", "nowhere", "rate = nowhere(x)")
