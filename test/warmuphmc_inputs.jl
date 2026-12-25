@@ -108,20 +108,35 @@ end
     value_and_gradient = one_cell_target(OneCellFunnel(1.5, 0.5))
     fixed = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4])
     adapt = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4], centering=:adapt, indices=[1])
+    plain = warmuphmc_prototype(Float64, 3)
     build(prototype; arguments...) = warmuphmc_method(; value_and_gradient, prototype, arguments...)
     # A frame without `score` is refused, and the message says what to write.
     @test_throws "`score=nothing` if every block has one cell" build(adapt;
         centering=(; k.map, k.from_model, k.geometry))
     @test_throws "kernel `geometry`" build(adapt; centering=(; k.map, k.from_model, score=nothing))
     @test_throws "kernel or `nothing`" build(adapt; centering=(; k.map, k.from_model, k.geometry, score=1))
-    # The four keywords the frame replaced are answered with the new spelling.
+    # The four keywords the frame replaced are answered with the new spelling, and each kind of prototype with
+    # the call that builds a method for it. A prototype with fixed controls is not shown `centering=k`, which the
+    # method refuses for it (the last case of this set).
     for old in (:from_model, :geometry, :level, :score)
-        @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
-        @test_throws "centering=k" build(fixed; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
+        given = NamedTuple{(old,)}((nothing,))
+        @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, given...)
+        @test_throws "no longer takes `$old`. The prototype's centring is fixed" build(fixed; to_model=k.map, given...)
+        @test_throws "the frame's map alone: `warmuphmc_method(; value_and_gradient, prototype, to_model=k.map)`" build(
+            fixed; to_model=k.map, given...)
+        @test_throws "takes no frame: `warmuphmc_method(; value_and_gradient, prototype)`" build(plain; given...)
     end
-    # The call that the answer shows is one that the method takes: a prototype that adapts names the backend too.
+    # A prototype that adapts names the backend too, with what the backend needs loaded. A caller who passed
+    # `to_model` is told that the frame takes its place: with both, the method answers "leave `to_model` out".
     @test_throws "centering=k, ad_backend)" build(adapt; to_model=k.map, score=nothing)
+    @test_throws "one argument, in place of `to_model` too: `warmuphmc_method(" build(adapt;
+        to_model=k.map, score=nothing)
+    @test_throws "one argument: `warmuphmc_method(" build(adapt; score=nothing)
+    @test_throws "`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`" build(adapt; score=nothing)
     @test_throws "as `ad_backend`, as in `ad_backend=AutoEnzyme()`" build(adapt; to_model=k.map)
+    @test_throws "`centering=k` in place of `to_model`, with `k` what" build(adapt; to_model=k.map)
+    @test_throws "pass its frame as `centering=k`, with `k` what" build(adapt)
+    @test_throws "`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`" build(adapt)
     @test_throws "has no keyword `scores`" build(adapt; centering=k, scores=nothing)
     # Each prototype takes its own spelling, and the map has one source.
     @test_throws "pass its frame as `centering=k`" build(adapt; to_model=k.map)
