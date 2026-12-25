@@ -1135,6 +1135,27 @@ end
     given_step!()
     (x, n)
 end
+# An update that a default calls, declared after it, where the name is nothing outside the call: the state has no
+# `step_missing!`, and the module has none. Julia stops there with `UndefVarError`, also where the call gives an update
+# under that name. Up to 0.1.96 the call was built, and the default called the update that the call gives.
+const CALLED_NOWHERE = quote
+    add_one!() = begin
+        n += 1
+        return n
+    end
+    weigh_missing!(; a=step_missing!(), step_missing!) = begin
+        x = a
+    end
+    given_missing!() = weigh_missing!(; step_missing! = add_one!)
+end
+@eval @kernel default_calls_nowhere(n, x) = begin
+    $(CALLED_NOWHERE.args...)
+end
+@eval function julia_calls_nowhere(n, x)
+    $(CALLED_NOWHERE.args...)
+    given_missing!()
+    (x, n)
+end
 # A free update whose body assigns the argument that a default before it names. The update has a name of its own for
 # `n`, which is in its scope before the defaults are built. The default of `a` reads the `n` outside the call all the
 # same: the state's here, and in Julia the `n` of the function around the definition.
@@ -4473,9 +4494,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @testset "an array that a later step writes in place" begin
         # Julia hands `total_with` the array itself, which has the new entry: 5 + 2 + 1. By reading, the build holds a
-        # copy from before the step and gives 1 + 2 + 1, as 0.1.96 does. Broken until row `1ylvgyw` of the scheduler
-        # lane has a result (the tree root, 25 December 2026): the lines turn red by themselves once the value is
-        # Julia's. Not run when this was written.
+        # copy from before the step and gives 1 + 2 + 1, as 0.1.96 does. Broken until the build tells an assignment of a
+        # name from a write into it: the lines turn red by themselves once the value is Julia's. Not run when this was
+        # written.
         @test S.julia_in_place([1.0, 2.0], 0.0) == (8.0,)
         s = owned(S.beside_in_place, :in_place!, (; w=[1.0, 2.0], x=0.0), (:x,))
         @test_broken only(values(run!(s))) == 8.0
@@ -5205,6 +5226,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test_throws "the default of `a` in `weigh_nowhere!` names `k`, an argument declared after `a`. A default sees " *
                 "only the arguments declared before it" owned(S.default_nowhere, update, (; n=3.0, x=0.0), (:x,))
         end
+        # The same for an update that the default calls. The call hands one over under the name, and the default does not
+        # see it: the words say so, and not that the update is to be passed as an argument, which the text does.
+        @test_throws UndefVarError S.julia_calls_nowhere(3.0, 0.0)
+        @test_throws "the default of `a` in `weigh_missing!` calls `step_missing!`, an argument declared after `a`. A default " *
+            "sees only the arguments declared before it, as in Julia, and no update `step_missing!` is defined outside the " *
+            "call" owned(S.default_calls_nowhere, :given_missing!, (; n=3.0, x=0.0), (:x,))
         # The cell of a comprehension.
         @test_throws "the cell of a comprehension calls a kernel, and dot is a Julia function; write the cell as a kernel of its own" owned(
             S.cells, :function!, columns, (:X,))
@@ -5438,7 +5465,7 @@ end
 # keyword before the `;` when it makes the call, after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4.
 # Julia 1.10.12 to 1.14.0-beta2 give 12, for a plain call as well.
 #
-# Broken for two reasons, which is why the build stands inside one `@test_broken` (row `1aj9v0f` of the scheduler lane):
+# Broken for two reasons, which is why the build stands inside one `@test_broken`:
 # - ReactiveKernels 0.2.267, the pin, writes a call that has a keyword on each side of the `;` with two parts after a
 #   `;`, and Julia refuses that where the text is defined (snag `a-call-with-a-ke-7e346efc` of ReactiveKernels). The
 #   test waits for the pin that holds that repair.
