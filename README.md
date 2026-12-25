@@ -75,7 +75,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.289 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.322 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -308,7 +308,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.289 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.322 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
@@ -693,11 +693,13 @@ program too, so that a call starts where the last one ended. Every chain takes
 its own number of passes and its own branches.
 
 `transition!` returns a number for each chain, 0 where it succeeded. Look at it
-after every call: a chain that failed has written no result, and the others are
-not touched by it. `device_failure` says what a number means. An error that a
-target throws is different. With ordinary arrays it ends the call for all chains,
-as `log(-1.0)` does, and no number says which chain it was; what the chains keep
-then has to be set again. Return `NaN` or `-Inf` there instead.
+after every call: use no result of a chain that failed, and the others are not
+touched by it. `device_failure` says what a number means. An error that a target
+throws ends its chain alone on a back end, with the number -9. With ordinary
+arrays and no back end it ends the call for all chains instead, as `log(-1.0)`
+does, and no number says which chain it was; what the chains keep then has to
+be set again. Return `NaN` or `-Inf` where a target has no value: that is a
+result wherever the chain runs.
 
 A method draws random numbers inside the kernel where it takes a stream
 (`random_stream`), or a warm-up is built with `warmuphmc_randomness(:stream)`.
@@ -712,7 +714,7 @@ method to a whole transition, a segment or a round and not to one leapfrog step.
 
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end. `prepare_device`
-needs ReactiveKernels 0.2.289 or later.
+needs ReactiveKernels 0.2.322 or later.
 
 ## Convergence diagnostics and PSIS
 

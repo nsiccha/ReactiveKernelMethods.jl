@@ -74,8 +74,12 @@ host waits for the device at every step.
   there.
 - `bindings` answers the method's black boxes inside the kernel, by name. A
   `PureKernel` is inlined. A function is called with arrays of the device form:
-  the chain's own, and those of `shared` inputs, which it can only read. It has to
-  compile for the device, and returns what the black box returns.
+  the chain's own, and those of `shared` inputs, which it can only read. They are
+  an `AbstractArray` each and no `Array`. The function has to compile for the
+  device, and returns what the black box returns. With ordinary arrays and no
+  `backend`, a function that is only for a `Vector` gets copies that are Julia's
+  own arrays, which every call allocates. A back end has no such copies: write
+  the function for an `AbstractVector` there.
   `gradient = :eval => kernel` says the same of the target alone. A black box
   without an answer is refused: this entry never stops the chains to wait for the
   host. An array that a function captures stays where it is, so give data as a
@@ -308,21 +312,35 @@ keep is in neither, and has to be set once with `keep!` before the first call.
 `inputs` may hold more names than the method reads.
 
 `failures` holds a number for each chain: 0, or where the chain failed, which
-[`device_failure`](@ref) puts into words. **Look at it after every call.** Such a
-failure is one that the method states or that an array operation meets, and it
-leaves the other chains alone. A chain that failed has written no result, and what
-it keeps means nothing until `keep!` sets it again, for all chains. `failures`
-belongs to the device method, and the next call writes over it.
+[`device_failure`](@ref) puts into words. **Look at it after every call.** A
+failure is one that the method states or that an array operation meets, or, on a
+back end, an error that the chain's code threw. It leaves the other chains alone.
+Use no result of a chain that failed. One that failed with another number than -9
+has written none. What a failed chain keeps means nothing until `keep!` sets it
+again, for all chains. `failures` belongs to the device method, and the next call
+writes over it.
 
-**An error that a kernel or a function throws is no such failure.** With ordinary
-arrays and no `backend` it ends the call for all chains, as `log(-1.0)` does, and
-comes out of `transition!`. The chains before that one have their results, those
-after it have not run, and `failures` does not say which one it was. What the
-chains keep is then of different calls, so set all of it again with `keep!`. On a
-back end `log` is the device's own and gives `NaN` there, while an error that the
-target throws itself is caught by nothing here, and what follows is the back
-end's. So write a target that returns `NaN` or `-Inf` where it has no value: that
-is a result of its chain, which the method can act on.
+**An error that a kernel or a function throws** ends its chain alone on a back
+end. That chain gets the number -9, and the other chains have their results. -9
+can also stand for storage that ran out before the error, where the code then
+read an entry that is not there. Which functions throw depends on the device:
+ReactiveKernels says of `sqrt(-1.0)` that it throws on an NVIDIA card and gives
+`NaN` on `CPU()` of KernelAbstractions 0.10. With ordinary arrays and no `backend`
+the error ends the call for all chains instead, as `log(-1.0)` does, and comes
+out of `transition!`. The chains before that one have their results, those after
+it have not run, and `failures` does not say which one it was. What the chains
+keep is then of different calls, so set all of it again with `keep!`. Only a
+chain that had failed already does not end the call: it has the number of that
+failure. `CPU()` of KernelAbstractions before 0.10 runs ordinary code and does
+the same. So write a target that returns `NaN` or `-Inf` where it has no value:
+that is a result of its chain wherever it runs, which the method can act on.
+
+**Code that needs Julia's own arrays**, as a function that is only for a `Vector`
+does, is found by the first call with ordinary arrays and no `backend`, and the
+chain then starts again with copies. Where the chains keep an array that the
+method writes into, one slice at a time, that call cannot start again: it ends
+with `ReactiveKernels.ProceduresDevice.KeptChanged`. Set what the chains keep
+again with `keep!`, and the next call runs.
 """
 function transition!(device::DeviceWorkspace, results::NamedTuple, inputs::NamedTuple)
     isempty(device.unset) || throw(ArgumentError(
@@ -354,8 +372,9 @@ ProceduresDevice.kept(device::DeviceWorkspace, name::Symbol) =
     device_failure(device::DeviceWorkspace, number) -> String
 
 What a chain's number in the result of [`transition!`](@ref) says: 0 is a chain
-that succeeded, a positive number a place in the method where it failed, and a
-negative number an array operation that failed.
+that succeeded, a positive number a place in the method where it failed, a
+negative number an array operation that failed, and -9 an error that the chain's
+code threw on a back end.
 """
 function device_failure(device::DeviceWorkspace, number::Integer)
     number == 0 && return "the chain succeeded"
@@ -364,12 +383,21 @@ function device_failure(device::DeviceWorkspace, number::Integer)
         # A call that finds no storage reports its own place.
         return site.kind === :failure ? "$(site.message), or $(_no_storage(device))" : site.message
     end
-    # The numbers that `ReactiveKernels.ProceduresDevice.status` documents.
+    # The numbers that `ReactiveKernels.ProceduresDevice.status` documents, and
+    # -9, which `launch!` on a back end gives a chain that an error ended
+    # (`ProceduresDevice.THREW`, written here as the number that ReactiveKernels'
+    # page on devices states). -5 to -7 are those of a mapped call, which reports
+    # a place in the method.
     number == -1 ? _no_storage(device) :
     number == -2 ? "an index is out of range" :
     number == -3 ? "arrays of different sizes meet in an array operation" :
     number == -4 ? "a reduction of no entries has no value" :
+    number == -8 ? "a quantile of entries of which one is NaN has no value" :
+    number == -9 ? string("a kernel or a function threw an error, which ended the chain. The chain's storage can ",
+        "have run out before that, so that the code read an entry that is not there: if nothing throws for these ",
+        "inputs, prepare with more `storage` than ", _storage_given(device)) :
     throw(ArgumentError("a chain does not fail with the number $number"))
 end
-_no_storage(device) = string("the chain's storage ran out: prepare with more `storage` than ",
-    "[", join(("$T => $n" for (T, n) in sort!(collect(device.storage); by=string ∘ first)), ", "), "]")
+_no_storage(device) = string("the chain's storage ran out: prepare with more `storage` than ", _storage_given(device))
+_storage_given(device) =
+    string("[", join(("$T => $n" for (T, n) in sort!(collect(device.storage); by=string ∘ first)), ", "), "]")

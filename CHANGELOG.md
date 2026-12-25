@@ -13,11 +13,13 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A resolved method for many chains at once on a device
 
-- **Breaking: the package needs ReactiveKernels 0.2.289 or later.** It does not
-  load with an older one, whether or not a program names a device. That version
-  is the first with values that stay on the device, a storage bound and a launch
-  on a named back end. What to change: raise your own `[compat]` for
-  ReactiveKernels if it excludes 0.2.289.
+- **Breaking: the package needs ReactiveKernels 0.2.322 or later.** It does not
+  load with one before 0.2.289, whether or not a program names a device: that
+  version is the first with values that stay on the device, a storage bound and
+  a launch on a named back end. From 0.2.322 on, an error that a chain throws
+  on a back end ends that chain alone, which `transition!` and
+  `device_failure` say below. What to change: raise your own `[compat]` for
+  ReactiveKernels if it excludes 0.2.322.
 
 - **New: `prepare_device(program, prototypes; chains, ...)`** compiles a method
   from `resolve_method` into one kernel of ReactiveKernels' device form
@@ -42,9 +44,18 @@ this file. An entry that breaks something a dependant relies on says
     KernelAbstractions for one.
 - **New: `device_failure(device, number)`** says what the number means that
   `transition!` returns for a chain that failed. Look at the numbers after every
-  call. An error that a target throws has no number, and with ordinary arrays it
-  ends the call for all chains: return `NaN` or `-Inf` where a target has no
-  value.
+  call.
+  - An error that a target throws ends its chain alone on a back end. The chain
+    has the number -9, which can also stand for storage that ran out before the
+    error, and the other chains have their results.
+  - With ordinary arrays and no back end the error has no number and ends the
+    call for all chains. Return `NaN` or `-Inf` where a target has no value:
+    that is a result wherever the chain runs.
+  - With ordinary arrays and no back end, a function in `bindings` that is only
+    for a `Vector` gets copies, which every call allocates. A method that
+    writes one slice at a time into an array that the chains keep ends its
+    first such call with ReactiveKernels' `KeptChanged`: set what they keep
+    again with `keep!`.
 
 ## 0.1.96
 

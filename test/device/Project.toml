@@ -10,16 +10,19 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 # kernel as for a graphics card. With 0.9 the run would not show that.
 [compat]
 KernelAbstractions = "0.10"
-ReactiveKernels = "0.2.289"
+ReactiveKernels = "0.2.322"
 julia = "1.10"
 
 # No [sources] table, on purpose. The repository's resolver develops
 # ReactiveKernelMethods from this checkout and takes ReactiveKernels and the
 # package's other pinned dependencies from the table of its Project.toml. An
 # entry here would outrank that table, and the test would then run on a commit
-# the package does not pin. What this test needs of ReactiveKernels is the
-# version in [compat] above: 0.2.289 is the first whose `launch!` takes a
-# backend. Its device form takes the one-step NUTS since 0.2.281.
+# the package does not pin. What these tests need of ReactiveKernels is the
+# version in [compat] above. 0.2.289 is the first whose `launch!` takes a
+# backend, and its device form takes the one-step NUTS since 0.2.281. 0.2.322
+# is the first that gives a chain the number -9 for an error that it throws on
+# a backend, and that runs a function for a `Vector` alone on ordinary arrays:
+# `prepare_device.jl` tests both.
 
 # As in test/Project.toml: the package's precompile workload for NUTS takes
 # minutes to build, and this test does not need it (see `src/precompile.jl`).

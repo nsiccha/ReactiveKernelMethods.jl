@@ -8,10 +8,12 @@ module PrepareDeviceEntry
 #
 #   julia --startup-file=no --project=test/device test/device/prepare_device.jl
 #
-# It needs ReactiveKernels 0.2.289 or later, the first version with `keep!`,
-# `kept`, `storage_bound` and a `launch!` that takes a backend, and
-# KernelAbstractions, whose `CPU()` is PoCL from 0.10 on: the kernel is then
-# compiled as for a graphics card and runs on the host.
+# It needs ReactiveKernels 0.2.322 or later. `keep!`, `kept`, `storage_bound`
+# and a `launch!` that takes a backend are there from 0.2.289 on. From 0.2.322
+# on, an error that a chain throws on a back end ends that chain alone, with
+# the number -9, and a function that is only for a `Vector` runs on ordinary
+# arrays. It needs KernelAbstractions as well, whose `CPU()` is PoCL from 0.10
+# on: the kernel is then compiled as for a graphics card and runs on the host.
 #
 # The references are the interpreter `run_resolved` for a small method, and for
 # the one-step NUTS compiled Julia and the route by hand of `nuts_advance.jl`.
@@ -180,11 +182,18 @@ end
         storage=[Float64 => 1, Int => 0, Bool => 0])
     failures = transition!(short, results, merge(climbing(), (; steps=[1, 1, 2, 3])))
     @test failures == fill(-1, CHAINS)
-    # The numbers of the arrays' own failures, which `ProceduresDevice.status` lists.
-    for (number, words) in (0 => "succeeded", -1 => "storage", -2 => "out of range", -3 => "different sizes", -4 => "no entries")
+    # The numbers of the arrays' own failures, which `ProceduresDevice.status` lists,
+    # and -9 of a chain that an error ended on a back end.
+    for (number, words) in (0 => "succeeded", -1 => "storage", -2 => "out of range", -3 => "different sizes",
+            -4 => "no entries", -8 => "quantile", -9 => "threw an error")
         @test occursin(words, device_failure(short, number))
     end
-    @test_throws ArgumentError device_failure(short, -9)
+    # -9 can stand for storage that ran out before the error, so its words name the storage too.
+    @test occursin("storage", device_failure(short, -9))
+    # -5 to -7 are a mapped call's own, and such a call reports a place in the
+    # method. -10 is no number of the device form.
+    @test_throws ArgumentError device_failure(short, -5)
+    @test_throws ArgumentError device_failure(short, -10)
 end
 
 # Two targets without a value where the first coordinate is above 1. One throws
@@ -192,9 +201,10 @@ end
 strict(q, c) = q[1] > 1 ? throw(DomainError(q[1])) : inside(q, c)
 careful(q, c) = ((value, gradient) = inside(q, c); (q[1] > 1 ? oftype(value, NaN) : value, gradient))
 
-# Not on `CPU()`: nothing catches an error in a kernel there, and what follows
-# is the back end's. That is to be seen once by hand.
-@testset "an error thrown in the target ends a call on the plain loop, and `NaN` is a result" begin
+# The plain loop hands the error to the caller. `CPU()` of KernelAbstractions
+# 0.10 compiles the kernel as for a graphics card, where the error ends its
+# chain alone.
+@testset "an error thrown in the target ends a call on the plain loop and one chain on the CPU backend, and `NaN` is a result" begin
     program = climb(target())
     expected = [interpreted(program, c) for c in CLIMBERS]
     prepare(f; options...) = prepare_device(program, first(CLIMBERS); chains=CHAINS, shared=:control,
@@ -218,6 +228,43 @@ careful(q, c) = ((value, gradient) = inside(q, c); (q[1] > 1 ? oftype(value, NaN
     # Nothing of it is left in the next call.
     @test all(iszero, transition!(device, results, climbing()))
     @test all(s -> isempty(differing(part(results, s), expected[s])), 1:CHAINS)
+
+    # On the back end the chain that throws has the number -9, and the others have their results.
+    device = prepare(strict; storage, backend=CPU())
+    failures = transition!(device, results, far)
+    @test failures == [0, 0, -9, 0]
+    @test occursin("threw an error", device_failure(device, failures[3]))
+    @test all(s -> isempty(differing(part(results, s), expected[s])), (1, 2, 4))
+    # Nothing of it is left in the next call.
+    @test all(iszero, transition!(device, results, climbing()))
+    @test all(s -> isempty(differing(part(results, s), expected[s])), 1:CHAINS)
+end
+
+# The target for Julia's own arrays alone: the device form's arrays are no `Vector`.
+vectors_only(q::Vector{Float64}, c::Vector{Float64}) = inside(q, c)
+
+@testset "a function that is only for a `Vector` runs on the plain loop, with copies" begin
+    program = climb(target())
+    expected = [interpreted(program, c) for c in CLIMBERS]
+    prepare(; options...) = prepare_device(program, first(CLIMBERS); chains=CHAINS, shared=:control,
+        bindings=(; eval=vectors_only), options...)
+
+    # The first call finds the need, and its chain starts again.
+    device = prepare()
+    results = arrays(first(CLIMBERS), POINT, CHAINS)
+    @test all(iszero, transition!(device, results, climbing()))
+    @test all(s -> isempty(differing(part(results, s), expected[s])), 1:CHAINS)
+
+    # So does a chain that keeps its point: this method gives the point a new
+    # array at every pass and writes into none, so the first run has changed
+    # nothing that the chain keeps. A method that writes a kept array one slice
+    # at a time ends its first call with `KeptChanged` instead. No method of
+    # this file is one, and that sentence of `transition!` has no test yet.
+    staying = prepare(; keep=POINT)
+    foreach(n -> keep!(staying, n, climbing()[n]), POINT)
+    moving_only = (; control=CONTROL, step_size=climbing().step_size, steps=climbing().steps)
+    @test all(iszero, transition!(staying, (;), moving_only))
+    @test [(s, n) for s in 1:CHAINS for n in POINT if !same(part(kept(staying, n), s), expected[s][n])] == []
 end
 
 @noinline entry_bytes(device, results, inputs) = @allocated transition!(device, results, inputs)
