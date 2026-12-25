@@ -9,6 +9,28 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.98
+
+### A point at the start of a chain
+
+- **New: an observer on a chain can listen at `observe_chain_start!(; position)`.**
+  `warmuphmc_method` and `fixed_dense_method` call it once in a chain, in its
+  first round and before its first transition, with the position that the chain
+  starts from. A statistic over a whole run starts there. Before, an observer
+  had `observe_initial!` and `observe_leaf!` alone, which both come again in
+  every transition, so such a start stood behind a flag of the observer's own.
+  An observer that is written so keeps working.
+  - **It is not called** for a chain that goes on from the values another one
+    carries, nor when the warm-up restarts. An observer that begins again
+    there names `restarts` in its header, which the warm-up offers.
+  - **A builder that takes examples,** as `reactive_nuts_method`, refuses an
+    observer that defines the point: there the loop over transitions is the
+    caller's.
+  - A chain without a listener there has the program that it had.
+- **The manual page on code added to a sampler** lists `epoch_transitions` and
+  `restarts` among the names that a header may take on the warm-up. They were
+  offered since observers came, and only the part on step-size rules said so.
+
 ## 0.1.97
 
 ### A warm-up takes a model's log density, with its data

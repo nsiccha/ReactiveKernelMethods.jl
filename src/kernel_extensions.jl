@@ -75,16 +75,14 @@
 # extension's own, out as an output. A method that takes a prototype has the
 # loop inside, and this holds for it: the fields of an extension are zero in a
 # new state of a chain (a flag is `false`), and they keep their values from
-# one transition and from one round to the next. A statistic over a whole run
-# therefore starts once, behind a flag of the extension's own:
+# one transition and from one round to the next. A chain has a point of its
+# own that it calls once, before its first transition (`_NUTS_CHAIN_POINTS`).
+# A statistic over a whole run starts there:
 #
-#     observe_initial!(; z) = begin
-#         if !begun
-#             begun = true
-#             count = 0
-#             centre = zero(z.position)
-#             scatter = zero(eye)
-#         end
+#     observe_chain_start!(; position) = begin
+#         count = 0
+#         centre = zero(position)
+#         scatter = zero(eye)
 #     end
 #
 # Layers. The author of a method also names the routines that are open. A state
@@ -206,8 +204,8 @@ end
 _KernelPieces(states::Tuple; points=(), open=(), offered=(), rule=nothing) =
     _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), (), rule)
 # The same pieces with other states or other extensions. They stay of the rule they were of.
-_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added), p.rule)
+_pieces(p::_KernelPieces; states=p.states, points=p.points, extensions=p.extensions, offered=p.offered, added=p.added) =
+    _KernelPieces(states, Tuple(points), p.open, Tuple(offered), extensions, Tuple(added), p.rule)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]

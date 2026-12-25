@@ -450,6 +450,15 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 # transition's `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over
 # these states: NUTS accepts no single state.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
+# Where a chain that runs this transition lets added code listen besides: once in a chain, in its first round and
+# before its first transition. There a listener starts what it keeps over the whole run. The point passes the
+# `position` that the chain starts from, which gives a field its shape, and no phase point: no momentum is drawn yet,
+# so a momentum and an energy would belong to no trajectory. The first `observe_initial!` follows from the same
+# position and passes its log density and its gradient.
+# Each chain calls it behind a condition on its own state, which a chain that goes on from stored values has passed.
+# So it is not called there again, and not at a restart of the warm-up either. The loop of a method that takes
+# examples is its caller's, and so is the start of a run: such a method has no such point.
+const _NUTS_CHAIN_POINTS = (:observe_chain_start!,)
 # What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
 const _NUTS_OPEN = (:turns,)
@@ -576,9 +585,10 @@ _zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :sta
 # The texts that a builder makes its method from: those of the rule and the
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
-# routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
+# routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`
+# and at the points that the builder's own states name (`points`).
 function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
-        added=(), ruled::Bool=true)
+        points=(), added=(), ruled::Bool=true)
     # Where the extensions came from that the pieces bring: for the refusal of one that is given again.
     held = isnothing(pieces) ? "the pieces of `rule=$(repr(rule))` hold it" : "the pieces given as `pieces=` hold it"
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
@@ -597,8 +607,8 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
             "`nuts_pieces` on `DynamicHMCRule()` or `StanRule()`" :
             ": build the pieces with `nuts_pieces` on that rule" * (ruled && !isnothing(pieces.rule) ?
                 ", or give the builder `rule=$(repr(pieces.rule))`, which is the rule of these pieces" : ""))))
-    # The builder's own states come with what their author offers for reading.
-    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
+    # The builder's own states come with their points and with what their author offers for reading.
+    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...), points=(pieces.points..., points...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
     # The inputs that the builder's caller added for the extensions (`_check_added`).
     _with_extensions(_pieces(pieces; added); layers, observers, held)

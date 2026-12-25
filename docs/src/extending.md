@@ -17,16 +17,18 @@ Every text on this page is one that `test/extensions.jl` builds and runs.
 
 ## Listen at a point
 
-A NUTS transition names two points. A point is a routine that the method calls and that does nothing by itself.
+A NUTS transition names two points, and a chain names a third. A point is a routine that the method calls and that does nothing by itself.
 
 | Point | Where the method calls it | What it passes |
 | :-- | :-- | :-- |
 | `observe_initial!` | at the first state of a transition | `z` |
 | `observe_leaf!` | at every state that a leapfrog step adds, with that state's energy error | `z`, `energy_error`, `index` |
+| `observe_chain_start!` | once in a chain of `warmuphmc_method` or `fixed_dense_method`, before its first transition | `position` |
 
 - `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
 - `energy_error` is the energy of the transition's first state less the energy of this one. Under `:dynamichmc` and `:stan` it is `-Inf` for every state whose log density is not finite. Under `:blackjax`, which is also the rule of `fixed_dense_method`, it is `-Inf` where that difference is NaN, and `+Inf` for a state whose log density is `+Inf`. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states, so under `:blackjax` such a state counts there as accepted.
 - `index` is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.
+- `position` is where the chain starts, in the coordinates of `z.position`. No momentum is drawn there yet, so this point passes no phase point.
 
 An observer is a state that defines a routine under the name of a point, and no routine under another name: a helper is a routine of the module, as the test's `call_through!`, or an update of a state that the observer holds, as `call!` of the test's `counts_calls`. The routine at a point takes those of the point's values that it names:
 
@@ -53,6 +55,7 @@ A header names what the observer depends on besides the points:
 | an input of the method | `max_depth` | every builder |
 | the number of doublings done, 0 while the first tree is built | `num_doublings` | every builder |
 | the step size and the depth limit of the transition under way | `step_size`, `max_depth` | the two chains, which keep them in their state |
+| the transitions since the last restart, and the number of restarts | `epoch_transitions`, `restarts` | `warmuphmc_method` |
 | a setting of a chain's prototype | `n_draws` | the two chains |
 | an input of the observer's own | `limit` | every builder, with `inputs` |
 
@@ -151,13 +154,18 @@ With `reactive_nuts_method` the loop over transitions is the caller's. A statist
 code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 ```
 
-`warmuphmc_method` and `fixed_dense_method` have the loop inside, and they keep an observer's fields in the chain's state. **In a new state every field of an observer is zero, and a flag is `false`. A field keeps its value from one transition to the next and from one round to the next.** A statistic over a whole run therefore starts once, behind a flag of the observer's own:
+`warmuphmc_method` and `fixed_dense_method` have the loop inside, and they keep an observer's fields in the chain's state. **In a new state every field of an observer is zero, and a flag is `false`. A field keeps its value from one transition to the next and from one round to the next.** A statistic over a whole run starts at `observe_chain_start!`, which each of the two chains calls once, before its first transition:
 
 ```@eval kernels
-code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
+code("test/extensions.jl"; from=r"^@kernel chain_moments", to=r"^end$", limit=12)
 ```
 
-`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
+- The call stands in the chain's first round. The fields of a state that is read before that round are zero, whatever the observer starts them with.
+- A chain that goes on from the values another one carries has begun. It is not called again, and its fields are what they were.
+- The warm-up does not call the point when it restarts. An observer that begins again there names `restarts` in its header and compares it with the number it saw last.
+- A builder that takes examples refuses an observer that defines this point.
+
+`welford` reads `eye` beside its matrix, so `chain_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
 ## Another implicit step for Riemannian HMC
 

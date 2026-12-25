@@ -131,7 +131,7 @@ end
 
 A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. A holder gives none by leaving the input out: `observe! = nothing` belongs to the walk's own inputs, and where the walk is held it is refused with these words. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
 
-This is for a state that an author's own state holds. NUTS and the warm-ups of the package call an observer another way: a builder adds states to the method, and they listen at its points, `observe_initial!` and `observe_leaf!` ([Adding code to a sampler](../extending.md)).
+This is for a state that an author's own state holds. NUTS and the warm-ups of the package call an observer another way: a builder adds states to the method, and they listen at its points, `observe_initial!`, `observe_leaf!` and, on a chain, `observe_chain_start!` ([Adding code to a sampler](../extending.md)).
 
 The holder also reads what the rule keeps. A field is `path.n`. A record that an update of the rule has made, as in `right = (; x, v)`, is `path.right.x` in the holder after that update, and a transition returns it as the named tuple `path_right`. A record of names such as `point` is only a way to read: a transition returns the quantities it names.
 

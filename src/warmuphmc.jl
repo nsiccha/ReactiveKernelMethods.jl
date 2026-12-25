@@ -651,8 +651,11 @@ end
         trace_epoch = restarts
         trace_start = draw_index
         trace_transition_start = transitions
+        # Once in a chain, in its first round: nothing sets `phase` to 2 again. The search leaves the point where
+        # the chain starts.
         if (phase == 2) & !stopped
             search_stepsize!()
+            observe_chain_start!(; position=point.position)
         end
         for _ in 1:segment_evaluations
             if adapt_centering
@@ -1266,8 +1269,9 @@ reflections.
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref). On a chain the example is the
 input's value unless the prototype that a chain's state is made from has a field of the name. The chain
 keeps an observer's fields in its state: zero in a new state, and kept from one transition and one round
-to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
-and a setting of the prototype.
+to the next. An observer may also listen at `observe_chain_start!`, which the chain calls once, before its
+first transition, with the `position` that it starts from. In its header an observer may name `step_size`
+and `max_depth` of the transition under way, `epoch_transitions` and `restarts`, and a setting of the prototype.
 
 `pieces` are the texts of [`nuts_pieces`](@ref) in place of the chain's own. The warm-up has no `rule`:
 it tests a turn by the rule that its pieces are of, which is DynamicHMC's or Stan's, as in
@@ -1388,13 +1392,15 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
-    # before any extension does. Of the fields of the prototype a header names
+    # before any extension does, and names a third, its own start
+    # (`_NUTS_CHAIN_POINTS`). Of the fields of the prototype a header names
     # what the chain offers, which is the step size and the depth limit of the
     # transition under way and what the chain offers its step-size rule, and
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added), ruled=false)
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), points=_NUTS_CHAIN_POINTS, added=keys(added),
+        ruled=false)
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.

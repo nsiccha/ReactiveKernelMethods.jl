@@ -172,10 +172,12 @@ python_literal(x::Union{Tuple,AbstractVector}) = "[" * join((python_literal(v) f
 python_literal(x::NamedTuple) = "{" * join(("$(repr(String(k))): $(python_literal(v))" for (k, v) in pairs(x)), ", ") * "}"
 
 # Rounds of the emitted JAX module of a warm-up whose observers are
-# `run_moments` and `run_sums` (below), for three chains from the state list
-# `spec`: what a new state holds of the observers' fields, whether the count
-# of leaves is kept from round to round, and how far Welford's moments are
-# from the same statistic of the plain sums at the end.
+# `run_moments`, `run_sums`, `chain_moments`, `counts_starts` and
+# `leaves_of_epoch` (below), for three chains from the state list `spec`: what
+# a new state holds of the observers' fields, whether the count of leaves is
+# kept from round to round, how far Welford's moments are from the same
+# statistic of the plain sums at the end, and whether each chain called the
+# point of its start once, with moments that agree with those of the flag.
 function chain_jax(python, source, spec; rounds=60)
     mktempdir() do directory
         write(joinpath(directory, "chain.py"), source)
@@ -205,7 +207,8 @@ function chain_jax(python, source, spec; rounds=60)
                 return np.asarray(states[0][bound.QUANTITIES.index(name)])
 
             fields = ("begun", "run_n", "run_centre", "run_scatter", "counting", "trees", "plain_n", "plain_sum",
-                      "plain_outer")
+                      "plain_outer", "chain_n", "chain_centre", "chain_scatter", "started", "starts", "trees_since",
+                      "start_position", "seen_restarts", "epoch_leaves")
             print("new_zero", int(all(not np.any(read(batch, name)) for name in fields)))
             run, judge = jax.jit(bound.round_quorum), jax.jit(bound.judge_quorum)
             carry = jax.jit(bound.begin_quorum, static_argnums=1)(batch, 2, quorum_thresholds())
@@ -219,6 +222,12 @@ function chain_jax(python, source, spec; rounds=60)
             print("least_trees", int(read(carry.states, "trees").min()))
             n = read(carry.states, "plain_n")
             print("same_count", int(np.array_equal(counts[-1], n)))
+            print("one_start", int(np.all(read(carry.states, "starts") == 1)
+                                   and np.array_equal(read(carry.states, "trees_since"), read(carry.states, "trees"))
+                                   and np.array_equal(read(carry.states, "chain_n"), n)
+                                   and np.all(read(carry.states, "start_position") == np.array([0.3, -0.2]))))
+            print("start_gap", max(float(np.max(np.abs(read(carry.states, "chain_" + name) - read(carry.states, "run_" + name))))
+                                   for name in ("centre", "scatter")))
             centre = read(carry.states, "plain_sum") / n[:, None]
             scatter = read(carry.states, "plain_outer") - n[:, None, None] * centre[:, :, None] * centre[:, None, :]
             print("centre_gap", float(np.max(np.abs(read(carry.states, "run_centre") - centre))))
@@ -4735,7 +4744,57 @@ end
     end
 end
 # Welford's moments over a whole run of a chain. A chain keeps an observer's
-# fields, which are zero in a new state, so the start stands behind a flag.
+# fields, and calls one point once, before its first transition: the start.
+@kernel chain_moments(eye) = begin
+    moments = welford(chain_n, chain_centre, chain_scatter; eye)
+    observe_chain_start!(; position) = begin
+        chain_n = 0
+        chain_centre = zero(position)
+        chain_scatter = zero(eye)
+    end
+    observe_leaf!(; z) = begin
+        fit!(moments, z.position)
+    end
+end
+# How often a chain calls that point, the position that it passes there, and the trees begun since. The count of the
+# calls has to outlive a second one, so its own start stands behind a flag, which is `false` in a new state.
+@kernel counts_starts() = begin
+    observe_chain_start!(; position) = begin
+        if !started
+            started = true
+            starts = 0
+        end
+        starts += 1
+        trees_since = 0
+        start_position = position
+    end
+    observe_initial!() = begin
+        trees_since += 1
+    end
+end
+# The leaves since the warm-up last restarted: the chain's start is no restart, and the header names their number.
+@kernel leaves_of_epoch(restarts) = begin
+    observe_chain_start!() = begin
+        seen_restarts = 0
+        epoch_leaves = 0
+    end
+    observe_initial!() = begin
+        if seen_restarts != restarts
+            seen_restarts = restarts
+            epoch_leaves = 0
+        end
+    end
+    observe_leaf!() = begin
+        epoch_leaves += 1
+    end
+end
+# Asks the start of a chain for the phase point, which is not made there yet.
+@kernel starts_with_state() = begin
+    observe_chain_start!(; z) = begin
+        first_energy = z.energy
+    end
+end
+# The same moments with their start behind a flag, at the first state of a transition.
 @kernel run_moments(eye) = begin
     moments = welford(run_n, run_centre, run_scatter; eye)
     observe_initial!(; z) = begin
@@ -5631,18 +5690,21 @@ end
     @test read!(reported, :teller_told) == n
 end
 
-@testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
+@testset "on a chain an observer's fields are zero in a new state and are kept, and a statistic over a run starts at the chain's own point" begin
     unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
-    method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
-    fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
+    method = warmuphmc_method(; value_and_gradient=unit, prototype,
+        observers=(run_moments, run_sums, chain_moments, counts_starts, leaves_of_epoch), inputs=(; eye))
+    fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer,
+        :chain_n, :chain_centre, :chain_scatter, :started, :starts, :trees_since, :start_position, :seen_restarts, :epoch_leaves)
     # A chain keeps them between its rounds.
     carried = warmuphmc_carried(method)
     @test issubset(fields, carried)
     # In a new state each is zero, and a flag is `false`.
-    state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+    start = (; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+    state = warmuphmc_state(method, prototype; start...)
     @test read!(state, :begun) == false && read!(state, :counting) == false
     @test all(name -> all(iszero, read!(state, name)), fields)
     @test size(read!(state, :run_scatter)) == (2, 2) && size(read!(state, :plain_sum)) == (2,)
@@ -5662,12 +5724,41 @@ end
     centre = read!(state, :plain_sum) ./ n
     @test read!(state, :run_centre) ≈ centre
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
+    # The chain calls its own point once, with the position that it starts from and before its first tree. So the
+    # moments that start there are those that start behind the flag. A later call would have started them again.
+    @test read!(state, :starts) == 1 && read!(state, :start_position) == [0.3, -0.2]
+    @test read!(state, :trees_since) == read!(state, :trees)
+    for (at_start, flagged) in ((:chain_n, :run_n), (:chain_centre, :run_centre), (:chain_scatter, :run_scatter))
+        @test read!(state, at_start) == read!(state, flagged)
+    end
+    # The call stands once in the method's text, and neither the point nor its listener has a name there.
+    text = method_text(method.method)
+    @test count(line -> strip(line) == "update starts = starts + 1", split(text, '\n')) == 1
+    @test !occursin("observe_", text) && !occursin("counts_starts", text)
+    # A chain that goes on from the values another one carries has begun: it is not called again, and it computes
+    # what the other one does.
+    first_chain, second_chain = warmuphmc_state(method, prototype; start...), warmuphmc_state(method, prototype; start...)
+    foreach(_ -> R._run!(first_chain, method.method.body), 1:3)
+    assign!(second_chain, carried, map(name -> deepcopy(read!(first_chain, name)), carried))
+    for chain in (first_chain, second_chain), _ in 1:3
+        R._run!(chain, method.method.body)
+    end
+    @test read!(second_chain, :starts) == 1
+    @test all(name -> isequal(read!(first_chain, name), read!(second_chain, name)), carried)
+    # Nor is it called at a restart of the warm-up, which this chain has at the end of every window. An observer that
+    # begins again there names `restarts` in its header.
+    restarted = warmuphmc_state(method, merge(prototype, (; variance_cond_target=1.0)); start...)
+    foreach(_ -> R._run!(restarted, method.method.body), 1:60)
+    @test read!(restarted, :restarts) > 0 && read!(restarted, :starts) == 1
+    @test read!(restarted, :chain_n) == read!(restarted, :plain_n) > read!(restarted, :epoch_leaves) > 0
+    @test read!(restarted, :seen_restarts) > 0
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
-    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype,
+        observers=(run_sums, chain_moments, counts_starts), inputs=(; eye))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
-    @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))
+    @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer, :starts, :chain_scatter))
     seen = Int[]
     for _ in 1:20
         run!(chain, dense.method)
@@ -5675,6 +5766,28 @@ end
     end
     @test issorted(seen) && seen[end] > 8
     @test read!(chain, :trees) > 2 && read!(chain, :counting) == true
+    # It calls the point of its start once too, before its first tree.
+    @test read!(chain, :starts) == 1 && read!(chain, :start_position) == [0.25, -0.5]
+    @test read!(chain, :trees_since) == read!(chain, :trees) && read!(chain, :chain_n) == seen[end]
+    @test read!(chain, :chain_centre) ≈ read!(chain, :plain_sum) ./ seen[end]
+    # A method that takes examples has no such point: the loop over transitions is its caller's.
+    refused(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    for builder in (reactive_nuts_method, nuts_segment_method, nuts_advance_method)
+        text = refused(() -> builder(; value_and_gradient=TARGET, observers=(counts_starts,)))
+        @test occursin("the observer `counts_starts` defines `observe_chain_start!`, which is no point of this method; " *
+            "its points are (:observe_initial!, :observe_leaf!)", text)
+    end
+    # The point passes the position alone. No momentum is drawn there, so there is no phase point.
+    for build in (() -> warmuphmc_method(; value_and_gradient=unit, prototype, observers=(starts_with_state,)),
+            () -> fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(starts_with_state,)))
+        @test occursin("the point `observe_chain_start!` passes 0 positional values and the keywords (:position,); " *
+            "the observer `starts_with_state` takes", refused(build))
+    end
     # An observer holds the accumulator that its own text names, also where the builder's caller put
     # another rule in place of the chain's `dual_averaging`: `kept_step` takes two values and has no `hbar`.
     kept = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
@@ -5714,6 +5827,9 @@ end
         @test values["least_count"] > 16
         @test values["least_trees"] > 2
         @test values["same_count"] == 1
+        # The chains call the point of their start once, with the position that they start from.
+        @test values["one_start"] == 1
+        @test values["start_gap"] < 1e-10
         @test values["centre_gap"] < 1e-10
         @test values["scatter_gap"] < 1e-8
     end
