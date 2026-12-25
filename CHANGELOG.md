@@ -9,6 +9,51 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### A quantity with the name of a function, or one that only an anonymous function reads, is read before a later step
+
+**Fixed: two forms for which 0.1.96 computes the operands of an expression
+in another order than Julia.** A step is a call that writes, as `move!()`,
+or a draw.
+
+- **A quantity that has the name of a function.** With
+  `position = [1.0, 2.0]` and a `move!()` that adds one to it and returns 1,
+  `x = sum(position) + move!()` is 4 in Julia. 0.1.96 puts the step before
+  the sum, which makes it 6. Base has a function `position`, and the build
+  took the name for that function. The same holds for `position[1]` and for
+  `2count`, and for every name that the module or a package it uses has as a
+  function: `count`, `first`, `last`, `step`, `values`, `mean`.
+  - An input of a state, an argument of an update, and a name that an
+    equation or a method gives a value are quantities now, whatever the
+    module has under that name.
+  - 0.1.95 had these in Julia's order. The name alone, as in
+    `total_with(position, move!())`, was read after the step in 0.1.95 too.
+- **A quantity that only an anonymous function reads,** as `n` in
+  `x = sum(y -> y * n, 1:3) + tick!()`. 0.1.96 takes the sum after the step.
+  0.1.95 took it before the step, and by its source had no shape for the
+  sum, so that its build stops there.
+- **The sum of a function over a range has a shape,** as the sum of a
+  generator over it had. So have `prod`, `maximum` and `minimum`, over
+  `a:b`, `eachindex(x)` and `axes(X, d)`. `map` over a range has none.
+- **Breaking: a call whose function is computed in the call, and which reads
+  a quantity there, stops the build where a step follows it,** as in
+  `(y -> y * n)(2.0) + tick!()` or `steps[n](2.0) + tick!()`. The build knows
+  no shape for such a call, and names it. By its source, 0.1.96 takes the
+  module's value of `n`. What to change: make it a function of the module
+  that takes `n` as an argument. No text of the package has the form.
+- **What is left:** where a method is built from several states, a quantity
+  of another state that has the name of a function and is handed on by its
+  name alone, as in `total_with(position, move!())`, is still read after the
+  step if the text itself neither declares nor assigns it. Name it in the
+  header of the state.
+
+How this is known: the part of 0.1.95 and of 0.1.96 that orders the
+statements was run alone, on these texts. No method of either version was
+built for this entry. The same part, before and after the change, gives the
+same statements for the 1,460 methods and free updates that the package, its
+tests, its examples and its pages have.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

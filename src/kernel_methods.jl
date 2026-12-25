@@ -2653,7 +2653,8 @@ function _kr_mark_known(x, names, added, env)
     Expr(x.head,(_kr_mark_known(a,names,added,env) for a in x.args)...)
 end
 
-function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
+function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}(),
+        fields=())
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -2662,7 +2663,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
-    body, returns, added, early = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    body, returns, added, early = _lower_method(caller,name,[pos;kw],body; methods,pure,fields)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
@@ -2683,7 +2684,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
             push!(defaults,n => nothing)
             continue
         end
-        block, _, fresh, held[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        block, _, fresh, held[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved,fields)
         append!(reserved,fresh)
         append!(locals,fresh)
         push!(defaults,n => block)
@@ -2817,6 +2818,13 @@ macro kernel(given)
     counts = _assignments!(Dict{Symbol,Int}(),equations)
     foreach(d -> _assignments!(counts,last(d.args)),defs)
     single = Set{Symbol}(n for (n,count) in counts if count == 1 && n ∉ pos && n ∉ keywords)
+    # The names of the state, which every method reads as quantities: its inputs, and what an equation or a method
+    # gives a value. An argument of a method is none.
+    given = _given_names!(Set{Symbol}((pos...,keywords...)),equations)
+    for d in defs
+        arguments, options, _ = _kr_signature(first(d.args).args[2:end],"kernel argument")
+        union!(given,setdiff!(_given_names!(Set{Symbol}(),last(d.args)),arguments,options))
+    end
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?
@@ -2824,7 +2832,7 @@ macro kernel(given)
     # A method without `!` changes nothing. One that a text puts in place of another state's writes what that one may.
     changes(x) = (n = first(first(x.args).args); endswith(String(n),"!") || n in first.(replaces))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; named(x)...,single,changes=changes(x))) for x in defs)...))
+        _kr_routine(x,__source__,__module__; named(x)...,single,changes=changes(x),fields=given)) for x in defs)...))
     inputs = (pos...,keywords...)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)

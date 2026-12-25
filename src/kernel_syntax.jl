@@ -15,6 +15,7 @@ struct _SyntaxScope
     formals::Set{Symbol}
     methods::Set{Symbol}          # methods of the enclosing state
     pure::Set{Symbol}             # those among them that write nothing
+    given::Set{Symbol}            # names to which the text or its state gives a value, and their arguments
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
@@ -57,7 +58,24 @@ _statements(x) = Meta.isexpr(x, :block) ? copy(x.args) : Any[x]
 _block(xs) = Expr(:block, xs...)
 
 const _COPIES = (:copy!, :copy!!, :copyto!)
-_is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
+# A function or a type of the module. A name that the text or its state gives a value is a quantity, whatever the
+# module has under that name: Base alone has a function `position`, `count`, `first`, `last` and `step`.
+_is_function_name(s, x) = x isa Symbol && x ∉ s.given && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
+
+# The names to which the text `x` gives a value: `a`, `a, b`, `(; a, b)`, the `a` of `a[i]` and of `a.b`, and the
+# variables of its loops.
+function _given_names!(names, x)
+    x isa Expr && x.head ∉ (:->, :generator, :quote) || return names
+    (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) && _target_names!(names, first(x.args))
+    foreach(a -> _given_names!(names, a), x.args)
+    names
+end
+function _target_names!(names, t)
+    t isa Symbol && t !== :_ && push!(names, t)
+    Meta.isexpr(t, (:., :ref)) && _target_names!(names, first(t.args))
+    Meta.isexpr(t, (:tuple, :parameters)) && foreach(a -> _target_names!(names, a), t.args)
+    names
+end
 
 # ---- Draws ---------------------------------------------------------------
 
@@ -274,10 +292,33 @@ function _hold!(s, out, x)
     push!(s.early, name)
     name
 end
-# A number, a function, a `Symbol` and `nothing` are no quantity, and an
-# anonymous function reads its names when it is called.
+# A number, a function, a `Symbol` and `nothing` are no quantity. An anonymous
+# function that is an argument itself reads its names when it is called, which
+# is after every argument.
 _reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_name(s, x) :
-    x isa Expr && x.head !== :-> && any(a -> _reads_quantity(s, a), x.head === :call ? x.args[2:end] : x.args)
+    x isa Expr && x.head !== :-> && _reads_inside(s, x)
+# The same of a part `x` of an argument.
+# - The argument runs a function that is written in it, as `sum(y -> y * n, 1:3)` does, so what the function reads is
+#   read here. `own` are the names that such a function binds.
+# - In a function, and in a larger head of a call, as in `steps[n](2.0)`, a name that the text does not give a value
+#   and the module does is the module's (`inner`).
+# - Elsewhere the name of a function counts: it can be a quantity of another state of the build, which this text does
+#   not show. The `f` of `sum(f, x)` is the module's function (`_src_operands`).
+function _reads_inside(s, x, own=Set{Symbol}(), inner=false)
+    x isa Symbol && return x ∉ own && x ∉ _KERNEL_CONSTANTS && (x in s.given || !isdefined(s.caller, x) ||
+        !inner && !(getglobal(s.caller, x) isa Type))
+    x isa Expr || return false
+    x.head === :-> && return _reads_inside(s, last(x.args), _syntax_names!(copy(own), first(x.args)), true)
+    x.head === :kw && return _reads_inside(s, last(x.args), own, inner)
+    parts = x.args
+    if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
+        f, parts = first(x.args), x.args[2:end]
+        _is_dotted_name(f) || _reads_inside(s, f, own, true) && return true
+        f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(parts) >= 2 && _is_function_name(s, first(parts)) &&
+            popfirst!(parts)
+    end
+    any(a -> _reads_inside(s, a, own, inner), parts)
+end
 
 # Move the steps of `x` in front of the statement that uses it, in Julia's
 # order of evaluation.
@@ -1073,16 +1114,18 @@ function _pure_methods(defs, layered=())
 end
 
 """
-    _lower_method(caller, name, formals, body; methods, pure)
+    _lower_method(caller, name, formals, body; methods, pure, fields)
 
 Rewrite an update body. Returns the new body, the names it returns, the
 private names it added, and those of them that `_hold!` made. `reserved` holds
 names the pass must not add again: those of the same update's other parts,
-such as the defaults of its arguments.
+such as the defaults of its arguments. `fields` are the names of the state
+that the update belongs to.
 """
-function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=())
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
+    given = _given_names!(union!(Set{Symbol}(formals), fields), body)
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
     body = _mark_draws(s, body)

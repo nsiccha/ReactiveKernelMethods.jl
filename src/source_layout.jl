@@ -672,7 +672,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     operands = dotted ? last(x.args).args : x.args[2:end]
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-        arrays = Any[_layout_expr(a,env,author) for a in operands[2:end]]
+        # `1:n` and `eachindex(x)` have no shape here. Except for `map` the type of their entries is enough.
+        over(a) = f !== :map && Meta.isexpr(a,:call) && first(a.args) in (:(:),:eachindex,:axes) ?
+            (entry = _layout_range_entry(a,env,author); entry isa Number ? [entry] : _unknown_layout) : _layout_expr(a,env,author)
+        arrays = Any[over(a) for a in operands[2:end]]
         value = _layout_entry(first(operands), arrays, env, author)
         value isa Number || return _unknown_layout
         ax = axes(first(arrays))
