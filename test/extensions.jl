@@ -5427,23 +5427,30 @@ end
     # A value of a routine that no equation gives a layout takes the example of an input that has its name, as the
     # `result` of a function that the build cannot look into. At another example it takes the input's other one.
     value = Symbol("#picked_1_result")
-    resolved(example) = begin
-        source = R.MethodSource(; inputs=(; result=example))
+    given(example) = R.MethodSource(; inputs=(; result=example, x=zeros(length(example))))
+    resolved(example; assigned=false) = begin
+        source = given(example)
         R._source_slot(source, value)
-        source.layouts.spares[value] = :result => source.layouts.values[:result]
+        source.layouts.spares[value] = :result => R._given_example(source.layouts, :result)
+        assigned && R._layout_rule!(R._MathLayout([:x], Any[:(transpose(x))], @__MODULE__), source, (:result,), (:x,))
         R._resolve_layouts!(source)
         source
     end
-    source, other = resolved(zeros(2)), R.MethodSource(; inputs=(; result=zeros(3)))
+    source, other = resolved(zeros(2)), given(zeros(3))
     @test size(source.layouts.values[value]) == (2,)
     @test isequal(R._layouts_at(source, other)[value], R._compact_exemplar(zeros(3), Base.IdSet{Any}()))
     # Where the input is a transposed vector the value is one too, at both examples. A line that reads it as such a
     # vector, as `r * y` does, is refused by that (`_check_rows`).
     @test isempty(source.layouts.rows)
-    source, other = resolved(transpose(zeros(2))), R.MethodSource(; inputs=(; result=transpose(zeros(3))))
+    source, other = resolved(transpose(zeros(2))), given(transpose(zeros(3)))
     @test size(source.layouts.values[value]) == size(source.layouts.rows[value]) == (1, 2)
     R._layouts_at(source, other)
     @test size(other.layouts.values[value]) == size(other.layouts.rows[value]) == (1, 3)
+    # An equation that gives the input's name a transposed vector, as `result = transpose(x)`, does not make the value one:
+    # its example is the input's, a matrix of one row.
+    source = resolved(zeros(1, 2); assigned=true)
+    @test haskey(source.layouts.rows, :result) && !haskey(source.layouts.rows, value)
+    @test size(source.layouts.values[value]) == (1, 2)
 end
 
 @testset "probe, nothing asserted: what the second example adds to the build of a method" begin

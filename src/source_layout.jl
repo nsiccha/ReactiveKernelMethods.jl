@@ -36,7 +36,7 @@ struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
     # The example of an input whose name a value of a routine has too, as `result` or `value`, which the lowering gives:
-    # the input and its example, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
+    # the input and its example as given, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
     # each other, so the example is asked only where no equation gives the value a layout: that of an opaque result, say.
     spares::Dict{Symbol,Pair{Symbol,Any}}
     # The layouts that the build was told by such an example while the bodies were built (`_layout_found`), each with
@@ -389,11 +389,13 @@ function _more_layouts!(s, waiting, missing, ready)
         if isnothing(k)
             n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
             isnothing(n) && break
-            input = first(s.layouts.spares[n])
-            # No rule gives the value a layout at another example either: there it takes the input's other one (`_layouts_at`).
-            # Where the input is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+            # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+            # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
+            input, example = s.layouts.spares[n]
+            # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
+            # before any rule (`_layouts_at`).
             push!(s.layouts.handed, n => x -> _given_example(x, input))
-            _give_layout!(s, n, _given_example(s.layouts, input), waiting, missing, ready)
+            _give_layout!(s, n, example, waiting, missing, ready)
             _follow_layouts!(s, waiting, missing, ready)
             continue
         end
@@ -614,7 +616,8 @@ function _layout_found(s, name::Symbol; again::Bool=false)
             # name the value has, as at the end (`_more_layouts!`).
             n = _next_spare(s, seen, found, rules)
             isnothing(n) && return nothing
-            input, found[n] = layouts.spares[n]
+            input, example = layouts.spares[n]
+            found[n] = _kept_example(example)
             continue
         end
         result === _unknown_layout && continue
