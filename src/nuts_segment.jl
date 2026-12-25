@@ -253,12 +253,11 @@ the run exactly.
 `:stan`. A run of the tree that waits to be joined then keeps the velocities
 at its two ends beside the momenta, and a join makes no product with the
 metric, where it makes up to four. Set it for a segment that runs as compiled
-Julia, one chain a call: on a target that costs almost nothing a transition
-took 0.65 to 0.68 times as long at 20 dimensions and 0.63 to 0.64 times at
-100 (rank 2 and 8). Leave it off for a segment that runs for many chains in
-one call: for 512 chains under `jax.vmap` a call took 1.00 and 1.12 times as
-long on a CPU and 1.5 to 1.7 times as long on a GPU. The entry, the outputs and the state to continue from
-are the same in both forms, and so are the results, to rounding. The tree of
+Julia, one chain a call: a transition is faster with it where the target costs
+little. Leave it off for a segment that runs for many chains in one call under
+`jax.vmap`: there a call is slower with it on a GPU and no faster on a CPU.
+The entry, the outputs and the state to continue from are the same in both
+forms, and so are the results, to rounding. The tree of
 a segment lives inside one call, so the form changes nothing a caller keeps:
 only the method's workspace has eight arrays more, the velocities at the two
 ends of the runs `path`, `pending`, `half` and `waiting`, which
