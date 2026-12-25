@@ -5376,6 +5376,21 @@ end
         out = m.seen
     end
 end
+# An equation of the held state reads `fresh`, so its first value is met too: `double` has `fresh` from the start, and the
+# build knows no fields of it.
+@kernel reads_fresh(x) = begin
+    double = 2 * fresh.mu
+    first_value!() = begin
+        fresh = (; mu=x + 2.0)
+    end
+end
+@kernel holds_reading(x, out) = begin
+    m = reads_fresh(x)
+    begun!() = begin
+        first_value!(m)
+        out = m.double
+    end
+end
 # A named tuple inside a named tuple: `box.inner` has `x` and `y`, and the new value gives it `x` alone.
 @kernel nests(box, out) = begin
     fewer!() = begin
@@ -7462,6 +7477,16 @@ end))
     @test_throws "`twice = ...` in `blank_number!` gives a named tuple with the fields (:mu,) to `twice`, which holds no " *
         "named tuple. The state that holds this one would read the old value. Give the named tuple a name of its own" remade(
             :number!)
+    # A first value is no other value of the name, unless an equation of the state reads it. With `hints` the value is
+    # written, and what the equation gives follows it.
+    read_fresh(; hints=(;)) = compile_state_transition(S.holds_reading, :begun!, (; x=1.0, out=5.0); outputs=(:out,), hints)
+    @test_throws "`fresh = ...` in `first_value!` gives a named tuple with the fields (:mu,) to `fresh`. The build does not " *
+        "know that the value there is a named tuple with these fields" read_fresh()
+    @testset "a first value that an equation reads is written where `hints` says its fields" begin
+        s = read_fresh(; hints=(; m_fresh=(; mu=0.0)))
+        @test values(run!(s)) == (6.0,)
+        @test values(transition!(prepare_julia(s))) == (6.0,)
+    end
     # And for a named tuple inside the one that is given: the words name the place.
     @test_throws part("box", "fewer!", "(:x,)", "`y` would stay as it is"; place="box.inner", has="(:x, :y)") owned(
         S.nests, :fewer!, (; box=(; inner=(; x=1.0, y=2.0), n=3.0), out=0.0), (:out, :box))
