@@ -257,4 +257,10 @@ if VERSION < v"1.11-"
         @test (name, shape[4]) == (name, 0)
     end
 end
+else
+# Julia 1.11 and later keep these records in another form, which this file does not read. The
+# set says so there and holds nothing: whether the same is true on those versions is not known.
+@testset "other packages' methods drop no code of this package's making from the image" begin
+    @test_skip VERSION < v"1.11-"
+end
 end
