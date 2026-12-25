@@ -410,14 +410,16 @@ What each of the last six of the same list meets is counted in its section.
   end
   ```
 
-  From `a = 3` and `total = 0`, `go!` gives `a = 3` and `total = 6`. Up to
-  0.1.96 it gave `a = 6`, by reading; no build of the text has run. The fault
-  stood since 0.1.91, the first version in which a state can hold another
-  one.
-  - **Two more lines had it:** `a, (b, c) = p, (q, r)` for `b` and `c`, and
-    the variable of `for (; a, b) in pairs`.
+  From `a = 3` and `total = 0`, `go!` gives `a = 3` and `total = 6`. 0.1.96
+  gives `a = 6`: this text was run there, on the interpreter. By reading, the
+  fault stood since 0.1.91, the first version in which a state can hold
+  another one.
+  - **Two more lines had it:** `a, (b, c) = p, (q, r)` for `b` and `c`, which
+    a run of 0.1.96 shows too, and the variable of `for (; a, b) in pairs`,
+    by reading alone. A loop over a vector of named tuples is refused where
+    the method is built, in 0.1.96 by a run and here by reading.
   - **Two held states of one text shared such a name,** also where their
-    holder has none. Each has its own now.
+    holder has none, and a run of 0.1.96 shows it. Each has its own now.
   - **What to look for:** one of the three lines in an update of a state that
     another one holds, with a name that is no input of the held state. A line
     for each field, `a = pair.a`, was right, and a state that nothing holds
@@ -432,8 +434,9 @@ What each of the last six of the same list meets is counted in its section.
 - **Breaking, and a result differs from 0.1.96: an update owns the names of a
   tuple inside a tuple.** A free update owns every name that it assigns. In
   `a, (b, c) = p, (q, r)` it owned `a` alone and wrote the `b` and the `c` of
-  the method. A method of a state without `!` owns them too, so it is refused
-  where the state carries one of these names.
+  the method, as a run of 0.1.96 shows for `b`. A method of a state without
+  `!` owns them too, so it is refused where the state carries one of these
+  names.
   - An argument that such a line assigns and nothing reads is refused, as
     with one name on the left, and a field that it writes counts as written.
   - **Met:** no text of this package or of PreWarmupHMC. The five test texts
@@ -445,8 +448,9 @@ What each of the last six of the same list meets is counted in its section.
   for one, and the words say what to write: `own_energy = record.energy`.
 - **Tested,** and not run yet: two calls, the second from the results of the
   first, against plain Julia, on the interpreter and as compiled Julia, for
-  each of the three lines, for two held states of one text, for a free
-  update and a method without `!`; and by a build each for an observer, a
+  each of the first two lines, for two held states of one text, for a free
+  update and a method without `!`; the loop by the fields of its state alone;
+  and by a build each for an observer, a
   state that it holds, a layer and a rule.
 
 ### A line that takes a value apart, with a named tuple among the values
@@ -693,7 +697,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1348 texts in `src`, `ext` and `test`
+    without it, and for each of the 1347 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1783,8 +1787,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1433 texts under `@kernel` in this repository, with
-1814 methods of states and 234 free updates. Outside the tests these are
+Julia's parser finds 1432 texts under `@kernel` in this repository, with
+1813 methods of states and 234 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names

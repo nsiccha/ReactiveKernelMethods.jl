@@ -6016,18 +6016,13 @@ end
     a, (b, c) = p, (q, r)
     s.total = s.total + a * b * c
 end
-# The variable of a loop over records.
+# The variable of a loop over records. No method is built from it: the build knows no shape for an entry of a vector of
+# named tuples. The names that the loop gives its entries' fields are the state's all the same.
 @kernel adds_all(total) = begin
     add!(given) = begin
         for (; a, b) in given
             total = total + a * b
         end
-    end
-end
-@kernel holds_all(a, given, total) = begin
-    sums = adds_all(total)
-    go!() = begin
-        add!(sums, given)
     end
 end
 # Lines that take a tuple or a named tuple apart with a named tuple among the values. The fields of `s` stand in another
@@ -9823,16 +9818,14 @@ end
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
 # Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
-function two_calls(state, update, inputs, outputs; compiled=true)
+function two_calls(state, update, inputs, outputs)
     s = compile_state_transition(state, update, inputs; outputs)
     named(x) = NamedTuple{outputs}(Tuple(values(x)))
     one = named(run!(s))
     two = named(run!(s; one...))
-    if compiled
-        p = prepare_julia(s)
-        first_call = named(transition!(p))
-        @test (first_call, named(transition!(p; first_call...))) == (one, two)
-    end
+    p = prepare_julia(s)
+    first_call = named(transition!(p))
+    @test (first_call, named(transition!(p; first_call...))) == (one, two)
     (Tuple(one), Tuple(two))
 end
 two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
@@ -9867,11 +9860,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
     @test two_calls(S.holds_a_b, S.adds_nested_free!, (; b=3.0, total=0.0, p=2.0, q=5.0, r=2.0), (:b, :total)) ==
         two_plain_calls(go_nested, 3.0, 0.0)
-    # The variable of a loop.
-    given = [(; a=2.0, b=5.0), (; a=4.0, b=1.0)]
-    go_all(a, total) = (a, foldl(add, given; init=total))
-    @test two_plain_calls(go_all, 3.0, 0.0) == ((3.0, 14.0), (3.0, 28.0))
-    @test two_calls(S.holds_all, :go!, (; a=3.0, given, total=0.0), (:a, :total); compiled=false) == two_plain_calls(go_all, 3.0, 0.0)
     # A method without `!` that gives a value of its state another one in a tuple inside a tuple is refused where the
     # state is defined, as with one name on the left.
     @test_throws r"the method `taken` assigns `b`.*, which is an input of the state" macroexpand(S,
