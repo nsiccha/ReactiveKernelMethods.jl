@@ -2984,7 +2984,9 @@ the write, and `var` is gone without a word. The same for a spread, as in
 - Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
   and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
   same table on JAX in `test/standard_mh_hmc.py`, "a start with a gradient that
-  is not finite is refused", `test/standard_rmhmc.jl`, and
+  is not finite is refused", `test/standard_rmhmc.jl`, "the example's step and
+  the package's treat a start alike, also one that a chain cannot leave" in
+  `test/random_draws.jl`, whose example has the shared rule now, and
   `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of
   NaN or Inf".
 

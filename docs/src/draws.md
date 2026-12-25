@@ -50,8 +50,10 @@ The method keeps the stream that it was built with as the default of `rng`. A ca
 A draw can stand anywhere in the body. This is the HMC step with each draw where it is used; a caller can repeat it with the same stream, and cannot supply the momentum itself.
 
 ```@eval kernels
-code("examples/random_draws.jl"; from=r"^@kernel hmc_in_body!", to=r"^end$", limit=12)
+code("examples/random_draws.jl"; from=r"^@kernel hmc_in_body!", to=r"^end$", limit=13)
 ```
+
+`_from_usable_point` and `_proposal_log_acceptance` are the package's own: the refusal of a start that no chain leaves, and the rule by which every sampler here takes a proposal ([Hamiltonian Monte Carlo](samplers/hmc.md) shows it).
 
 Two draws in one call come in Julia's order: the arguments from left to right, and those after a `;` last. In `f(randn(rng); scale=randn(rng))` the first number is the positional argument's.
 
