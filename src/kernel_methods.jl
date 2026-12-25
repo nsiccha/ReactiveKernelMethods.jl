@@ -2148,12 +2148,16 @@ _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.f
 # author wrote no such assignment: `said` is then `Expr(:kr_arm, built, written, arm)`, with the author's statement
 # and the arm of it that is built, and a refusal names those two.
 #
-# That holds for the choices that `_kr_chosen` takes apart: a condition that is a name, `!` of one, a comparison of
-# names, integers and quoted names, and `&&` or `||` with one of these on a side. A choice on `isnothing(x)`,
-# `x isa T` or a size compared with an integer, and on `!`, `&&` and `||` of these alone, is taken apart before, by
-# the syntax pass (`_lower_choices!`), which hands the build an `if` with an assignment in each arm and nothing of
-# the author's statement. There `said` is the arm's assignment, `lhs = arm`, and where the choice stood inside a
-# larger right side its left side is the name that the syntax pass gave the choice.
+# That holds for the choices that `_kr_chosen` takes apart, which are all of those among the equations of a state. In
+# an update the syntax pass comes first. It takes two kinds apart itself and hands the build an `if` with an
+# assignment in each arm and nothing of the author's statement, so there `said` is the arm's assignment:
+# - `lhs = arm`, for a condition made of `isnothing(x)`, `x isa T`, a size compared with an integer or a size, and
+#   `!`, `&&` and `||` of these alone (`_lower_choices!`). For a choice inside a larger right side it is
+#   `choice = arm`, with the name that the pass gave the choice.
+# - `value = arm`, for a choice that holds a step, whatever its condition (`_lift!`), and `holds = right` for the
+#   right side of an `&&` or `||` that holds one.
+# Left to `_kr_chosen` in an update are a name, a comparison with a name in it, as `length(x) > n`, `!` of these, `&&`
+# and `||` with one of these or a computed side, and a choice inside an arm of such a one, whatever its condition.
 _kr_said(built::Expr, of) = isnothing(of) ? built : Expr(:kr_arm,built,(of::Expr).args...)
 _said_built(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ? first(said.args) : said
 # A condition has a name of the build's making, which is none of the text.
@@ -2293,11 +2297,11 @@ end
 # `isa`, a size, a comparison of such, `&&` or `||` with one of them), each arm is built as an assignment of its own
 # when the text is read. A call that is such an arm, or that ReactiveKernels takes out of it, is refused there,
 # whichever arm the method takes. With a computed condition, as `sum(x) > 0`, the statement is built whole and a call
-# in its arms is left. `&&` and `||` are never split.
+# in its arms is left, and so is one on the right of `&&` and `||`. A choice, `&&` or `||` that holds a step of an
+# update is the exception: the syntax pass writes it out as an `if` of statements (`_lift!`), and each is asked.
 #
-# Two places take such a choice apart, and the words differ with them (`_kr_said`): `_kr_chosen` for a condition that
-# is a name or a comparison of names, where the words name the author's statement and the arm; and the syntax pass
-# before it for `isnothing`, `isa` and a size, where they name the arm's assignment.
+# The words name the author's statement and the arm, or the arm's assignment, by the pass that took the choice apart
+# (`_kr_said` has the two lists).
 
 # The kernel that the callee `f` names where the text is read: `f` in the module, or `M.f` for a module `M` of it.
 function _kr_kernel_called(f, caller::Module)

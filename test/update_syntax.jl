@@ -4528,6 +4528,25 @@ const REFUSED_ARGUMENT_TEXTS = (;
             total = y .+ (isnothing(other) ? times_sum(v=x) : x)
         end
     end)),
+    # A choice, or an `&&`, that holds a step. The syntax pass writes it out as an `if` of statements, whatever its
+    # condition, so the call beside the step is refused under a computed one too.
+    keyword_beside_step=argument_text(:(@kernel keyword_beside_step(x) = begin
+        given!() = begin
+            return x
+        end
+        go!() = begin
+            total = zero(x)
+            total = sum(x) > 0 ? times_sum(v=x) : given!()
+        end
+    end)),
+    keyword_after_step=argument_text(:(@kernel keyword_after_step(x, other) = begin
+        given!() = begin
+            return other
+        end
+        go!() = begin
+            total = given!() > 0 && sum(times_sum(v=x)) > 0
+        end
+    end)),
     # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
     keyword_in_keyword=argument_text(:(@kernel keyword_in_keyword(x, y) = begin
         go!() = begin
@@ -6082,6 +6101,11 @@ end
             "\nWrite the value by position, as in `times_sum(x)`."),
         keyword_in_named_arm=("`choice = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
             "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
+        # Here the words have the names that the syntax pass gave the choice and the `&&`.
+        keyword_beside_step=("`value = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
+            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_after_step=("`holds = sum(times_sum(v = x)) > 0` calls the kernel `times_sum` with the keyword `v = x`, " *
+            "and a kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
         keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
                 "`weighs` with the keywords `r = transpose(times_sum(v = x)), y = y`"),
             "\nWrite the values by position, as in `weighs(transpose(times_sum(x)), y)`."),
@@ -6146,7 +6170,8 @@ end
     # condition of a choice, among the arguments of another call, in a tuple. A call in an arm that may not run, in a
     # loop or in a function of the text is left as it was, and so is a dotted call and a call of a function of Julia.
     # This is the walk over one right side. Where the build may know the condition of a choice, each arm is a right
-    # side of its own, and the walk goes over it too: the two texts with `known_arm` in their names, above.
+    # side of its own, and the walk goes over it too: the two texts with `known_arm` in their names, above. So it does
+    # where a choice or an `&&` holds a step: the two texts with `step` in their names.
     unplaced(text) = ReactiveKernelMethods._kr_unplaced_call(text, K)
     for text in (:(times_sum(v=x) > 0 ? x : y), :(weighs(times_sum(v=x), y)), :((times_sum(v=x), y)),
             :(sort(x; by=times_sum(v=x))))
@@ -6159,7 +6184,7 @@ end
     end
     # The call that the words give holds no call that is refused in its turn.
     calls_given = [match(r"as in `([^`]*)`", REFUSED_ARGUMENT_TEXTS[name]) for name in keys(REFUSED_ARGUMENT_TEXTS)]
-    @test count(!isnothing, calls_given) == 12
+    @test count(!isnothing, calls_given) == 14
     for call in calls_given
         isnothing(call) || @test isnothing(unplaced(Meta.parse(only(call.captures))))
     end

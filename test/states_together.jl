@@ -141,9 +141,34 @@ end
     sized_arm!() = begin
         y = length(xs) > 1 ? nowhere(x) : x
     end
+    # The syntax pass leaves a size compared with a name, `&&` with a computed side, and a choice inside an arm of one
+    # on a name. The build knows each of these conditions, the first and the third with a name in `constants`.
+    sized_by_name_arm!() = begin
+        y = length(xs) > least ? nowhere(x) : x
+    end
+    half_computed_arm!() = begin
+        y = isnothing(x) && sum(xs) > 0 ? x : nowhere(x)
+    end
+    typed_inner_arm!() = begin
+        y = fast ? (x isa Real ? nowhere(x) : x) : x
+    end
+    # A choice that holds a step: the syntax pass writes it out as an `if`, also under a computed condition.
+    given!() = begin
+        return x
+    end
+    beside_step_arm!() = begin
+        y = sum(xs) > 0 ? nowhere(x) : given!()
+    end
 end
 @kernel asks_in_equation(x) = begin
     y = nowhere(x) + 1
+    read_it!() = begin
+        z = y
+    end
+end
+# The syntax pass does not read the equations of a state.
+@kernel asks_in_equation_arm(x) = begin
+    y = x isa Real ? nowhere(x) : x
     read_it!() = begin
         z = y
     end
@@ -334,6 +359,18 @@ end
         for update in (:absent_arm!, :typed_arm!, :sized_arm!)
             @test first_line(asked(update)) == said(String(update), "nowhere", "y = nowhere(x)")
         end
+        # Such a condition does not decide the words alone: where the syntax pass leaves the choice, they have the
+        # statement and the arm.
+        for (update, statement) in (:sized_by_name_arm! => "y = length(xs) > least ? nowhere(x) : x",
+                :half_computed_arm! => "y = isnothing(x) && sum(xs) > 0 ? x : nowhere(x)",
+                :typed_inner_arm! => "y = fast ? x isa Real ? nowhere(x) : x : x")
+            text = something(refused(() -> compile_state_transition(asks, update, inputs; outputs=(:y,),
+                constants=(; fast=true, least=1))), "")
+            @test first_line(text) == "ArgumentError: `$update` calls `nowhere` in the arm `nowhere(x)` of " *
+                "`$statement`, and nothing in its reach defines `nowhere`"
+        end
+        # Where it writes out a choice that holds a step, they have the name that it gave the choice.
+        @test first_line(asked(:beside_step_arm!)) == said("beside_step_arm!", "nowhere", "value = nowhere(x)")
     end
     @testset "the default of an argument" begin
         @test first_line(asked(:leaves_out!)) == said("rated!", "nowhere", "rate = nowhere(x)")
@@ -352,6 +389,9 @@ end
         text = something(refused(() -> compile_state_transition(asks_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`, " *
             "and nothing in its reach defines `nowhere`"
+        text = something(refused(() -> compile_state_transition(asks_in_equation_arm, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `nowhere` in the arm `nowhere(x)` of " *
+            "`y = x isa Real ? nowhere(x) : x`, and nothing in its reach defines `nowhere`"
         text = something(refused(() -> compile_state_transition(own_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `raised` in `y = raised(x)`, " *
             "and nothing in its reach defines `raised`"
