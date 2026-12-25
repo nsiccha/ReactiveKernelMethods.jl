@@ -1044,7 +1044,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
     stem = _kernel_named(s, name)
     stem isa Symbol && _check_read_above(s, name, stem, false, inline, Symbol[])
-    have = spec.have_names
+    have = getfield(spec, :have_names)
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
     actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))

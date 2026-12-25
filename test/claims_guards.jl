@@ -189,7 +189,7 @@ const RK_FIELD_READS = Dict(
     "src/kernel_methods.jl" => [:call_signature => 1, :graph => 1, :have_names => 4, :port_order => 2, :ports => 6,
         :want_names => 2],
     # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
-    "src/kernel_records.jl" => [:have_names => 1, :port_order => 1, :ports => 3],
+    "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
