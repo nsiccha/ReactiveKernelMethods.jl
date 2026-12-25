@@ -14,7 +14,9 @@ alone and in a batch, which is their definition.
 The stream of a transition has a key beyond 32 bits, which enters a module
 here as one of JAX's typed keys. That form is not among the checks that must
 hold: what the `hmc` module does with such a key is written to
-`typed_keys_answer.txt` for Julia's test to report.
+`typed_keys_answer.txt` for Julia's test to report. Where JAX refuses the key,
+the answer has JAX's words and the statements of the module's text at which
+they were raised.
 """
 import importlib
 import os
@@ -28,6 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from module_frames import refusal
 from random_draws_vectors import check_vectors
 
 assert not jax.config.jax_enable_x64, "this check is for JAX's 32-bit mode"
@@ -105,7 +108,7 @@ def typed_keys(path):
         try:
             out = step(*((INPUTS[name] | dict(rng=rng))[n] for n in module.INPUTS))
         except Exception as error:  # the module's step alone runs here
-            return f"refused. {type(error).__name__}: {error}"[:800]
+            return "refused. " + refusal(error, module.__file__)
         out = dict(zip(module.OUTPUTS, out, strict=True))
         same = (bool(out["accepted"]) == (accepted == "true")
                 and np.allclose(out["position"], np.array(position, np.float32), rtol=TOLERANCE, atol=TOLERANCE)

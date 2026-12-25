@@ -19,8 +19,9 @@ A ``Float32`` case, where the directory has one, starts from the builder's
 state too. The builder gives the chain's own key as the 64-bit integer and the
 keys that a round computes as typed JAX keys, which is how a ``float32`` module
 holds a key that a fold made. What the module does with that state is written
-to ``float32_answers.json``, with JAX's words where it refuses the state, and
-Julia's test holds that it agrees with the interpreter.
+to ``float32_answers.json``, and Julia's test holds that it agrees with the
+interpreter. Where JAX refuses the state, the answer has JAX's words and the
+statements of the module's text at which they were raised.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -39,6 +40,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
+from module_frames import refusal
 from rkm_bundle import ExportBundle
 from rkm_warmuphmc import stream_fold, stream_key, transition_key, warmuphmc_state
 
@@ -280,7 +282,7 @@ def float32_answers(case, directory):
     try:
         state = advance(method, state, case["rounds"])
     except Exception as error:  # the module's rounds alone run here, as for the cases that must agree
-        return {"built": {"outcome": "refused", "words": f"{type(error).__name__}: {error}"[:800]}}
+        return {"built": {"outcome": "refused", "words": refusal(error, directory / f"{case['name']}.py")}}
     checked, worst, failures = compare(method, state, case["final"], case["tolerance"])
     return {"built": {"outcome": "differs" if failures else "agrees",
                       "words": f"{len(failures)} of {checked} carried values differ after {case['rounds']} rounds"
