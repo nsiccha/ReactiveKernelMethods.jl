@@ -53,7 +53,7 @@ function _python()
         # no directory.
         tried = isnothing(treebars) ?
             "Julia found no `python` directory of Treebars.jl to put on Python's path. Put that directory on PYTHONPATH" :
-            "Python could not import it from Treebars.jl's `python` directory, $treebars, which is on Python's path"
+            "Python could not import it, though Treebars.jl's `python` directory, $treebars, is on Python's path"
         throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. " * tried *
             ". Python said: " * sprint(showerror, err)))
     end
