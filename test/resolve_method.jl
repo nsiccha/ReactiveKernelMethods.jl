@@ -1162,6 +1162,30 @@ end
 @kernel always_true() = begin
     ok = true
 end
+@kernel flag_and_parts(k) = begin
+    flag = true
+    half = div(k, 2)
+    parts = divrem(k, 2)
+end
+
+# One result goes to several quantities, which take its parts, and several results go to one quantity as a tuple. A copy
+# of fields makes the scheduler follow the paths, where it asks of each quantity whether its value is a literal. Up to
+# 0.1.96, by reading, it asked one result for its second name there: a `BoundsError`.
+@testset "a call with another number of results than quantities, where the paths are followed" begin
+    graph = MethodGraph(Quantity.([:k, :a, :b, :kept]))
+    kernel(want) = PureKernel(flag_and_parts; have=(:k,), want)
+    function result(want, places)
+        method = MethodSpec(graph, Sequence(Transition(places, kernel(want), (:k,)), R.CopyFields((:kept,), (:a,))))
+        run_resolved(resolve_method(method; valid=(:k,), outputs=(places..., :kept)), 7)
+    end
+    @test result(:parts, (:a, :b)) == result((:parts,), (:a, :b)) == (3, 1, 3)
+    @test result((:flag, :half), (:a, :b)) == (true, 3, true)
+    @test result((:flag, :half), (:a,)) == ((true, 3), (true, 3))
+    # A quantity holds a literal only where each quantity has a result of its own.
+    literals(want, count) = Any[R._literal_bool(kernel(want), i, count) for i in 1:count]
+    @test literals((:flag, :half), 2) == Any[true, nothing]
+    @test all(isnothing, [literals((:flag, :half), 1); literals(:parts, 2); literals((:parts,), 2)])
+end
 
 @testset "constant Choose folding and cascade dead-publish elimination" begin
     log = []
