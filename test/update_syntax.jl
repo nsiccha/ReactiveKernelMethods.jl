@@ -545,7 +545,7 @@ end
 end
 # A transposed vector times a vector is a number: beside a number, through a matrix, and for a branch on its
 # type, which the build decides. `scale` is a number, and so is `total`.
-@kernel weighed(x, y, A, scale) = begin
+@kernel weighed_by_transpose(x, y, A, scale) = begin
     weigh!() = begin
         total = zero(scale)
         inner = transpose(x) * y
@@ -4071,8 +4071,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "kernel_with_one_result" => (owned(S.spreads, :add!, (; x=[1.0, 2.0], y=[0.5, 0.5]), (:total,)),
             ([0.125 0.375; 0.375 1.125],), 0),
         # x'y = 11 and x'Ay = 3 + 2 * 2 * 4 = 19, with A = diag(1, 2): 2 * 11 + 19 + 2.
-        "product_of_two_vectors" => (owned(S.weighed, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], A=[1.0 0.0; 0.0 2.0],
-            scale=2.0), (:total,)), (43.0,), 0),
+        "product_of_two_vectors" => (owned(S.weighed_by_transpose, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0],
+            A=[1.0 0.0; 0.0 2.0], scale=2.0), (:total,)), (43.0,), 0),
         "product_by_dot" => (owned(S.weighed_by_dot, :weigh!, (; x=[1.0, 2.0], y=[3.0, 4.0], scale=2.0), (:total,)),
             (22.0,), 0),
         # Twice x'y is 22, and x'Ay = 19 as above: 2 * 22 + 19.
