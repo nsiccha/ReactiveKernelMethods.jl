@@ -193,29 +193,34 @@ this file. An entry that breaks something a dependant relies on says
   by Julia's parser. A test asks it of every text of the package when its
   texts are read.
 
-### An assignment inside an expression of an update is refused
+### An assignment inside an expression of an update or of an equation is refused
 
-- **Breaking: an update is refused where it is defined if an assignment
-  stands inside an expression,** as in `x = flag ? (n += 1.0; 2.0) : 3.0` or
-  `x = 1.0 + (n = 5.0)`. In Julia both give `n` a value too. Up to 0.1.96
-  `x` had its value and `n` kept the one that it had, without a word.
+- **Breaking: an update or an equation of a state is refused where it is
+  defined if an assignment stands inside an expression,** as in
+  `x = flag ? (n += 1.0; 2.0) : 3.0` or `x = 1.0 + (n = 5.0)`. In Julia both
+  give `n` a value too. Up to 0.1.96 `x` had its value and `n` kept the one
+  that it had, without a word.
   - Write the assignment as a statement before the line that uses the value,
     and one in an arm of `c ? a : b` in an arm of `if c ... else ... end`.
     One in the condition of a `while` goes before the loop and to the end of
     its body.
   - It is so in every expression: a right side, a condition, an argument, a
     value of a `return`, the default of an argument and an anonymous
-    function, and also in an equation of a state. It holds for `n += 1.0`,
-    `w[1] = 4.0` and `w .= 2.0` as for `n = 5.0`.
-  - A name that no other line has is refused as well, as `t` in
-    `x = (t = 2u; t + 1.0)`. The build stopped at such a text before, since it
-    had no shape for `t`.
+    function. It holds for `n += 1.0`, `w[1] = 4.0` and `w .= 2.0` as for
+    `n = 5.0`.
+  - A name that only the expression uses is refused as well, as `t` in
+    `x = (t = 2u; t + 1.0)`. Write `t = 2u` as a statement and then
+    `x = t + 1.0`. The build stopped at such a text before, since it had no
+    shape for `t`.
   - What Julia runs as a statement is built as before: `flag && (n += 1.0)`,
     `a = b = 1.0`, and the arms of a choice that the build decides, as in
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
     function or a generator in the expression binds itself.
-  - No text of this package has such an assignment, by Julia's parser and by
-    the pass that reads the updates.
+  - A kernel without methods is as before: there such a name is the
+    expression's own.
+  - No update and no equation of a state of this package that is built has
+    such an assignment, by Julia's parser and by the pass that reads the
+    updates.
 
 ### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
 
