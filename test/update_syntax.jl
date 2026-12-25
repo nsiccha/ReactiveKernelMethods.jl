@@ -5115,6 +5115,11 @@ end
     more_of_input!() = begin
         widen!(stats)
     end
+    # The input is read whole after it.
+    fewer_then_whole!() = begin
+        clear!(stats)
+        out = mean_of(stats)
+    end
     # A field more, which nothing reads.
     grow!(r) = begin
         r = (; r..., extra=1.0)
@@ -6011,6 +6016,15 @@ end
         left.mu = 5.0
         take_own!((left, right))
     end
+    take_if!(p) = begin
+        made = two_of(x)
+        if x > 0.0
+            made = p
+        end
+    end
+    under_if!() = begin
+        take_if!((left, right))
+    end
 end
 # The same fields, one of them of another length.
 @traceable three_of(x) = [x, x, x]
@@ -6081,6 +6095,214 @@ end
     dotted!() = begin
         m.a = (; mu=stats.mu + 2.0, n=stats.n)
         out = mean_of(stats)
+    end
+end
+# A line reads an entry of a bank into a name that had a value before it, or that is an argument. The name takes the entry as
+# it takes any other named tuple. An equation makes `made`, so the build knows its fields with `hints` alone. The state
+# hands `stats` to an update by its name, so the build holds that input as a record.
+@kernel takes_entries(stats, x, n, out) = begin
+    made = moments_of(x)
+    take!(r) = begin
+        part = (; mu=0.0, n=r.n)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        r = rows[1]
+        out = r.mu + 10.0
+    end
+    of_input!() = begin
+        take!(stats)
+        out += stats.mu
+    end
+    of_equation!() = begin
+        take!(made)
+        out += made.mu
+    end
+    # Nobody else holds what a function returned in the call.
+    of_result!() = begin
+        take!(moved_mean(stats))
+        out += stats.mu
+    end
+    # Nothing reads the name after the line.
+    clear_by_entry!(r) = begin
+        part = (; mu=0.0, n=r.n)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        r = rows[1]
+    end
+    cleared!() = begin
+        clear_by_entry!(made)
+        out = made.mu
+    end
+    # The index is an expression, and the fields stand in another order than those of the value.
+    take_computed!(r) = begin
+        part = (; n=r.n, mu=0.5)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        r = rows[n - 2]
+        out = r.mu + 10.0
+    end
+    computed_of_input!() = begin
+        take_computed!(stats)
+        out += stats.mu
+    end
+    computed_of_equation!() = begin
+        take_computed!(made)
+        out += made.mu
+    end
+    take_if!(r) = begin
+        part = (; mu=0.5, n=r.n)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        if x > 0.0
+            r = rows[1]
+        end
+        out = r.mu + 10.0
+    end
+    under_if!() = begin
+        take_if!(made)
+        out += made.mu
+    end
+    fill_rows!() = begin
+        part = (; mu=5.0, n=x)
+        rows = Vector{typeof(part)}(undef, 3)
+        rows[1] = part
+        part.mu = 7.0
+        rows[2] = part
+        part.mu = 9.0
+        rows[3] = part
+    end
+    # Each round reads what the round before it gave the name.
+    take_rounds!(r) = begin
+        out = 0.0
+        for i in 1:n
+            out += r.mu
+            r = rows[i]
+        end
+    end
+    rounds_of_input!() = begin
+        fill_rows!()
+        take_rounds!(stats)
+        out += stats.mu
+    end
+    rounds_of_equation!() = begin
+        fill_rows!()
+        take_rounds!(made)
+        out += made.mu
+    end
+    take_fewer!(r) = begin
+        part = (; mu=0.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        r = rows[1]
+        out = r.mu
+    end
+    fewer_of_input!() = begin
+        take_fewer!(stats)
+    end
+    fewer_of_equation!() = begin
+        take_fewer!(made)
+    end
+    # A name that methods alone give. `moments_of` gives it one value.
+    own_after!() = begin
+        fill_rows!()
+        kept = moments_of(x)
+        out = kept.mu
+        kept = rows[2]
+        out += kept.mu
+    end
+    own_rounds!() = begin
+        fill_rows!()
+        kept = moments_of(x)
+        out = 0.0
+        for i in 1:n
+            out += kept.mu
+            kept = rows[i]
+        end
+    end
+    # What the refusal of `own_rounds!` says to write.
+    own_rounds_named!() = begin
+        fill_rows!()
+        kept_made = moments_of(x)
+        kept = (; mu=kept_made.mu, n=kept_made.n)
+        out = 0.0
+        for i in 1:n
+            out += kept.mu
+            kept = rows[i]
+        end
+    end
+    # The same in a method without `!`, which has each name that it assigns to itself.
+    rounds_by_value(u) = begin
+        part = (; mu=5.0, n=u)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        kept = moments_of(u)
+        low = 0.0
+        for i in 1:2
+            low += kept.mu
+            kept = rows[1]
+        end
+        return low
+    end
+    rounds_of_value!() = begin
+        out = rounds_by_value(x)
+    end
+    # Its first value is an entry too, a number.
+    number_first(u) = begin
+        ones = Vector{typeof(u)}(undef, 2)
+        ones[1] = u
+        kept = ones[1]
+        low = kept
+        if u > 0.0
+            kept = (; mu=2 * u)
+            low = kept.mu
+        end
+        return low
+    end
+    number_of_value!() = begin
+        out = number_first(x)
+    end
+    # It has a copy of what it was told, and a named tuple of its own with other fields.
+    own_copy(r) = begin
+        part = (; mu=5.0, n=1.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        low = r.mu
+        r = rows[1]
+        return low + r.mu
+    end
+    copy_of_value!() = begin
+        out = own_copy(made)
+        out += made.mu
+    end
+    other_fields(u) = begin
+        part = (; mu=5.0, n=u)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        kept = (; low=u)
+        low = kept.low
+        kept = rows[1]
+        return low + kept.mu
+    end
+    other_of_value!() = begin
+        out = other_fields(x)
+    end
+end
+# An input that the build holds as one value: no method hands it to an update, writes a field of it or gives it a named
+# tuple in another way.
+@kernel puts_entry_in_input(stats, out) = begin
+    whole!() = begin
+        part = (; n=stats.n, mu=0.5)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        stats = rows[1]
+        out = stats.mu
+    end
+    fewer!() = begin
+        part = (; mu=0.5)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        stats = rows[1]
+        out = stats.mu
     end
 end
 # The default names a part of a value of which the build knows no fields: a named tuple in the result of a kernel, whose
@@ -8893,7 +9115,7 @@ end))
     # `grown!` gives a field more that nothing reads. With fewer fields the build would write the fields that the new
     # value has into the caller's and leave the others, and it would leave out a field more.
     @testset "the same where the caller's is held as a record: $update" for (update, name, fields) in (
-            (:fewer!, "clear!", "(:mu,)"), (:fewer_of_input!, "clear!", "(:mu,)"),
+            (:fewer!, "clear!", "(:mu,)"), (:fewer_of_input!, "clear!", "(:mu,)"), (:fewer_then_whole!, "clear!", "(:mu,)"),
             (:more!, "widen!", "(:mu, :n, :extra)"), (:more_of_input!, "widen!", "(:mu, :n, :extra)"),
             (:grown!, "grow!", "(:mu, :n, :extra)"))
         @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
@@ -9617,6 +9839,11 @@ end))
     @test_throws "`pair = p` in `take!` gives `pair` a tuple with a named tuple inside. An equation of the state makes or " *
         "reads `pair`, or a state that it holds reads it, so `pair` cannot come to stand for one. Give the tuple a name of " *
         "its own" with_pair(:from_call!)
+    # Nor does a name that holds one value take it under a condition or in a loop of the run.
+    @test_throws "`made = p` in `take_if!` gives `made` a tuple with a named tuple inside under a condition or in a loop " *
+        "that the run decides, where `made` holds one value. `made` would stand for the tuple from that line on, whichever " *
+        "way the run goes: which of the two a name stands for is decided when the method is built. Give the new value a " *
+        "name of its own" with_pair(:under_if!)
     @testset "the tuple has a name of its own" begin
         s = with_pair(:own_name!)
         @test values(run!(s)) == (7.0,)
@@ -9643,6 +9870,75 @@ end))
         s = following(:by_field!; state=S.follows_opaque, bindings=(; opaque=u -> (; mu=2 * u, n=u)), known_pair...)
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # An entry of a bank goes into a name that had a value before the line, or that is an argument, as any other named tuple
+    # does. By reading its source, 0.1.96 let the name stand for the entry alone from the line on: what the caller held
+    # stayed as it was, and in a loop each round read the first value, without a word. The values are those of plain Julia,
+    # with `x = 1.0`, `stats.mu = 1.0` and `made.mu = 2.0` at the start.
+    entry_inputs = (; stats=(; mu=1.0, n=1.0), x=1.0, n=3, out=0.0)
+    entry_into(update; x=1.0, kw...) = compile_state_transition(S.takes_entries, update, (; entry_inputs..., x);
+        outputs=(:out, :stats), kw...)
+    known_made = (; hints=(; made=(; mu=0.0, n=0.0)))
+    @testset "an entry of a bank goes to what the argument was told: $update" for (update, out, mu) in (
+            (:of_input!, 10.0, 0.0), (:computed_of_input!, 11.0, 0.5), (:rounds_of_input!, 22.0, 9.0),
+            (:of_equation!, 10.0, 1.0), (:cleared!, 0.0, 1.0), (:computed_of_equation!, 11.0, 1.0),
+            (:under_if!, 11.0, 1.0), (:rounds_of_equation!, 23.0, 1.0))
+        s = entry_into(update; known_made...)
+        @test values(run!(s)) == (out, (; mu, n=1.0))
+        @test values(transition!(prepare_julia(s))) == (out, (; mu, n=1.0))
+    end
+    @testset "an entry of a bank under a condition that the run does not take" begin
+        s = entry_into(:under_if!; x=-1.0, known_made...)
+        @test first(values(run!(s))) == 6.0
+        @test first(values(transition!(prepare_julia(s)))) == 6.0
+    end
+    # Without `hints` the build does not know at the call that `made` is a named tuple, and refuses the line in the words
+    # that it has for `r = (; ...)`.
+    @testset "an entry of a bank for an argument of unknown fields: $update" for (update, name, fields) in (
+            (:of_equation!, "take!", "(:mu, :n)"), (:computed_of_equation!, "take_computed!", "(:n, :mu)"),
+            (:under_if!, "take_if!", "(:mu, :n)"), (:rounds_of_equation!, "take_rounds!", "(:mu, :n)"),
+            (:fewer_of_equation!, "take_fewer!", "(:mu,)"))
+        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told " *
+            "`made`. The build does not know that the value there is a named tuple with these fields, so `r` would stand " *
+            "for a named tuple of the update's own, and the caller's value would stay as it is. Say which fields `made` " *
+            "has with `hints`" entry_into(update)
+    end
+    @test_throws "`clear_by_entry!` assigns `r`, the name of one of its arguments, in `r = rows[1]`, and nothing else in " *
+        "it reads `r` after that" entry_into(:cleared!)
+    @testset "an entry of a bank with other fields than the argument was told: $update" for update in
+            (:fewer_of_input!, :fewer_of_equation!)
+        @test_throws "`r = ...` in `take_fewer!` gives a named tuple with the fields (:mu,) to `r`, an argument that was " *
+            "told a named tuple with the fields (:mu, :n). The caller's value would stay as it is" entry_into(update;
+                known_made...)
+    end
+    # Built before as now: nobody else holds the value, or the line stands in no loop.
+    @testset "an entry of a bank for a name of the method's own: $update" for (update, out) in (
+            (:of_result!, 11.0), (:own_after!, 9.0), (:own_rounds_named!, 14.0), (:copy_of_value!, 9.0),
+            (:other_of_value!, 6.0))
+        s = entry_into(update)
+        @test values(run!(s)) == (out, (; mu=1.0, n=1.0))
+        @test values(transition!(prepare_julia(s))) == (out, (; mu=1.0, n=1.0))
+    end
+    @testset "a name that holds one value takes no entry in a loop of the run: $update" for (update, name) in
+            ((:own_rounds!, "own_rounds!"), (:rounds_of_value!, "rounds_by_value"))
+        @test_throws "`kept = rows[...]` in `$name` gives `kept` a named tuple under a condition or in a loop that the run " *
+            "decides, where `kept` holds one value. `kept` would stand for the named tuple from that line on, whichever " *
+            "way the run goes: which of the two a name stands for is decided when the method is built. Let `kept` hold " *
+            "named tuples alone: give the one value another name, as `kept_made`, and write `kept = (; mu=kept_made.mu, " *
+            "n=kept_made.n)`. Or give the new value a name of its own" entry_into(update)
+    end
+    # The same where the one value is an entry itself.
+    @test_throws "`kept = ...` in `number_first` gives `kept` a named tuple under a condition or in a loop that the run " *
+        "decides, where `kept` holds one value" entry_into(:number_of_value!)
+    # With `hints` the build knows that the method is given a named tuple, and refuses the line for every new value.
+    @test_throws "`r = ...` in `own_copy` gives another value to the name of an argument that holds a named tuple or a " *
+        "stream. Give the new value a name of its own" entry_into(:copy_of_value!; known_made...)
+    @testset "an entry of a bank for an input that the build holds as one value" begin
+        entry_in_input(update) = owned(S.puts_entry_in_input, update, (; stats=(; mu=1.0, n=3.0), out=0.0), (:out, :stats))
+        s = entry_in_input(:whole!)
+        @test values(run!(s)) == (0.5, (; mu=0.5, n=3.0))
+        @test values(transition!(prepare_julia(s))) == (0.5, (; mu=0.5, n=3.0))
+        @test_throws "cannot assign a record to the input stats here" entry_in_input(:fewer!)
     end
     # A name that holds a named tuple takes no one value: with one field, that field would take the value whole, and with
     # more the run would stop in words that name no line of the text.
