@@ -1690,6 +1690,9 @@ this file. An entry that breaks something a dependant relies on says
   against compiled Julia. **Broken in this version:** the module does not
   take the key. The test prints "refused. ValueError: Cannot
   convert_element_type from key<fry> to int32" and counts the form as broken.
+  The page says that a 32-bit module does not take such a key in this
+  version, with JAX's words, and that the tests hold a stream whose key fits
+  in 32 bits, given as a 32-bit integer.
 - **The halo of a `Float32` chain compares a rounded number.** The page and
   the docstring of `warmuphmc_randomness` said that a `Float32` chain in
   Julia "compares the 64-bit uniform numbers". The choices of a leaf and of
@@ -1700,8 +1703,8 @@ this file. An entry that breaks something a dependant relies on says
 - **Broken in this version: a `Float32` warm-up with a stream as a JAX
   module, from the state that Python's builder gives.** `test/warmup_draws.jl`
   writes the case, which no test has run before, and Python runs it from the
-  builder's state with the chain's keys as 64-bit integers, as the builder
-  gives them, and as typed JAX keys.
+  builder's state with the keys that a round computes as 64-bit integers, as
+  the builder gives them, and as typed JAX keys.
   - With the keys as integers JAX refuses the module: "TypeError: cond
     branches must have equal output types but they differ". One branch gives
     a typed key where the other gives an `int64`. The test counts the form as
@@ -1711,7 +1714,9 @@ this file. An entry that breaks something a dependant relies on says
     scaled deviation 2.7e-06".
 
   The case is not among those that must agree.
-  `docs/src/samplers/warmup.md` says that no test has run the form before.
+  `docs/src/samplers/warmup.md` says that the form does not run from the
+  builder's state in this version, with JAX's words, that it agrees with
+  typed JAX keys, and that the builder does not make them.
 
 ### `transition!` binds a function that it is handed
 
