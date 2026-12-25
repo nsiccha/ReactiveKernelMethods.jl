@@ -200,10 +200,11 @@ mutable struct _BuildFacts
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
     tuples::Set{Any}                 # the records that an update made with `(; ...)`, and the copies made of one: records of values (`_holds_state`)
+    dropped::Dict{Any,Any}           # a record that a name of the update's own came to stand for => the name, the line and the fields it had before (`_own_anew`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
     Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
-    Any[], (), nothing, Set{Any}())
+    Any[], (), nothing, Set{Any}(), Dict{Any,Any}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -265,6 +266,7 @@ function _kernel_named(s, n::Symbol)
     _record_get(s.groups, n, n === :__self__ ? :self : n)
 end
 Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    isdefined(x,field) || _check_dropped_field(s, x, field)
     isdefined(x,field) || isnothing(s.reader) || _kernel_no_field(s, x, field)
     isdefined(x,field) || throw(ArgumentError(
         "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *

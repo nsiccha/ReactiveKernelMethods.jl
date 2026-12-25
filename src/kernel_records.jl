@@ -345,9 +345,14 @@ Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target)
             "$other has $given. An assignment gives a name the whole of the other value.$advice"))
     end
     inside = isempty(path) ? "" : " in `" * join(path, ".") * "`"
+    # A name that the update owns comes here under a condition or in a loop of the run alone (`_own_anew`).
+    target isa _Name && _own_name(s, target.name) && throw(ArgumentError("$line gives `$left` a named tuple with the " *
+        "fields $given$inside under a condition or in a loop that the run decides, and $there holds a named tuple with " *
+        "the fields $held. Which fields `$left` has is decided when the method is built, so it takes the same fields " *
+        "there. Give the new named tuple a name of its own"))
     throw(ArgumentError("$line gives `$left` a named tuple with the fields $given$inside, and $there holds a named " *
-        "tuple with the fields $held. A name that holds a named tuple takes another one with the same fields only. " *
-        "Give the new named tuple a name of its own"))
+        "tuple with the fields $held. Other methods of the state may read $there with those fields, so it takes a " *
+        "named tuple with the same fields only. Give the new named tuple a name of its own"))
 end
 # `name = ...` gives the record `value` to a name that holds one value, under a condition or in a loop of the run
 # that this update opened. The name would come to stand for a record of its own from that line on (`_kernel_store!`),
@@ -568,6 +573,35 @@ Base.@nospecializeinfer function _made_anew(s, name::Symbol, @nospecialize(dest)
     end
     true
 end
+# Whether `name = ...` gives the record `value` to a name that the update owns (`_own_name`) and that holds `dest`, a
+# named tuple of values with other fields as far down as the build knows them. Nobody else reads such a name, so it
+# comes to stand for the new named tuple from here on, as in Julia (`_kernel_store!`): the way of an argument that
+# the call itself made (`_made_anew`). A free update has every name that it assigns to itself. A name that a method
+# of a state assigns is the state's, and is none of these.
+# Not under a condition or in a loop of the run, where which of the two the name stands for would turn on the run:
+# there the name takes the same fields only (`_check_assigned_fields`). Nor where one of the two is a state: an
+# assignment between a state and a value with other fields is refused in words that advise the copy. `made` says
+# that the line itself wrote the named tuple, which is then of values.
+Base.@nospecializeinfer function _own_anew(s, name::Symbol, @nospecialize(dest), @nospecialize(value), made::Bool)
+    dest isa NamedTuple && value isa NamedTuple || return false
+    _own_name(s, name) || return false
+    facts = s.source.build
+    facts.depth > facts.frame.floor && return false
+    _holds_state(s, dest) && return false
+    made || !_holds_state(s, value) || return false
+    !isnothing(_fields_apart(s.source, dest, value))
+end
+# `x.field` is read of the record `x`, which has no such field. Where `x` is what a name of the update's own came to
+# stand for (`_own_anew`) and the record before had the field, the words name the field and the line.
+Base.@nospecializeinfer function _check_dropped_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    found = get(s.source.build.dropped, x, nothing)
+    isnothing(found) && return
+    name, line, had = found
+    field in had || return
+    throw(ArgumentError("`$name.$field` is read after $line, which gave `$name` a named tuple with the fields " *
+        "$(fieldnames(typeof(x))). `$name` has no field `$field` from that line on. Give the new named tuple a name " *
+        "of its own to keep both"))
+end
 # `name = ...` gives the record `value` to the name of an argument, in an update that was told a quantity of the
 # caller's for it of which the build knows nothing: no type, no example. The name would come to stand for a named tuple
 # of the update's own from here on (`_kernel_store!`), and the caller's value would stay as it is. If that value is a
@@ -709,8 +743,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
         if _holds_record(value)
             records = true
-            # Whether the line gives the name a record of its own, which has the fields of the value.
-            fresh = false
+            # Whether the line gives the name a record of its own, which has the fields of the value. `before` is
+            # the record that a name of the update's own held until this line, where it takes another (`_own_anew`).
+            fresh, before = false, nothing
             dest isa Symbol && (dest = _kernel_taking(s, target, dest, value))
             # A named tuple of the caller's, or of the state that holds this one, takes its own fields and no others.
             target isa _Name && _check_other_record(s, target.name, dest, value)
@@ -734,6 +769,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # An argument that the call itself made takes any named tuple: its name stands for another record
                 # from here on.
                 dest isa Symbol || (dest = Symbol("#", target.name, "_", length(s.source.index) + 1))
+            elseif target isa _Name && _own_anew(s, target.name, dest, value, !isempty(said))
+                # A name that the update owns takes any named tuple, as in Julia: it stands for another record from
+                # here on.
+                before = dest
+                dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
             end
             if dest isa Symbol
                 target isa _Name && dest !== :self ||
@@ -763,6 +803,15 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # call itself made (`_made_anew`).
                 delete!(s.source.build.frame.told, target.name)
                 delete!(s.source.build.frame.ofcall, target.name)
+                # A read of a field that only the record before had is refused in words that name this line
+                # (`_check_dropped_field`).
+                if !isnothing(before)
+                    wrote = !isempty(said) ? said : one && !isempty(left) ? left : String(target.name)
+                    given = isempty(said) && one && !isempty(right) ? right : "..."
+                    update = _kernel_update(s)
+                    s.source.build.dropped[dest] = (target.name,
+                        "`$wrote = $given`" * (isnothing(update) ? "" : " in `$(update.name)`"), fieldnames(typeof(before)))
+                end
             end
             # A record that was there before the line takes the same fields, and no others.
             fresh || _check_assigned_fields(s, target, dest, value, !isempty(said) ? said : one ? left : "",

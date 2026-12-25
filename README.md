@@ -233,8 +233,12 @@ and a method's name says what the method does:
   equation follows a write to the copy's inputs, and `x` stays as it is. An
   assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
-  words that name the copy, and a name that holds a named tuple of the
-  update's own takes another one with the same fields only.
+  words that name the copy. A name that a free update assigns is its own
+  and takes another named tuple as in Julia: from the line on it stands for
+  the new one, and a read of a field that the new one lacks is refused.
+  Under a condition or in a loop that the run decides it takes the same
+  fields only. So does a name that a method of a state assigns, which is
+  the state's.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build

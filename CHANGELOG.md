@@ -481,7 +481,7 @@ text had two results, by whether `hints` named the caller's quantity.
   the 59 is told a caller's value whose fields the build does not know,
   beside the three updates of this section's tests.
 
-### A copy between two named tuples of values takes the same fields, and so does a name that holds one
+### A copy between two named tuples of values takes the same fields, and a name that holds one takes another as in Julia or not at all
 
 `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` copy a named
 tuple field by field, and so does `to = from` where `to` holds a named tuple
@@ -492,7 +492,9 @@ field of `from` was left out. The samplers of this package copy so between
 a phase point and a named tuple of some of its fields, as in
 `copy!(z, left)`, and there the rest follows by the equations of the phase
 point. Between two named tuples of values nothing follows, and a value was
-written in part. This version tells the two apart.
+written in part. This version tells the two apart. Where a line gives a
+name another named tuple, the name stands for the new one where the update
+owns the name, and the line is refused where it does not.
 
 - **Breaking: between two named tuples of which neither is a state, a copy
   takes the same fields, in both directions.** The same for `copy!`,
@@ -577,26 +579,43 @@ written in part. This version tells the two apart.
     `src/nuts.jl`, and the two have the same fields. In the tests it finds
     67 beside those of this section, none of them between a state and a
     value with other fields.
-- **Breaking: a name that holds a named tuple of the update's own takes
-  another one with the same fields only.** This is a text that Julia
-  accepts and this package refuses. After `kept = (; a=1.0, b=2.0)` the
-  line `kept = (; a=x)` makes the name stand for the new named tuple in
-  Julia, which has no `b`. By reading its source, 0.1.96 wrote `a` and left
-  `b` as it was, so `kept.b` read 2.0 after the line. It is refused when
-  the method is built: "`kept = ...` in `fewer_again!` gives `kept` a named
-  tuple with the fields (:a,), and `kept` holds a named tuple with the
-  fields (:a, :b). A name that holds a named tuple takes another one with
-  the same fields only. Give the new named tuple a name of its own". The
-  same for a named tuple with more fields, for `wide = other` between two
-  such names, and for a field that is given a named tuple by a name, as in
-  `m.a = other`.
-  - What to change: give the new named tuple a name of its own, as in
-    `fresh = (; a=x)`, and read that.
+- **Breaking: a name that holds a named tuple takes another one as in Julia
+  where a free update assigns it, and with the same fields only everywhere
+  else.** After `kept = (; a=1.0, b=2.0)` the line `kept = (; a=x)` makes
+  the name stand for the new named tuple in Julia, which has no `b`. By
+  reading its source, 0.1.96 wrote `a` and left `b` as it was, so `kept.b`
+  read 2.0 after the line.
+  - A free update has every name that it assigns to itself. There the name
+    stands for the new named tuple from the line on, as in Julia. The same
+    for a named tuple with more fields, and for `wide = other` between two
+    such names. A read of a field that the name no longer has is refused
+    when the method is built: "`kept.b` is read after `kept = ...` in
+    `dropped_own!`, which gave `kept` a named tuple with the fields (:a,).
+    `kept` has no field `b` from that line on. Give the new named tuple a
+    name of its own to keep both".
+  - Under a condition or in a loop that the run decides, such a name takes
+    the same fields only: "`kept = ...` in `under_own!` gives `kept` a
+    named tuple with the fields (:a,) under a condition or in a loop that
+    the run decides, and `kept` holds a named tuple with the fields
+    (:a, :b). Which fields `kept` has is decided when the method is built,
+    so it takes the same fields there. Give the new named tuple a name of
+    its own".
+  - A name that a method of a state assigns is the state's, and there the
+    line is refused. This is a text that Julia accepts and this package
+    refuses: "`kept = ...` in `fewer_again!` gives `kept` a named tuple
+    with the fields (:a,), and `kept` holds a named tuple with the fields
+    (:a, :b). Other methods of the state may read `kept` with those fields,
+    so it takes a named tuple with the same fields only. Give the new named
+    tuple a name of its own". The same for a named tuple with more fields,
+    for `wide = other` between two such names, and for a field that is
+    given a named tuple by a name, as in `m.a = other`.
+  - What to change where the line is refused: give the new named tuple a
+    name of its own, as in `fresh = (; a=x)`, and read that.
   - No text has the form. With Julia's parser, no name outside the tests
     is given two named tuples with different fields in the texts of one
-    state. In the tests two names are, beside those of this section. Both
-    are inputs of a state, and their lines are refused before this in the
-    words that they had.
+    state or in one free update. In the tests two names are, beside those
+    of this section. Both are inputs of a state, and their lines are
+    refused before this in the words that they had.
 - **Breaking: under a condition or in a loop that the run decides, a name
   that holds one value takes no named tuple.** With
 
