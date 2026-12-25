@@ -1578,7 +1578,7 @@ refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
 Julia's parser finds 1392 texts under `@kernel` in this repository, with
-1770 methods of states and 233 free updates. Outside the tests these are
+1770 methods of states and 232 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
