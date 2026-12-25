@@ -385,10 +385,10 @@ text had two results, by whether `hints` named the caller's quantity.
     record in other words. A named tuple that the call made has no caller,
     and the free update is built.
   - The build is told which arguments a call made itself, so it knows
-    such a value for what it is, and not by having no fields for it. The
-    same literal under a name of the text is the caller's: after
-    `named = (; mu=5.0, n=3.0)` the call `widen!(named)` is refused as
-    before.
+    such a value for what it is, and not by having no fields for it. A
+    named tuple with a value of the run in it is the caller's under a name
+    of the text: after `named = (; mu=5.0, n=3.0)` the call
+    `widen!(named)` is refused as before.
   - The build knows this for one call. An update that hands the value on
     by the name of its argument holds it, and the update that it calls is
     asked as for any caller's value. So is the routine under a layer that
@@ -407,8 +407,12 @@ text had two results, by whether `hints` named the caller's quantity.
     reads no new field after the line, as `out = r.mu` in `widen_if!`: it
     wrote the fields that both have where the run took the line, which is
     the `out` of plain Julia there. So that one is a text which 0.1.96
-    built and this version refuses. Where the build knows no fields of the
-    value, 0.1.96 built the line, and the next point refuses it.
+    built and this version refuses. Under a condition the update is
+    refused whoever calls it: handed a name, the same text would leave the
+    named tuple that the caller holds as it was, and handed a value that
+    the call made, the name would stand for another named tuple from the
+    line on, whichever way the run goes. Where the build knows no fields
+    of the value, 0.1.96 built the line, and the next point refuses it.
   - With the same fields the line is no other named tuple for the name,
     and it is not refused under a condition: the fields of the value that
     the call made are written where the run takes the line. The same in an
