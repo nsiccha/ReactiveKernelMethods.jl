@@ -144,7 +144,7 @@ end
 # submodule) is asked of that submodule and would stand here as
 # `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
-    :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
+    :_GatherStep => 1, :_KernelCallSignature => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
     :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_kernel_straight_child => 1, :_native_mul => 1,
     :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
@@ -176,7 +176,8 @@ const RK_FIELD_READS = Dict(
     # `_equation_end` and `_value_end`, which follow a length to its end
     # through a kernel that the text calls.
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
-    "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
+    # `_kr_kernel_arguments`, which reads a kernel's inputs and the type of its signature for the words of a refusal.
+    "src/kernel_methods.jl" => [:call_signature => 1, :graph => 1, :have_names => 1, :ports => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each

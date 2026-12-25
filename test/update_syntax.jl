@@ -3863,20 +3863,26 @@ const ARGUMENT_TEXTS = (;
             total = orders(transpose(x))
         end
     end)),
-    # A call of a kernel in an arm of a choice, with a splat and with a keyword. The line before starts the name: the
-    # build has no shape for a choice.
-    splat_in_arm=argument_text(:(@kernel splat_in_arm(x, y, flag, other) = begin
+    # A call of a kernel in an arm of a choice, with a splat and with a keyword. The condition is computed, which the
+    # build never knows: the statement is built whole, and no arm is a statement of its own. The line before starts
+    # the name: the build has no shape for a choice.
+    splat_in_arm=argument_text(:(@kernel splat_in_arm(x, y, other) = begin
         go!() = begin
             total = zero(other)
-            total = flag ? weighs((transpose(x), y)...) : other
+            total = sum(x) > 0 ? weighs((transpose(x), y)...) : other
         end
     end)),
-    keyword_in_arm=argument_text(:(@kernel keyword_in_arm(x, flag) = begin
+    keyword_in_arm=argument_text(:(@kernel keyword_in_arm(x) = begin
         go!() = begin
             total = zero(x)
-            total = flag ? times_sum(v=x) : x
+            total = sum(x) > 0 ? times_sum(v=x) : x
         end
     end)))
+# A kernel with a keyword of its own, defined as the texts are. ReactiveKernels takes no call of such a kernel where
+# it puts the kernel's equations in the place of the call, with the keyword or by position.
+const KEYWORD_KERNEL = argument_text(:(@kernel stretches(x; factor=2.0) = begin
+    stretched = factor .* x
+end))
 # A keyword and a splat among the arguments, each with a name and with an expression. ReactiveKernels gives no
 # argument of such a call a recipe, and this package refuses the call where the text is defined, in words that name
 # the kernel and the argument and say what to write. The call that the words give for `keyword_of_expression` is the
@@ -3917,7 +3923,45 @@ const REFUSED_ARGUMENT_TEXTS = (;
         go!() = begin
             total = weighs(transpose(x), y=y)
         end
+    end)),
+    # The arms of `splat_in_arm` and of `keyword_in_arm` under a condition that the build may know, here a name. Each
+    # arm is built as an assignment of its own when the text is read, so the call in it is refused there, whichever
+    # arm a method would take.
+    splat_in_known_arm=argument_text(:(@kernel splat_in_known_arm(x, y, flag, other) = begin
+        go!() = begin
+            total = zero(other)
+            total = flag ? weighs((transpose(x), y)...) : other
+        end
+    end)),
+    keyword_in_known_arm=argument_text(:(@kernel keyword_in_known_arm(x, flag) = begin
+        go!() = begin
+            total = zero(x)
+            total = flag ? times_sum(v=x) : x
+        end
+    end)),
+    # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
+    keyword_in_keyword=argument_text(:(@kernel keyword_in_keyword(x, y) = begin
+        go!() = begin
+            total = weighs(r=transpose(times_sum(v=x)), y=y)
+        end
+    end)),
+    # `want` names a quantity of the kernel and no input of it; the kernel has a keyword of its own.
+    keyword_of_a_view=argument_text(:(@kernel keyword_of_a_view(x) = begin
+        go!() = begin
+            total = times_sum(; want=:whole)(x)
+        end
+    end)),
+    keyword_of_its_own=argument_text(:(@kernel keyword_of_its_own(x) = begin
+        go!() = begin
+            total = stretches(x; factor=3.0)
+        end
     end)))
+# The kernel with a keyword of its own, called by position.
+const BY_POSITION_OF_ITS_OWN = argument_text(:(@kernel by_position_of_its_own(x) = begin
+    go!() = begin
+        total = stretches(x, 3.0)
+    end
+end))
 
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
@@ -5264,8 +5308,12 @@ end
     # argument is a name. The first line has the statement, the kernel, the argument and its kind, and the last says
     # what to write: the value by position for a keyword, the arguments written out for a splat. The words give the
     # call itself where the text says which value each input takes, and the inputs in their order where it does not.
+    # Where no call is known to build, they say what the argument or the kernel is and advise nothing.
     by_position(statement, argument) = "`total = $statement` calls the kernel $argument, and a kernel takes its " *
         "arguments by position\n"
+    # In an arm that the build made a statement of its own, the first line has the author's statement and the arm.
+    arm_line(arm, statement, argument) = "The arm `$arm` of `total = $statement` calls the kernel $argument, and a " *
+        "kernel takes its arguments by position\n"
     refusals = (;
         keyword=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
@@ -5278,9 +5326,24 @@ end
         keyword_inside=(by_position("y .+ times_sum(v = x) ./ 2", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
         keyword_of_no_input=(by_position("times_sum(w = x)", "`times_sum` with the keyword `w = x`"),
-            "\n`times_sum` has no input `w`. Write each value by position. `times_sum` takes one argument, `v`."),
+            "\n`times_sum` has no input `w`. `times_sum` takes one argument, `v`."),
         keyword_beside=(by_position("weighs(transpose(x), y = y)", "`weighs` with the keyword `y = y`"),
-            "\nWrite the value by position, as in `weighs(transpose(x), y)`."))
+            "\nWrite the value by position, as in `weighs(transpose(x), y)`."),
+        splat_in_known_arm=(arm_line("weighs((transpose(x), y)...)", "flag ? weighs((transpose(x), y)...) : other",
+                "`weighs` with the splat `(transpose(x), y)...`"),
+            "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
+        keyword_in_known_arm=(arm_line("times_sum(v = x)", "flag ? times_sum(v = x) : x", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
+                "`weighs` with the keyword `r = transpose(times_sum(v = x))`"),
+            "\nWrite the value by position, as in `weighs(transpose(times_sum(x)), y)`."),
+        keyword_of_a_view=(by_position("(times_sum(; want = :whole))(x)", "`times_sum` with the keyword `; want = :whole`"),
+            "\n`want` names no input of `times_sum`. Outside a text, `have` and `want` ask ReactiveKernels for a kernel " *
+            "that takes other inputs or gives other results than `times_sum`; a text calls a kernel with the inputs and " *
+            "the result of its definition."),
+        keyword_of_its_own=(by_position("stretches(x; factor = 3.0)", "`stretches` with the keyword `; factor = 3.0`"),
+            "\n`stretches` is defined with the keyword `factor` of its own, and ReactiveKernels takes a call of such a " *
+            "kernel in this place neither with a keyword nor by position."))
     @test keys(refusals) == keys(REFUSED_ARGUMENT_TEXTS)
     @testset "the text `$name` is refused where it is defined" for name in keys(REFUSED_ARGUMENT_TEXTS)
         said, (first_line, advice) = REFUSED_ARGUMENT_TEXTS[name], refusals[name]
@@ -5288,9 +5351,45 @@ end
         @test occursin(advice, said)
         @test !occursin("graph ports", said)
     end
+    # In an arm the words name no assignment that the build made of the arm, and where a keyword names no input or
+    # the kernel has a keyword of its own they say nothing to write.
+    @test !occursin("`total = times_sum(v = x)`", REFUSED_ARGUMENT_TEXTS.keyword_in_known_arm)
+    @test !occursin("`total = weighs((transpose(x), y)...)`", REFUSED_ARGUMENT_TEXTS.splat_in_known_arm)
+    for name in (:keyword_of_no_input, :keyword_of_a_view, :keyword_of_its_own)
+        @test !occursin("Write ", REFUSED_ARGUMENT_TEXTS[name]) && !occursin("as in", REFUSED_ARGUMENT_TEXTS[name])
+    end
+    # What the words rest on for a kernel: its inputs in the order of a call by position, the keywords of its own
+    # definition, and whether every input is an argument by position of that definition. ReactiveKernels keeps the
+    # last two in the type of the kernel's signature.
+    arguments = ReactiveKernelMethods._kr_kernel_arguments
+    @test arguments(K.times_sum) == ([:v], Symbol[], true)
+    @test arguments(K.weighs) == ([:r, :y], Symbol[], true)
+    @test KEYWORD_KERNEL == "defined"
+    isdefined(K, :stretches) && @test arguments(K.stretches) == ([:x, :factor], [:factor], false)
+    # The words for a kernel that this file defines none of, from what they rest on: one whose inputs are not just
+    # the arguments of its definition gets no order and no call, and a keyword that names no input is said first.
+    words(call, inputs, own, ordered) = last(split(ReactiveKernelMethods._kr_unplaced_said(call, inputs, own, ordered,
+        :(total = $call), nothing, K), '\n'))
+    @test words(:(lined(a=x, b=y)), [:a, :b], Symbol[], false) == "Write each value by position. `lined` has the inputs " *
+        "`a` and `b`, and its definition does not have just these as its arguments, so no order of a call is given here."
+    @test words(:(lined(both...)), [:a, :b], Symbol[], false) == "Write each argument out. `lined` has the inputs `a` " *
+        "and `b`, and its definition does not have just these as its arguments, so no order of a call is given here."
+    @test words(:(weighs(r=x, q=y)), [:r, :y], Symbol[], true) == "`weighs` has no input `q`. `weighs` takes its " *
+        "arguments in the order `r` and `y`."
+    @test words(:(weighs(; have=(:r,))), [:r, :y], Symbol[], true) == "`have` names no input of `weighs`. Outside a " *
+        "text, `have` and `want` ask ReactiveKernels for a kernel that takes other inputs or gives other results than " *
+        "`weighs`; a text calls a kernel with the inputs and the result of its definition."
+    # Where the text does not say which value an input of the inner call takes, no call is given, and none where a
+    # call with a keyword is left in an arm.
+    @test words(:(weighs(r=times_sum(both...), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
+        "`weighs` takes its arguments in the order `r` and `y`."
+    @test words(:(weighs(r=(c ? times_sum(v=x) : x), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
+        "`weighs` takes its arguments in the order `r` and `y`."
     # Only a call that ReactiveKernels takes out of its statement as a recipe of its own is refused so: one in the
     # condition of a choice, among the arguments of another call, in a tuple. A call in an arm that may not run, in a
     # loop or in a function of the text is left as it was, and so is a dotted call and a call of a function of Julia.
+    # This is the walk over one right side. Where the build may know the condition of a choice, each arm is a right
+    # side of its own, and the walk goes over it too: the two texts with `known_arm` in their names, above.
     unplaced(text) = ReactiveKernelMethods._kr_unplaced_call(text, K)
     for text in (:(times_sum(v=x) > 0 ? x : y), :(weighs(times_sum(v=x), y)), :((times_sum(v=x), y)),
             :(sort(x; by=times_sum(v=x))))
@@ -5301,8 +5400,28 @@ end
             :(times_sum.(v=x)), :(sort(x; rev=true)), :(vcat(both...)), :(times_sum(2 .* x)))
         @test isnothing(unplaced(text))
     end
+    # The call that the words give holds no call that is refused in its turn.
+    calls_given = [match(r"as in `([^`]*)`", REFUSED_ARGUMENT_TEXTS[name]) for name in keys(REFUSED_ARGUMENT_TEXTS)]
+    @test count(!isnothing, calls_given) == 8
+    for call in calls_given
+        isnothing(call) || @test isnothing(unplaced(Meta.parse(only(call.captures))))
+    end
+    # A statement is said on one line, and a choice in it as it is written: Julia prints `c ? a : b` as an `if` over
+    # several lines. Parentheses stand where the choice is no whole right side, argument or arm.
+    said_as = ReactiveKernelMethods._statement_said
+    @test said_as(:(total = flag ? times_sum(v=x) : x)) == "total = flag ? times_sum(v = x) : x"
+    @test said_as(:(a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0))) == "a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0)"
+    @test said_as(:(a = f(c ? x : y, k=(d ? 1 : 2)))) == "a = f(c ? x : y, k = d ? 1 : 2)"
+    @test said_as(:(a = (c ? d : e) ? 1 : 2)) == "a = (c ? d : e) ? 1 : 2"
+    @test said_as(:(a = -(c ? 1 : 2))) == "a = -(c ? 1 : 2)"
+    @test said_as(:(y = 2 * nowhere(x))) == "y = 2 * nowhere(x)"
     built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
     x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]
+    # By position the kernel with a keyword of its own is refused too, in the words of ReactiveKernels, where the text
+    # is defined or where its method is built. The words of `keyword_of_its_own` say so, and no run has shown it yet.
+    by_position_said = BY_POSITION_OF_ITS_OWN == "defined" ? last(built(:by_position_of_its_own, (; x))) :
+        BY_POSITION_OF_ITS_OWN
+    @test occursin("positional-only boundary", by_position_said)
 
     # The shape of such a statement is the kernel's own for the shape of the argument. A kernel is asked in the
     # second pass (`_layout_call_more`), so the first pass has none, as for a name in that place.
@@ -5367,23 +5486,25 @@ end
     @test isnothing(unordered) && occursin("cannot infer sampler layout for total: the build knows no shape for the " *
         "result of `total = orders(transpose(x))`", said)
 
-    # A call of a kernel in an arm of a choice is no call that ReactiveKernels takes out of its statement, so neither
-    # package refuses it where the text is defined: the two texts are among those that are defined, above. What follows
-    # is read from the two packages and from Julia, and no run has shown it yet. It is for the interpreter alone.
+    # A call of a kernel in an arm of a choice on a computed condition is no call that ReactiveKernels takes out of
+    # its statement, and the statement is built whole: neither package refuses it where the text is defined, and the
+    # two texts are among those that are defined, above. (Under a condition that the build may know the same arms are
+    # refused, among the refused texts.) What follows is read from the two packages and from Julia, and no run has
+    # shown it yet. It is for the interpreter alone. The sum of `x` is 8 and that of `-x` is -8.
     #   - The kernel is called when the arm is taken. With a splat it gets the entries of the tuple and gives what
     #     plain Julia gives, here x'y. Where the arm is not taken the statement has the other value.
     #   - With a keyword the call finds no method of the kernel, which takes its arguments by position, and the run
     #     stops there in Julia's words for it. Where the arm is not taken the method runs.
-    @test transpose(x) * y == 6.5
-    for (flag, expected) in ((true, 6.5), (false, 0.25))
-        in_arm, why_in_arm = built(:splat_in_arm, (; x, y, flag, other=0.25))
+    @test transpose(x) * y == 6.5 && sum(x) > 0 && !(sum(-x) > 0)
+    for (given, expected) in ((x, 6.5), (-x, 0.25))
+        in_arm, why_in_arm = built(:splat_in_arm, (; x=given, y, other=0.25))
         @test why_in_arm == ""
         isnothing(in_arm) || @test only(values(run!(in_arm))) == expected
     end
-    left_alone, why_left_alone = built(:keyword_in_arm, (; x, flag=false))
+    left_alone, why_left_alone = built(:keyword_in_arm, (; x=-x))
     @test why_left_alone == ""
-    isnothing(left_alone) || @test only(values(run!(left_alone))) == x
-    taken, why_taken = built(:keyword_in_arm, (; x, flag=true))
+    isnothing(left_alone) || @test only(values(run!(left_alone))) == -x
+    taken, why_taken = built(:keyword_in_arm, (; x))
     @test why_taken == ""
     if !isnothing(taken)
         ran, stopped = attempt(() -> run!(taken))

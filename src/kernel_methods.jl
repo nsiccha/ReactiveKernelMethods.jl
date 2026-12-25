@@ -1498,9 +1498,9 @@ function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said
         QuoteNode(Tuple(first.(eqs))),QuoteNode(Tuple(callees)))
 end
 
-function _kr_assign(lhs, rhs, env, line, caller, derived)
+# `said` is the statement as a refusal says it (`_kernel_undefined`, `_kr_refuse_unplaced`).
+function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs))
     ctx = _kr_scope_field(env,:source)
-    said = Expr(:(=),lhs,rhs)      # the statement as a refusal says it (`_kernel_undefined`)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -1786,9 +1786,60 @@ Base.@nospecializeinfer function _kernel_defined(s, caller::Module, @nospecializ
     end
 end
 
-# How a refusal says a statement, on one line, and the place of it, on a line of its own.
-_statement_said(@nospecialize(x)) = replace(string(Base.remove_linenums!(deepcopy(x))),r"\s+" => " ")
+# How a refusal says a statement, on one line, and the place of it, on a line of its own. A choice is said as it is
+# written, `c ? a : b`: Julia prints one as an `if` over several lines, which is no text of the author's.
+function _statement_said(@nospecialize(x))
+    choices = String[]
+    text = _one_line(_said_choices!(choices,Base.remove_linenums!(deepcopy(x)),true))
+    # A choice in a part of another was noted before that one, so the last is put back first.
+    for i in reverse(eachindex(choices))
+        text = replace(text,_one_line(_choice_mark(i)) => choices[i])
+    end
+    text
+end
+_one_line(@nospecialize(x)) = replace(string(x),r"\s+" => " ")
+# What stands in the place of the `i`-th choice until its text is put back: a call that no text holds.
+_choice_mark(i::Int) = Expr(:call,Symbol("#choice#"),i)
+# `x` with each `c ? a : b` replaced by its mark, and the text of each in `choices`. `bare` says that a choice in this
+# place is written without parentheses: the right side of an assignment, an argument, an entry, an arm of a choice.
+function _said_choices!(choices::Vector{String}, @nospecialize(x), bare::Bool)
+    x isa Expr || return x
+    x.head in (:quote,:inert) && return x
+    if x.head === :if && length(x.args) == 3 && !Meta.isexpr(x.args[2],:block) && !Meta.isexpr(x.args[3],:block)
+        # An assignment in a part of a choice is written in parentheses.
+        part(a, open) = (said = _one_line(_said_choices!(choices,a,open));
+            Meta.isexpr(a,(:(=),:(.=))) || (a isa Expr && haskey(_kr_updates,a.head)) ? "($said)" : said)
+        text = string(part(x.args[1],false)," ? ",part(x.args[2],true)," : ",part(x.args[3],true))
+        push!(choices,bare ? text : "($text)")
+        return _choice_mark(length(choices))
+    end
+    # An operator has its arguments in parentheses, and Julia prints those of its one argument itself.
+    from = x.head in (:tuple,:vect,:parameters,:block) ? 1 :
+        x.head in (:(=),:(.=),:kw,:ref) || haskey(_kr_updates,x.head) ? 2 :
+        x.head === :call && (length(x.args) == 2 || !(first(x.args) isa Symbol && Base.isoperator(first(x.args)))) ? 2 :
+        typemax(Int)
+    Expr(x.head,Any[_said_choices!(choices,a,i >= from) for (i,a) in enumerate(x.args)]...)
+end
 _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)"
+
+# The statement that a refusal says (`said`) is the assignment as it is built. Where the build made an arm of the
+# author's `c ? a : b` a statement of its own (`_kr_chosen`), the author wrote no such assignment: `said` is then
+# `Expr(:kr_arm, built, written, arm)`, with the author's statement and the arm of it that is built, and a refusal
+# names those two.
+_kr_said(built::Expr, of) = isnothing(of) ? built : Expr(:kr_arm,built,(of::Expr).args...)
+_said_built(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ? first(said.args) : said
+# A condition has a name of the build's making, which is none of the text.
+_said_text(@nospecialize(x)) = _statement_said(Meta.isexpr(x,:(=),2) && first(x.args) isa Symbol &&
+    startswith(String(first(x.args)),'#') ? last(x.args) : x)
+_said_where(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ?
+    string("the arm `",_statement_said(said.args[3]),"` of `",_said_text(said.args[2]),"`") : string("`",_said_text(said),"`")
+# The same for a fault that the arm has or has not: one that stands beside the arm is of the author's statement.
+_said_where(@nospecialize(said), in_arm::Bool) = _said_where(Meta.isexpr(said,:kr_arm,3) && !in_arm ? said.args[2] : said)
+_said_arm(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ? said.args[3] : nothing
+# Whether `x` is `part` or holds it, and whether it holds a call of `f`.
+_said_holds(@nospecialize(x), @nospecialize(part)) = x === part || (x isa Expr && any(a -> _said_holds(a,part),x.args))
+_said_holds_call(@nospecialize(x), @nospecialize(f)) = x isa Expr && (((x.head === :call ||
+    (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) == f) || any(a -> _said_holds_call(a,f),x.args))
 
 # The update whose text is being built, for the words of a refusal, and nothing among the equations of a state. The
 # default of an argument is of its update's text, and is built before that update is on `s.active`.
@@ -1803,13 +1854,10 @@ end
 # nothing that moves with the file: `test/extensions.jl` compares two of them.
 @noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
     update = _kernel_update(s)
-    lhs, rhs = said.args
-    # A condition has a name of the build's making, which is none of the text.
-    statement = lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
-        " calls `$name` in `", _statement_said(statement), "`, and nothing in its reach defines `$name`",
+        " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
         _place_said(line), "\n",
-        _undefined_advice(s,caller,name,update,_call_arguments(rhs,name)))))
+        _undefined_advice(s,caller,name,update,_call_arguments(last(_said_built(said).args),name)))))
 end
 function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
     if !(name isa Symbol)
@@ -1908,6 +1956,14 @@ end
 # (`_kernel_constructed_endpoint` there): a call is refused where ReactiveKernels takes it out as a recipe of its own,
 # and one in an arm that may not run, in a loop or in a function of the text is left as it was. ReactiveKernels says
 # which places those are (`_kernel_straight_child`), so the two walks cannot come apart.
+#
+# The right side is that of an assignment as it is built, which is not always the statement as it is written. Where
+# the build may know the condition of `c ? a : b` (the conditions that `_kr_static` has code for: a name, `isnothing`,
+# `isa`, a size, a comparison of such, `&&` or `||` with one of them), each arm is built as an assignment of its own
+# when the text is read
+# (`_kr_chosen`). A call that is such an arm, or that ReactiveKernels takes out of it, is refused there, whichever arm
+# the method takes, and the words name the author's statement and the arm. With a computed condition, as
+# `sum(x) > 0`, the statement is built whole and a call in its arms is left. `&&` and `||` are never split.
 
 # The kernel that the callee `f` names where the text is read: `f` in the module, or `M.f` for a module `M` of it.
 function _kr_kernel_called(f, caller::Module)
@@ -1971,11 +2027,75 @@ function _kr_placed_call(call::Expr, inputs::Vector{Symbol})
     end
     Expr(:call,first(call.args),placed...)
 end
+# `call` by position with every call of a kernel that the refusal reaches inside it by position too, so that the call
+# which the words give holds none that is refused in its turn. `nothing` where the text does not say which value an
+# input takes, in `call` or in such a call inside it, where the words give no order for the kernel of one of them, or
+# where a call with a keyword or a splat is left in a place that the refusal does not reach.
+function _kr_placed_whole(call::Expr, inputs::Vector{Symbol}, caller::Module)
+    placed = _kr_placed_call(call,inputs)
+    while !isnothing(placed)
+        found = _kr_unplaced_call(placed,caller)
+        # One in an arm is refused too where the build may know the arm's condition, and stops the run where it may not.
+        isnothing(found) && return _kr_unplaced_anywhere(placed,caller) ? nothing : placed
+        inside, kernel = found
+        within, _, ordered = _kr_kernel_arguments(kernel)
+        better = ordered ? _kr_placed_call(inside,within) : nothing
+        placed = isnothing(better) ? nothing : _replace_node(placed,inside,better)
+    end
+    nothing
+end
+# Whether `x` holds a call of a kernel with such an argument in any place, also one that the refusal does not reach.
+function _kr_unplaced_anywhere(x, caller::Module)
+    x isa Expr || return false
+    x.head in (:quote,:inert,:macrocall,:$) && return false
+    x.head === :call && !isempty(x.args) && any(_kr_unplaced,x.args[2:end]) &&
+        !isnothing(_kr_kernel_called(first(x.args),caller)) && return true
+    any(a -> _kr_unplaced_anywhere(a,caller),x.args)
+end
+# What the words say of a kernel: its inputs, the keywords of its own definition, and whether the words give the order
+# of a call by position, which they do where every input is an argument by position of the definition.
+#
+# ReactiveKernels keeps the inputs in `have_names`, the arguments of the definition and then the input lines of its
+# body, and a call by position gives them in that order (`_kernel_add!` there). It keeps the names of the definition's
+# arguments in the type of `call_signature`, and takes no call of a kernel with a keyword of its own where it puts the
+# kernel's equations in the place of the call (`_kernel_check_nested_call`). The kernel's type goes into no signature,
+# and `getfield` reads it: the rule at the head of bindings.jl.
+function _kr_kernel_arguments(@nospecialize(spec))
+    inputs, own = Symbol[], Symbol[]
+    for name in getfield(spec,:have_names)
+        push!(inputs,name::Symbol)
+    end
+    signature = typeof(getfield(spec,:call_signature))
+    signature <: ReactiveKernels._KernelCallSignature || return inputs, own, false
+    by_position, keywords = signature.parameters[1], signature.parameters[2]
+    for name in keywords::Tuple
+        push!(own,name::Symbol)
+    end
+    inputs, own, isempty(own) && collect(Any,by_position::Tuple) == inputs
+end
+# The names of the keywords among the arguments of `call`, as written.
+function _kr_keywords_named(call::Expr)
+    names = Any[]
+    for a in call.args[2:end]
+        behind = Meta.isexpr(a,:parameters)
+        # Behind a `;` a name alone is a keyword of that name.
+        for b in (behind ? (a::Expr).args : Any[a])
+            Meta.isexpr(b,:kw,2) ? push!(names,first((b::Expr).args)) : behind && b isa Symbol && push!(names,b)
+        end
+    end
+    names
+end
 # The refusal. Its first line has the statement, the kernel, the argument and its kind, and nothing that moves with
-# the file. The last line says what to write, with the call written so where the text says which value each input takes.
-@noinline function _kr_refuse_unplaced(call::Expr, spec, said, line)
+# the file. The last line says what to write, with the call written so where the text says which value each input
+# takes. Where no call is known to build it says what the argument or the kernel is, and advises nothing: a keyword
+# that names no input, a kernel with a keyword of its own.
+@noinline function _kr_refuse_unplaced(call::Expr, @nospecialize(spec), @nospecialize(said), line, caller::Module)
+    inputs, own, ordered = _kr_kernel_arguments(spec)
+    throw(ArgumentError(_kr_unplaced_said(call,inputs,own,ordered,said,line,caller)))
+end
+function _kr_unplaced_said(call::Expr, inputs::Vector{Symbol}, own::Vector{Symbol}, ordered::Bool, @nospecialize(said),
+        line, caller::Module)
     f = _statement_said(first(call.args))
-    inputs = Symbol[spec.have_names...]
     arguments = call.args[2:end]
     # The first of them in the order of the text: the keywords behind a `;` stand last there.
     at = findfirst(a -> Meta.isexpr(a,(:kw,:...)),arguments)
@@ -1984,41 +2104,51 @@ end
     behind = Meta.isexpr(argument,:parameters)
     # Behind a `;` the first entry says which kind it is.
     entry = !behind ? argument : isempty(argument.args) ? nothing : first(argument.args)
-    placed = _kr_placed_call(call,inputs)
-    as_in = isnothing(placed) ? "" : ", as in `$(_statement_said(placed))`"
+    splat = Meta.isexpr(entry,:...)
+    several = behind && length(argument.args) > 1
+    kind = isnothing(entry) ? "a `;` and no keyword behind it" :
+        splat ? string(behind ? "the splatted keywords" : "the splat"," `$written`") :
+        string(several ? "the keywords" : "the keyword"," `$written`")
+    named(names) = join(("`$n`" for n in names),", "," and ")
+    # The inputs, in the order of a call by position where the words give it.
+    takes = isempty(inputs) ? "`$f` takes no argument." :
+        ordered ? string("`$f` takes ",length(inputs) == 1 ? "one argument, " : "its arguments in the order ",named(inputs),".") :
+        string("`$f` has the input",length(inputs) == 1 ? " " : "s ",named(inputs),", and its definition does not have just ",
+            length(inputs) == 1 ? "this as its argument" : "these as its arguments",", so no order of a call is given here.")
     # What to write where the text does not say which value each input takes.
-    each(write) = isempty(inputs) ? "`$f` takes no argument: write `$f()`." : string(write," `$f` takes ",
-        length(inputs) == 1 ? "one argument, " : "its arguments in the order ",join(("`$n`" for n in inputs),", "," and "),".")
-    if isnothing(entry)
-        kind = "a `;` and no keyword behind it"
+    each(write) = isempty(inputs) ? "`$f` takes no argument: write `$f()`." : string(write," ",takes)
+    placed = ordered ? _kr_placed_whole(call,inputs,caller) : nothing
+    as_in = isnothing(placed) ? "" : ", as in `$(_statement_said(placed))`"
+    keywords = _kr_keywords_named(call)
+    stranger = findfirst(n -> n isa Symbol && n ∉ inputs,keywords)
+    if !isempty(own)
+        advice = string("`$f` is defined with the keyword",length(own) == 1 ? " " : "s ",named(own)," of its own, and ",
+            "ReactiveKernels takes a call of such a kernel in this place neither with a keyword nor by position.")
+    elseif !isnothing(stranger)
+        name = keywords[stranger]
+        advice = name in (:have,:want) ? string("`$name` names no input of `$f`. Outside a text, `have` and `want` ask ",
+            "ReactiveKernels for a kernel that takes other inputs or gives other results than `$f`; a text calls a ",
+            "kernel with the inputs and the result of its definition.") : string("`$f` has no input `$name`. ",takes)
+    elseif isnothing(entry)
         advice = isnothing(placed) ? each("Write the call without the `;`.") : "Write the call without the `;`$as_in."
-    elseif Meta.isexpr(entry,:...) && behind
-        kind = "the splatted keywords `$written`"
+    elseif splat && behind
         advice = each("Write each value by position.")
-    elseif Meta.isexpr(entry,:...)
-        kind = "the splat `$written`"
+    elseif splat
         advice = isnothing(placed) ? each("Write each argument out.") : "Write the entries of the tuple out$as_in."
     else
-        name = Meta.isexpr(entry,:kw) ? first(entry.args) : entry
-        several = behind && length(argument.args) > 1
-        kind = string(several ? "the keywords" : "the keyword"," `$written`")
-        advice = !isnothing(placed) ? string("Write ",several ? "the values" : "the value"," by position$as_in.") :
-            name isa Symbol && name ∉ inputs && !isempty(inputs) ? each("`$f` has no input `$name`. Write each value by position.") :
-            each("Write each value by position.")
+        advice = isnothing(placed) ? each("Write each value by position.") :
+            string("Write ",several ? "the values" : "the value"," by position$as_in.")
     end
-    # A condition has a name of the build's making, which is none of the text.
-    statement = Meta.isexpr(said,:(=),2) && first(said.args) isa Symbol && startswith(String(first(said.args)),'#') ?
-        last(said.args) : said
-    throw(ArgumentError(string("`",_statement_said(statement),"` calls the kernel `$f` with $kind, and a kernel takes ",
-        "its arguments by position",line isa LineNumberNode ? _place_said(line) : "","\n",advice)))
+    string(uppercasefirst(_said_where(said,_said_holds(_said_arm(said),call)))," calls the kernel `$f` with $kind, and a kernel ",
+        "takes its arguments by position",line isa LineNumberNode ? _place_said(line) : "","\n",advice)
 end
 
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
-    derived && _is_record(rhs) && throw(ArgumentError("`$said`: a state cannot declare a named tuple as an equation; declare " *
-        "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
+    derived && _is_record(rhs) && throw(ArgumentError(uppercasefirst(_said_where(said)) * ": a state cannot declare a " *
+        "named tuple as an equation; declare its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
     unplaced = _kr_unplaced_call(rhs,caller)
-    isnothing(unplaced) || _kr_refuse_unplaced(first(unplaced),last(unplaced),said,line)
+    isnothing(unplaced) || _kr_refuse_unplaced(first(unplaced),last(unplaced),said,line,caller)
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -2206,7 +2336,14 @@ const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
 # `values[family.scale]` reads the field that the name `family.scale` is fixed
 # to. `plainly` builds an assignment as it is written, which is what any other
 # statement becomes. At most three such places of one statement are looked at.
-function _kr_chosen(plainly, x, env, derived, tried=())
+#
+# The three are built where the text is read, so what the build of an assignment
+# refuses there is refused for each arm, whichever the method takes. An arm is
+# an assignment that the author did not write: `of` is `Expr(:kr_arm, written,
+# arm)`, the author's statement and the arm of it that `x` takes, and `plainly`
+# gets it for the words of a refusal (`_kr_said`). It is `nothing` where `x` is
+# the author's own.
+function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     lhs, rhs = x.args
     if x.head === :(=) && Meta.isexpr(lhs,:tuple) && Meta.isexpr(rhs,:tuple) && !_is_record(rhs) &&
             length(lhs.args) == length(rhs.args) && any(==(:nothing),rhs.args)
@@ -2228,15 +2365,17 @@ function _kr_chosen(plainly, x, env, derived, tried=())
         return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived)
     end
     found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
-    isnothing(found) && return plainly(x)
+    isnothing(found) && return plainly(x,of)
     node, flag = found
-    with(value) = _kr_chosen(plainly,Expr(x.head,lhs,_replace_node(rhs,node,value)),env,derived,tried)
-    written = _kr_chosen(plainly,x,env,derived,(tried...,node))
+    with(value, as) = _kr_chosen(plainly,Expr(x.head,lhs,_replace_node(rhs,node,value)),env,derived,tried,as)
+    written = _kr_chosen(plainly,x,env,derived,(tried...,node),of)
     # A name fixed at build names a field.
-    node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...)),written)
+    node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...),of),written)
     thunk(body) = Expr(:->,Expr(:tuple),body)
+    # An arm of an arm is said as an arm of the author's statement, which is the first that was split.
+    arm(value) = with(value,Expr(:kr_arm,isnothing(of) ? x : first((of::Expr).args),value))
     _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
-        thunk(with(_strip_block(node.args[2]))),thunk(with(_strip_block(node.args[3]))),thunk(written))
+        thunk(arm(_strip_block(node.args[2]))),thunk(arm(_strip_block(node.args[3]))),thunk(written))
 end
 
 # The first place in `x` that the build may decide, with the code of what it
@@ -2299,7 +2438,7 @@ function _kr_block(x, env, line, caller, derived)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
-        return _kr_chosen(x,env,derived) do x
+        return _kr_chosen(x,env,derived) do x, of
             if derived
                 eqs = Any[]
                 rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
@@ -2318,7 +2457,7 @@ function _kr_block(x, env, line, caller, derived)
                 isnothing(whole) || return whole
                 instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
                 isnothing(instance) || return instance
-                _kr_assign(x.args...,env,line,caller,derived)
+                _kr_assign(x.args...,env,line,caller,derived,_kr_said(Expr(:(=),x.args...),of))
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
@@ -2344,9 +2483,10 @@ function _kr_block(x, env, line, caller, derived)
     elseif haskey(_kr_updates,x.head)
         derived && _kr_no_step("`$x` stands", "statement",
             "this would give `$(first(x.args))` its value from `$(first(x.args))` itself")
-        return _kr_chosen(x,env,derived) do x
+        return _kr_chosen(x,env,derived) do x, of
             lhs, rhs = x.args
-            _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived)
+            value = Expr(:call,_kr_updates[x.head],lhs,rhs)
+            _kr_assign(lhs,value,env,line,caller,derived,_kr_said(Expr(:(=),lhs,value),of))
         end
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return _kr_block(macroexpand(caller,x),env,line,caller,derived)

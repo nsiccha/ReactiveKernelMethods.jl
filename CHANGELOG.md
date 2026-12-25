@@ -177,13 +177,32 @@ this file. An entry that breaks something a dependant relies on says
   now names the statement, the kernel, the argument and its kind, and says
   what to write: the value by position for a keyword, the arguments written
   out for a splat. Where the text says which value each input takes, it
-  gives the call, as in `mine(x)`; where it does not, it gives the kernel's
-  inputs in their order. The same texts are refused as before, so nothing
-  that was built is refused now. A call in an arm of `?:`, `&&` or `||`, in
-  a loop or in a function of the statement is not refused where the text is
-  defined, as before, and neither is a kernel that is defined below the
-  text. A kernel without methods is a text of ReactiveKernels and keeps its
-  words.
+  gives the call, as in `mine(x)`, with a call of a kernel inside it by
+  position too; where it does not, it gives the kernel's inputs in their
+  order. Where no call is known to build, it says what the argument or the
+  kernel is and advises nothing: a keyword that names no input, as `have`
+  and `want` do, and a kernel that is defined with a keyword of its own.
+  The same texts are refused as before, so nothing that was built is
+  refused now.
+  - **The refusal reaches** a call in an arm of `c ? a : b` where the build
+    may know the condition: a name, `isnothing(x)`, `x isa T`, a size or a
+    length, a comparison of two of these or of one with an integer, `!` of
+    one, and `&&` or `||` with one of them on a side. Each arm is built
+    there as an assignment of its own when the text is read, whichever arm
+    a method takes.
+  - **It does not reach** a call in an arm of `c ? a : b` on a computed
+    condition, as `sum(x) > 0`, in an arm of `&&` or `||`, in a loop or in
+    a function of the statement, nor a kernel that is defined below the
+    text. A kernel without methods is a text of ReactiveKernels and keeps
+    its words.
+- **Corrected words: a refusal names the statement as it is written where
+  the build took an arm of `c ? a : b` for an assignment of its own.** For
+  `y = fast ? nowhere(x) : x` with `fast` in `constants`, the refusal of the
+  undefined `nowhere` named `y = nowhere(x)`, an assignment that the text
+  does not have. It now names the arm `nowhere(x)` of
+  `y = fast ? nowhere(x) : x`, and so does the refusal of a keyword or a
+  splat in an arm. A choice in a statement is said as it is written,
+  `c ? a : b`; it was printed as an `if`, its lines joined into one.
 
 ## 0.1.96
 
