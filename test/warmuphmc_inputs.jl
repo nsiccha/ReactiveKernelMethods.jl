@@ -73,6 +73,33 @@ end
     end
 end
 
+# Up to 0.1.96 the prototype had seven more fields: the halo row and the draw that its rounds stored after every
+# evaluation. A method that is built from one keeps them as fields that nothing reads or writes, and its chain is
+# that of a method built from this version's prototype. So is a chain of the latter from the older prototype.
+@testset "a prototype of 0.1.96 gives the same chain" begin
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=24, segment_length=8)
+    pending = (; halo_pending=false, halo_pending_slot=1, halo_pending_q=zeros(2), halo_pending_g=zeros(2),
+        draw_pending=false, draw_pending_slot=1, draw_pending_column=zeros(2))
+    @test isempty(intersect(keys(prototype), keys(pending)))
+    older = merge(prototype, pending)
+    build(p) = warmuphmc_method(; prototype=p, value_and_gradient=gaussian_target(ScaledGaussian([1.0, 2.0])))
+    method, of_older = build(prototype), build(older)
+    carried = warmuphmc_carried(method)
+    @test issetequal(setdiff(warmuphmc_carried(of_older), carried), keys(pending))
+    function chain(method, prototype)
+        state = warmuphmc_state(method, prototype; key=UInt64(17), position=[0.3, -0.4], inverse_mass=ones(2))
+        foreach(_ -> run!(state, method.method), 1:3)
+        state
+    end
+    reference, own, mixed = chain(method, prototype), chain(of_older, older), chain(method, older)
+    @test read!(reference, :transitions) > 5
+    for state in (own, mixed)
+        @test isempty(filter(n -> !isequal(read!(state, n), read!(reference, n)), carried))
+    end
+    @test all(n -> isequal(read!(own, n), pending[n]), keys(pending))
+end
+
 # A prototype that adapts its centring takes its frame as one argument, so that
 # the frame's leaf score cannot be left out. Every refusal comes before any
 # kernel is prepared.
@@ -150,16 +177,16 @@ end
 # (`transition_end!`), and at every restart (`restart_epoch!`). With a limit of 1 the first transition of
 # an epoch is that transition, and with a limit of 0 no transition is, so the first such read is the one
 # of the first restart. Either way no transition has adapted the step size before the read, and none does
-# later: the transitions that adapt are those with a number below the limit.
-#
-# A dual averaging that no update has moved since its restart keeps the step size it was restarted from,
-# which here is the one the search found. Until 0.1.95 it gave `exp(0) = 1` there, the exponential of an
-# average over no step, and the chain went on with a step size of 1 whatever the search had found.
+# later: the transitions that adapt are those with a number below the limit. The average is then over no
+# step, `exp(0) = 1`, and the chain goes on with a step size of 1 whatever the search had found, as
+# the docstring of `warmuphmc_prototype` says. This test set holds what this version does, which is a
+# fault of it and no rule that it keeps. WarmupHMC did the same up to 0.3.60; from 0.3.61 it samples at
+# these limits with a step size that passed the test of its search, and searches again after each restart.
 #
 # The settings make the two reads come early. A tree of depth 3 has at most 7 leaves, so the first
 # transition does not end a window of 20 evaluations. A ring of one row holds fewer than two leaves, so
 # the first window restarts (warmuphmc_rules.jl), long before the chain has its 1000 draws.
-@testset "a step size that no transition adapted is kept: adaptation limits of 1 and 0" begin
+@testset "adaptation limits of 1 and 0 adapt nothing, and the chain goes on with a step size of 1" begin
     d = 3
     target = gaussian_target(ScaledGaussian(exp.(range(-1, 1; length=d))))
     prototype(limit) = warmuphmc_prototype(Float64, d; segment_evaluations=1, max_tree_depth=3, halo=:ring,
@@ -187,16 +214,17 @@ end
         @test read!(state, :phase) != 5
         # The search doubles or halves 0.1, so it does not end at 1: a step size of 1 is not its result.
         @test searched != 1
-        # With a limit of 1 this transition read the step size to keep. With 0 it kept a draw.
+        # With a limit of 1 this transition read the step size to keep. With 0 it kept a draw, and the chain
+        # has the searched step size until its first restart.
         @test read!(state, :restarts) == 0
         @test read!(state, :draw_index) == (limit == 0 ? 1 : 0)
         @test read!(state, :da_m) == 1
-        @test read!(state, :step_size) ≈ searched rtol=1e-12
-        # The first window's restart reads it again, and dual averaging starts again from it.
+        @test read!(state, :step_size) == (limit == 1 ? 1 : searched)
+        # The first window's restart reads it with either limit, and dual averaging starts again from it.
         @test advance!(state -> read!(state, :restarts) >= 1, state)
         @test read!(state, :restarts) == 1
-        @test read!(state, :step_size) ≈ searched rtol=1e-12
-        @test read!(state, :da_log_step) ≈ log(searched) rtol=1e-12
+        @test read!(state, :step_size) == 1
+        @test read!(state, :da_log_step) == 0
     end
 end
 

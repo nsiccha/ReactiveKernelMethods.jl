@@ -20,7 +20,11 @@ using Preferences: @load_preference
 # rules, the JAX text with a diagonal and a dense metric, an adapting segment
 # as a prepared method and the warm-up method with its JAX text. It needs no
 # Python and writes no file. It comes before the workload below, and it
-# empties the one table it fills.
+# empties the two tables it fills: the prepared kernel of `nuts_variates`, and
+# the lists of inputs that `nuts_inputs` and its like keep, each with a
+# schedule (`_NUTS_ENTRIES`, nuts_state.jl). A list is found again by the
+# vectors of its method, which are of the process that built the image, so in
+# an image no method could ever take one of them.
 #
 # Where it runs. The block makes the build of the image several times as long
 # and the image several times as large, so a build runs it only where a user
@@ -89,15 +93,20 @@ _precompile_destination(x) = nothing
                         x = prototypes[name]
                         x isa AbstractArray ? similar(x) : nothing
                     end
-                    # Through the handle of `bind_julia_oracle`, which is of one type for every
-                    # target: the transition compiled here is the one a bound target of a user's
-                    # runs. Handed `_precompile_filled!` itself, the transition would be compiled
-                    # for that function's type, which no call from outside can have.
-                    bound = bind_julia_oracle(workspace, _precompile_filled!)
+                    # The call a user makes: the function handed over as itself. `transition!`
+                    # binds it and runs the transition through a handle that is of one type for
+                    # every target, so what is compiled here is what a user's function runs. The
+                    # call is dispatched at run time here, as at the top level of a user's script,
+                    # and the method it reaches is marked not to be compiled for the function's
+                    # type: the entry is the one for any function, not one for `_precompile_filled!`.
                     template = NamedTuple{inputs}(prototypes)
-                    NamedTuple{outputs}(transition!(workspace, destinations, bound; inputs=Tuple(template)))
+                    NamedTuple{outputs}(transition!(workspace, destinations, _precompile_filled!;
+                        inputs=Tuple(template)))
                     # A chain's further transitions, as the README writes them: the entry values
                     # with the moving state replaced. The tuple has the type of the one above.
+                    # This one goes through a handle that the caller keeps, which is the call of
+                    # every text written for 0.1.95 and of a caller who alternates between targets.
+                    bound = bind_julia_oracle(workspace, _precompile_filled!)
                     transition!(workspace, destinations, bound; inputs=resolved_inputs(template,
                         (; key=UInt64(98), position=q, logdensity=value, gradient=-q)))
                 end
@@ -128,6 +137,10 @@ _precompile_destination(x) = nothing
         # `nuts_variates` keeps its prepared kernel: a session makes it again at
         # its first call.
         _NUTS_VARIATES[] = nothing
+        # The lists of inputs asked above are kept with their schedules: those of
+        # the two transitions, of the two JAX texts and of the segment. No method
+        # of a session is one of theirs.
+        lock(() -> empty!(_NUTS_ENTRIES), _NUTS_ENTRIES_LOCK)
         _NUTS_WORKLOAD[] = true
     end
 end

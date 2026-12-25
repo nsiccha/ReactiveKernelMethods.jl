@@ -213,8 +213,11 @@ class ExportBundle(_ExportedModel):
             log_densities=(segment_draws,), trace_divergent=(segment_draws,))
         spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e
                 for e in self.metadata["state_spec"]]
-        state = warmuphmc_state(self.module, spec, key=jax.random.key(0),
-            position=np.zeros(d, self.dtype), inverse_mass=np.eye(d, dtype=self.dtype), dtype=self.dtype)
+        # The runner writes each chain's own two keys over these, and the
+        # target's value and gradient at the chain's own start over the zeros.
+        state = warmuphmc_state(self.module, spec, key=jax.random.key(0), sampling_key=jax.random.key(1),
+            position=np.zeros(d, self.dtype), inverse_mass=np.eye(d, dtype=self.dtype),
+            logdensity=np.zeros((), self.dtype), gradient=np.zeros(d, self.dtype), dtype=self.dtype)
         settings = dict(segment_length=segment_draws, warmup=self.settings["warmup"],
             n_draws=self.settings["draws"], max_depth=depth,
             target_acceptance=jnp.asarray(self.settings["target_acceptance"], self.dtype))
@@ -236,9 +239,15 @@ class WarmupHMCBundle(_ExportedModel):
     ``FitJob.initial["position"]`` gives Pathfinder its starting points.
     Supply both position and inverse_mass to use them directly, or choose
     ``init="start"`` for a direct start with a default unit metric. Centring
-    controls default to the exported BRM level-frame starts, or zero for
-    cell-only exports. A scalar ``initial_control`` sets every c and starts
-    each chain share at 1-c. Adaptive methods can then change both.
+    controls default to those the export records: BRM's level-frame starts
+    for walk states, and for cells without walk states the controls the method
+    was exported with (zero unless the export set them). A scalar
+    ``initial_control`` sets every c and starts each chain share at 1-c.
+    Adaptive methods can then change both. The exported start is a point of
+    the model: an export with centring cells has it mapped into the sampler's
+    frame at the controls the chains start with, so the chains start at that
+    point of the model whatever the controls. A ``FitJob.initial["position"]``
+    is in the sampler's frame and is taken as given.
     """
     kind = "warmuphmc"
 
@@ -310,7 +319,9 @@ class WarmupHMCBundle(_ExportedModel):
             position = np.asarray(self.metadata["start"], dtype=self.dtype)
             if position.shape != (d,):
                 raise ValueError("exported start must match the coordinate layout")
-            if self.metadata.get("n_states"):
+            # The exported start is a point of the model: with cells it goes
+            # into the sampler's frame at the controls the chains start with.
+            if self.n_cells:
                 position = np.asarray(self.maps.inverse(jnp.asarray(position), jnp.asarray(control[0])))
 
         if direct:

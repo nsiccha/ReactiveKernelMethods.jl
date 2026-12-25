@@ -108,6 +108,16 @@ function _splitting_row(::Type{T}, splitting) where T
     splitting isa NamedTuple && haskey(splitting, :kicks) && haskey(splitting, :drifts) && haskey(splitting, :order) ||
         throw(ArgumentError("a splitting is a name of SYMMETRIC_SPLITTINGS or a row `(; kicks, drifts, order)`"))
     kicks, drifts, order = Vector{T}(splitting.kicks), Vector{T}(splitting.drifts), splitting.order
+    _check_weights(T, kicks, drifts)
+    _check_order(order)
+    (; kicks, drifts, order=Int(order))
+end
+
+# What the weights of a row must hold, to the rounding of the type `T` that the method computes in. This is the one
+# place that says it: `_splitting_row` asks it of a row where a method is built, and a method that takes `kicks` and
+# `drifts` at a call asks it of them there, in the same words. Nothing here makes an array, so a check at every call
+# allocates nothing.
+function _check_weights(::Type{T}, kicks::AbstractVector, drifts::AbstractVector) where T
     length(drifts) >= 1 && length(kicks) == length(drifts) + 1 || throw(ArgumentError(
         "a splitting has one kick more than it has drifts, and at least one drift; " *
         "got $(length(kicks)) kicks and $(length(drifts)) drifts"))
@@ -115,9 +125,23 @@ function _splitting_row(::Type{T}, splitting) where T
     tolerance = 8 * length(kicks) * eps(T)
     abs(sum(kicks) - 1) <= tolerance && abs(sum(drifts) - 1) <= tolerance ||
         throw(ArgumentError("the kicks of a splitting sum to 1, and so do its drifts"))
-    isapprox(kicks, reverse(kicks); atol=tolerance, rtol=0) && isapprox(drifts, reverse(drifts); atol=tolerance, rtol=0) ||
+    _reversed_distance(kicks) <= tolerance && _reversed_distance(drifts) <= tolerance ||
         throw(ArgumentError("a symmetric splitting reads the same from both ends"))
+    nothing
+end
+
+# How far a vector is from itself read from its end: the norm of the difference, summed in place.
+function _reversed_distance(x::AbstractVector)
+    total = zero(float(eltype(x)))
+    for i in eachindex(x)
+        total += abs2(x[i] - x[firstindex(x) + lastindex(x) - i])
+    end
+    sqrt(total)
+end
+
+# The order of a row, which a call of a tuning gives beside the weights.
+function _check_order(order)
     order isa Integer && order >= 2 && iseven(order) ||
         throw(ArgumentError("the order of a symmetric splitting is an even number, at least 2; got $order"))
-    (; kicks, drifts, order=Int(order))
+    nothing
 end

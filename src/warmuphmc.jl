@@ -211,9 +211,10 @@ end
         density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
         previous_window_step)
-    # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
-    # (`fit!`): a restart is iteration one, and the average takes the step each
-    # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
+    # Dual averaging of the step size with the count of DynamicHMC and WarmupHMC
+    # (`fit!`): a restart is iteration one, where Stan's first update is, and the
+    # average takes the step each update proposes, as Stan's does. BlackJAX's
+    # warm-up in `fixed.jl` differs in both (`fit_used!`).
     da = dual_averaging(; target=target_acceptance)
     # The halo: the leaves the metric is fitted to.
     halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,
@@ -714,9 +715,12 @@ transition, its purpose and its position under the chain's key, so compiled
 Julia, the interpreter and JAX compute it from one definition. For `Float64`
 the directions and the uniform numbers have the same bits on every target,
 and the normal numbers agree to the last places. For `Float32` a chain in
-Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform
-numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`.
-The draws are not those of `:native`.
+Julia takes the 64-bit normal numbers rounded. Its choices of a leaf and of a
+doubling compare the 64-bit uniform number, and the halo's choice of a leaf
+compares that number rounded to the nearest `Float32`. A 32-bit JAX module
+draws the uniform numbers cut to `Float32`, which decides a leaf and a
+doubling as Julia does and can decide the halo's leaf differently, at most once
+in 2^25 leaves. The draws are not those of `:native`.
 
 `fixed_dense_method` takes two keys for a chain, `key` for its warm-up and
 `sampling_key` for its draws. Transition `t` of either part draws under
@@ -724,6 +728,9 @@ The draws are not those of `:native`.
 integer for both would give the draws the random numbers of the warm-up. Take
 `sampling_key = random_fold(key, 0)`, which no transition of the warm-up
 uses: `fixed_dense_state(method, prototype; key=17, sampling_key=ReactiveKernels.random_fold(17, 0), ...)`.
+Python's `rkm_warmuphmc.warmuphmc_state` takes the same two keys, with
+`sampling_key=rkm_warmuphmc.stream_fold(17, 0)`, and refuses a dense chain from
+one key in every mode.
 """
 function warmuphmc_randomness(mode=:native)
     mode === :stream && return _WHMC_STREAM_DRAWS
@@ -817,13 +824,28 @@ under `centering=:adapt`, which moves the halo's rows into a new centring frame.
 
 `stepsize_adaptation_limit` (50) is the number of the transition, counted from
 each restart, at whose end the chain fixes its step size. The transitions
-before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging, and
-a limit of 0 or 1 gives none: the chain then goes on with the step size it
-began the epoch with. With few updates the step size kept is nearer to 1 than
-the adapted steps, because the average of DynamicHMC's count still has weight
-on its start: where the adapted steps are 0.01, a limit of 2 keeps 0.065, a
-limit of 5 keeps 0.016 and the default keeps 0.0100
-([`dual_averaging_averaged_step_size`](@ref) has the weights).
+before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging.
+With few updates the step size kept is nearer to 1 than the adapted steps,
+because the average of DynamicHMC's count still has weight on its start: where
+the adapted steps are 0.01, a limit of 2 keeps 0.065, a limit of 5 keeps 0.016
+and the default keeps 0.0100 ([`dual_averaging_update`](@ref) has the weights).
+
+A limit of 0 or 1 adapts no step size, and whatever the search found, the chain
+samples at a step size of 1: with 1 from the second transition on, with 0 from
+the first restart on. With 0 a chain whose windows need no restart never has
+one, and returns all its draws at the step size of the search. This is a fault
+of this version and no rule that it keeps: neither step size is a calibrated
+one. One of 1 suits a target whose metric is fitted; with a badly scaled metric
+that no restart refits it does not. That of the search is a start for
+adaptation: where the search doubles, it is the first step size to fail its
+test. Give 2 or more to adapt.
+
+WarmupHMC did the same up to 0.3.60. There, with such a metric, a limit of 1
+gave only divergent draws in three runs of three, and chains from its default
+start that were kept at the step size of the search were stuck in 8 runs of 12.
+From 0.3.61 it samples at these limits with a step size that passed the test of
+its search, half of the first to fail where the search doubled, and it searches
+again after each restart.
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the
@@ -1007,8 +1029,12 @@ function _whmc_randomness(randomness::NamedTuple, prototype::NamedTuple)
     _typed_randomness(randomness, eltype(prototype.position))
 end
 # A chain's root key as its prototype holds it: a stream's key is the `Int64`
-# with the bits of the integer given, as `random_stream` reads it.
+# with the bits of the integer given, as `random_stream` reads it, and nothing
+# but an integer is one.
 _whmc_root_key(::Int64, key::Integer) = key % Int64
+_whmc_root_key(::Int64, key) = throw(ArgumentError(
+    "a chain that draws from a stream (`warmuphmc_randomness(:stream)`) takes an integer for a key, and the one " *
+    "given is a $(typeof(key)): pass an integer, as in `key=17`"))
 _whmc_root_key(_, key) = key
 
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`
@@ -1405,6 +1431,10 @@ keeps an observer's fields in its state: zero in a new state, and kept from one 
 to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
 and a setting of the prototype.
 
+`pieces` are the texts of [`nuts_pieces`](@ref) in place of the chain's own. The warm-up has no `rule`:
+it tests a turn by the rule that its pieces are of, which is DynamicHMC's or Stan's, as in
+`pieces=nuts_pieces(:stan, :diagonal)`. Pieces of BlackJAX's rule are refused.
+
 `step_size_rule` has another state held in place of the chain's dual averaging (manual: "Adding code to
 a sampler"). A rule gives the input `target`, the updates `restart!(step_size)` and `fit!(acceptance)`,
 and the values `step` and `average`; its header may also name `epoch_transitions` and `restarts`. The
@@ -1466,7 +1496,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
-    # rule (not public yet) is bound under that name, and the prototype carries
+    # rule (`step_size_rule`) is bound under that name, and the prototype carries
     # its inputs as `da_<name>` (`warmuphmc_prototype(...; step_size_rule, step_size_start)`).
     # The prototype is the one of this rule, whichever rule it is.
     _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule")
@@ -1534,10 +1564,12 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added))
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added), ruled=false)
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
-    constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
+    # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
+    constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
+            zero_turns=_zero_turns(specs, :dynamichmc))...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data)
     phases = (; z=holds_data ? _data_phasepoint : euclidean_phasepoint)
     # The text writes a row of the ring and a draw where its rule says so, in a

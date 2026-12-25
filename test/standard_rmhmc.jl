@@ -180,6 +180,11 @@ end
             step_size=h,n_steps=3,cached=warm_start ? density(q,()) : nothing)
         native = prepare_julia(sampler; oracle! = target!)
         @test targets[] == metrics[] == 0
+        # The target is bound once, at preparation: a prepared sampler is of one type for every
+        # function. The specialized handle is kept as it is, and carries the function's type.
+        @test native.oracle! isa ReactiveKernelMethods._BoundJuliaOracle
+        warm_start && @test prepare_julia(sampler; oracle! = specialize_julia_oracle(target!)).oracle! isa
+            ReactiveKernelMethods._OwnJuliaOracle{typeof(target!)}
         for f in ((;kw...)->run!(sampler;kw...), (;kw...)->transition!(native;kw...))
             for n in (0,1,3)
                 targets[] = metrics[] = 0

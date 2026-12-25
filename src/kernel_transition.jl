@@ -26,26 +26,36 @@ end
 # source of its recipe still spells the called kernel's name (`value`).
 _recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
 
-function _field_layout(recipe, args)
+function _field_layout(recipe, args, again::Bool)
     env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
+    again && (env[_SECOND_PASS] = true)
     _layout_expr(recipe.source, env, _recipe_module(recipe))
+end
+# The layout of the values that one recipe of a kernel computes.
+struct _RecipeLayout <: _EquationLayout
+    recipe::ReactiveKernels.Recipe
+end
+(r::_RecipeLayout)(args; again::Bool=false) = _field_layout(r.recipe, args, again)
+function _equation_text(r::_RecipeLayout, inputs, outputs)
+    x = r.recipe.source
+    x isa Expr ? _equation_text(Symbol[v.name for v in r.recipe.outputs], string(x)) : nothing
 end
 
 # The layouts of the values one selected RK cut computes, as `_MathLayout`.
-struct _CutLayout <: Function
+struct _CutLayout <: _EquationLayout
     graph::ReactiveKernels.Graph
     ports::Dict{Symbol,ReactiveKernels.Value}
     plan::ReactiveKernels.Plan
     wants::Vector{Symbol}
     single::Bool
 end
-function (c::_CutLayout)(args)
+function (c::_CutLayout)(args; again::Bool=false)
     id(v) = ReactiveKernels.canon_id(c.graph, v.id)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
         all(_layout_known, operands) || continue
-        result = _field_layout(r, operands)
+        result = _field_layout(r, operands, again)
         _layout_known(result) || continue
         fields = length(r.outputs) == 1 ? (result,) : result
         fields isa Tuple && length(fields) == length(r.outputs) || continue
@@ -74,14 +84,14 @@ Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecia
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
-struct _MappedLayout <: Function
+struct _MappedLayout <: _EquationLayout
     cell::_CutLayout
     name::Symbol
     ranks::Tuple
     results::Tuple
     numbers::Tuple
 end
-function (m::_MappedLayout)(args)
+function (m::_MappedLayout)(args; again::Bool=false)
     slices, counts = Any[], Int[]
     for (a, rank) in zip(args, m.ranks)
         if rank > 0
@@ -97,7 +107,7 @@ function (m::_MappedLayout)(args)
     end
     allequal(counts) || throw(DimensionMismatch(
         "the slices of the comprehension over $(m.name) differ in their numbers $counts"))
-    layouts = map(m.cell(slices), m.results, m.numbers) do x, result, number
+    layouts = map(m.cell(slices; again), m.results, m.numbers) do x, result, number
         number && x isa AbstractArray && throw(ArgumentError(
             "`[t.$result for t in ...]` collects one number from every cell, and $result of $(m.name) is an array; " *
             "write `stack(t.$result for t in ...)`"))
@@ -208,9 +218,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         else
             kernel = _field_recipe(recipe)
             deps = inputs
-            _layout_rule!(ctx, (dest,), deps) do args
-                _field_layout(recipe, args)
-            end
+            _layout_rule!(_RecipeLayout(recipe), ctx, (dest,), deps)
             _source_recipe(ctx, true, dest, kernel, deps)
         end
         if joint
@@ -341,6 +349,10 @@ needs its inputs, and two methods of one name are refused. An input of one
 state whose name ends in `!` is an update that the state is given: the method
 of that name where another of the states has it.
 
+A call of a name that nothing defines is refused when the method is built. A
+name is defined by the module, also below the text, by `bindings`, or by the
+block around the text. A call in an arm that the build cuts is not asked.
+
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
 `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
@@ -374,7 +386,10 @@ input `n`, is refused where the method is built: test `n`, or give it in
 `pending = Vector{typeof(x)}(undef, n)` declares a bank: `n` values shaped like
 `x`, which is a number, an array or a named tuple of those. An update reads
 and writes one of them at a time, as `y = pending[i]` and `pending[i] = y`
-with `i` or `i + 1` for the index. The declaration allocates nothing. Each
+with `i` or `i + 1` for the index. The length `n` is an integer, an input or a
+power of an input such as `2^n`. A name can stand for one of these if the text
+gives it no other value. Any other length is refused where the method is
+built. The declaration allocates nothing. Each
 field of the values is one array whose first axis counts the values, and these
 arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the
@@ -491,7 +506,7 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
     method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
-    method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
+    method, method_prototypes(ctx), map(n -> _output_slot(results,n), selected), storage
 end
 
 compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple; kwargs...) =
@@ -541,7 +556,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
-    slots = map(n -> get(records,n,n), selected)
+    slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)
 end

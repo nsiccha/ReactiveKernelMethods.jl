@@ -131,6 +131,76 @@ end
     overwrite = R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
         sequence(R.ResolvedPublish((:data,), (:other,))))
     @test_throws r"assigned by the method" prepare_julia(overwrite, (; data=zA, other=zA); data=(:data,))
+    # A JAX module is held to the same rule.
+    @test_throws r"assigned by the method" jax_source(overwrite; data=(:data,))
+end
+
+# Declared data stays the same for every call of a run, so no instruction of a
+# method writes an input that is declared data. The Julia driver and a JAX
+# module refuse such a method, and they ask one check for it: the same methods
+# are refused, with the same words.
+#
+# The cases stand against what `prepare_julia` and `jax_source` give and name
+# no function of either. They are meant to outlive the JAX printer that this
+# package has today: whatever writes the module is held to them.
+@testset "a declared input that the method writes is refused by both routes, with the same words" begin
+    # What a build says when it refuses, and `nothing` when it builds.
+    refusal(build) = try
+        build()
+        nothing
+    catch err
+        err isa ArgumentError || rethrow()
+        err.msg
+    end
+    said = "data input data is assigned by the method; data stays the same for every call of a run"
+    copied = R.ResolvedPublish((:data,), (:other,))
+    writers = (
+        # A copy into the input.
+        R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,), sequence(copied)),
+        # The same copy in an arm of a branch, which a call need not take.
+        R.ResolvedMethod(sources(:flag, :data, :other), (:flag, :data, :other), (:data,),
+            sequence(R.ResolvedIf(:flag, sequence(copied), sequence(), (:data,)))),
+        # The result of a kernel.
+        R.ResolvedMethod(sources(:data, :other), (:data, :other), (:data,),
+            sequence(R.ResolvedCall((:data,), box(:twice, x -> 2 .* x), (:other,)))),
+    )
+    for m in writers
+        examples = NamedTuple{m.inputs}(map(n -> n === :flag ? true : zA, m.inputs))
+        @test refusal(() -> prepare_julia(m, examples; data=(:data,))) == said
+        @test refusal(() -> jax_source(m; data=(:data,))) == said
+        # Beside another declared input, the refusal names the one that is written.
+        @test refusal(() -> prepare_julia(m, examples; data=(:other, :data))) == said
+        @test refusal(() -> jax_source(m; data=(:other, :data))) == said
+        # The rule is about declared inputs alone: a module of the same method
+        # is written without the declaration, and with the input declared
+        # that the method reads. (The sets above build the driver of a method
+        # that reads its declared data.)
+        @test jax_source(m) isa String
+        @test jax_source(m; data=(:other,)) isa String
+    end
+
+    # One form is built by the Julia driver and refused for a JAX module: the method assigns the declared
+    # input only by a copy that nothing needs. `data` is no output. It is read before the copy and after
+    # it, and the later read can read `other` in its place: `other` is not declared, the two examples have
+    # one type and the same axes, neither is assigned in between, and the copy has run on every way to the
+    # read. The driver drops such a copy before it asks. A JAX module is asked with the copy.
+    twice(to) = R.ResolvedCall((to,), box(:twice, x -> 2 .* x), (:data,))
+    needless = R.ResolvedMethod(sources(:data, :other, :before, :after), (:data, :other), (:before, :after),
+        sequence(twice(:before), copied, twice(:after)))
+    examples = (; data=zA, other=zA, before=zA, after=zA)
+    @test refusal(() -> prepare_julia(needless, examples; data=(:data,))) === nothing
+    @test refusal(() -> jax_source(needless; data=(:data,))) == said
+    # The driver reads the caller's `data` before the copy and `other` after it.
+    other = [3.0, 4.0, 5.0]
+    ws = prepare_julia(needless, examples; data=(:data,))
+    @test Tuple(transition!(ws, (similar(zA), similar(zA)), nothing, zA, other)) == (2 .* zA, 2 .* other)
+    # The same copy in one arm of a branch has not run on every way to the read after the branch. The read
+    # stays a read of `data`, so the copy stays, and both routes refuse the method.
+    branched = R.ResolvedMethod(sources(:flag, :data, :other, :after), (:flag, :data, :other), (:after,),
+        sequence(R.ResolvedIf(:flag, sequence(copied), sequence(), (:data,)), twice(:after)))
+    examples = (; flag=true, data=zA, other=zA, after=zA)
+    @test refusal(() -> prepare_julia(branched, examples; data=(:data,))) == said
+    @test refusal(() -> jax_source(branched; data=(:data,))) == said
 end
 
 value_of(x, fc) = -sum(abs2, fc.data.z .- x[1]) / 2 - fc.control[1] * x[2]^2
@@ -515,6 +585,36 @@ compact(code) = R._julia_compact(code)
         (u, v) = _julia_results!((u_buffer, v_buffer), ws.kernels.two(n), data_leaves)
         (s, t) = (_julia_store!(s_buffer, v), _julia_keep!(t_buffer, r, input_leaves, ()))
     end), true)
+    # A store without a slot keeps nothing and does not ask; it gives its value as it is, so its name
+    # holds what the value held (`same`, and `v` of several results). Several results ask where one
+    # of them has a slot. The emitter puts the value `nothing` into the code where a quantity has no
+    # storage (`_julia_store_expr`, and the `_julia_results!` of `_julia_publish`); the code above is
+    # written out and has the name `nothing`. Here the slot is put in as the emitter puts it.
+    none = nothing
+    @test asked_less(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        total = _julia_keep!($none, sum(held), input_leaves, ())
+        (count, flag) = _julia_results!(($none, $none), ws.kernels.two(held), input_leaves, ())
+        (p, q) = _julia_results!((p_buffer, $none), ws.kernels.two(held), input_leaves, ())
+        same = _julia_store!($none, held)
+        (u, v) = _julia_results!((u_buffer, $none), ws.kernels.two(held))
+        c = _julia_keep!(c_buffer, same, input_leaves, ())
+        d = _julia_keep!(d_buffer, v, input_leaves, ())
+        e = _julia_keep!(e_buffer, u, input_leaves, ())
+    end, :rows) == (compact(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        total = _julia_store!($none, sum(held))
+        (count, flag) = _julia_results!(($none, $none), ws.kernels.two(held))
+        (p, q) = _julia_results!((p_buffer, $none), ws.kernels.two(held), input_leaves, ())
+        same = _julia_store!($none, held)
+        (u, v) = _julia_results!((u_buffer, $none), ws.kernels.two(held))
+        c = _julia_keep!(c_buffer, same, input_leaves, ())
+        d = _julia_keep!(d_buffer, v, input_leaves, ())
+        e = _julia_store!(e_buffer, u)
+    end), true)
+    # Where no other store asks, the driver asks nowhere.
+    @test asked_less(:(total = _julia_keep!($none, sum(rows), input_leaves, ())), :rows) ==
+        (compact(:(total = _julia_store!($none, sum(rows)))), false)
     # A branch gives the union of its arms. A loop gives the union over its passes: `c` holds an
     # input from the second pass on, and `d` where the loop is left.
     @test asked_less(quote
@@ -742,6 +842,13 @@ end
     @test without_call == []
     @test all(c -> R._reads_only(first(c)), READS_ONLY_CALLS)
     @test !R._reads_only(sum) && !R._reads_only(R._nuts_momentum)
+    # A stream has six draws: the four of a transition, and for the warm-ups the transition's key and the
+    # halo's uniform number. Five of them are left off the list because they are given no array: keys,
+    # counts and a probability. A seventh draw, or one that gains an array argument, is to be read again
+    # for the list. The sixth is the momentum's, which the list's comment speaks of.
+    stream = R._WHMC_STREAM_DRAWS
+    @test keys(stream) == (:momentum_and_tree, :doubling, :choose_leaf, :choose_doubling, :transition_key, :halo_uniform)
+    @test all(name -> all(isbitstype, values(stream[name].types(Float64))), filter(!=(:momentum_and_tree), keys(stream)))
     # The probe tells a written argument from one that was left alone.
     probe = ([1.0, NaN], (; n=2, flags=[true, false]))
     @test same_bits(probe, deepcopy(probe))

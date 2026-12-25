@@ -35,7 +35,14 @@ The name order and field selection are fixed at compilation. Arrays are
 borrowed, so a prepared native step can reuse the entry template across draws.
 """
 @generated function resolved_inputs(template::NamedTuple{names}, updates::NamedTuple{changed}) where {names,changed}
-    all(name -> name in names, changed) || return :(throw(ArgumentError("unknown resolved input override")))
+    unknown = filter(name -> !(name in names), changed)
+    if !isempty(unknown)
+        # The message is made here, from the names alone, and the function throws a text that is a constant.
+        message = "no input of this method: " * join(map(name -> "`$name`", unknown), ", ") * ". Its inputs are " *
+            join(map(name -> "`$name`", names), ", ") *
+            "; what is not among them is fixed where the method is built, or is no name of it"
+        return :(throw(ArgumentError($message)))
+    end
     fields = map(names) do name
         source = name in changed ? :updates : :template
         :(getfield($source, $(QuoteNode(name))))

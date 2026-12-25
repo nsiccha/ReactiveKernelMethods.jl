@@ -45,22 +45,23 @@ end
 
 function warm(data, target, first_arm, first_callback, n)
     bound = first_arm == "bound" ? first_callback : RKM.bind_julia_oracle(data.sampler.workspace, target)
+    compiled_in = RKM.specialize_julia_oracle(target)      # the direct arm's form, as below
     reference_data = merge(data, (; sampler=separate_outputs(data.sampler)))
     for key in UInt64(97):UInt64(128)
         target.calls = 0
-        direct = keyed_step(reference_data, target, key)
+        direct = keyed_step(reference_data, compiled_in, key)
         @assert direct.n_states > 0 && target.calls == direct.n_states
         target.calls = 0
         wrapped = keyed_step(data, bound, key)
         @assert target.calls == wrapped.n_states && isequal(direct, wrapped)
     end
-    batch(data, target, 1)
+    batch(data, compiled_in, 1)
     batch(data, bound, 1)
     rows = NamedTuple[]
     for rep in 1:6
         order = isodd(rep + (first_arm == "bound")) ? ("direct", "bound") : ("bound", "direct")
         for arm in order
-            cb = arm == "bound" ? bound : target
+            cb = arm == "bound" ? bound : compiled_in
             GC.gc()
             target.calls = 0
             sample = @timed batch(data, cb, n)
@@ -107,8 +108,10 @@ data, workspace_time = measure(prepare_heldout_sampler, (model.q, model.control,
     initial.value, initial.gradient))
 PANEL_IMAGE && @assert typeof(data.sampler.workspace) === PanelSamplerWorkload.trained_workspace[]
 model.target.calls = 0
+# The direct arm is the target compiled into the transition, which `transition!` made of a
+# target handed over as itself up to 0.1.95 and which takes `specialize_julia_oracle` after it.
 callback, binding_time = ARM == "bound" ? measure(RKM.bind_julia_oracle, (data.sampler.workspace, model.target)) :
-    (model.target, (; seconds=0.0, compile_seconds=0.0, bytes=0, gc_seconds=0.0))
+    (RKM.specialize_julia_oracle(model.target), (; seconds=0.0, compile_seconds=0.0, bytes=0, gc_seconds=0.0))
 ARM == "bound" && @assert typeof(callback) === C.trained_oracle[]
 println(stderr, "HELDOUT_FIRST_TRANSITION_BEGIN")
 raw, transition_time = measure(C.step, (data.sampler, callback))
