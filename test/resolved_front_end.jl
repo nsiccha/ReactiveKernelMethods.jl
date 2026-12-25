@@ -320,13 +320,6 @@ end
 # The words with which ReactiveKernels' C++ printer refuses a kernel that calls
 # a prepared kernel it was handed as a value, which is what a filled call makes.
 const NO_CPP_TEXT_YET = "has no C++ translation or captured source yet"
-# And those for a kernel that calls a kernel whose equation is a sum over a
-# generator. The form hands that kernel over whole, with the source of the sum
-# in it, and the printer uses such a source for an operation of the kernel it
-# is printing. For one inside a statement of another kernel it refuses before
-# it reads the source. The mark waits for ReactiveKernels to print a generator
-# of a kernel that another kernel calls; nothing in the form is missing.
-const NO_CPP_BODY_YET = "has no generated body, and no recipe source reached it"
 
 # With `refused`, the C++ text of the case is expected to be refused with those
 # words. The case then fails as soon as the printer gives a text, so the mark
@@ -433,7 +426,8 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
     on_route("and_or_update", (1.0,)) do
         owned(flow, :every_and_some!, (; a=0.0, go=true, n=2), (:a,))
     end
-    on_route("sum_with_init", (16.0,); native=true, refused=NO_CPP_BODY_YET) do
+    # A kernel that calls a kernel whose equation is a sum over a generator: printed since ReactiveKernels 0.2.307.
+    on_route("sum_with_init", (16.0,); native=true) do
         owned(summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
     end
 

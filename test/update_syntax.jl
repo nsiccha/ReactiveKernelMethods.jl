@@ -207,11 +207,13 @@ end
     return kept
 end
 # As a statement `doubled!(scale)` would be an update call. After `return` it is
-# the Julia function's value.
+# the Julia function's value. ReactiveKernels takes a call of a name with `!`
+# for a write into its first argument and refuses one into an input since
+# 0.2.305, so the argument here is a value that the statement makes itself.
 @traceable doubled!(x) = 2 * x
 @kernel scaled!(z; scale) = begin
     z.q = scale .* z.q
-    return doubled!(scale)
+    return doubled!(1 * scale)
 end
 @kernel scaled_both!(z; scale) = begin
     twice = scaled!(z; scale)
