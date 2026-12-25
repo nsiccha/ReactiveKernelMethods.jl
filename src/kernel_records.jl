@@ -881,7 +881,7 @@ Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tupl
     end
 end
 Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTuple), said::String, value::String,
-        name::String)
+        name::String, named::Bool=Base.isidentifier(value))
     update, fields = _kernel_update(s), fieldnames(typeof(held))
     within = isnothing(update) ? "" : " in `$(update.name)`"
     _holds_state(s, held) && return "$said$within gives one value to `$name`, a state with the fields $fields. The build " *
@@ -889,7 +889,6 @@ Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTup
         "one by one, or give the value a name of its own"
     unknown = "The build does not know the fields of that value, so it cannot write them there."
     taken(x) = "(; " * join(("$f=$x.$f" for f in fields), ", ") * ")"
-    named = Base.isidentifier(value)
     # A name of the syntax pass, as that of what a method returns, is none of the author's, and has no line to write.
     if !isnothing(update) && _said_local(update.name, update.made, Symbol(name)) !== Symbol(name)
         advice = named ? "Where `$value` is a named tuple with these fields, write `$(taken(value))` in its place" :
@@ -1029,6 +1028,12 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             push!(inputs, _source_slot(s.source, value))
             push!(forced, value)
         else
+            # `r, rest = two`, where `two` has two numbers and `r` is held by its fields: one value of `two` for `r`.
+            # The right side is a name for that value only where the line has one name on each side. In
+            # `r, rest = (u, v), w` the build knows that the value for `r` is a tuple, and no name for it would help.
+            dest isa NamedTuple && target isa _Name && value isa Symbol && value !== :self && !isempty(left) &&
+                throw(ArgumentError(_one_value_said(s, dest, "`$left = $right`", right, String(target.name),
+                    one && Base.isidentifier(right))))
             throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
         end
     end
@@ -1143,7 +1148,6 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
         port = Dict(zip(slots, ports))
         # A name of `constants` with a number has that value in the named tuple, whether or not an equation reads it too.
-        # Up to 0.1.95 the field was missing unless one did.
         function number(x)
             known = x isa Symbol && !haskey(port, x) ? _known_name(ctx, x) : nothing
             value = isnothing(known) ? nothing : _known_value(ctx, known)
@@ -1329,9 +1333,8 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     _check_read_above(s, name, stem, true, inline, stem === name ? Symbol[n for n in inputs if !haskey(actual, n)] : Symbol[])
     # The slots of the instance's own values. An input that is not given takes what the method has under the name of
     # its slot, a name of `constants` among it (below). A value that the state assigns is its own whatever `constants`
-    # has under that spelling, so it is held under another name there. Up to 0.1.95 `steps` of the state held as `warm`
-    # was the number of `constants=(; warm_steps=100)` wherever an equation read it. An extension that holds such a
-    # state is refused (`_check_slots`).
+    # has under that spelling, so it is held under another name there: `steps` of the state held as `warm` is not the
+    # number of `constants=(; warm_steps=100)`. An extension that holds such a state is refused (`_check_slots`).
     slots = Symbol[Symbol(stem, :_, n) for n in names]
     for (i, n) in enumerate(names)
         isnothing(s.reader) && n ∉ inputs && haskey(ctx.build.constants, slots[i]) || continue
@@ -1952,8 +1955,8 @@ end
 # writes a field of it, `p.n = v`, or draws from it, gives a value to the quantity of that field (`_project!`), and the
 # quantity `p` stays as it was. Where the text of a state itself writes a field, `p` is held as a record from the start
 # (`_unpack_arguments!`) and no one reads `p`. The write can stand elsewhere: in a method without `!`, in a state that
-# another one holds, in the default of an argument. Up to 0.1.95 the method then returned `p` as it came in, and a
-# function that took `p` whole did not see the write.
+# another one holds, in the default of an argument. If `p` were read there, the method would return it as it came in,
+# and a function that takes `p` whole would not see the write.
 #
 # So the finished method is asked. `ctx.projections` has every quantity that is a field of a named tuple, whatever text
 # the write stands in. Where one of them is written, whoever reads the named tuple whole reads the one that is made of

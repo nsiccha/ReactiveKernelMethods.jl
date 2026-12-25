@@ -120,6 +120,26 @@ end
 
 end
 
+@testset "a known gradient that is the target's own array" begin
+    # The target fills and returns one gradient array at every call, and the caller hands that array to the
+    # state as the known gradient of the start. The state keeps its own copy of it.
+    buffer = zeros(2)
+    joint(q, control) = (buffer .= .-q; (-dot(q, q) / 2, buffer))
+    m = reactive_nuts_method(; value_and_gradient=_nuts_test_target(joint), rule=:dynamichmc)
+    q = [0.3, -0.2]
+    args = (; key=UInt64(17), position=q, control=(), step_size=0.25, inverse_mass=ones(2), max_depth=5)
+    logdensity, gradient = joint(q, ())
+    @test gradient === buffer
+    given = reactive_nuts_state(m; args..., logdensity, gradient)
+    copied = reactive_nuts_state(m; args..., logdensity, gradient=copy(gradient))
+    # The target's next call fills its array, as its call at the first leaf of the tree does.
+    joint([2.0, 2.0], ())
+    @test read!(given, :gradient) == -q
+    run!(given, m)
+    run!(copied, m)
+    @test all(n -> isequal(read!(given, n), read!(copied, n)), nuts_outputs(m))
+end
+
 # In the funnel, v and x*exp(-v/2) are independent standard normals. Checking
 # both scales and their mixed moment exercises the conditional distribution.
 @testset "Gaussian and funnel moments through the interpreter" begin

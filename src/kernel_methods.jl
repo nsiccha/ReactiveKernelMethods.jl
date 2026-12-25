@@ -842,8 +842,7 @@ Base.@nospecializeinfer _kernel_writes!(writes, s, f::_NoUpdate, @nospecialize(a
 # state is given where it is held, and the arguments of a call of an update that a holder gave to the state
 # that makes the call. `s` is the scope of the text that makes the call or holds the state.
 # The state of that text, handed whole, is `:self` there, and in the held state's scope `:self` would be the
-# held state: up to 0.1.94 `whole.n` in the update was the quantity spelt `n`, and in 0.1.95 it was the held
-# state's own `n`. It is the caller's `n` (`_KernelWhole`).
+# held state, and `whole.n` in the update the held state's own `n`. It is the caller's `n` (`_KernelWhole`).
 # The record is walked by its fields, as everywhere in this file.
 Base.@nospecializeinfer function _kernel_handed(s, @nospecialize(given::Union{Tuple,NamedTuple}))
     whole = false
@@ -1371,7 +1370,21 @@ Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(
     isnothing(outer) && throw(ArgumentError(something(missed,
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument")))
-    throw(ArgumentError("`$name` is an ordinary Julia function, which cannot write a field; assign the value it returns"))
+    throw(ArgumentError(_ordinary_function_text(name)))
+end
+# What to write in place of the statement `name(x)` of an ordinary Julia function. A function whose name ends
+# in `!` writes its argument: `x = name(x)` would write the array that the method was given, and so would
+# `x = name(copy(x))` in ReactiveKernels' reading, which takes the copy as a value of its own. The name
+# without `!` is no advice by itself: `sort` does the work of `sort!` on a copy, `fill` and `rand` do not do
+# that of `fill!` and `rand!`.
+function _ordinary_function_text(name::Symbol)
+    text = "`$name` is an ordinary Julia function, which cannot write a field. Assign the value of a function " *
+        "that returns a new value and leaves its argument as it is"
+    endswith(String(name), "!") || return text
+    text * ": a function of your own that calls `$name` on a copy, as in `g(x) = $name(copy(x))` with " *
+        "`x = g(x)`, or a function of Julia that does the same work on a copy, as `sort` does for `sort!`. " *
+        "The name without `!` is not always that function: `fill(x)` and `rand(x)` do other work than " *
+        "`fill!` and `rand!`. `x = $name(x)` is no such form: it writes the array that the method was given"
 end
 Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize(outer))
     actual = _kernel_ref(s, name)
@@ -1651,8 +1664,8 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
     # the entry's values.
     has_value(n) = isnothing(supplied) ? _declared(ctx, n) : n in supplied
     # `given` asks the names of `bindings` and does not hold `bindings`: a
-    # closure's type holds the types of what it captures, and at 0.1.93 Julia
-    # compiled `findlast` and `filter` for this one once for every target.
+    # closure's type holds the types of what it captures, and Julia would
+    # compile `findlast` and `filter` for this one once for every target.
     bound = _julia_names(fieldnames(typeof(bindings)))
     given(n) = !isdefined(f.defaults, n) || has_value(n) || n in bound || isdefined(groups, n)
     names = f.positional::Tuple{Vararg{Symbol}}
@@ -1860,12 +1873,12 @@ _kr_guarded(x) = Meta.isexpr(x,:call,2) && _guard_name(x.args[1])
 
 # A guard (`only_saves_work`) always gets a predicate of its own, also where
 # its condition is a field: the predicate's name is what marks the branch.
-function _kr_test(x, env, line, caller, guard=false)
+function _kr_test(x, env, line, caller, guard=false, of=nothing)
     x = _kr_condition(x)
     ctx = _kr_scope_field(env,:source)
     !guard && _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
     name,scope = gensym(:predicate),gensym(:scope)
-    equation = _kr_assign(name,x,scope,line,caller,true)
+    equation = _kr_assign(name,x,scope,line,caller,true,_kr_said(Expr(:(=),name,x),of))
     _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name),guard)
 end
 
@@ -2215,6 +2228,8 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     derived && _takes_first_entry(lhs,rhs) && _refuse_first_entry(lhs)
     part = derived ? _first_entry_part(lhs) : nothing
     isnothing(part) || _refuse_first_entry(part,lhs)
+    part = derived ? _fields_part(lhs) : nothing
+    isnothing(part) || _refuse_fields_part(part,lhs,rhs)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -2426,7 +2441,8 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     taken = length(results) == 1 ? only(results) : Expr(:tuple,results...)
     definition = Expr(:(=),Expr(:call,f,inputs...),Expr(:block,Expr(:(=),taken,Expr(:call,call...))))
     spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; named...))
-    filled = PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results))
+    # The kernel hands back what `f` returns, and `f` may return the same array at every call.
+    filled = _filled_kernel(PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results)))
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
 
@@ -2534,7 +2550,7 @@ function _said_choices!(choices::Vector{String}, @nospecialize(x), bare::Bool)
         return _choice_mark(length(choices))
     end
     # An operator has its arguments in parentheses, and Julia prints those of its one argument itself.
-    from = x.head in (:tuple,:vect,:parameters,:block,:ref,:.,:curly,Symbol("'")) ? 1 :
+    from = x.head in (:tuple,:vect,:parameters,:block,:ref,:.,:curly,:return,Symbol("'")) ? 1 :
         x.head in (:(=),:(.=),:kw) || haskey(_kr_updates,x.head) ? 2 :
         x.head === :call && (length(x.args) == 2 || !(first(x.args) isa Symbol && Base.isoperator(first(x.args)))) ? 1 :
         typemax(Int)
@@ -2543,33 +2559,46 @@ end
 _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)"
 
 # The statement that a refusal says (`said`) is the assignment as it is built, in Julia's printing of it (`2 * x` is
-# printed `2x`). Where the build made an arm of the author's `c ? a : b` a statement of its own (`_kr_chosen`), the
-# author wrote no such assignment: `said` is then `Expr(:kr_arm, built, written, arm)`, with the author's statement
-# and the arm of it that is built, and a refusal names those two.
+# printed `2x`), where the author wrote that assignment. Where they did not, `said` is
+# `Expr(:kr_arm, built, written, arm, made...)`: the assignment, the author's statement, the arm of a choice in it that
+# is built, or nothing, and `name = expression` for each name in the assignment that the syntax pass made. A refusal
+# then says the statement and the arm, and what the author wrote for such a name (`_said_written`).
 #
-# That holds for the choices that `_kr_chosen` takes apart, which are all of those among the equations of a state. In
-# an update the syntax pass comes first. It takes two kinds apart itself and hands the build an `if` with an
-# assignment in each arm and nothing of the author's statement, so there `said` is the arm's assignment:
-# - `lhs = arm`, for a condition made of `isnothing(x)`, `x isa T`, a size compared with an integer or a size, and
-#   `!`, `&&` and `||` of these alone (`_lower_choices!`). For a choice inside a larger right side it is
-#   `choice = arm`, with the name that the pass gave the choice.
-# - `value = arm`, for a choice that holds a step, whatever its condition (`_lift!`), and `holds = right` for the
-#   right side of an `&&` or `||` that holds one.
-# Left to `_kr_chosen` in an update are a name, a comparison with a name in it, as `length(x) > n`, `!` of these, `&&`
-# and `||` with one of these or a computed side, and a choice inside an arm of such a one, whatever its condition.
+# Two places make such an assignment, and the words are the same for both. In an update the syntax pass comes first and
+# hands the statement on in front of the assignment (`_Authored`). It takes a step out of a statement, and takes two
+# kinds of choice apart: one on a condition made of `isnothing(x)`, `x isa T`, a size compared with an integer or a size,
+# and `!`, `&&` and `||` of these alone (`_lower_choices!`), and one that holds a step, whatever its condition
+# (`_lift!`). `_kr_chosen` takes apart what is left there, and every choice among the equations of a state: a choice on
+# a name, on a comparison with a name in it, as `length(x) > n`, on `!` of these, on `&&` and `||` with one of these or a
+# computed side, and one inside an arm of such a choice, whatever its condition.
 _kr_said(built::Expr, of) = isnothing(of) ? built : Expr(:kr_arm,built,(of::Expr).args...)
-_said_built(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ? first(said.args) : said
+_said_built(@nospecialize(said)) = Meta.isexpr(said,:kr_arm) ? first(said.args) : said
+# `x`, a part of the assignment that is built, as the author wrote it.
+function _said_written(@nospecialize(x), @nospecialize(said))
+    Meta.isexpr(said,:kr_arm) && length(said.args) > 3 || return x
+    made = Dict{Symbol,Any}()
+    for a in said.args[4:end]
+        name, wrote = (a::Expr).args
+        made[name::Symbol] = wrote
+    end
+    _said_replaced(x,made)
+end
+_said_replaced(@nospecialize(x), made::Dict{Symbol,Any}) = x isa Symbol ? get(made,x,x) :
+    x isa Expr ? Expr(x.head,Any[_said_replaced(a,made) for a in x.args]...) : x
 # A condition has a name of the build's making, which is none of the text.
 _said_text(@nospecialize(x)) = _statement_said(Meta.isexpr(x,:(=),2) && first(x.args) isa Symbol &&
     startswith(String(first(x.args)),'#') ? last(x.args) : x)
-_said_where(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ?
-    string("the arm `",_statement_said(said.args[3]),"` of `",_said_text(said.args[2]),"`") : string("`",_said_text(said),"`")
+function _said_where(@nospecialize(said))
+    Meta.isexpr(said,:kr_arm) || return string("`",_said_text(said),"`")
+    written, arm = said.args[2:3]
+    isnothing(arm) ? _said_where(written) : string("the arm `",_statement_said(arm),"` of `",_said_text(written),"`")
+end
 # The same for a fault that the arm has or has not: one that stands beside the arm is of the author's statement.
 # Only a fault that is asked when a method is built can stand beside the arm (`_kernel_undefined`): that asks the one
 # arm's statement that the method takes. What is refused where the text is read is refused of the statement as it is
 # written before an arm of it is built (`_kr_chosen`), so in an arm's statement it is a fault of the arm.
-_said_where(@nospecialize(said), in_arm::Bool) = _said_where(Meta.isexpr(said,:kr_arm,3) && !in_arm ? said.args[2] : said)
-_said_arm(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ? said.args[3] : nothing
+_said_where(@nospecialize(said), in_arm::Bool) = _said_where(Meta.isexpr(said,:kr_arm) && !in_arm ? said.args[2] : said)
+_said_arm(@nospecialize(said)) = Meta.isexpr(said,:kr_arm) ? said.args[3] : nothing
 # Whether `x` holds a call of `f`, by what the text says: the build has made the right side anew by the time it asks,
 # so no part of it is the object that the author's statement holds.
 _said_holds_call(@nospecialize(x), @nospecialize(f)) = x isa Expr && (((x.head === :call ||
@@ -2591,7 +2620,7 @@ end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
         _place_said(line), "\n",
-        _undefined_advice(s,caller,name,update,_call_arguments(last(_said_built(said).args),name)))))
+        _undefined_advice(s,caller,name,update,_call_arguments(_said_written(last(_said_built(said).args),said),name)))))
 end
 function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
     if !(name isa Symbol)
@@ -2699,8 +2728,7 @@ end
 # in its arms is left, and so is one on the right of `&&` and `||`. A choice, `&&` or `||` that holds a step of an
 # update is the exception: the syntax pass writes it out as an `if` of statements (`_lift!`), and each is asked.
 #
-# The words name the author's statement and the arm, or the arm's assignment, by the pass that took the choice apart
-# (`_kr_said` has the two lists).
+# The words name the author's statement and the arm, whichever pass took the choice apart (`_kr_said`).
 
 # The kernel that the callee `f` names where the text is read: `f` in the module, or `M.f` for a module `M` of it.
 function _kr_kernel_called(f, caller::Module)
@@ -2896,7 +2924,10 @@ end
 function _kr_one_value(lhs, said, env)
     targets = _kr_whole_targets!(Any[],lhs)
     isempty(targets) && return nothing
-    line = Expr(:tuple,_said_where(_kr_written(said)),_statement_said(_kr_written(last(_said_built(said).args))),
+    # What `r += s` gives to `r` is `r + s`, and not `s`.
+    built = _said_built(said)
+    value = haskey(_kr_updates,built.head) ? Expr(:call,_kr_updates[built.head],built.args...) : last(built.args)
+    line = Expr(:tuple,_said_where(_kr_written(said)),_statement_said(_said_written(_kr_written(value),said)),
         Expr(:tuple,string.(targets)...))
     (_kr_targets(targets,env),line)
 end
@@ -2924,7 +2955,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
             "`f((; a, b))`"))
     end
     unplaced = _kr_unplaced_call(rhs,caller)
-    isnothing(unplaced) || _kr_refuse_unplaced(first(unplaced),last(unplaced),said,line,caller)
+    isnothing(unplaced) || _kr_refuse_unplaced(_said_written(first(unplaced),said),last(unplaced),said,line,caller)
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -3059,8 +3090,7 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         entries = Meta.isexpr(first(rhs.args),:parameters) ? first(rhs.args).args : rhs.args
         length(rhs.args) == 1 || entries === rhs.args || throw(ArgumentError("write the record `$lhs` as `(; a, b = x)`"))
         fields = map(entries) do e
-            k, v = e isa Symbol ? (e,e) : Meta.isexpr(e,:.,2) && e.args[2] isa QuoteNode ? (e.args[2].value,e) :
-                Meta.isexpr(e,(:kw,:(=)),2) && first(e.args) isa Symbol ? (e.args[1],e.args[2]) : (nothing,e)
+            k, v = _entry_pair(e)
             # The value of `(; a, b) = c ? (; a=x, b=y) : z` has a name of the build's making (`_kr_field_equations`).
             k isa Symbol && _is_dotted_name(v) || throw(ArgumentError(
                 (startswith(String(lhs),'#') ? "the record `$(_kr_written(rhs))`" : "the record `$lhs`") *
@@ -3230,7 +3260,8 @@ const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
 # an assignment that the author did not write: `of` is `Expr(:kr_arm, written,
 # arm)`, the author's statement and the arm of it that `x` takes, and `plainly`
 # gets it for the words of a refusal (`_kr_said`). It is `nothing` where `x` is
-# the author's own.
+# the author's own. Where `x` is an assignment of the syntax pass, `of` comes
+# from there (`_Authored`).
 function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     lhs, rhs = x.args
     if x.head === :(=) && Meta.isexpr(lhs,:tuple) && Meta.isexpr(rhs,:tuple) && !_is_record(rhs) &&
@@ -3238,9 +3269,10 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
         # `a, b = x, nothing`: every value is read before a name changes what it stands for.
         absent = findall(==(:nothing),rhs.args)
         kept = setdiff(eachindex(rhs.args),absent)
+        said = isnothing(of) ? _said_alone(x) : of
         rest = isempty(kept) ? () : (_kr_chosen(plainly,length(kept) == 1 ?
             Expr(:(=),lhs.args[only(kept)],rhs.args[only(kept)]) :
-            Expr(:(=),Expr(:tuple,lhs.args[kept]...),Expr(:tuple,rhs.args[kept]...)),env,derived,tried),)
+            Expr(:(=),Expr(:tuple,lhs.args[kept]...),Expr(:tuple,rhs.args[kept]...)),env,derived,tried,said),)
         return _kr_call(:Sequence,rest...,(_kr_chosen(plainly,Expr(:(=),lhs.args[i],:nothing),env,derived) for i in absent)...)
     end
     if x.head === :(=) && rhs === :nothing
@@ -3266,7 +3298,8 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...),of),written)
     thunk(body) = Expr(:->,Expr(:tuple),body)
     # An arm of an arm is said as an arm of the author's statement, which is the first that was split.
-    arm(value) = with(value,Expr(:kr_arm,isnothing(of) ? x : first((of::Expr).args),value))
+    whole, names = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
+    arm(value) = with(value,Expr(:kr_arm,whole,value,names...))
     _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
         thunk(arm(_strip_block(node.args[2]))),thunk(arm(_strip_block(node.args[3]))),thunk(written))
 end
@@ -3322,19 +3355,23 @@ _kr_no_step(what, step, would="this would be built and never run") = throw(Argum
     "$what among the equations of a state, where nothing runs: " *
     "an equation gives a name its value, and $would. Write the $step inside an update of the state"))
 
-function _kr_block(x, env, line, caller, derived)
+# `of` says what the author wrote, where `x` is a statement of the syntax pass (`_Authored`).
+function _kr_block(x, env, line, caller, derived, of=nothing)
     ctx = _kr_scope_field(env,:source)
     if _kr_isfield(x)
         return _kr_call(:Materialize,_kr_call(:_source_slot,ctx,_kr_member(x,env)))
     end
     x isa Expr || throw(ArgumentError("unsupported reactive method statement $x"))
     if x.head === :block
-        items = Any[]
+        items, told = Any[], nothing
         for a in x.args
             if a isa LineNumberNode
                 line = a
+            elseif a isa _Authored
+                told = a.said
             else
-                push!(items,_kr_block(a,env,line,caller,derived))
+                push!(items,_kr_block(a,env,line,caller,derived,told))
+                told = nothing
             end
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
@@ -3343,7 +3380,7 @@ function _kr_block(x, env, line, caller, derived)
         fields = derived && x.head === :(=) ? _kr_field_equations(x.args...) : nothing
         isnothing(fields) || return Expr(:block,_kr_call(:_kernel_scratch!,env,QuoteNode(first(fields))),
             _kr_block(last(fields),env,line,caller,true))
-        return _kr_chosen(x,env,derived) do x, of
+        return _kr_chosen(x,env,derived,(),of) do x, of
             if derived
                 eqs = Any[]
                 rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
@@ -3358,7 +3395,7 @@ function _kr_block(x, env, line, caller, derived)
                 end
             end
             function plain()
-                said = _kr_said(Expr(:(=),x.args...),of)
+                said = _kr_said(x,of)
                 whole = _kr_names_assignment(x.args...,env,line,caller,derived,said)
                 isnothing(whole) || return whole
                 instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
@@ -3367,7 +3404,7 @@ function _kr_block(x, env, line, caller, derived)
                 derived ? assigned : _kr_apart(assigned,x.args...,env)
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
-                (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
+                (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
         end
     elseif x.head === :kr_static
         # A literal `true` or `false` that the syntax pass named for a call (`_kr_mark_known`).
@@ -3394,10 +3431,9 @@ function _kr_block(x, env, line, caller, derived)
     elseif haskey(_kr_updates,x.head)
         derived && _kr_no_step("`$x` stands", "statement",
             "this would give `$(first(x.args))` its value from `$(first(x.args))` itself")
-        return _kr_chosen(x,env,derived) do x, of
+        return _kr_chosen(x,env,derived,(),of) do x, of
             lhs, rhs = x.args
-            value = Expr(:call,_kr_updates[x.head],lhs,rhs)
-            _kr_assign(lhs,value,env,line,caller,derived,_kr_said(Expr(:(=),lhs,value),of))
+            _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived,_kr_said(x,of))
         end
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return _kr_block(macroexpand(caller,x),env,line,caller,derived)
@@ -3412,7 +3448,7 @@ function _kr_block(x, env, line, caller, derived)
         guard && (c = _kr_condition(c).args[2])
         thunk(body) = Expr(:->,Expr(:tuple),body)
         negated(c) = !guard && Meta.isexpr(c,:call,2) && c.args[1] === :!
-        tested(c) = thunk(_kr_test(negated(c) ? c.args[2] : c, env, line, caller, guard))
+        tested(c) = thunk(_kr_test(negated(c) ? c.args[2] : c, env, line, caller, guard, of))
         # The build decides the branch where it knows the condition (kernel_static.jl).
         flag = _kr_static(c,env)
         arguments = Any[env, _is_not_built(flag) ? flag : _kr_begin_static(env,flag), derived, negated(c), tested(c), thunk(yes), thunk(no)]

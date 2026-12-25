@@ -124,6 +124,44 @@ end
     m = hamiltonian_monte_carlo(plain_target; position=[.1], step_size=.2, n_steps=3)
     @test run!(m,Xoshiro(831)) == transition!(prepare_julia(m),Xoshiro(831))
     @test_throws ArgumentError hamiltonian_monte_carlo(plain_target;position=[1.],step_size=1.,n_steps=1,inverse_mass=[-1.])
+    # A target that fills and returns one gradient array at every call. The step size is far beyond the stable
+    # range, so the proposal is rejected, and the step returns the gradient it saved at the start.
+    buffer = zeros(2)
+    reusing(q,c) = (buffer .= .-q; (-dot(q,q)/2, buffer))
+    start = [1.0, -0.5]
+    rejected = hamiltonian_monte_carlo(reusing; position=start, momentum=[0.5, 0.25], uniform=0.5, step_size=3.0, n_steps=3)
+    interpreted = run!(rejected)
+    @test !interpreted.accepted && interpreted.position == start
+    @test interpreted.gradient == -start && interpreted.logdensity == -dot(start,start)/2
+    compiled = transition!(prepare_julia(rejected))
+    @test !compiled.accepted && compiled.gradient == -start
+    # A later step at another position leaves the first result as it was.
+    run!(rejected; position=[2.0, 2.0])
+    @test interpreted.gradient == -start
+    # The interpreter of the scheduled program gives the same step: the start, with the gradient at the start.
+    scheduled = NamedTuple{Tuple(rejected.program.outputs)}(
+        run_resolved(rejected.program, (deepcopy(rejected.inputs[n]) for n in rejected.program.inputs)...))
+    @test scheduled.position == start
+    @test scheduled.gradient == -start && scheduled.logdensity == -dot(start,start)/2
+    # A caller that knows the target at the start hands both to `run!`, and the gradient it hands is the array
+    # that the target fills at every call. The step keeps its own copy of it, so the rejected step returns the
+    # gradient at the start and not that of the last point the target was asked.
+    known = hamiltonian_monte_carlo(reusing; position=start, momentum=[0.5, 0.25], uniform=0.5, step_size=3.0, n_steps=3,
+        cached=(-dot(start,start)/2, -start))
+    logdensity, gradient = reusing(start, ())
+    @test gradient === buffer
+    given = run!(known; position=start, logdensity, gradient)
+    @test !given.accepted && given.position == start
+    @test given.gradient == -start && given.logdensity == -dot(start,start)/2
+    # The target has filled its array since, and the step's result is not that array.
+    @test buffer != -start && given.gradient !== buffer
+    # The compiled step copied such an entry before, and a step that is built with the target's array copies it too.
+    logdensity, gradient = reusing(start, ())
+    prepared_given = transition!(prepare_julia(known); position=start, logdensity, gradient)
+    @test !prepared_given.accepted && prepared_given.gradient == -start
+    built = run!(hamiltonian_monte_carlo(reusing; position=start, momentum=[0.5, 0.25], uniform=0.5, step_size=3.0,
+        n_steps=3, cached=reusing(start, ())))
+    @test !built.accepted && built.gradient == -start
 end
 
 @testset "seeded draws replay through the public sampler inputs" begin

@@ -5134,12 +5134,15 @@ end
     free_of_literal!() = begin
         same_told_if!(__self__, (; mu=5.0, n=3.0))
     end
-    # A named tuple with a field that is fixed when the method is built, and a line that nothing reads the name after.
+end
+# The call makes a named tuple whose field `on` is fixed when the method is built, by a table of `constants`. The line of
+# the update gives `on` a value of the run, as every literal of an update is, and nothing reads the name after it.
+@kernel switches_off(table, out) = begin
     switch_off!(r) = begin
         r = (; mu=0.0, on=false)
     end
     unread_of_fixed!() = begin
-        switch_off!((; mu=5.0, on=true))
+        switch_off!((; mu=5.0, on=table.on))
     end
 end
 # The same two updates in a state that holds `stats` as a record: `settled!` hands it to an update by its name.
@@ -6728,6 +6731,23 @@ end
         n = n + 3
     end
 end
+# An equation that reads entries of a record of arrays inside a larger expression: the build names each entry, and the
+# index that is computed.
+@kernel weighs_rows(draws, k, seen) = begin
+    joined = 2 .* draws[k].position .+ draws[k + 1].weight
+    look!() = begin
+        seen = 10 * seen + sum(joined)
+    end
+end
+@kernel holds_two_weighs(draws, k, n, seen) = begin
+    one = weighs_rows(draws, k, seen)
+    two = weighs_rows(draws, n, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+        k, n = n, k
+    end
+end
 @traceable three_of(u) = (u, 2 * u, 3 * u)
 @traceable turned_of(u, v) = (; y=10 * u, x=10 * v)
 # The same two values as the named results of a kernel.
@@ -6796,6 +6816,25 @@ end
         r, rest = u
         low = r.x
     end
+    two_values!() = begin
+        two = (; a=u, b=v)
+        r, rest = two
+        low = r.x
+    end
+    tuple_beside!() = begin
+        r, rest = (u, v), u
+        low = r.x
+    end
+    # In place of `lead, (; x, y) = u, s`, as the refusal of that line says.
+    by_part!() = begin
+        s = (; y=10 * u, x=10 * v)
+        lead, part = u, s
+        (; x, y) = part
+        rest = v
+        low = x + lead
+        high = y
+        u = u + 1
+    end
     # What a function gives that names no results is one value, as an expression is, and `r` takes no part of it.
     of_call!() = begin
         r, rest = three_of(u)
@@ -6808,6 +6847,11 @@ end
     beside_expression!() = begin
         s = (; y=10 * u, x=10 * v)
         low, r = u + 1, s
+    end
+    # The value is `r + u`, so the words do not advise the fields of `u`.
+    added_to!() = begin
+        r += u
+        low = r.x
     end
     # A kernel with several results names them, so each goes to the field of its name.
     by_results!() = begin
@@ -6824,6 +6868,24 @@ end
         low = r.x + u
         high = r.y
         u = u + 1
+    end
+end
+# One call of a function of Julia gives two names their values, in a method that copies a named tuple and in one whose
+# loop can end early. The build follows the paths through both.
+@kernel splits_on_paths(k, r, seen) = begin
+    beside_copy!() = begin
+        half, rest = divrem(k, 2)
+        r = (; half, rest)
+        seen = seen + 10 * r.half + r.rest
+        k = k + 3
+    end
+    in_loop!() = begin
+        for _ in 1:8
+            k, rest = divrem(k, 2)
+            seen = 10 * seen + rest
+            k == 0 && break
+        end
+        k = k + 7
     end
 end
 end
@@ -7159,6 +7221,7 @@ const REFUSED_ARGUMENT_TEXTS = (;
     # The same arm under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes
     # such a choice apart before the build reads the text, into an `if` with an assignment in each arm, so the call is
     # refused there too. In the last the choice stands inside a larger right side, and the syntax pass names it first.
+    # It hands the author's statement on, so the words are those of the arms above.
     keyword_in_absent_arm=argument_text(:(@kernel keyword_in_absent_arm(x, other) = begin
         go!() = begin
             total = zero(x)
@@ -7200,6 +7263,21 @@ const REFUSED_ARGUMENT_TEXTS = (;
         end
         go!() = begin
             total = given!() > 0 && sum(times_sum(v=x)) > 0
+        end
+    end)),
+    # The value of the keyword is a step, which the syntax pass takes out of the call under a name of its own: a call of
+    # an update, and a draw, which that pass writes as another call before. The words have what the author wrote.
+    keyword_of_step=argument_text(:(@kernel keyword_of_step(x) = begin
+        given!() = begin
+            return x
+        end
+        go!() = begin
+            total = times_sum(v=given!())
+        end
+    end)),
+    keyword_of_draw=argument_text(:(@kernel keyword_of_draw(x, rng) = begin
+        go!() = begin
+            total = sum(x) > 0 ? times_sum(v=randn(rng, Float64, length(x))) : x
         end
     end)),
     # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
@@ -8362,7 +8440,8 @@ end))
     # the name comes to stand for another named tuple, and where nothing reads it after, the older refusal speaks as it
     # does for other fields. By reading, the commit before this test builds the text, with a line that does nothing.
     @test_throws "`switch_off!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, on = false)`, and " *
-        "nothing else in it reads `r` after that" of_settled(:unread_of_fixed!, 0.0)
+        "nothing else in it reads `r` after that" compile_state_transition(S.switches_off, :unread_of_fixed!, (; out=0.0);
+        outputs=(:out,), constants=(; table=(; on=true)))
     # An update that is told a named tuple of which the build knows no fields: an equation of the state makes `stats`.
     # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
     # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
@@ -9506,6 +9585,77 @@ end))
                     y = a
                 end
             end)),
+        # Fields by their names in a part of the left side. `by_part!` and `takes_fields` are built as the words say.
+        "the names of fields inside a larger left side" => ("`(; b, c)` on the left of `a, (; b, c) = ...` is not built: " *
+            "the names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
+            :(@kernel fields_in_a_part(p, q, y) = begin
+                go!() = begin
+                    a, (; b, c) = p, q
+                    y = a + b + c
+                end
+            end)),
+        "the names of fields two levels down" => ("`(; b, c)` on the left of `a, (d, (; b, c)) = ...` is not built: the " *
+            "names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`a, (d, part) = ...`",
+            :(@kernel fields_two_levels_down!(t) = begin
+                a, (d, (; b, c)) = t.k
+                t.k = a + b
+            end)),
+        # A left side that has `part` already gets another name for the next part.
+        "the names of fields in two parts" => ("`(; a, b)` on the left of `(; a, b), (; c, d) = ...` is not built: the " *
+            "names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`part, (; c, d) = ...`, and take it apart in a line of its own, `(; a, b) = part`",
+            :(@kernel fields_in_two_parts(p, q, y) = begin
+                go!() = begin
+                    (; a, b), (; c, d) = p, q
+                    y = a + b + c + d
+                end
+            end)),
+        "the names of fields beside a part with a name" => ("Give that part a name of its own, as in " *
+            "`part, part_2 = ...`, and take it apart in a line of its own, `(; c, d) = part_2`",
+            :(@kernel fields_beside_a_part(p, q, y) = begin
+                go!() = begin
+                    part, (; c, d) = p, q
+                    (; a, b) = part
+                    y = a + b + c + d
+                end
+            end)),
+        "the names of fields inside a larger left side of an equation" => ("`(; b, c)` on the left of " *
+            "`a, (; b, c) = ...` is not built: the names of fields are the whole left side of a line. Write an equation " *
+            "for each part, as `a = p` and `(; b, c) = q`",
+            :(@kernel fields_in_a_part_of_an_equation(p, q, y) = begin
+                a, (; b, c) = p, q
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
+        # Among equations a named tuple as it is written goes to one name, so each name of a field gets an equation.
+        "the names of fields inside a larger left side of an equation with a named tuple" => ("Write an equation for each " *
+            "part, as `a = u`, `b = v` and `c = u`",
+            :(@kernel fields_of_a_written_part(u, v, y) = begin
+                a, (; b, c) = u, (; b=v, c=u)
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
+        # `t` can have a `b` of its own, which Julia takes then, so no equation for `b` is named.
+        "the names of fields inside a larger left side of an equation with a splat" => ("Write an equation for each part, " *
+            "as `a = u` and `(; b, c) = (; b = v, c = u, t...)`",
+            :(@kernel fields_of_a_splat_part(u, v, t, y) = begin
+                a, (; b, c) = u, (; b=v, c=u, t...)
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
+        "the names of fields inside a larger left side of an equation with a call" => ("Give that part a name of its own, " *
+            "as in `a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
+            :(@kernel fields_in_a_part_of_a_call(x, rate, y) = begin
+                a, (; b, c) = curve(x, rate)
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
     end
@@ -10099,21 +10249,26 @@ end
             "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
         keyword_in_known_arm=(arm_line("times_sum(v = x)", "flag ? times_sum(v = x) : x", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
-        # The syntax pass made each of these arms an assignment before the build read it, and handed over nothing of
-        # the author's statement: the words have the arm's assignment, and in the last the name the pass gave the choice.
-        keyword_in_absent_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+        # The syntax pass made each of these arms an assignment before the build read it.
+        keyword_in_absent_arm=(arm_line("times_sum(v = x)", "isnothing(other) ? x : times_sum(v = x)",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_typed_arm=(arm_line("times_sum(v = x)", "x isa AbstractVector ? times_sum(v = x) : x",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_sized_arm=(arm_line("times_sum(v = x)", "length(x) > 2 ? times_sum(v = x) : x",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_named_arm=(arm_line("times_sum(v = x)", "y .+ (isnothing(other) ? times_sum(v = x) : x)",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_beside_step=(arm_line("times_sum(v = x)", "sum(x) > 0 ? times_sum(v = x) : given!()",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        # A side of `&&` is no arm: the words have the statement.
+        keyword_after_step=(by_position("given!() > 0 && sum(times_sum(v = x)) > 0", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_typed_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_sized_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_named_arm=("`choice = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
-            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
-        # Here the words have the names that the syntax pass gave the choice and the `&&`.
-        keyword_beside_step=("`value = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
-            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_after_step=("`holds = sum(times_sum(v = x)) > 0` calls the kernel `times_sum` with the keyword `v = x`, " *
-            "and a kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_of_step=(by_position("times_sum(v = given!())", "`times_sum` with the keyword `v = given!()`"),
+            "\nWrite the value by position, as in `times_sum(given!())`."),
+        keyword_of_draw=(arm_line("times_sum(v = randn(rng, Float64, length(x)))",
+                "sum(x) > 0 ? times_sum(v = randn(rng, Float64, length(x))) : x",
+                "`times_sum` with the keyword `v = randn(rng, Float64, length(x))`"),
+            "\nWrite the value by position, as in `times_sum(randn(rng, Float64, length(x)))`."),
         keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
                 "`weighs` with the keywords `r = transpose(times_sum(v = x)), y = y`"),
             "\nWrite the values by position, as in `weighs(transpose(times_sum(x)), y)`."),
@@ -10997,6 +11152,12 @@ end
     beside_split(k, n, seen, total) = (k + 1, n + 3, split_count(k, seen), total + 100 * div(n, 2) + rem(n, 2))
     @test two_calls(S.holds_and_splits, :go!, (; k=7, n=10, seen=0, total=0), (:k, :n, :seen, :total)) ==
         two_plain_calls(beside_split, 7, 10, 0, 0)
+    # An entry and an index that is computed have such names too.
+    draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    weigh(k, seen) = 10 * seen + sum(2 .* draws.position[k, :] .+ draws.weight[k+1])
+    two_weighs(k, n, seen) = (n, k, weigh(n, weigh(k, seen)))
+    @test two_calls(S.holds_two_weighs, :go!, (; draws, k=1, n=2, seen=0.0), (:k, :n, :seen)) == two_plain_calls(two_weighs, 1, 2, 0.0) ==
+        ((2, 1, 310.0), (1, 2, 31526.0))
     # The names are fields of the state, and the name that the build makes for the whole value is none.
     @test getfield(S.takes_fields, :fields) == (:low, :high, :hi, :width, :mu, :n, :wide)
     @test_throws "`(; low, x[1]) = pair` stands among the equations of a state, where such a line gives names their values: " *
@@ -11054,7 +11215,7 @@ end
     end
     expected = two_plain_calls(inside, 2.0)
     @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
-    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!)
+    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!, :by_part!)
         @test calls(update) == expected
     end
     function swaps(u, _...)
@@ -11070,12 +11231,39 @@ end
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
     # A call that gives three numbers, and one that gives a named tuple with its fields in another order. The words say
-    # what `written_out!` does.
+    # what `written_out!` does. Two numbers under one name give `r` one of them.
     @testset "$update" for (update, line) in ((:of_call!, "(r, rest) = three_of(u)"), (:whole_call!, "r = turned_of(u, v)"),
-            (:beside_expression!, "(low, r) = (u + 1, s)"))
+            (:beside_expression!, "(low, r) = (u + 1, s)"), (:two_values!, "(r, rest) = two"), (:added_to!, "r += u"))
         @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
             "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
             "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)
+    end
+    # A tuple of two numbers is no named tuple under any name.
+    @test_throws "cannot assign one value to a record; assign its fields, or a record with the same fields" build(:tuple_beside!)
+end
+
+# Up to 0.1.96, by reading its source, the build stopped here with a `BoundsError` that names no line: it asked for the
+# second result of a call that has one.
+@testset "one call gives several names their values where the build follows the paths of a method" begin
+    function beside_copy(k, seen)
+        half, rest = divrem(k, 2)
+        (k + 3, seen + 10 * half + rest)
+    end
+    function in_loop(k, seen)
+        for _ in 1:8
+            k, rest = divrem(k, 2)
+            seen = 10 * seen + rest
+            k == 0 && break
+        end
+        (k + 7, seen)
+    end
+    @testset "$update" for (update, go, expected) in ((:beside_copy!, beside_copy, ((14, 51), (17, 121))),
+            (:in_loop!, in_loop, ((7, 1101), (7, 1101111))))
+        inputs, outputs = (; k=11, r=(; half=0, rest=0), seen=0), (:k, :seen)
+        @test two_plain_calls(go, 11, 0) == expected
+        @test two_calls(UpdateSyntax.splits_on_paths, update, inputs, outputs) == expected
+        program = compile_state_transition(UpdateSyntax.splits_on_paths, update, inputs; outputs)
+        @test check_program(program) === program
     end
 end
 

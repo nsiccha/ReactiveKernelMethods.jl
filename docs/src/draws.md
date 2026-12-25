@@ -92,7 +92,7 @@ code("examples/random_draws.jl"; from=r"^@kernel tree_draws!", to=r"^end$")
 Each draw is one equation of the method, over ReactiveKernels' counter-based draws (Threefry2x32 with 20 rounds). Compiled Julia, JAX and C++ are generated from that one equation.
 
 - Uniform numbers, coins and indices have the same bits on every target.
-- Normal and exponential numbers can differ in the last places, where a target rounds `log`, `sqrt` or a fused multiply-add differently. Between compiled Julia and JAX on the same processor the largest difference measured is 4 units in the last place.
+- Normal and exponential numbers can differ in the last places, where a target rounds `log`, `sqrt` or a fused multiply-add differently. `test/random_draws.py` holds compiled Julia and JAX on the same processor to 8 units in the last place.
 - The draws are not the numbers that Julia's own generators give for a seed.
 
 ## A `Float32` method
@@ -116,7 +116,6 @@ typed = jax.random.wrap_key_data(jnp.asarray(np.array([bits >> 32, bits & 0xFFFF
 
 ## Limits
 
-- With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
 - With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. A step with a stream allocates nothing in compiled Julia, for a diagonal inverse mass and for a matrix.
 - A single draw is a 64-bit number whatever the method computes in. Convert a normal or an exponential number where a `Float32` value is needed: `oftype(x, randn(rng))`. Do not convert a uniform number this way. `oftype(x, rand(rng))` rounds to the nearest `Float32`, and every number from `1 - 2^-25` rounds to 1, so once in 2^25 draws the number is 1 and no longer inside (0, 1). Compare the 64-bit number as it is, as the samplers do, or take the number from a vector, `rand(rng, length(x))`, whose numbers are rounded toward zero and stay below 1.
 

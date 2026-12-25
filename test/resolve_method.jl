@@ -1162,6 +1162,43 @@ end
 @kernel always_true() = begin
     ok = true
 end
+@kernel flag_and_parts(k) = begin
+    flag = true
+    half = div(k, 2)
+    parts = divrem(k, 2)
+end
+
+# One result goes to several quantities, which take its parts, and several results go to one quantity as a tuple. A copy
+# of fields makes the scheduler follow the paths, where it asks of each quantity whether its value is a literal. Up to
+# 0.1.96, by reading, it asked one result for its second name there: a `BoundsError`.
+@testset "a call with another number of results than quantities, where the paths are followed" begin
+    graph = MethodGraph(Quantity.([:k, :a, :b, :kept]))
+    kernel(want) = PureKernel(flag_and_parts; have=(:k,), want)
+    function result(want, places)
+        method = MethodSpec(graph, Sequence(Transition(places, kernel(want), (:k,)), R.CopyFields((:kept,), (:a,))))
+        run_resolved(resolve_method(method; valid=(:k,), outputs=(places..., :kept)), 7)
+    end
+    @test result(:parts, (:a, :b)) == result((:parts,), (:a, :b)) == (3, 1, 3)
+    @test result((:flag, :half), (:a, :b)) == (true, 3, true)
+    @test result((:flag, :half), (:a,)) == ((true, 3), (true, 3))
+    # A quantity holds a literal only where each quantity has a result of its own.
+    literals(want, count) = Any[R._literal_bool(kernel(want), i, count) for i in 1:count]
+    @test literals((:flag, :half), 2) == Any[true, nothing]
+    @test all(isnothing, [literals((:flag, :half), 1); literals(:parts, 2); literals((:parts,), 2)])
+    # Two branches on one Boolean, as above: no path needs `v` computed again in the second. The scheduler asks the strict
+    # check, which has to answer beside such a call too. Up to 0.1.96, by reading, the check stopped at the call, `v` was
+    # computed twice and `program_notes` said nothing.
+    log, evaluated = [], []
+    step = traced(log, :step, (y, v) -> y + v)
+    double = traced_pure(evaluated, :v, PureKernel(double_value; have=(:x,), want=:result))
+    branched = MethodGraph([Quantity.([:x, :y, :c, :a, :b]); Quantity(:v, (:x,), double)])
+    twice = Sequence(Transition((:a, :b), kernel(:parts), (:x,)), Choose(:c, Materialize(:v), Sequence()),
+        Choose(:c, Transition(:y, step, (:y, :v)), Sequence()))
+    program = differential(MethodSpec(branched, twice), (x=7, y=0, c=true), (:y, :a, :b), log)
+    @test length(evaluated) == 2                            # once by the method, once by the program
+    @test check_program(program; strict=true) === program
+    @test isempty(program_notes(program))
+end
 
 @testset "constant Choose folding and cascade dead-publish elimination" begin
     log = []

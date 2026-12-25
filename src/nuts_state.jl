@@ -198,7 +198,8 @@ Base.@nospecializeinfer function _first_built(b::_NUTSBuild, @nospecialize(added
         catch err
             err isa Union{ArgumentError,DimensionMismatch} && words != tied && continue
             err isa DimensionMismatch && any(x -> x isa AbstractArray, values(added)) || rethrow()
-            throw(ArgumentError(_sizes_apart(_unfit_said(source.layouts.rules, source, err.msg), added, declared)))
+            unfit = _unfit_said(source, source.layouts.rules, source.layouts.values, err.msg)
+            throw(ArgumentError(_sizes_apart(unfit, added, declared)))
         end
     end
 end
@@ -244,7 +245,7 @@ function _second_layouts(b::_NUTSBuild, source::MethodSource, here::NamedTuple, 
             return _layouts_at(source, other), pairs, held
         catch err
             err isa Union{ArgumentError,DimensionMismatch} || rethrow()
-            isnothing(refused) && (refused = _unfit_said(source.layouts.asked, other, err.msg))
+            isnothing(refused) && (refused = _unfit_said(source, source.layouts.asked, other.layouts.values, err.msg))
         end
     end
     throw(ArgumentError(_one_size_only(refused, here, declared)))
@@ -276,9 +277,10 @@ function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
 end
 _has_array(@nospecialize(x)) = x isa AbstractArray || x isa Union{Tuple,NamedTuple} && any(_has_array, Tuple(x))
 
-# The equation that does not fit, for a refusal. Where none shows its text, `said` is what stopped the build.
-function _unfit_said(rules, source, said)
-    text = _unfit_equation(rules, source.layouts.values)
+# The equation of `source` that does not fit the examples `values`, for a refusal. Where none shows its text, `said` is
+# what stopped the build.
+function _unfit_said(source, rules, values, said)
+    text = _unfit_equation(source, rules, values)
     isnothing(text) ? "a text of an extension ($said)" : "`$text`"
 end
 # The example that a NUTS method is built at, with the numbers that the caller gave and what `axes` says. Where the
@@ -1078,12 +1080,20 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     _all_values(method, values, inputs, nuts_outputs(method))
 end
 
-"""Initialize the interpreter. Supplying logdensity and gradient reuses both."""
+"""
+Initialize the interpreter. Supplying logdensity and gradient reuses both. The
+state keeps its own copy of the gradient, which may be an array that the target
+fills again at its next call.
+"""
 function reactive_nuts_state(method::MethodSpec; logdensity=nothing, gradient=nothing, kwargs...)
     # The interpreter's state holds a value for every source, so it asks for
     # every input that an extension added, also for one that only an equation
     # reads, which the prototypes do not ask for.
     inputs = _nuts_sources(method, logdensity !== nothing)
+    # A known gradient may be the target's own array. The state keeps its own copy of what the target returns
+    # to it (`_kept`, state.jl), and so of what a caller hands it in place of that. The copy is made here and
+    # not in `reactive_nuts_prototypes`, whose values a compiled entry copies for itself.
+    gradient = _mapped_own(gradient)
     values = _with_added(reactive_nuts_prototypes(method; logdensity, gradient, kwargs...), inputs)
     MethodState(method.graph; (n => getproperty(values, n) for n in inputs)...)
 end
