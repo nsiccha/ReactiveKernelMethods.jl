@@ -18,9 +18,9 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="4b6d4498e8596b4cd814eef919bac910d2c8a361"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
-    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="94ba74162f54d1fbe55d26ff72bfb14479179f1c"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
 Pkg.add(url="https://github.com/nsiccha/ReactiveKernelMethods.jl.git")
@@ -75,7 +75,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.267 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.344 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -308,7 +308,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.267 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.344 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.

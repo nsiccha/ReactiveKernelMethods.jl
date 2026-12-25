@@ -20,9 +20,9 @@ julia = "1.10"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "4b6d4498e8596b4cd814eef919bac910d2c8a361"}
 SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687ea8c7634c3d89431e7c5b2aba017191"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "94ba74162f54d1fbe55d26ff72bfb14479179f1c"}
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
