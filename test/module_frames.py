@@ -7,6 +7,10 @@ level, ``bind``, and everything else stands inside it: a kernel whose text the
 module keeps as a function of its own stands in ``_build_kernel_<name>``. So a
 frame is named with every function that holds its statement, the outermost
 first, and the last of them names the kernel.
+
+A function holds the statements of its body. Its ``def`` line, its decorators
+and the defaults of its arguments run in what holds the function, and are named
+with that.
 """
 import ast
 import traceback
@@ -15,14 +19,24 @@ from pathlib import Path
 _HOLDERS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
+def _first_line(statement):
+    """The first line of a statement: that of its first decorator, where it has one."""
+    return min([statement.lineno, *(decorator.lineno for decorator in getattr(statement, "decorator_list", ()))])
+
+
 def holders(source):
-    """The functions and classes of a module's text, at every depth: first line, last line and name of each, by first line."""
-    return sorted((node.lineno, node.end_lineno, node.name) for node in ast.walk(ast.parse(source))
-                  if isinstance(node, _HOLDERS))
+    """The functions and classes of a module's text, at every depth: the first line of the body, the last line and the name of each.
+
+    An outer one stands before those it holds. A function written on one line
+    has that line, with its ``def``.
+    """
+    found = [(_first_line(node.body[0]), node.end_lineno, node.name) for node in ast.walk(ast.parse(source))
+             if isinstance(node, _HOLDERS)]
+    return sorted(found, key=lambda held: (held[0], -held[1]))
 
 
 def holder(held, line):
-    """The functions and classes whose text holds ``line``, the outermost first, joined by " > "; of none, the module's top level."""
+    """The functions and classes whose body holds ``line``, the outermost first, joined by " > "; of none, the module's top level."""
     return " > ".join(name for first, last, name in held if first <= line <= last) or "the module's top level"
 
 
