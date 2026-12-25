@@ -257,9 +257,9 @@ vectors_only(q::Vector{Float64}, c::Vector{Float64}) = inside(q, c)
 
     # So does a chain that keeps its point: this method gives the point a new
     # array at every pass and writes into none, so the first run has changed
-    # nothing that the chain keeps. A method that writes a kept array one slice
-    # at a time ends its first call with `KeptChanged` instead. No method of
-    # this file is one, and that sentence of `transition!` has no test yet.
+    # nothing that the chain keeps. A method that updates a kept array in place,
+    # slice by slice, ends its first call with `KeptChanged` instead. No method
+    # of this file is one, and that sentence of `transition!` has no test yet.
     staying = prepare(; keep=POINT)
     foreach(n -> keep!(staying, n, climbing()[n]), POINT)
     moving_only = (; control=CONTROL, step_size=climbing().step_size, steps=climbing().steps)

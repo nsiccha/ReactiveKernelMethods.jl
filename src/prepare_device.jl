@@ -338,9 +338,10 @@ that is a result of its chain wherever it runs, which the method can act on.
 **Code that needs Julia's own arrays**, as a function that is only for a `Vector`
 does, is found by the first call with ordinary arrays and no `backend`, and the
 chain then starts again with copies. Where the chains keep an array that the
-method writes into, one slice at a time, that call cannot start again: it ends
+method updates in place, slice by slice, that call cannot start again: it ends
 with `ReactiveKernels.ProceduresDevice.KeptChanged`. Set what the chains keep
-again with `keep!`, and the next call runs.
+again with `keep!`, and the next call runs. ReactiveKernels writes a slice
+update in place wherever that gives the same results.
 """
 function transition!(device::DeviceWorkspace, results::NamedTuple, inputs::NamedTuple)
     isempty(device.unset) || throw(ArgumentError(

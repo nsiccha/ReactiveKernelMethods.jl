@@ -53,7 +53,7 @@ this file. An entry that breaks something a dependant relies on says
     that is a result wherever the chain runs.
   - With ordinary arrays and no back end, a function in `bindings` that is only
     for a `Vector` gets copies, which every call allocates. A method that
-    writes one slice at a time into an array that the chains keep ends its
+    updates in place, slice by slice, an array that the chains keep ends its
     first such call with ReactiveKernels' `KeptChanged`: set what they keep
     again with `keep!`.
 
