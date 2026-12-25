@@ -69,9 +69,9 @@ struct _SourceLayouts
     rows::Dict{Symbol,Any}      # the names that are given a transposed vector, with Julia's own row (`_Row`)
     asked::Vector{_LayoutRule}  # the rules that have been asked, for other examples (`_layouts_at`)
     handed::Vector{Any}         # the names that took an example without a rule, each `name => function` (`_hand_example!`)
-    # What an update had a copy of where it copies onto the whole of an argument, and the build did not know whether the
-    # value is a named tuple: the quantity, the update and the argument (`_check_copied_onto`).
-    copied::Vector{Tuple{Symbol,Symbol,Symbol}}
+    # What an update had a copy of where it writes the whole of an argument, and the build did not know whether the value is
+    # a named tuple: the quantity, the update, the argument, and how the update writes it (`_check_copied_onto`).
+    copied::Vector{Tuple{Symbol,Symbol,Symbol,Symbol}}
     # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
     # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
     unsure::Dict{Symbol,Symbol}
@@ -80,7 +80,7 @@ struct _SourceLayouts
     owned::Dict{Symbol,_OwnedCopy}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
-    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol}[],
+    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol,Symbol}[],
     Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
 
 struct _SourcePorts

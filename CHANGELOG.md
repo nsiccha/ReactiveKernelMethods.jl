@@ -2817,7 +2817,41 @@ text had two results, by whether `hints` named the caller's quantity.
   - What to change: give the new value a name of its own, as in
     `mine = (; r..., mu=0.0)`. No text has the form, as in the point above on
     the draw.
-- **Breaking: the same line in a free update is refused too.** A free
+- **Breaking: `r = step(r)` is refused where the build did not know at the
+  call that the argument `r` is a named tuple.** With
+
+  ```julia
+  moved!(r) = begin
+      r = moments_of(r.mu)
+      out = r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `moved!(made)` writes `made` where `hints` says
+  its fields. Without `hints`, by reading its source, 0.1.96 held the argument
+  in a copy: the line wrote the copy, and `made` stayed as it was without a
+  word. The build cannot tell at the call whether `made` is a number, for
+  which the copy is right. It knows at its end, and refuses the text then:
+  "`moved!` gives another value to its argument `r`, which was told `made`.
+  That is a named tuple with the fields (:mu, :n), and the build did not know
+  them where the update was called, so `r` would be a copy, and the caller's
+  value would stay as it is. Say which fields `made` has with `hints`, as in
+  `hints=(; made=(; field=0.0))`, or give the new value a name of its own".
+  - The same for each line that gives the name another value and writes no
+    named tuple itself: `r = other`, a line under a condition, and one behind
+    a line that has found the fields, as in `copy!(stats, a)` and `a = b`. The
+    same where the call leaves the argument out and its default names the
+    value.
+  - In a free update such a line is refused with `hints` too, since the update
+    has the name to itself. Without `hints` it was built. Now it is refused in
+    both, and the words name `copy!(r, ...)` and `r.field = value` besides.
+  - `r = 2 * r` for a number or an array changes a copy, as before, with
+    `hints` and without. A line in an arm that the build leaves out is not
+    asked. Nor is a method without `!`, which changes nothing that it is given.
+  - No text has the form. The assignments to the name of an argument outside
+    the tests are the 14 that are counted at the end of this section, and all
+    assign numbers.
+- **Breaking: `r = (; mu=0.0, n=r.n)` in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's
   named tuple refuses the line for one whose fields the build knows. Where it knows none, the

@@ -869,7 +869,7 @@ Base.@nospecializeinfer function _hands_unknown!(s, @nospecialize(f), formals::D
     _ask_fields!(s.source, slot) && return _writes_told(s, f, formals, handed, name, slot)
     # Nobody else holds what the call itself made, but for a default that names the argument which was given it.
     how === :drawn || isnothing(s.source.layouts) || haskey(formals, name) && _made_by_call(s.source.build.frame, slot) ||
-        push!(s.source.layouts.copied, (slot, f.name, name))
+        push!(s.source.layouts.copied, (slot, f.name, name, :copied))
     false
 end
 
@@ -1177,7 +1177,7 @@ Base.@nospecializeinfer function _kernel_onto!(s, @nospecialize(dest))
     if isnothing(own) || !isnothing(_whole_type(ctx, dest))
         _check_owned_write(ctx, dest)
     elseif own.since == typemax(Int)
-        push!(ctx.layouts.copied, (dest, own.method, own.name))
+        push!(ctx.layouts.copied, (dest, own.method, own.name, :copied))
     end
     dest
 end
@@ -1202,6 +1202,27 @@ Base.@nospecializeinfer function _keep_unsure_default!(s, @nospecialize(f), name
         end
     end
     nothing
+end
+# The arguments of `f` that hold such a copy, each with its quantity, before the body is built.
+Base.@nospecializeinfer function _unsure_copies(s, @nospecialize(f::_KernelRoutine), arguments)
+    held, layouts = Pair{Symbol,Symbol}[], s.source.layouts
+    isnothing(layouts) && return held
+    for names in (_julia_names(f.positional), _julia_names(f.keywords)), name in names
+        slot = get(arguments, name, nothing)
+        slot isa Symbol && haskey(layouts.unsure, slot) && push!(held, name => slot)
+    end
+    held
+end
+# Notes each of them to which a line of `body` gives another value, as `r = step(r)` does. A number and an array are a copy
+# of the update's own there. Whether the caller holds a named tuple, the end of the build knows (`_check_copied_onto`). The
+# body is read as it was built, so a line in an arm that the build left out is not among them.
+Base.@nospecializeinfer function _note_given!(s, @nospecialize(f::_KernelRoutine), held::Vector{Pair{Symbol,Symbol}}, body)
+    layouts, given = s.source.layouts, Set{Symbol}()
+    _each_write(n -> push!(given, n), body)
+    _each_copy((n, _) -> push!(given, n), body)
+    for (name, slot) in held
+        slot in given && push!(layouts.copied, (layouts.unsure[slot], f.name, name, name in f.locals ? :free : :given))
+    end
 end
 # A method of a state without `!` changes nothing but the streams that it draws from, and that is checked by
 # what its call can write and not by the name. A draw is no change that the name has to tell: `rand(rng)` of
@@ -1421,12 +1442,14 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             scope.arguments[name] = prelude[at].destination
         end
     end
+    held = _unsure_copies(s, f, scope.arguments)
     _kernel_enter!(s, f)
     body = try
         f.build(scope)
     finally
         pop!(s.active)
     end
+    isempty(held) || _note_given!(s, f, held, body)
     for (name, slot, _) in read_first
         scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
     end
