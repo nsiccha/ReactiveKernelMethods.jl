@@ -2924,6 +2924,48 @@ function _kr_check_own(name, body, arguments, added, returns, line)
     end
     open
 end
+# A method without `!` owns the names that it assigns. One that assigns a name which the state carries would leave the
+# state's value as it is and go on with its own, which is what a forgotten `!` looks like, so the definition is
+# refused. `carried` has the inputs of the state and the names that its equations give, each with what it is. A name
+# that only methods with `!` give is not among them: two methods may use one working name, and the changelog says what
+# to look for. `text` is the author's, `owned` are the names that the method owns, and `arguments` are its own already.
+function _kr_check_carried(name, text, carried, owned, arguments, line)
+    isempty(carried) && return
+    found = _kr_carried_assignment(Ref(line), text, n -> haskey(carried,n) && n in owned && n ∉ arguments)
+    isnothing(found) && return
+    n, place = first(found), _kr_place(last(found))
+    throw(ArgumentError("the method `$name` assigns `$n`$(isempty(place) ? "" : " (at $place)"), which is $(carried[n]). " *
+        "A method without `!` owns every name that it assigns, so the state's `$n` would stay as it is. Name the method " *
+        "`$(name)!` if it is to set that one. Or give the method's own value another name"))
+end
+# The first assignment in the author's text `x` of a name that `counts` takes, as the name => its line, or `nothing`. A
+# name is assigned by `=` and by an update as `+=`, also as a part of a tuple on the left. `v .= w` and an entry or a
+# field on the left write, and assign no name. The variable of a `for` is the loop's, and what a closure or a generator
+# assigns is its own.
+function _kr_carried_assignment(line::Base.RefValue{LineNumberNode}, x, counts)
+    x isa LineNumberNode && (line[] = x)
+    x isa Expr && x.head ∉ (:->,:generator,:quote,:function) || return nothing
+    x.head === :macrocall && first(x.args) === Symbol("@__dot__") && return nothing
+    if x.head === :(=) || haskey(_kr_updates,x.head)
+        _kr_method(x) && return nothing
+        name = _kr_target_name(first(x.args),counts)
+        isnothing(name) || return name => line[]
+    end
+    for a in (x.head in (:for,:let) ? x.args[2:end] : x.args)
+        found = _kr_carried_assignment(line,a,counts)
+        isnothing(found) || return found
+    end
+    nothing
+end
+function _kr_target_name(t, counts)
+    t isa Symbol && return counts(t) ? t : nothing
+    Meta.isexpr(t,(:tuple,:parameters)) || return nothing
+    for part in t.args
+        name = _kr_target_name(part,counts)
+        isnothing(name) || return name
+    end
+    nothing
+end
 # Where a read stands: the names that an assignment may have reached, and those that one has reached on every path.
 struct _OwnReached
     some::Set{Symbol}
@@ -3033,7 +3075,8 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
     nothing
 end
 
-function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
+function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}(),
+        carried=Dict{Symbol,String}())
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -3052,6 +3095,8 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     # without `!` owns every name it assigns, as a free routine does (`_kr_owns`).
     open = own ? _kr_check_own(name, body, [pos;kw], added, returns, line) : Pair{Symbol,String}[]
     owned = own ? Tuple(setdiff(locals, added)) : nothing
+    # A read before the assignment has its own words, so it is asked first.
+    own && _kr_check_carried(name, authored, carried, owned, [pos;kw], line)
     # It changes nothing that it is given, and that is asked of the arguments it assigns or writes into.
     own_arguments = own ? Tuple(n for n in unique(locals) if n in pos || n in kw) : ()
     written = own ? Tuple(_kr_written_arguments!(Symbol[],body,[pos;kw])) : ()
@@ -3142,14 +3187,17 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
     and that is none of its arguments is a field of the state.
   - A method without `!` returns its value and changes nothing but a stream
     that it draws from, as `rand(rng)` does. The names it assigns are its own
-    for the whole body, one set for each call, also where the state has a
-    value of that name. It cannot read one before it assigns it. One that
-    writes a field of the state, an entry of an argument or a field of a
-    stream is refused, also where a routine that it calls does it, and so is
-    one that assigns the name of an argument that holds a stream or another
-    named tuple. A call of it that stands alone as a statement is refused
-    where it changes nothing, and where the method assigns a name that the
-    state has: the state's value of that name stays as it is.
+    for the whole body, one set for each call. One that assigns an input of
+    the state, or a name that an equation of the state gives, is refused where
+    it is defined: the state's value would stay as it is. A name that only
+    methods with `!` give may be the method's own too. It cannot read one of
+    its names before it assigns it. One that writes a field of the state, an
+    entry of an argument or a field of a stream is refused, also where a
+    routine that it calls does it, and so is one that assigns the name of an
+    argument that holds a stream or another named tuple. A call of it that
+    stands alone as a statement is refused where it changes nothing, and
+    where the method assigns a name that the state has: the state's value of
+    that name stays as it is.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
 - **Any other definition is a kernel of ReactiveKernels**, as under
@@ -3219,9 +3267,12 @@ macro kernel(given)
     # A method without `!` owns the names it assigns and changes nothing. One that a text puts in place of another
     # state's writes what that one may (`_kr_owns`).
     layered = first.(replaces)
-    table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; named(x)...,single,own=_kr_owns(x,layered))) for x in defs)...))
     inputs = (pos...,keywords...)
+    # What the state carries whoever is called: such a method assigns none of these names (`_kr_check_carried`).
+    carried = Dict{Symbol,String}(n => "an input of the state" for n in inputs)
+    foreach(n -> carried[n] = "given by an equation of the state",_state_fields(equations,(),inputs))
+    table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
+        _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered))) for x in defs)...))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records([last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
     fields = _state_fields(equations,defs,inputs,layered)

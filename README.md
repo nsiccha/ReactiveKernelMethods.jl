@@ -185,15 +185,18 @@ and a method's name says what the method does:
   assigns and that is none of its arguments is a field of the state.
 - **A method without `!` returns its value and changes nothing but a stream
   that it draws from.** It can hold a loop. The names it assigns are its own,
-  as in a function of Julia: one set for each call, for the whole body, also
-  where the state has a value of that name. A read of such a name before its
-  first assignment is refused. So is a method that writes a field of the
-  state, an entry of an argument (`v[1] = x`) or a field of a stream
-  (`rng.counter = 0`), also through a routine it calls, and one that assigns
-  the name of an argument that holds a stream or another named tuple: a new
-  value takes a name of its own, as in `mine = (; r..., counter=0)`. It may
-  draw, `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call of
-  such a method that stands alone as a statement and changes nothing, no
+  as in a function of Julia: one set for each call, for the whole body. None
+  of them is an input of the state or a name that one of its equations gives:
+  the state's value would stay as it is, so such a definition is refused, in
+  words that name both ways out. A name that only methods with `!` give may
+  be the method's own too, and the state's value of it stays. A read of such
+  a name before its first assignment is refused. So is a method that writes a
+  field of the state, an entry of an argument (`v[1] = x`) or a field of a
+  stream (`rng.counter = 0`), also through a routine it calls, and one that
+  assigns the name of an argument that holds a stream or another named tuple:
+  a new value takes a name of its own, as in `mine = (; r..., counter=0)`. It
+  may draw, `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call
+  of such a method that stands alone as a statement and changes nothing, no
   stream either, is refused: use what it returns, or give the method a name
   with `!`. So is one that stands alone while the method assigns a name that
   the state has.

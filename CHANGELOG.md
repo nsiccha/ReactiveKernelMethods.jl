@@ -15,8 +15,8 @@ this file. An entry that breaks something a dependant relies on says
 
 - **Breaking: a name that a method of a state without `!` assigns is the
   method's own, and no field of the state.** Each call has a set of its own,
-  for the whole body, also where the state has a value of that name, as in a
-  function of Julia. Up to 0.1.96 such a name was a field of the state: a
+  for the whole body, as in a function of Julia. Up to 0.1.96 such a name was
+  a field of the state: a
   call left its value there, two methods that assigned one name shared it,
   and one method called with a vector and with a matrix was refused
   ("inconsistent sampler layout"). Such a method is built now.
@@ -26,11 +26,40 @@ this file. An entry that breaks something a dependant relies on says
     the method returns and what the state has. A name that the method assigns
     and does not return is refused as an output, in words that name both ways
     out. Among the sources of a method such a name has the form
-    `#method_<number>_name` and is scratch. An input of the state with that
-    name is another value.
+    `#method_<number>_name` and is scratch. A field of the state with that
+    name, which only methods with `!` give, is another value.
   - **Refused where the definition is read:** a method without `!` that reads
     such a name before it assigns it. `a = a + 1` there read the state's `a`
     and wrote it up to 0.1.96.
+  - **Breaking, and refused where the definition is read:** a method without
+    `!` that assigns an input of its state, or a name that one of the state's
+    equations gives, as `best` here:
+
+    ```julia
+    @kernel search(x, best) = begin
+        reset() = begin
+            best = x
+        end
+        step!() = begin
+            x = x + best
+        end
+    end
+    ```
+
+    Up to 0.1.96 the assignment set the state's `best`. Under the rule above
+    the name would be the method's own and the state's `best` would stay,
+    which is what a forgotten `!` looks like. The refusal names the method,
+    the name, the line, and both ways out: name the method with `!`, or give
+    its own value another name.
+    - **Not counted:** an argument of the method, the variable of a `for`, and
+      a name inside an anonymous function or a generator. These are the
+      method's already, whatever the state has under the name.
+    - **Not refused:** a name that only methods with `!` of the state assign.
+      Two methods may use one working name, as `rows` or `d`. Of the 57
+      methods without `!` in this package's source, none assigns an input or
+      a name that an equation gives, and 12 share a working name with a method
+      with `!`. For what to look for there, see "Not refused, and it can give
+      other numbers" below.
   - **Breaking, and refused where the method is built:** a method without `!`
     that assigns such a name on some paths only and reads it on another, as in
 
@@ -58,7 +87,8 @@ this file. An entry that breaks something a dependant relies on says
       such path. An argument that holds a number or an array has the caller's
       value on every path, and may be assigned on some.
   - **Breaking, and refused where the call is built:** a call of such a method
-    that stands alone as a statement and changes nothing, as `reset()` here:
+    that stands alone as a statement and changes nothing, as `reset()` here,
+    where only methods with `!` give the state's `best`:
 
     ```julia
     reset() = begin
@@ -94,11 +124,12 @@ this file. An entry that breaks something a dependant relies on says
       function of the module is taken for pure. If one prints, give the call a
       name, as in `shown = note(x)`: then it is built.
   - **Not refused, and it can give other numbers:** `y = both()`, where
-    `both` returns a value and also assigns a name of the state, as in
-    `best = x`. The state's `best` was set by that call up to 0.1.96, and
-    now it stays. **What to look for:** a method
-    without `!` that assigns a name which the state has. If it is to set it,
-    give the method a name with `!`.
+    `both` returns a value and also assigns a name that only methods with `!`
+    of the state give, as in `best = x`. The state's `best` was set by that
+    call up to 0.1.96, and now it stays. **What to look for:** a method
+    without `!` that assigns such a name, where a method with `!` reads the
+    name after the call or a caller asks for it as an output. If the method
+    is to set it, give the method a name with `!`.
   - **Refused where the call is built:** a method without `!` that writes a
     field of the state, or an entry of a field or of an argument
     (`v[1] = x`). So is one that writes any of these, or a stream that it is

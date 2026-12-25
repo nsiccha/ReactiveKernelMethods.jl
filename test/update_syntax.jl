@@ -2102,8 +2102,9 @@ end
 
 # ---- a method without `!` owns the names that it assigns -------------------
 # `shifted` is called with a vector and with a matrix, so its `moved` has a shape for each call. `doubled` has
-# a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number.
-@kernel own_names(v, w, total) = begin
+# a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number. Only a method with
+# `!` gives the state's: were `total` an input, or given by an equation, `doubled` would be refused where it is defined.
+@kernel own_names(v, w) = begin
     shifted(u) = begin
         moved = u .+ 1
         return moved
@@ -2112,6 +2113,9 @@ end
         moved = 2 .* u
         total = moved .+ moved
         return total
+    end
+    settle!() = begin
+        total = sum(w)
     end
     two_shapes!() = begin
         v = shifted(v)
@@ -2293,8 +2297,12 @@ end
 end
 
 # Calls that stand alone as a statement. A method without `!` owns every name that it assigns, so all that such a call
-# can change is a stream that it draws from.
-@kernel chances(rng, seen) = begin
+# can change is a stream that it draws from. Only a method with `!` gives the `seen` of these two states: were it an
+# input, the methods without `!` that assign it would be refused where they are defined.
+@kernel chances(rng) = begin
+    sight!() = begin
+        seen = rand(rng)
+    end
     step() = begin
         coin = rand(rng)
         return coin
@@ -2312,8 +2320,11 @@ twice_of(x) = 2x
     act(t.v)
     t.y += 1
 end
-@kernel lone_calls(y, v, rng, seen) = begin
-    inner = chances(; rng, seen)
+@kernel lone_calls(y, v, rng) = begin
+    inner = chances(; rng)
+    see!() = begin
+        seen = y
+    end
     dotted(x) = 2 .* x
     dotted!() = begin
         dotted(v)
@@ -5468,8 +5479,76 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     return n
                 end
             end)),
+        # A method without `!` that assigns a name which the state carries: the state's value would stay as it is, and
+        # the method would go on with its own. Up to 0.1.96 the assignment set the state's.
+        "an input assigned by a method without `!`" => (r"the method `reset` assigns `best` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
+            r"which is an input of the state\. A method without `!` owns every name that it assigns, so the state's `best` " *
+            r"would stay as it is\. Name the method `reset!` if it is to set that one\. Or give the method's own value another name",
+            :(@kernel keeps_best(x, best) = begin
+                reset() = begin
+                    best = x
+                end
+                step!() = begin
+                    x = x + best
+                end
+            end)),
+        "a name that an equation gives" => (r"the method `again` assigns `twice` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
+            r"which is given by an equation of the state\. A method without `!` owns every name that it assigns, so the " *
+            r"state's `twice` would stay as it is\. Name the method `again!` if it is to set that one",
+            :(@kernel keeps_twice(x) = begin
+                twice = 2 * x
+                again() = begin
+                    twice = 4 * x
+                    return twice
+                end
+                go!() = begin
+                    x = again() + twice
+                end
+            end)),
+        "a part of a tuple on the left" => (r"the method `ends` assigns `high` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
+            r"which is an input of the state",
+            :(@kernel keeps_ends(x, high) = begin
+                ends() = begin
+                    low, high = x - 1, x + 1
+                    return low + high
+                end
+                go!() = begin
+                    x = ends() + high
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
+    end
+    # An argument is the method's own already, also where it has the name of an input.
+    @test macroexpand(S, :(@kernel argument_named_as_input(x, seen) = begin
+        wobbled(seen) = begin
+            seen += 1
+            return seen
+        end
+        go!() = begin
+            x = wobbled(x)
+        end
+    end)) isa Expr
+    # What the refusal takes for an assignment in the author's text, and the line that it names.
+    @testset "the names that the text of a method assigns" begin
+        assigned(text) = ReactiveKernelMethods._kr_carried_assignment(Ref(LineNumberNode(1, :here)), text, in((:a, :b)))
+        @testset "`$text` assigns `$name`" for (text, name) in (:(a = 1) => :a, :(c = a = 1) => :a, :(b += 1) => :b,
+                :(b .*= 2) => :b, :((c, b) = pair) => :b, :((; c, a) = record) => :a, :(if c; b = 1; end) => :b,
+                :(for c in 1:3; a = c; end) => :a, :(@inbounds a = c) => :a)
+            @test first(assigned(text)) === name
+        end
+        # The variable of a `for` is the loop's, and a closure or a generator has names of its own. An entry, a field,
+        # `.=` and `@.` write: the build refuses that write where the method is called.
+        @testset "`$text` assigns none" for text in (:(for a in 1:3; c = a; end), :(c = map(x -> (a = x; a), v)),
+                :(c = sum(a for a in v)), :(c = [b for b in v]), :(a[1] = 2), :(a.field = 2), :(a .= c), :(@. a = c),
+                :(c = f(v; a=1)), :(c = (; a=1, b=2)), :(a(x) = 2x), :(let a = 1; c = a; end))
+            @test isnothing(assigned(text))
+        end
+        line = last(assigned(quote
+            c = 1
+            a = c
+        end))
+        @test line isa LineNumberNode && occursin("update_syntax.jl", String(line.file))
     end
     # A call that stands alone and changes nothing. Up to the version before, the names that such a method assigns were the
     # state's, and the call set them.
