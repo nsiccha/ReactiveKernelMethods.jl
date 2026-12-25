@@ -196,6 +196,9 @@ fields only in the call that begins a transition. So the list has every
 field that a leaf builds on, as a count or a largest value: the caller gives
 the first call its value from the prototypes and every later call what the
 call before returned for it, as it carries the tree.
+
+The list is kept with its schedule, as [`nuts_inputs`](@ref) says: what a
+kept list keeps alive, how many are kept, and the lock around them.
 """
 nuts_advance_inputs(method::MethodSpec; outputs=nuts_advance_outputs(method)) =
     (_advance_rule(method); _nuts_entry(method, Tuple(outputs), true))

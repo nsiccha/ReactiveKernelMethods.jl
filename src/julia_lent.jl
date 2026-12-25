@@ -72,6 +72,12 @@ mutable struct _JuliaLent
     unread::Bool
 end
 
+# A store's slot where its quantity has no storage: no array is in what it
+# holds. The emitter writes the value `nothing` there (`_julia_writes!`, put
+# into the store's code as it is), and code that is written out or read back
+# from a text has the name.
+_julia_no_slot(@nospecialize(slot)) = slot === nothing || slot === :nothing
+
 # `:keep` and `:results` ask, `:own` is the copy before a call, `:store` is a
 # store that asks nothing.
 function _julia_lent_site(@nospecialize(x))
@@ -136,16 +142,16 @@ function _julia_lent_value!(s::_JuliaLent, @nospecialize(x))
         lends = _julia_lent_in(x.args[3], s)
         if site === :keep
             # Without a slot nothing is kept, and the value is given as it is.
-            x.args[2] === :nothing || return _julia_lent_note!(s, x, lends)
+            _julia_no_slot(x.args[2]) || return _julia_lent_note!(s, x, lends)
             _julia_lent_note!(s, x, false)
         elseif site === :results
             slots = x.args[2]
-            _julia_lent_note!(s, x, lends && !(Meta.isexpr(slots, :tuple) && all(==(:nothing), slots.args)))
+            _julia_lent_note!(s, x, lends && !(Meta.isexpr(slots, :tuple) && all(_julia_no_slot, slots.args)))
         elseif site === :own
             # The name holds its own storage from here on.
             _julia_lent_note!(s, x, lends)
             return false
-        elseif x.args[1] === :_julia_store! && x.args[2] !== :nothing
+        elseif x.args[1] === :_julia_store! && !_julia_no_slot(x.args[2])
             # The slot, or with declared data the data's own array.
             return false
         end
@@ -184,7 +190,7 @@ function _julia_lent_assign!(s::_JuliaLent, @nospecialize(lhs), @nospecialize(rh
             # without a slot is as the call gave it.
             lends = _julia_lent_value!(s, rhs)
             asks = lends && _julia_lent_site(rhs) === :results
-            foreach((n, slot) -> _julia_lent_set!(s, n, slot === :nothing ? lends : asks), names, rhs.args[2].args)
+            foreach((n, slot) -> _julia_lent_set!(s, n, _julia_no_slot(slot) ? lends : asks), names, rhs.args[2].args)
         else
             lends = _julia_lent_value!(s, rhs) | _julia_lent_in(rhs, s)
             foreach(n -> _julia_lent_set!(s, n, lends), names)

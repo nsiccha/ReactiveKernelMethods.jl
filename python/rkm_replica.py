@@ -12,8 +12,9 @@ import numpy as np
 from rkm_bundle import WarmupHMCBundle
 from rkm_checks import unchecked
 from rkm_jax import load_module
-from rkm_lanes import (COMMAND_BUFFER_ROWS, Commits, LaneExecutables, settle_quorums, _WAITING, _reference,
-                       _round_blocks, _verdict_report)
+from rkm_lanes import (COMMAND_BUFFER_ROWS, Commits, LaneExecutables, lane_axes, mapped_leaves, settle_quorums,
+                       shared_inputs, shared_leaves, stack_prepared, _WAITING, _reference, _round_blocks,
+                       _verdict_report)
 from rkm_nuts_random import momentum_and_tree
 from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import carry_arrays, carry_from_arrays, file_digest
@@ -108,8 +109,12 @@ def _local(bundle, data, q, control, metric, epsilon, beta, key):
     return position, (~jnp.isfinite(error)) | (error > 1000)
 
 
-def _sample_segments(bundle):
-    """Compile one bounded segment, vmapped over independent ladders of compatible fits."""
+def _sample_segments(bundle, data_axes=0):
+    """Compile one bounded segment, vmapped over independent ladders of compatible fits.
+
+    `data_axes` are the axes of the ladders' prepared inputs under that map:
+    `rkm_lanes.lane_axes`, with no axis at an input the fits share.
+    """
     levels, betas = bundle.levels, jnp.asarray(bundle.betas)
     lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
     edge_offsets = 2 * jnp.arange(levels // 2)
@@ -147,7 +152,21 @@ def _sample_segments(bundle):
         # join an ordinary chain's: the same emitted kernel sums them up.
         blocks = bundle.kernels.blocks(*blocks, events[0].T, events[1], width, start, bundle.draws, True)
         return (q, labels, blocks), events
-    return compiled(lanes(segment, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=9)
+    return compiled(lanes(segment, in_axes=(data_axes, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=9)
+
+
+def _batch_operations(bundle, trees, segment_draws):
+    """What a batch's fits share of their prepared inputs `trees`, and the batch's compiled operations.
+
+    Returns `shared` (`rkm_lanes.shared_leaves`), the lane operations of the
+    warm-up and the sampling segment. A prepared input that is equal in every
+    fit has no lane axis anywhere in the batch: not in the warm-up's lanes, not
+    in the ladders of a segment and not in the plan of the lanes' memory. A
+    lane's temperature, the last leaf of its inputs, always has one.
+    """
+    shared = shared_leaves(trees)
+    return (shared, LaneExecutables(bundle, segment_draws, shared=(*shared, False)),
+            _sample_segments(bundle, lane_axes(trees[0], shared)))
 
 
 # A cold chain's blocks, in the order of the emitted kernels' arguments
@@ -205,19 +224,26 @@ def _take(order, position, count, settled):
     return items, position
 
 
-def _lane_data(prepared, ids, fits):
+def _lane_data(prepared, ids, fits, shared=None):
+    """The prepared inputs of lanes that run the fits `fits`: a row for each lane, and a shared input once."""
     distinct, per_lane = np.unique(fits, return_inverse=True)
-    return jax.tree.map(lambda *xs: jnp.stack(xs)[per_lane], *(prepared[ids[i]] for i in distinct))
+    trees = [prepared[ids[i]] for i in distinct]
+    if shared is None:
+        shared = (False,) * len(jax.tree.leaves(trees[0]))
+    stacked, _ = stack_prepared(trees, shared)
+    return mapped_leaves(lambda x: x[per_lane], stacked, shared)
 
 
 def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, segment_draws, settled,
-                  progress, *, capacity=None, state=None):
+                  progress, *, capacity=None, state=None, shared=None):
     """Refill individual temperatures, but yield the original cold-chain admission groups.
 
     The caller judges each returned group and updates settled before requesting
     the next. Look-ahead work for a subsequently settled fit is discarded.
     `state`, a `_Calibration`, carries the rounds; `progress` runs after each
     round, when it is complete, and the run continues from a restored one.
+    `shared` names the prepared inputs that have no lane axis, as `executables`
+    were built with them (`_batch_operations`); without it every input has one.
     """
     if not ids:
         return
@@ -233,7 +259,9 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
     roots = jnp.stack([keys[i] for i in ids])
     warm_keys = unchecked(unchecked(lambda k: jax.random.split(jax.random.fold_in(k, 0), levels)))(roots)
     # The lanes' data follow from their slots.
-    data = None if s.states is None else (_lane_data(prepared, ids, s.slots[:, 0]), betas[s.slots[:, 2]])
+    # A lane's inputs are its fit's prepared inputs and its temperature.
+    lane_shared = None if shared is None else (*shared, False)
+    data = None if s.states is None else (_lane_data(prepared, ids, s.slots[:, 0], shared), betas[s.slots[:, 2]])
     rows = jnp.arange(len(s.slots))
     evaluations = jnp.asarray(bundle.segment_evaluations)
     while True:
@@ -260,7 +288,7 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
                 s.busy[take] = True
                 f, c, t = s.slots.T
                 if data is None or np.any(previous_fits != f[take]):
-                    fit_data = _lane_data(prepared, ids, f)
+                    fit_data = _lane_data(prepared, ids, f, shared)
                 else:
                     fit_data = data[0]
                 data = (fit_data, betas[t])
@@ -285,7 +313,7 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
             if s.sparse_rounds == 8:
                 take = np.r_[np.flatnonzero(s.busy), np.flatnonzero(~s.busy)[:width - count]]
                 s.states = _take_lanes(s.states, take)
-                data = _take_lanes(data, take)
+                data = mapped_leaves(lambda x: _take_lanes(x, take), data, lane_shared)
                 s.slots, s.busy = s.slots[take], s.busy[take]
                 rows = jnp.arange(width)
                 s.sparse_rounds = 0
@@ -349,11 +377,10 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
     settled = np.zeros(len(ids), bool)
     timing = dict(warmup=0., sampling=0., checkpoint=0.)
     if not ids:
-        return dict(traces=traces, outcomes=reports, rounds=0, timing=timing)
-    warmup = LaneExecutables(bundle, segment_draws)
-    sample = _sample_segments(bundle)
+        return dict(traces=traces, outcomes=reports, rounds=0, timing=timing, shared_inputs=[])
+    shared, warmup, sample = _batch_operations(bundle, [prepared[i] for i in ids], segment_draws)
     plan = replica_lane_plan(bundle, warmup, sample, prepared[ids[0]], initials[ids[0]], keys[ids[0]][0],
-                             lanes, len(ids), segment_draws)
+                             lanes, len(ids), segment_draws, shared=shared)
     if saved is None:
         if on_plan:
             on_plan(plan)
@@ -481,13 +508,13 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
 
     def sample_chunk(cohort, tuning, chunk):
         nonlocal count_rounds
-        data = jax.tree.map(lambda *a: jnp.stack(a), *(prepared[ids[f]] for f, _ in cohort))
+        data, _ = stack_prepared([prepared[ids[f]] for f, _ in cohort], shared)
         roots = jnp.stack([keys[ids[f]][c] for f, c in cohort])
         good_rows = np.flatnonzero(np.all(tuning["phase"] == 4, axis=1))
         active = [cohort[r] for r in good_rows]
         choose = lambda x: x[good_rows]
         control, metric, epsilon = (choose(tuning[k]) for k in ("control", "inverse_mass", "step_size"))
-        active_data = jax.tree.map(choose, data)
+        active_data = mapped_leaves(choose, data, shared)
         sampling_keys = unchecked(lambda k: jax.random.fold_in(k, 1))(choose(roots))
         size = len(active)
         while chunk["start"] < bundle.draws:
@@ -559,7 +586,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
     t0 = time.perf_counter()
     for cohort, tuning in _warm_cohorts(bundle, warmup, ids, prepared, initials, keys, lanes,
                                         segment_draws, settled, warm_progress, capacity=capacity,
-                                        state=calibration):
+                                        state=calibration, shared=shared):
         timing["warmup"] += time.perf_counter() - t0
         sampling = dict(cohort=cohort, tuning=tuning, row=0, chunk=None)
         sample_cohort()
@@ -570,4 +597,5 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         for c, report in enumerate(reports[i]):
             if report["started"]:
                 report.update(_verdict_report(bundle.module, verdicts[f, c]))
-    return dict(traces=traces, outcomes=reports, rounds=count_rounds, timing=timing)
+    return dict(traces=traces, outcomes=reports, rounds=count_rounds, timing=timing,
+                shared_inputs=shared_inputs(prepared[ids[0]], shared))

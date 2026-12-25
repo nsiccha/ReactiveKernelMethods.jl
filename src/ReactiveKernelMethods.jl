@@ -4,6 +4,7 @@ import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
 import MutatingFunctions
+import TOML
 import Treebars
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
@@ -22,12 +23,13 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES,
        CHAIN_SCORE_DEFAULTS, CHAIN_VERDICT_DEFAULTS
 export centering_kernels, brm_centering_kernels
+export export_brm_method
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export random_stream, draws_from
 export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
-export prepare_julia, transition!, julia_expr, bind_julia_oracle
+export prepare_julia, transition!, julia_expr, bind_julia_oracle, specialize_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
@@ -43,7 +45,7 @@ export nuts_variates_kernel
 export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes,
        nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state,
     dual_averaging_settings, dual_averaging_start, dual_averaging_restart, dual_averaging_update,
-    dual_averaging_update_used, dual_averaging_averaged_step_size, nuts_step_size_search_method,
+    dual_averaging_update_used, nuts_step_size_search_method,
     nuts_step_size_search_inputs, nuts_step_size_search_locals, nuts_step_size_search_outputs,
     nuts_step_size_search_prototypes, nuts_step_size_search_cpp_source, nuts_step_size_search_cpp_header,
     nuts_variates, nuts_variates_cpp_source, nuts_variates_cpp_header,
@@ -135,13 +137,18 @@ include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
-function brm_centering_kernels end
+include("package_extensions.jl")
 
-# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl).
-# The hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
+# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl),
+# and one of a function whose methods a package extension holds says which packages to load
+# (package_extensions.jl).
+# Each hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
 # into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
 # another package takes every compiled caller of that out of this package's image.
-__init__() = Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
+function __init__()
+    Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
+    Base.invokelatest(Base.Experimental.register_error_hint, _package_extension_error_hint, MethodError)
+end
 
 include("precompile.jl")
 

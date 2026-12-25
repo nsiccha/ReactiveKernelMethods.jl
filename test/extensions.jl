@@ -44,6 +44,18 @@ standard_constants(rule; record) = R._nuts_constants(rule, :diagonal; record, ob
 # own outputs: a field of an observer that the method writes in a loop alone is
 # read at entry where it is returned, and stands only in the list for it.
 
+# A resolve with the list for `outputs` takes the schedule that the list was
+# read off (`_KeptSchedule`, src/resolve_method.jl), as every resolve of this
+# file with such a list does. Whether the list is kept with a schedule, and
+# whether the program of that resolve is, as text, the program of a schedule
+# made for the list.
+function kept_and_anew(method, outputs)
+    valid = nuts_inputs(method; outputs)
+    kept = R._kept_schedule(method, valid, outputs) isa R._KeptSchedule
+    anew = R._resolve_program(method, valid, outputs, :static, (), R._Scheduling())
+    (; kept, same=program_text(resolve_method(method; valid, outputs)) == program_text(anew))
+end
+
 # One transition of the emitted Julia program from `EXT_ARGS`, and its text.
 function emitted_julia(method, outputs)
     inputs, q = nuts_inputs(method; outputs), EXT_ARGS.position
@@ -507,6 +519,8 @@ end
         observers=(energy_watch, leaf_count))
     outputs = (nuts_outputs(watched)..., WATCHED...)
     result, text = emitted_julia(watched, outputs)
+    # The program that ran is of the schedule kept with the list of inputs.
+    @test kept_and_anew(watched, outputs) == (; kept=true, same=true)
     n = result.n_states
     @test n > 1
     @test result.visited == n
@@ -696,6 +710,9 @@ end
 
     patient = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns,))
     a = run_once(patient)
+    # With a layer too, the schedule kept with the list of inputs gives the
+    # program of a schedule made for the list.
+    @test kept_and_anew(patient, nuts_outputs(patient)) == (; kept=true, same=true)
     @test read!(a, :depth) >= 4
     @test read!(a, :n_states) >= 16
     # Written from the leaves that a point passes, the rule gives the same transition.
@@ -1560,6 +1577,12 @@ end
     # array and one that returns an array have none.
     @test R._joint_example(divrem, Any[5, 2]) === (0, 0)
     @test R._joint_example(frexp, Any[8.0]) === (0.0, 0)
+    # Under names, and of a named tuple of numbers, as the functions of dual averaging have them.
+    named = (; low=1.0, count=2)
+    @test R._joint_example(x -> (; low=x, count=1), Any[3.0]) === (; low=0.0, count=0)
+    @test R._joint_example((r, by) -> (; low=r.low + by, count=r.count + 1), Any[named, 1.0]) === (; low=0.0, count=0)
+    @test R._joint_example(r -> sum(r.low), Any[(; low=[1.0, 2.0])]) === R._unknown_layout
+    @test R._joint_example(r -> (; low=r.low, again=rand()), Any[named]) === R._unknown_layout
     @test all(x -> x === R._unknown_layout, (R._joint_example(x -> (x, rand()), Any[1.0]),
         R._joint_example(extrema, Any[[1.0, 2.0]]), R._joint_example(x -> (x, [x]), Any[1.0]), R._joint_example(sin, Any[1.0])))
     splits_five = compile_state_transition(splits_inside, :go!, (; k=5); outputs=(:folded,))
@@ -2544,8 +2567,10 @@ end
         NamedTuple{outputs}(run_resolved(program, map(name -> prototypes[name], program.inputs)...))
     end
 
-    # The builds of this set down to the two leaf steps, and the two chains below, know every shape in the first
-    # pass over their equations, so no equation is asked again (`asked_again`). The fixed-metric chain holds
+    # The builds of this set down to the two leaf steps know every shape in the first pass over their equations,
+    # so no equation is asked again (`_LAYOUTS_ASKED_AGAIN`). The two chains below hold `dual_averaging`. Its
+    # functions return their numbers under names, and such a result has its shape in the second pass alone. So
+    # each of these equations is asked once more there, and no other one. The fixed-metric chain holds also
     # `welford`, whose equation for a sum of outer products has no shape in that pass and needs none.
     asked = R._LAYOUTS_ASKED_AGAIN[]
     # A segment of three transitions. The observer starts again at every
@@ -2635,7 +2660,10 @@ end
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
     @test haskey(dense.method.graph.index, :visited)
-    @test R._LAYOUTS_ASKED_AGAIN[] == asked
+    # The results of `dual_averaging`'s functions that a chain takes apart: each has the field `log_step_bar`.
+    of_dual_averaging(chain) = count(q -> endswith(String(q.name), "_record_log_step_bar"), chain.method.graph.quantities)
+    @test of_dual_averaging(warm) > 0 && of_dual_averaging(dense) > 0
+    @test R._LAYOUTS_ASKED_AGAIN[] - asked == of_dual_averaging(warm) + of_dual_averaging(dense)
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.
     text = try
@@ -3444,24 +3472,27 @@ end
     end
 end
 # Dual averaging once more, word for word and under its own names. Bound
-# through the door it gives the standard method.
+# through the door it gives the standard method. The copy follows the text of
+# the package's state (`dual_averaging`, src/adaptation.jl): where that text
+# changes, this one changes with it, or the two methods are two texts.
 @kernel averaging_copy(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
     average = exp(log_step_bar)
     restart!(step_size) = begin
-        mu = log(oftype(step_size, 10)) + log(step_size)
-        m = 1
-        hbar = zero(step_size)
-        log_step = log(step_size)
-        log_step_bar = zero(step_size)
+        (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
     end
     fit!(acceptance) = begin
-        m += 1
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
         t = oftype(hbar, m)
-        hbar += (target - acceptance - hbar) / (t + t0)
-        log_step = mu - sqrt(t) / gamma * hbar
-        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
+    end
+    fit_used!(acceptance) = begin
+        t = oftype(hbar, m)
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
     end
 end
 
@@ -3501,6 +3532,20 @@ end
     fit!(acceptance) = begin
         acceptance = zero(acceptance)
         log_step += acceptance
+    end
+end
+# A rule that tells an update of its own a value of its own, and the update assigns the name it is told.
+@kernel rule_that_loses(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    raise!(told) = begin
+        told = told + 1
+    end
+    fit!(acceptance) = begin
+        raise!(log_step)
     end
 end
 # `phase` is a value of the chain, which no rule is given.
@@ -3646,6 +3691,11 @@ end
     @test occursin("the state `rule_that_overwrites`, held in place of `dual_averaging`, writes `acceptance_rate` in its " *
         "update `fit!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_overwrites)))
+    # An update that is told a value of the rule's own writes nothing that is not the rule's, and what it
+    # assigns is its copy of the value: the refusal is the one that any other text meets.
+    @test startswith(refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_loses)),
+        "ArgumentError: `raise!` assigns `told`, the name of one of its arguments, in `told = told + 1`, and nothing else in " *
+        "it reads `told` after that")
     # Nor through a state that the rule holds and that has nothing of its own. The check of that state's
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
@@ -4104,6 +4154,72 @@ end
         clear!(cleaner, sums)
     end
 end
+# An observer that hands itself whole to the update of a state it holds. `whole.tallied` in that state's text
+# is the observer's own field, and the update reads it and writes it.
+@kernel reports_back() = begin
+    start!() = begin
+        told = 0
+    end
+    report!(whole) = begin
+        told = told + 1
+        whole.tallied = whole.tallied + 2
+    end
+end
+@kernel hands_whole() = begin
+    teller = reports_back()
+    observe_initial!() = begin
+        tallied = 0
+        start!(teller)
+    end
+    observe_leaf!() = begin
+        report!(teller, __self__)
+    end
+end
+# The same way to what is not the held state's to write: an input in the observer's header, and a value that
+# another state of the observer keeps as its own. And to a value of the method, which the observer does not take.
+@kernel overwrites_aim() = begin
+    lower!(whole) = begin
+        whole.aim = whole.aim / 2
+        lowered = 1
+    end
+end
+@kernel hands_header(aim) = begin
+    lowers = overwrites_aim()
+    observe_leaf!() = begin
+        lower!(lowers, __self__)
+    end
+end
+@kernel clears_through_whole() = begin
+    clear!(whole) = begin
+        whole.sums.delta = zero(whole.sums.delta)
+        cleared = 1
+    end
+end
+@kernel sums_cleared_through_whole() = begin
+    sums = shifted_sums(far_from, far_total, far_squares)
+    cleaner = clears_through_whole()
+    observe_initial!(; z) = begin
+        far_from = zero(z.position)
+        far_total = zero(z.position)
+        far_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        clear!(cleaner, __self__)
+    end
+end
+@kernel peeks_through_whole() = begin
+    peek!(whole) = begin
+        peeked = whole.n_states
+    end
+end
+@kernel hands_to_peek() = begin
+    looker = peeks_through_whole()
+    observe_leaf!() = begin
+        peek!(looker, __self__)
+    end
+end
 # A state whose update adds one to what it is told.
 @kernel counts_told() = begin
     count!(x) = begin
@@ -4112,8 +4228,7 @@ end
     end
 end
 # Two states that are given nothing where they are held. The update of each is told `told_turn`, a field of
-# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it. The
-# observer's own text adds two at each leaf.
+# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it.
 @kernel tells_two() = begin
     wiper = clears_told()
     adder = counts_told()
@@ -4152,6 +4267,22 @@ end
     observe_leaf!() = begin
         call!(direct)
         call_through!(handed)
+    end
+end
+# A state that holds one, and an observer that calls the inner state's update with a dot.
+@kernel holds_calls() = begin
+    inner = counts_calls()
+    open!() = begin
+        start!(inner)
+    end
+end
+@kernel calls_with_dot() = begin
+    middle = holds_calls()
+    observe_initial!() = begin
+        open!(middle)
+    end
+    observe_leaf!() = begin
+        call!(middle.inner)
     end
 end
 # Welford's moments over a whole run of a chain. A chain keeps an observer's
@@ -4358,7 +4489,7 @@ end
     # of two inputs moves the next one, so there the equation says nothing of a length.
     pairs_up = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
     trace = R._LengthTrace(R.MethodSource(; inputs=(; a=1, b=2, n=3)), Set([:a, :b, :n]), Dict{Symbol,Vector{Any}}())
-    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Dict{Symbol,Tuple}())
+    end_of(inputs) = R._equation_end(trace, R._NumberEquation(pairs_up, inputs, 1, 1), (), Any[])
     @test end_of((:a, :n)) === (:n,)
     @test end_of((:a, :b, :n)) === nothing
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
@@ -4765,20 +4896,17 @@ end
     @test read!(told, :heard_again) == read!(told, :heard_total)
     @test read!(told, :heard_total) ≈ read!(both, :sum_total)
     # Two states whose updates are both told one field of the observer's own, and both assign the name they
-    # are told, are built: nothing was given where they are held, so neither keeps its values where the
-    # other does. Both updates run at every leaf. The field keeps what the observer's own text gave it, two
-    # for each leaf: a value that is told at a call is held in a copy across the call where the update can
-    # overwrite it, and the update's assignment changes that copy. Were the two assignments to arrive in
-    # the order of the calls, the field would be 1 after each leaf; the first alone would leave 0 and the
-    # second alone three for each leaf.
-    # This holds the rule of 0.1.93 as it is found, for an argument of an update in any text: nobody
-    # decided it, and it was found by reading. Another outcome here says that the reading is wrong, and
-    # goes to the one who rules on the base language before anything is repaired.
-    turning = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
-    turned = reactive_nuts_state(turning; EXT_ARGS...)
-    run!(turned, turning)
-    @test read!(turned, :wiper_cleared) == read!(turned, :adder_counted) == 1
-    @test read!(turned, :told_turn) == 2n
+    # are told. Such an assignment changes the copy in which the value is held across the call, and the field
+    # would keep what the observer's own text gave it, two for each leaf. So the first of the two updates is
+    # refused, as in any other text: the field is the observer's own, and no check of an extension meets it.
+    text = try
+        reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test startswith(text, "ArgumentError: `clear!` assigns `x`, the name of one of its arguments, in `x = zero(x)`, and " *
+        "nothing else in it reads `x` after that")
     # A routine of the observer's module that is handed a state at a point calls that state's update: the
     # state counts as the one does whose update the point calls itself, once for each leaf.
     calling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(leaf_calls,))
@@ -4796,6 +4924,14 @@ end
     @test read!(counted, :passes_record) == read!(counted, :passes_plain) == n
     @test read!(counted, :passes_late) == read!(counted, :passes_late_plain) == n - 2
     @test read!(counted, :whole_calls) == n
+    # An observer that hands itself whole to the update of a state it holds: what the update writes through
+    # `whole.tallied` is the observer's own field, two for each leaf, beside the state's own count. Up to
+    # 0.1.95 the name was asked of the held state, which does not take it, and the text was refused.
+    reporting = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(hands_whole,))
+    reported = reactive_nuts_state(reporting; EXT_ARGS...)
+    run!(reported, reporting)
+    @test read!(reported, :tallied) == 2n
+    @test read!(reported, :teller_told) == n
 end
 
 @testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
@@ -4924,15 +5060,36 @@ end
     text = refused(() -> build(observers=(sums_cleared_when_told,)))
     @test occursin("the state `clears_told`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
     @test occursin("keeps it as its own, as `sums.delta`", text)
-    # The words name the one way by which an update writes a field of the observer's own, and say what an
-    # assignment to the name of an argument does when the method runs. They promise no write by it.
+    # The words name the ways by which an update writes a field of the observer's own, and say what an
+    # assignment to the name of an argument does when the method runs.
     @test occursin("and a field of the extension's own that the state was given where it is held: one of those which " *
         "the text of `sums_cleared_when_told` assigns", text)
-    @test occursin("An assignment to the name of an argument changes the update's copy of what it was told, and not " *
-        "the caller's value. Keep the value in a field of the state's own", text)
+    @test occursin("An assignment to the name of an argument changes the caller's value where that is a named tuple or a " *
+        "random stream, and the update's copy of any other value. Keep the value in a field of the state's own", text)
     # The update is handed the state that keeps the value, and assigns a field of it.
     text = refused(() -> build(observers=(sums_cleared_when_handed,)))
     @test occursin("the state `clears_handed`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
+    # The update is handed the observer whole (`hands_whole`, above, is built): it writes what is the
+    # observer's own and no other state's. The check at the point refuses an input of the header, and the
+    # check of the update a value that another state keeps.
+    text = refused(() -> build(observers=(hands_header,), inputs=(; aim=0.8)))
+    @test occursin("at the point `observe_leaf!` the observer `hands_header` writes `aim`, which is not its own", text)
+    @test occursin("`aim` is an input in its header: an extension reads that and never assigns it, also not through a " *
+        "state that it holds", text)
+    text = refused(() -> build(observers=(sums_cleared_through_whole,)))
+    @test occursin("the state `clears_through_whole`, which an extension holds, writes `sums_delta` in its update `clear!`, " *
+        "which is not its own", text)
+    @test occursin("which an update also writes through the extension handed whole, as in `whole.field = value`. " *
+        "`sums_delta` is neither: `sums`, another state that the same text holds, keeps it as its own, as `sums.delta`", text)
+    # Nor is a value of the method read so. The name is the observer's there, and the words name the observer.
+    text = refused(() -> build(observers=(hands_to_peek,)))
+    @test occursin("the observer `hands_to_peek` names `n_states`, which it does not take: `n_states` belongs to `nuts`", text)
+    # A call with a dot is built in the text of a plain state only, and the refusal says so and what works.
+    text = refused(() -> build(observers=(calls_with_dot,)))
+    @test occursin("no update `call!` is found here: the call names the state `inner` with a dot, and such a call is built " *
+        "in the text of a plain state only", text)
+    @test occursin("give that one an update that makes the call, as in `step!(x) = call!(inner, x)`, and call `step!` by " *
+        "that state's name", text)
     text = refused(() -> build(observers=(holds_bare,)))
     @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
         "gives a state that it holds every value which the state keeps", text)
