@@ -29,6 +29,10 @@ const _STANDIN_PARTS = (
     "program.jl" => :all,
     # The copy that an interpreter keeps of the arrays a black box returns (`_kept`, state.jl).
     "mapped.jl" => (:_mapped_own,),
+    # A `MethodSpec` asks of its graph whether the body writes a length as the build saw it written
+    # (`_check_kept_lengths`, called in program.jl). The stand-in builds no method that keeps a length, so the
+    # check returns at its first line, and what it calls behind that line is not taken.
+    "kernel_bank.jl" => (:_check_kept_lengths,),
     # `_each_write` has a method for each mark that a copy leaves in a body while a method is built. The stand-in
     # builds no such method, and takes the two types so that those methods can be defined.
     "kernel_records.jl" => (:_copies_records, :_local_name, :_each_write, :_KnownAgain, :_LeftOut),
