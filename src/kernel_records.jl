@@ -279,7 +279,9 @@ end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src, said)
     asked = length(s.source.build.returned)
+    _ask_copied!(s, dest, src)
     to, from = _kernel_paired(s, dest, src), _kernel_paired(s, src, dest)
+    _check_copied_whole(s, to, from, said)
     # Two named tuples of values are copied with the same fields, and with no others.
     _check_copied_fields(s, dest, src, said)
     # No field of a state that another state holds which the build knows takes a value of the run.
@@ -359,6 +361,35 @@ Base.@nospecializeinfer function _check_copied_fields(s, @nospecialize(dest), @n
         ", as in `$to.$(first(common)) = $from.$(first(common))`" : "")
     throw(ArgumentError("$line copies between two named tuples that do not have the same fields: $(at(to)) has the " *
         "fields $held and $(at(from)) has $given. The copy would $would. $advice"))
+end
+# The same line where one side is a record and the other one value of which the build knows no fields. An argument of an
+# update is said by what the caller holds, for which `hints` gives the fields.
+Base.@nospecializeinfer function _check_copied_whole(s, @nospecialize(to), @nospecialize(from), said::Tuple)
+    to isa Symbol && from isa NamedTuple || to isa NamedTuple && from isa Symbol || return
+    record, one, at = to isa Symbol ? (from, to, 2) : (to, from, 3)
+    one !== :self && _unknown_value(s.source, one) || return
+    update = _kernel_update(s)
+    words(x) = isnothing(update) ? Symbol(x) : _said_local(update.name, update.made, Symbol(x))
+    sides = length(said) == 3 ? (words(said[2]), words(said[3])) : ()
+    written = !isempty(sides) && all(x -> x isa Symbol, sides)
+    line = written ? "`$(said[1])($(join(sides, ", ")))`" : "A copy"
+    length(said) == 3 && (one = get(s.source.build.frame.callers, Symbol(said[at]), one))
+    fields = fieldnames(typeof(record))
+    lines = written ? ", as in `$(sides[1]).$(first(fields)) = $(sides[2]).$(first(fields))`" : ""
+    throw(ArgumentError("$line$(isnothing(update) ? "" : " in `$(update.name)`") copies between a named tuple with the " *
+        "fields $fields and one value, of which the build knows no fields. $(_name_or_hint_said(one)), or assign the " *
+        "fields one by one$lines"))
+end
+# At the end of the build: an update copied another value onto the argument `name` that it was told, and had a copy of what
+# `slot` holds, of which the build knew nothing there (`_hands_unknown!`). That is right for an array and a number. A named
+# tuple is the caller's, and with `hints` the same line writes it.
+function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol)
+    held = get(layouts.values, slot, nothing)
+    held isa NamedTuple || return
+    whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"
+    throw(ArgumentError("`$update` copies another value onto its argument `$name`, $whose. The build finds only at its end " *
+        "that this is a named tuple, with the fields $(fieldnames(typeof(held))), so `$name` would be a copy, and the " *
+        "caller's value would stay as it is. $(_name_or_hint_said(slot))"))
 end
 # `to = from`, where `to` held the record `dest` before the line and takes the record `value` with other fields, as
 # far down as the build knows them. In Julia the name stands for the other value from there on, whole. By reading its
@@ -614,6 +645,33 @@ function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x; spare=false))
 end
+# Whether the equations written so far say that `x`, of which the build knows nothing, holds a named tuple. They are asked
+# as at the end of the build, with those that answer only when they are asked again (`_layout_found`). The build knows
+# the fields from here on, as with `hints`, and the end holds the equations against them (`_record_layout!`).
+function _ask_fields!(ctx, x::Symbol)
+    _declared(ctx, x) || return false
+    found = _layout_found(ctx, x; again=true, spare=false)
+    (isnothing(found) || isnothing(_whole_type(typeof(something(found))))) && return false
+    _record_layout!(ctx, x, something(found))
+    true
+end
+# The two sides of `copy!` are alike. Where one is a named tuple and the build knows nothing of the other, the equations of
+# that one are asked for its fields. The first pass over a free update has no equations and no `hints`, and asks only what
+# the update reads (`_requested_fields`): there the one side has the fields of the other, and the second pass decides.
+Base.@nospecializeinfer function _ask_copied!(s, @nospecialize(dest), @nospecialize(src))
+    ctx = s.source
+    whole(@nospecialize(x)) = x isa NamedTuple || x isa Symbol && x !== :self && !isnothing(_whole_type(ctx, x))
+    one, other = whole(dest) ? (src, dest) : (dest, src)
+    whole(other) && one isa Symbol && one !== :self && _unknown_value(ctx, one) || return
+    if !isnothing(ctx.layouts)
+        _ask_fields!(ctx, one)
+    elseif other isa NamedTuple
+        ctx.types[one] = _fields_type(other)
+    end
+    nothing
+end
+_fields_type(@nospecialize(x)) = x isa NamedTuple ?
+    NamedTuple{fieldnames(typeof(x)),Tuple{Any[_fields_type(getfield(x, i)) for i in 1:nfields(x)]...}} : Any
 # Whether `name = ...` gives the record `value` to an argument for which the call itself made the value, as the literal
 # in `f!((; a=1.0))`, the copy in `f!(copy(x))` or the result in `f!(g(x))`, where the name cannot take it in the fields
 # that it has: `dest`, which the name stands for, is a record with other fields as far down as the build knows them,

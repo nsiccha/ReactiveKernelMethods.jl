@@ -45,9 +45,12 @@ struct _SourceLayouts
     rows::Dict{Symbol,Any}      # the names that are given a transposed vector, with Julia's own row (`_Row`)
     asked::Vector{_LayoutRule}  # the rules that have been asked, for other examples (`_layouts_at`)
     handed::Vector{Any}         # the names that took an example without a rule, each `name => function` (`_hand_example!`)
+    # What an update had a copy of where it copies onto the whole of an argument, and the build did not know whether the
+    # value is a named tuple: the quantity, the update and the argument (`_check_copied_onto`).
+    copied::Vector{Tuple{Symbol,Symbol,Symbol}}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
-    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[])
+    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol}[])
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -271,6 +274,7 @@ function _resolve_layouts!(s)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
+    foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
     _find_rows!(layouts)
     isempty(layouts.rows) || _check_rows(layouts)
@@ -278,6 +282,7 @@ function _resolve_layouts!(s)
     empty!(layouts.rules)
     empty!(layouts.spares)
     empty!(layouts.told)
+    empty!(layouts.copied)
     nothing
 end
 
