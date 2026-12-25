@@ -2992,6 +2992,42 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...),"",string(lhs),string(rhs))) : $plain)
 end
+# `r, c = pair` and `a, (r, c) = p, (s, q)`, where the left side has no value for each of its names beside it. What `pair`
+# is, the build knows: where a named tuple is among the names or the values, each name takes the value that Julia gives
+# it, and a named tuple goes by the names of its fields (`_kernel_apart`). Elsewhere the line is `plain`, the assignment
+# of plain values as it is written, which takes all values of both sides in a row and knows no fields.
+function _kr_apart(plain, lhs, rhs, env)
+    items = Any[]
+    several(x) = Meta.isexpr(x,:tuple) && !_is_record(x)
+    function places(t)
+        several(t) || return _is_dotted_name(t) ? only(_kr_targets((t,),env).args) : nothing
+        parts = Any[places(a) for a in t.args]
+        any(isnothing,parts) ? nothing : _kr_call(:_Places,Expr(:tuple,parts...))
+    end
+    function value(v)
+        _is_copy(v) && (v = last(v.args))
+        if several(v)
+            parts = Any[value(a) for a in v.args]
+            return any(isnothing,parts) ? nothing : Expr(:tuple,parts...)
+        end
+        # `x[1]` can be an entry of an array or of a tuple of records.
+        item = Meta.isexpr(v,:ref,2) && last(v.args) isa Int && _is_dotted_name(first(v.args))
+        item && push!(items,v)
+        item || _is_dotted_name(v) ? _kr_member(v,env) : nothing
+    end
+    several(lhs) || return plain
+    left, right = places(lhs), value(rhs)
+    (isnothing(left) || isnothing(right)) && return plain
+    found = gensym(:apart)
+    apart = _kr_call(:_kernel_apart,env,left,right,string(lhs),string(rhs))
+    for v in items
+        apart = :($(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env))) ? $apart : nothing)
+    end
+    store = _kr_call(:_kernel_store!,env,_kr_call(:first,found),_kr_call(:last,found),"",string(lhs),string(rhs))
+    :(let $found = $apart
+        $(_kr_call(:isnothing,found)) ? $plain : $store
+    end)
+end
 Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple))
     _holds_record(values) && return true
     for i in 1:nfields(values)
@@ -3206,7 +3242,8 @@ function _kr_block(x, env, line, caller, derived)
                 isnothing(whole) || return whole
                 instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
                 isnothing(instance) || return instance
-                _kr_assign(x.args...,env,line,caller,derived,_kr_said(Expr(:(=),x.args...),of))
+                assigned = _kr_assign(x.args...,env,line,caller,derived,_kr_said(Expr(:(=),x.args...),of))
+                derived ? assigned : _kr_apart(assigned,x.args...,env)
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
@@ -3747,19 +3784,20 @@ end
 # or assigns them a named tuple, directly or through other names.
 function _state_records(bodies, inputs)
     names, links = Set{Symbol}(), Pair{Symbol,Symbol}[]
+    # `a, (b, c) = p, (q, r)` ties `b` to `q` as `b = q` does.
+    function link(t, v)
+        if Meta.isexpr(t,:tuple)
+            values = Meta.isexpr(v,:tuple) && !_is_record(v) ? v.args : Any[v]
+            return length(t.args) == length(values) && foreach(link,t.args,values)
+        end
+        t isa Symbol || return
+        _is_copy(v) && (v = last(v.args))
+        _is_record(v) && push!(names,t)
+        v isa Symbol && push!(links,t => v)
+    end
     function visit(x)
         x isa Expr && x.head !== :generator || return
-        if x.head === :(=)
-            lhs, rhs = x.args
-            targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
-            values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
-            length(targets) == length(values) && for (t,v) in zip(targets,values)
-                t isa Symbol || continue
-                _is_copy(v) && (v = last(v.args))
-                _is_record(v) && push!(names,t)
-                v isa Symbol && push!(links,t => v)
-            end
-        end
+        x.head === :(=) && link(x.args...)
         foreach(visit,x.args)
     end
     foreach(visit,bodies)

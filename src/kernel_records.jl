@@ -774,6 +774,49 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
         "and no others, or assign the fields that change, as in `$place.field = value`"))
 end
 
+# The names of a tuple on the left side of a line, which takes a tuple or a named tuple apart.
+struct _Places
+    names::Tuple
+end
+
+# The names of a left side and their values, one beside the other, for a line that takes a value apart (`_kr_apart`):
+# Julia goes by the order of the entries, and a named tuple that a name takes keeps its fields. `nothing` where neither a
+# name nor a value is a named tuple. `left` and `right` are the two sides as the text has them.
+Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize(value), left::String, right::String)
+    targets, values = Any[], Any[]
+    _beside!(targets, values, places, value, nothing)
+    records = any(_holds_record, values)
+    for t in targets
+        records |= _holds_record(t isa _Name ? _kernel_ref(s, t.name) : t)
+    end
+    records || return nothing
+    empty!(targets)
+    empty!(values)
+    _beside!(targets, values, places, value, s) || throw(ArgumentError(
+        "`$left = $right` takes a value apart, and a named tuple is among the names or the values. The build does not find " *
+        "one value for each name there: the two sides differ in their number of entries, or one value of the run holds " *
+        "them all. Write a line for each name"))
+    Tuple(targets), Tuple(values)
+end
+# Whether every name of `place` has its value. With a scope `s`, a quantity that holds a named tuple as one value is
+# taken apart too, and a number that the build knows is a quantity of the run, as an equation reads it.
+Base.@nospecializeinfer function _beside!(targets, values, @nospecialize(place), @nospecialize(value), s)
+    if !(place isa _Places)
+        push!(targets, place)
+        push!(values, isnothing(s) || !(value isa _Built) || isnothing(value.value) ? value : _kernel_slots(s, value))
+        return true
+    end
+    names = place.names
+    isnothing(s) || !(value isa Symbol) || value === :self || isnothing(_whole_type(s.source, value)) ||
+        (value = _parts!(s.source, value))
+    entries = value isa Union{Tuple,NamedTuple} ? nfields(value) : 0
+    whole = entries == nfields(names)
+    for i in 1:nfields(names)
+        whole &= _beside!(targets, values, getfield(names, i), i <= entries ? getfield(value, i) : nothing, s)
+    end
+    whole
+end
+
 # Assign records and ordinary values together, from the values held before. `said` is the left side as the text has
 # it where the line itself makes the named tuple (`_kernel_literal!`), and empty for every other store. `left` and
 # `right` are the two sides of a line between names as the text has them, for the words of a refusal.

@@ -6030,6 +6030,67 @@ end
         add!(sums, given)
     end
 end
+# Lines that take a tuple or a named tuple apart with a named tuple among the values. The fields of `s` stand in another
+# order than those of `r`, which the state holds as a record.
+@kernel takes_apart(r, u, v, low, high, rest) = begin
+    line_by_line!() = begin
+        s = (; y=10 * u, x=10 * v)
+        r = s
+        rest = v
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    inside!() = begin
+        s = (; y=10 * u, x=10 * v)
+        lead, (r, rest) = u, (s, v)
+        low = r.x + lead
+        high = r.y
+        u = u + 1
+    end
+    of_one!() = begin
+        s = (; y=10 * u, x=10 * v)
+        pair = (; s, last=v)
+        r, rest = pair
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    of_one_inside!() = begin
+        s = (; y=10 * u, x=10 * v)
+        pair = (; s, last=v)
+        lead, (r, rest) = u, pair
+        low = r.x + lead
+        high = r.y
+        u = u + 1
+    end
+    # Every value is read before a name takes one.
+    swaps!() = begin
+        q = (; y=10 * u, x=10 * v)
+        r.x = u
+        r.y = v
+        (r, q), rest = (q, r), u
+        low = r.x - q.x
+        high = r.y - q.y
+        u = u + 1
+    end
+    # Each `_` takes a value of its own, here a named tuple, a number and another number.
+    drops!() = begin
+        s = (; y=10 * u, x=10 * v)
+        low, (_, rest) = u, (s, v)
+        _, (high, _) = u, (v, u)
+        u = u + 1
+    end
+    more_values!() = begin
+        three = (; a=u, b=v, c=u)
+        r, rest = three
+        low = r.x
+    end
+    one_value!() = begin
+        r, rest = u
+        low = r.x
+    end
+end
 end
 
 module UpdateSyntaxPlain
@@ -9761,6 +9822,20 @@ end
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
+# Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
+function two_calls(state, update, inputs, outputs; compiled=true)
+    s = compile_state_transition(state, update, inputs; outputs)
+    named(x) = NamedTuple{outputs}(Tuple(values(x)))
+    one = named(run!(s))
+    two = named(run!(s; one...))
+    if compiled
+        p = prepare_julia(s)
+        first_call = named(transition!(p))
+        @test (first_call, named(transition!(p; first_call...))) == (one, two)
+    end
+    (Tuple(one), Tuple(two))
+end
+two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
 @testset "a held state that takes a value apart by names writes its own fields" begin
     S = UpdateSyntax
     fields(state) = getfield(state, :fields)
@@ -9768,49 +9843,35 @@ end
     @test fields(S.adds_nested) == (:a, :b, :c)
     @test fields(S.adds_all) == (:a, :b)
     @test issubset((:a, :b, :c), getfield(S.adds_nested_free!, :locals))
-    # Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
-    function twice(state, update, inputs, outputs; compiled=true)
-        s = compile_state_transition(state, update, inputs; outputs)
-        named(x) = NamedTuple{outputs}(Tuple(values(x)))
-        one = named(run!(s))
-        two = named(run!(s; one...))
-        if compiled
-            p = prepare_julia(s)
-            first_call = named(transition!(p))
-            @test (first_call, named(transition!(p; first_call...))) == (one, two)
-        end
-        (Tuple(one), Tuple(two))
-    end
-    julia(go, start...) = (one = go(start...); (one, go(one...)))
     # The smallest text: one field of the record has the name of a value of the holder.
     add(total, (; a, b)) = total + a * b
     go(a, total) = (a, add(total, (; a=2 * a, b=1.0)))
-    @test julia(go, 3.0, 0.0) == ((3.0, 6.0), (3.0, 12.0))
+    @test two_plain_calls(go, 3.0, 0.0) == ((3.0, 6.0), (3.0, 12.0))
     @testset "$(getfield(state, :name))" for state in (S.holds_product, S.holds_each)
-        @test twice(state, :go!, (; a=3.0, total=0.0), (:a, :total)) == julia(go, 3.0, 0.0)
+        @test two_calls(state, :go!, (; a=3.0, total=0.0), (:a, :total)) == two_plain_calls(go, 3.0, 0.0)
     end
     # Two held states of one text: each adds the `a` of its own pair once more at the end.
     both(total, pair) = add(total, pair) + pair.a
     go_two(a, b, one, two) = (a, b, both(one, (; a=2 * a, b=b + 1)), both(two, (; a=a + 10, b=b)))
-    @test first(julia(go_two, 3.0, 5.0, 0.0, 0.0)) == (3.0, 5.0, 42.0, 78.0)
+    @test first(two_plain_calls(go_two, 3.0, 5.0, 0.0, 0.0)) == (3.0, 5.0, 42.0, 78.0)
     @testset "$(getfield(state, :name))" for state in (S.holds_two_products, S.holds_two_each)
-        @test twice(state, :go!, (; a=3.0, b=5.0, one=0.0, two=0.0), (:a, :b, :one, :two)) ==
-            julia(go_two, 3.0, 5.0, 0.0, 0.0)
+        @test two_calls(state, :go!, (; a=3.0, b=5.0, one=0.0, two=0.0), (:a, :b, :one, :two)) ==
+            two_plain_calls(go_two, 3.0, 5.0, 0.0, 0.0)
     end
     # A tuple inside a tuple. The `b` of the holder, and of the state that a free update is given, stays as it is.
     add_nested(total, p, q, r) = ((a, (b, c)) = (p, (q, r)); total + a * b * c)
     go_nested(b, total) = (b, add_nested(total, 2.0, 5.0, 2.0))
-    @test julia(go_nested, 3.0, 0.0) == ((3.0, 20.0), (3.0, 40.0))
+    @test two_plain_calls(go_nested, 3.0, 0.0) == ((3.0, 20.0), (3.0, 40.0))
     @testset "$update" for update in (:go!, :go_by_product!)
-        @test twice(S.holds_nested, update, (; b=3.0, u=2.0, v=5.0, total=0.0), (:b, :total)) == julia(go_nested, 3.0, 0.0)
+        @test two_calls(S.holds_nested, update, (; b=3.0, u=2.0, v=5.0, total=0.0), (:b, :total)) == two_plain_calls(go_nested, 3.0, 0.0)
     end
-    @test twice(S.holds_a_b, S.adds_nested_free!, (; b=3.0, total=0.0, p=2.0, q=5.0, r=2.0), (:b, :total)) ==
-        julia(go_nested, 3.0, 0.0)
+    @test two_calls(S.holds_a_b, S.adds_nested_free!, (; b=3.0, total=0.0, p=2.0, q=5.0, r=2.0), (:b, :total)) ==
+        two_plain_calls(go_nested, 3.0, 0.0)
     # The variable of a loop.
     given = [(; a=2.0, b=5.0), (; a=4.0, b=1.0)]
     go_all(a, total) = (a, foldl(add, given; init=total))
-    @test julia(go_all, 3.0, 0.0) == ((3.0, 14.0), (3.0, 28.0))
-    @test twice(S.holds_all, :go!, (; a=3.0, given, total=0.0), (:a, :total); compiled=false) == julia(go_all, 3.0, 0.0)
+    @test two_plain_calls(go_all, 3.0, 0.0) == ((3.0, 14.0), (3.0, 28.0))
+    @test two_calls(S.holds_all, :go!, (; a=3.0, given, total=0.0), (:a, :total); compiled=false) == two_plain_calls(go_all, 3.0, 0.0)
     # A method without `!` that gives a value of its state another one in a tuple inside a tuple is refused where the
     # state is defined, as with one name on the left.
     @test_throws r"the method `taken` assigns `b`.*, which is an input of the state" macroexpand(S,
@@ -9820,6 +9881,42 @@ end
                 return a * b * c
             end
         end))
+end
+
+@testset "a line that takes a value apart gives a named tuple by the names of its fields" begin
+    S = UpdateSyntax
+    outputs = (:u, :low, :high, :rest)
+    build(update) = compile_state_transition(S.takes_apart, update,
+        (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0); outputs)
+    calls(update) = two_calls(S.takes_apart, update,
+        (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0), outputs)
+    function inside(u, _...)
+        s = (; y=10 * u, x=10 * 3.0)
+        lead, (r, rest) = u, (s, 3.0)
+        (u + 1, r.x + lead, r.y, rest)
+    end
+    function of_one(u, _...)
+        pair = (; s=(; y=10 * u, x=10 * 3.0), last=3.0)
+        r, rest = pair
+        (u + 1, r.x + u, r.y, rest)
+    end
+    expected = two_plain_calls(inside, 2.0)
+    @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
+    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!)
+        @test calls(update) == expected
+    end
+    function swaps(u, _...)
+        q, r = (; y=10 * u, x=10 * 3.0), (; x=u, y=3.0)
+        (r, q), rest = (q, r), u
+        (u + 1, r.x - q.x, r.y - q.y, rest)
+    end
+    @test two_plain_calls(swaps, 2.0) == ((3.0, 28.0, 17.0, 2.0), (4.0, 27.0, 27.0, 3.0))
+    @test calls(:swaps!) == two_plain_calls(swaps, 2.0)
+    drops(u, _...) = (u + 1, u, 3.0, 3.0)
+    @test calls(:drops!) == two_plain_calls(drops, 2.0) == ((3.0, 2.0, 3.0, 3.0), (4.0, 3.0, 3.0, 3.0))
+    # Three numbers for a name that holds two and one that holds one: up to 0.1.96 the three went there in a row.
+    @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
+    @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
 end
 
 @testset "a refusal shows a value that the build named as the text has it" begin

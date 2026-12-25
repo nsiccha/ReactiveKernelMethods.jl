@@ -41,6 +41,8 @@ In the text of a kernel or of a state:
 - **A held state that takes a value apart by names writes its own values,**
   and not those that its holder has under these names. An update owns the
   names of a tuple inside a tuple.
+- **`r, c = pair` gives `r` a named tuple by the names of its fields,** and
+  not by their order. The same for `a, (r, c) = p, (s, q)`.
 - **`transpose(x) * y` of two vectors is a number.** `r * y` is refused
   where the name `r` was given a transposed vector, and an input that is a
   transposed vector is a matrix of one row.
@@ -447,6 +449,50 @@ What each of the last six of the same list meets is counted in its section.
   update and a method without `!`; and by a build each for an observer, a
   state that it holds, a layer and a rule.
 
+### A line that takes a value apart, with a named tuple among the values
+
+- **Breaking, and a result differs from 0.1.96: `r, c = pair` and
+  `a, (r, c) = p, (s, q)` in an update copy a named tuple by the names of its
+  fields.** They copied it by the order of the fields, without a word:
+
+  ```julia
+  swap_fields!() = begin
+      r.x = 0.0
+      r.y = 0.0
+      s = (; y=1.0, x=2.0)
+      pair = (; s, last=3.0)
+      r, c = pair
+  end
+  ```
+
+  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of such
+  a line has run. The fault stood since 0.1.85, the first version in which an
+  update can hold a named tuple.
+  - **What was right:** `a, r = p, s`, where each name has its value beside
+    it, and every line where the fields stand in the same order on both sides.
+  - **Newly refused:** a line in which a name does not find one value, as
+    `r, c = three` for three numbers. They went into `r.x`, `r.y` and `c` in a
+    row. The words say to write a line for each name.
+  - **Met:** no text of this package, tests included, and none of
+    PreWarmupHMC. A line of this kind stands in the tests with numbers and
+    arrays alone, which go by their order as in Julia.
+  - A line without a named tuple among its names and values is built as
+    before. `src`, `ext` and `test` had 1373 texts before this change. The
+    front end by itself takes 1302 of them, and three of these have another
+    lowered text now, each with a tuple inside a tuple. It refuses the other
+    71 in the same words as before; none of them is in a file that the
+    package or an extension loads.
+- **Each `_` in a tuple inside a tuple has a name of its own,** as in
+  `a, _ = f(x)`. In `a, (_, c) = p, (s, q)` the value was kept under the name
+  `_`, one for all such lines of an update.
+- **Not settled:** what `r = f(x)` does where the state holds `r` as a named
+  tuple and the function returns one with its fields in another order, and
+  what `a, r = p + 1, s` does. No run has shown either. A line for each field
+  is right in both cases.
+- **Tested,** and not run yet: two calls against plain Julia, on the
+  interpreter and as compiled Julia, for each form, for a swap and for `_`;
+  and the two refusals.
+
 ### Values under names that a line takes by their place
 
 - **The words of a stop.** `left, right = f(x)`, where `f` returns its values
@@ -636,7 +682,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1347 texts in `src`, `ext` and `test`
+    without it, and for each of the 1348 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1726,8 +1772,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1432 texts under `@kernel` in this repository, with
-1806 methods of states and 234 free updates. Outside the tests these are
+Julia's parser finds 1433 texts under `@kernel` in this repository, with
+1814 methods of states and 234 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
