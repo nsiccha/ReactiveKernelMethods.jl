@@ -178,6 +178,14 @@ function _can_still_come(names::Set{Symbol}, rules::Vector{_LayoutRule}, found::
         length(reached) == before && return false
     end
 end
+# Whether the spare example of `name` is one that the author gave with `hints`, for a name that a routine has to itself
+# while the state assigns it too. That one says what the routine's value is. An example of an input does not, nor does the
+# one that the state's value of the name has from a function that gave it (`_hand_example!`).
+function _spare_hinted(s, name::Symbol)
+    haskey(s.layouts.spares, name) || return false
+    from = first(s.layouts.spares[name])
+    from ∉ s.entries && all(taken -> first(taken) !== from, s.layouts.handed)
+end
 # The names that the value of `name` has by the copies of the text (`_source_copy`), as far as they have no layout yet.
 function _names_of_value(s, name::Symbol, found::Dict{Symbol,Any})
     names, pending = Set{Symbol}((name,)), [name]
@@ -583,8 +591,9 @@ function _layout_so_far(s, name::Symbol)
 end
 # The same in `Some`, since the example of a part that is not there is `nothing`,
 # and by the rules of the first pass alone unless `again` says otherwise. A value
-# that no rule gives a layout takes its spare example after that (`_next_spare`),
-# unless `spare` is `false`: then only the equations answer.
+# that no rule gives a layout takes its spare example after that (`_next_spare`).
+# With `spare=false` the example of an input is not taken, and only what the
+# equations and `hints` say is an answer (`_spare_hinted`).
 function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
     layouts = s.layouts
     isnothing(layouts) && return nothing
@@ -616,7 +625,7 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
         else
             # No rule can go on, and no equation is left that `again` asks once more: the example of an input whose
             # name the value has, as at the end (`_more_layouts!`).
-            n = spare ? _next_spare(s, seen, found, rules) : nothing
+            n = _next_spare(s, spare ? seen : Symbol[m for m in seen if _spare_hinted(s, m)], found, rules)
             isnothing(n) && return nothing
             input, example = layouts.spares[n]
             found[n] = _kept_example(example)

@@ -550,6 +550,9 @@ end
 _hints_said(known::Union{Nothing,Symbol}) = !isnothing(known) && Base.isidentifier(known) ?
     "Say which fields `$known` has with `hints`, as in `hints=(; $known=(; field=0.0))`" :
     "Say which fields that value has with `hints`"
+# The same for a value of the text itself. One that a routine has to itself can have the name of an input, and `hints` give
+# an example to a name that no input has (`_kernel_expanded`).
+_name_or_hint_said(x::Symbol) = Base.isidentifier(x) ? _hints_said(x) : _NAME_THE_VALUE
 
 # What is said where a line gives the named tuple `value` to `said`, a value that others read and that the quantity
 # `dest` holds as one value of which the build knows no fields. `line` is the line with its update.
@@ -1083,8 +1086,8 @@ Base.@nospecializeinfer function _kernel_unpack(s, @nospecialize(x))
     x isa _KernelWhole && _kernel_slots(x)
     x isa Symbol || return x
     record = _parts!(s.source, x)
-    record isa Symbol && throw(ArgumentError("$x is not a named tuple whose fields are known here" *
-        (_unknown_value(s.source, x) ? ". $(_hints_said(x))" : "")))
+    record isa Symbol && throw(ArgumentError("$(_said_name(s.source, x)) is not a named tuple whose fields are known here" *
+        (_unknown_value(s.source, x) ? ". $(_name_or_hint_said(x))" : "")))
     record
 end
 
@@ -2002,12 +2005,12 @@ end
 _parts_by_spare(ctx, x::Symbol) = isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) && !isnothing(_layout_found(ctx, x; again=true))
 # The refusals of a read of each.
 function _spare_parts_said(ctx, x::Symbol)
-    name, input = _said_name(ctx, x), first(ctx.layouts.told[x])
-    # `hints` gives an example to a name that no input has (`_kernel_expanded`).
-    advice = Base.isidentifier(x) ? "Say which fields `$x` has with `hints`, as in `hints=(; $x=(; field=0.0))`" : _NAME_THE_VALUE
+    name, other = _said_name(ctx, x), first(ctx.layouts.told[x])
+    # A name of the state can have an example too, from a hint for the function that gives it (`_spare_hinted`).
+    whose = other in ctx.entries ? "the input `$other`" : "`$other` of the state"
     "the method writes a field of $name, and $name is read whole after that or returned. The build does not know which " *
-        "fields $name has: no line of the text says them, and the example of the input `$input` is that of another value " *
-        "with the same name. $advice"
+        "fields $name has: no line of the text says them, and the example of $whose is that of another value " *
+        "with the same name. $(_name_or_hint_said(x))"
 end
 Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
     "the method writes a field of $(_said_name(ctx, x)), and $(_said_name(ctx, x)) is read whole after that or returned, " *
