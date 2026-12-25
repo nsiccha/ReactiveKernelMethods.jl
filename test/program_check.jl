@@ -1,3 +1,5 @@
+# The kernels of this file are opaque and it has no `@kernel`, so that it runs in the stand-in too
+# (`test/standin/run.jl`). What the checker says of a pure kernel's results is in `test/resolved_procedure.jl`.
 using Test
 using Random: Xoshiro
 using ReactiveKernelMethods
@@ -131,6 +133,12 @@ include("program_form_fixture.jl")
         @test :malformed in rules(program_form_fixture(no=R.ResolvedSequence(slice)))
         uneven = R.ResolvedPublish((:x, :spare), (:x,))
         @test :malformed in rules(program_form_fixture(no=R.ResolvedSequence(uneven)))
+    end
+
+    @testset "a slice is one array: one quantity takes it, and two do not" begin
+        slice(places) = R.ResolvedSequence(R.ResolvedCall(places, R._ReadSlice{1}(1), (:x, :n)))
+        @test isempty(rules(program_form_fixture(no=slice((:spare,)))))
+        @test :malformed in rules(program_form_fixture(no=slice((:x, :spare))))
     end
 
     @testset "a value that only some paths set is read where a flag says it is there" begin

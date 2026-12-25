@@ -2,10 +2,13 @@
 # window: without a centring frame, with a frame of one two-cell block scored
 # as two blocks of one, and with the block's own leaf score. The README states
 # the numbers under "With adaptive centring". Run in an environment that has
-# the package:
+# the package, DifferentiationInterface and Enzyme (a warm-up that adapts its
+# centring names the backend that differentiates its frame's maps):
 #   julia --startup-file=no --project=<environment> benchmark/centering/round_bytes.jl
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM
+import DifferentiationInterface as DI
+import Enzyme
 
 # Two correlated effects of one group: scales 2 and 3, coupling C[2,1] = 0.5.
 const SCALES, COUPLING = [2.0, 3.0], 0.5
@@ -83,6 +86,6 @@ framed = warmuphmc_prototype(Float64, 2; n_cells=2, control=[0.3, 0.8], centerin
     indices=frame.indices, settings...)
 measure("no frame", plain_target!, warmuphmc_prototype(Float64, 2; settings...))
 alone = measure("frame, every cell scored as a block of one", block_target!, framed;
-    centering=merge(frame, (; score=nothing)))
-block = measure("frame, the block's score", block_target!, framed; centering=frame)
+    centering=merge(frame, (; score=nothing)), ad_backend=DI.AutoEnzyme())
+block = measure("frame, the block's score", block_target!, framed; centering=frame, ad_backend=DI.AutoEnzyme())
 println("the block's score adds ", block .- alone, " bytes per round")

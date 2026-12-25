@@ -11,22 +11,18 @@
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
 
 # Per-coordinate spread of the halo from its shifted running sums: corrected
-# standard deviations of positions and gradients (NaN below two rows). Written
-# over whole vectors: a loop over coordinates would emit a JAX loop of `d`
-# iterations, and under `vmap` the window-end branch runs at every evaluation.
+# standard deviations of positions and gradients (NaN below two rows), by the
+# rule of `shifted_sums` (`_sums_sd`, `src/adaptation.jl`). Taken over whole
+# vectors: a loop over coordinates would emit a JAX loop of `d` iterations, and
+# under `vmap` the window-end branch runs at every evaluation.
 @traceable function _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    T = eltype(sum_q)
-    k = convert(T, n)
-    vq = (sum_qq .- sum_q .* sum_q ./ k) ./ (k - 1)
-    vg = (sum_gg .- sum_g .* sum_g ./ k) ./ (k - 1)
-    s1 = ifelse.(n > 1, sqrt.(max.(vq, zero(T))), convert(T, NaN))
-    s2 = ifelse.(n > 1, sqrt.(max.(vg, zero(T))), convert(T, NaN))
-    return s1, s2
+    return _sums_sd.(n, sum_q, sum_qq), _sums_sd.(n, sum_g, sum_gg)
 end
 
 # WarmupHMC's restart test (`_halo_restart_scales!`, `_linear_restart_condition`):
 # in the frame of the active diagonal metric each coordinate's scale is
-# sqrt(sd(q) / sd(g)); the condition is the largest over the smallest scale,
+# sqrt(sd(q) / sd(g)), the shared rule `_spread_scale` (`src/adaptation.jl`);
+# the condition is the largest over the smallest scale,
 # and Inf when any scale is not finite and positive.
 #
 # A halo that holds fewer than two leaves has no spread, so its condition is Inf
@@ -39,7 +35,7 @@ end
 @traceable function _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    scale = sqrt.(spreads[1] ./ spreads[2]) ./ sqrt.(inverse_mass)
+    scale = _spread_scale.(spreads[1], spreads[2]) ./ sqrt.(inverse_mass)
     ok = isfinite.(scale) .& (scale .> 0)
     hi = maximum(ifelse.(ok, scale, zero(T)))
     lo = minimum(ifelse.(ok, scale, convert(T, Inf)))
@@ -56,7 +52,7 @@ end
 @traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    mean_g = shift_g .+ sum_g ./ convert(T, n)
+    mean_g = _sums_mean.(n, shift_g, sum_g)
     fit = _diagonal_scale(spreads[1], spreads[2], mean_g, above_g, below_g, sqrt.(inverse_mass),
         sqrt(convert(T, 2)))
     ifelse.(fit.usable, fit.scale .* fit.scale, inverse_mass)
@@ -114,8 +110,8 @@ end
 # recorder is emptied.
 @kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg,
         above_g, below_g; point, rows, thin, capacity, pick, online) = begin
-    q = shifted_sums(shift_q, sum_q, sum_qq)
-    g = shifted_sums(shift_g, sum_g, sum_gg)
+    q = shifted_sums(shift_q, sum_q, sum_qq; count=size)
+    g = shifted_sums(shift_g, sum_g, sum_gg; count=size)
     signs = sign_counts(above_g, below_g)
 
     visit!(good) = begin
@@ -125,6 +121,12 @@ end
         else
             keep_row!(write)
         end
+        count!()
+    end
+    # A visit that keeps nothing, as the first point of a trajectory. It counts
+    # in its block.
+    pass!() = begin
+        count!()
     end
     # Online, the recorder keeps no rows: the block's current pick joins the
     # running sums when its block closes.
@@ -134,22 +136,6 @@ end
             block_g = point.gradient
             written = true
             triggered = pick
-        end
-        inner += 1
-        if inner == thin
-            if written
-                if size == 0
-                    start!(q, block_q)
-                    start!(g, block_g)
-                end
-                add!(q, block_q)
-                add!(g, block_g)
-                add!(signs, block_g)
-                size += 1
-            end
-            inner = 0
-            triggered = false
-            written = false
         end
     end
     # With rows, the pick takes the row at `slot` in a ring of `capacity` rows,
@@ -165,36 +151,36 @@ end
         replace!(q, point.position, write, old_position, replaces)
         replace!(g, point.gradient, write, old_gradient, replaces)
         replace!(signs, point.gradient, write, old_gradient, replaces)
-        # The row itself is stored by `store!`, outside every branch: under
-        # `vmap` a branch's outputs are selected whole, and the ring is large.
-        pending = write
-        pending_slot = slot
-        pending_q = point.position
-        pending_g = point.gradient
         if write
+            rows[slot].position = point.position
+            rows[slot].gradient = point.gradient
             written = true
             size = max(size, slot)
             triggered = pick
         end
+    end
+    # One more visit in the block. A block that closes with a pick takes the
+    # pick into the running sums (online) or moves on to the next row.
+    count!() = begin
         inner += 1
         if inner == thin
             if written
-                slot = 1 + mod(slot, capacity)
+                if online
+                    if size == 0
+                        start!(q, block_q)
+                        start!(g, block_g)
+                    end
+                    add!(q, block_q)
+                    add!(g, block_g)
+                    add!(signs, block_g)
+                    size += 1
+                else
+                    slot = 1 + mod(slot, capacity)
+                end
             end
             inner = 0
             triggered = false
             written = false
-        end
-    end
-    store!() = begin
-        if !online
-            stored_position = rows[pending_slot].position
-            stored_gradient = rows[pending_slot].gradient
-            kept_position = ifelse.(pending, pending_q, stored_position)
-            kept_gradient = ifelse.(pending, pending_g, stored_gradient)
-            rows[pending_slot].position = kept_position
-            rows[pending_slot].gradient = kept_gradient
-            pending = false
         end
     end
 
@@ -238,13 +224,13 @@ end
     halo_draw = halo_uniform(key, n_states)
     pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo.inner)
     # The halo's sums in a new centring frame, while its rows are moved there.
-    moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq)
-    moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
+    moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq; count=halo.size)
+    moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg; count=halo.size)
     moved_signs = sign_counts(moved_above_g, moved_below_g)
 
+    # The first point of a trajectory is no leaf to keep.
     observe_initial!() = begin
-        leaf_good = false
-        visit!(halo, leaf_good)
+        pass!(halo)
     end
     observe_leaf!() = begin
         leaf_good = energy_error > good_leaf_threshold
@@ -323,9 +309,7 @@ end
             model_position = point.position
             model_jacobian = zero(point.logdensity)
         end
-        # The column itself is stored by `store_draw!`, outside every branch, as
-        # the halo's rows are: under `vmap` a branch's outputs are selected whole.
-        draw_pending_slot = min(trace_count + 1, segment_length)
+        draw_slot = min(trace_count + 1, segment_length)
         # The rising gate reads the log density in the sampling frame, summed
         # over each half of the draws the chain returns.
         if draw_index < div(n_draws, 2)
@@ -338,15 +322,11 @@ end
         (log_densities, trace_divergent, trace_count, draw_index, sampling_divergences) =
             record_counts(log_densities, trace_divergent, trace_count, draw_index, n_draws,
                 sampling_divergences, point.logdensity, model_jacobian, diverged)
-        draw_pending = trace_count == draw_pending_slot
-        draw_pending_column = model_position
+        # A draw that the round's trace took is its next column.
+        if trace_count == draw_slot
+            draws[:, draw_slot] = model_position
+        end
         phase = 3
-    end
-    store_draw!() = begin
-        stored_column = draws[:, draw_pending_slot]
-        kept_column = ifelse.(draw_pending, draw_pending_column, stored_column)
-        draws[:, draw_pending_slot] = kept_column
-        draw_pending = false
     end
 
     # A restart (`_finish_outer_iteration!`): drop the epoch's draws, restart
@@ -399,11 +379,13 @@ end
         end
     end
     # `_validated_transport!`: the halo's rows and the current point go through
-    # the model frame into the selected one. A moved row's gradient is the new
-    # frame's own gradient there (WarmupHMC differentiates the frame maps, which
-    # gives it to rounding), and the moved rows only feed the metric refit, as
-    # WarmupHMC empties the halo after it, so their running sums are formed
-    # here and nothing is overwritten until the update is accepted. A nonfinite
+    # the model frame into the selected one. A moved row's gradient is its
+    # stored gradient taken through the derivative of the two frame maps
+    # (`_centering_transport`, `src/centering.jl`), as in WarmupHMC; the target
+    # is evaluated for the current point only. The moved rows only feed the
+    # metric refit, as WarmupHMC empties the halo after it, so their running
+    # sums are formed here and nothing is overwritten until the update is
+    # accepted. A nonfinite
     # moved row, point, density or gradient keeps the previous controls, and so
     # does a row or point whose model coordinates do not come back from the new
     # frame (`_pool_roundtrip_rejection`, `_checked_centering_point`).
@@ -454,8 +436,8 @@ end
         end
         refit_control = fit_chain(pending_control, chain_regression)
         # Compare whole trajectories, including the parent gradients
-        # through all coordinate changes. As in transport, evaluate the
-        # target in each trial frame to get the transformed gradient.
+        # through all coordinate changes. As in transport, a row's gradient
+        # in a trial frame is its stored gradient taken through the maps.
         trial_options = 4
         for group in 1:chain_groups
             for trial in 1:trial_options
@@ -464,9 +446,10 @@ end
                 for sample in 1:trial_count
                     row_index = 1 + div((sample - 1) * (halo.size - 1) + div(trial_count - 1, 2), trial_count - 1)
                     row_position = ring[row_index].position
+                    row_gradient = ring[row_index].gradient
                     row_model, row_jacobian = to_model(row_position, control)
                     moved_position = from_model(row_model, trial_control)
-                    moved_value, moved_gradient = target(moved_position, trial_control)
+                    moved_gradient = transport_gradient(moved_position, row_gradient, control, trial_control)
                     trial_moments = trial_observe(trial_moments, moved_position, moved_gradient)
                 end
                 trial_terms = add_terms(trial_terms, trial_moments, trial)
@@ -484,12 +467,13 @@ end
         empty!(moved_signs)
         for row in 1:halo.size
             row_position = ring[row].position
+            row_gradient = ring[row].gradient
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
             moved_model, moved_jacobian = to_model(moved_position, pending_control)
             row_returns = roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
             moved_returns = moved_returns & row_returns
-            moved_value, moved_gradient = target(moved_position, pending_control)
+            moved_gradient = transport_gradient(moved_position, row_gradient, control, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
                 start!(moved_q, moved_position)
@@ -503,7 +487,11 @@ end
         moved_point = from_model(current_model, pending_control)
         recovered_model, recovered_jacobian = to_model(moved_point, pending_control)
         point_returns = roundtrip_holds(current_model, recovered_model, roundtrip_tolerance)
-        point_value, point_gradient = target(moved_point, pending_control)
+        if holds_data
+            point_value, point_gradient = target(moved_point, pending_control, data)
+        else
+            point_value, point_gradient = target(moved_point, pending_control)
+        end
         point_finite = all_finite(moved_point, point_gradient) & isfinite(point_value)
         if moved_finite & point_finite & moved_returns & point_returns
             control = pending_control
@@ -663,8 +651,11 @@ end
         trace_epoch = restarts
         trace_start = draw_index
         trace_transition_start = transitions
+        # Once in a chain, in its first round: nothing sets `phase` to 2 again. The search leaves the point where
+        # the chain starts.
         if (phase == 2) & !stopped
             search_stepsize!()
+            observe_chain_start!(; position=point.position)
         end
         for _ in 1:segment_evaluations
             if adapt_centering
@@ -676,8 +667,6 @@ end
                     evaluation!()
                 end
             end
-            store!(halo)
-            store_draw!()
         end
         join_blocks!()
     end
@@ -854,12 +843,10 @@ that no restart refits it does not. That of the search is a start for
 adaptation: where the search doubles, it is the first step size to fail its
 test. Give 2 or more to adapt.
 
-WarmupHMC did the same up to 0.3.60. There, with such a metric, a limit of 1
-gave only divergent draws in three runs of three, and chains from its default
-start that were kept at the step size of the search were stuck in 8 runs of 12.
-From 0.3.61 it samples at these limits with a step size that passed the test of
-its search, half of the first to fail where the search doubled, and it searches
-again after each restart.
+WarmupHMC did the same up to 0.3.60. From 0.3.61 (its commit `52db9d9`) it
+samples at these limits with a step size that passed the test of its search,
+half of the first to fail where the search doubled, and it searches again after
+each restart.
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the
@@ -884,6 +871,13 @@ than dual averaging. The prototype carries the rule's inputs, other than `target
 offers it, as `da_<name>`. `step_size_start` gives their start by the rule's own names, as in
 `step_size_start=(; log_step=0.0, told=0)`. With the standard rule it changes a start value and no
 name.
+
+`data` is a named tuple of the model's data, for a target that reads them
+([`warmuphmc_method`](@ref)). It is the last field of the prototype and an example: a chain's state is
+made from a prototype with the data of its fit, as in `merge(prototype, (; data=other))`, whose arrays
+may have other lengths. Names, types and numbers of axes are those of the example, and
+[`warmuphmc_state`](@ref) refuses other ones by the name of the entry. Without `data` the prototype has
+no such field.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -902,7 +896,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
         halo::Symbol=(centering === :adapt ? :ring : :online),
         indices=Int[], n_states::Integer=0, record_leaves::Bool=false,
-        step_size_rule=dual_averaging, step_size_start=nothing) where {T<:AbstractFloat}
+        step_size_rule=dual_averaging, step_size_start=nothing,
+        data::Union{Nothing,NamedTuple}=nothing) where {T<:AbstractFloat}
     D = _whmc_depth(max_tree_depth)
     # What the chain carries for its step-size rule, under the rule's own names
     # (`da_mu`). Another rule comes with its own start.
@@ -975,16 +970,18 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        draw_index=0, variance_cond=T(Inf),
        halo_positions=zeros(T, rows, d), halo_gradients=zeros(T, rows, d), online..., adapt...,
        halo_size=0, halo_slot=1,
-       halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
-       halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
+       halo_inner=0, halo_triggered=false, halo_written=false, halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
        halo_above_g=zeros(Int, d), halo_below_g=zeros(Int, d),
-       draws=zeros(T, d, S), draw_pending=false, draw_pending_slot=1, draw_pending_column=vec(),
+       draws=zeros(T, d, S),
        log_densities=zeros(T, S), _stream_initial(T, d, S)..., _score_initial(T, d)...,
        window_step=T(NaN), previous_window_step=T(NaN),
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
-           energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
+           energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...,
+       # Last, because the precision of a method is that of the first number of its prototype, and the data
+       # may have another one.
+       (isnothing(data) ? (;) : (; data))...)
 end
 
 """
@@ -1041,26 +1038,91 @@ _whmc_root_key(::Int64, key) = throw(ArgumentError(
     "given is a $(typeof(key)): pass an integer, as in `key=17`"))
 _whmc_root_key(_, key) = key
 
+# What an answer of the frame says of a call's target, from whether the caller
+# gave `value_and_gradient` and whether they gave `logdensity`. The frame is
+# checked before the target, so a call can have neither or both.
+# - `keyword` is the target in the call that an answer shows: the keyword that
+#   the caller gave, `logdensity` where they gave both, and
+#   `value_and_gradient` where they gave neither.
+# - `density` says that the call shown has a log density, which needs its
+#   backend with every prototype.
+# - `owed` is a sentence for a call that the method refuses for its target
+#   next. It says what that refusal says, and it names the call that was
+#   refused: an answer may show a call with a target just before the sentence,
+#   and "this call" would read as the call shown.
+function _frame_target(gradient_given::Bool, density_given::Bool)
+    owed = gradient_given != density_given ? "" :
+        ". Give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, " *
+        (density_given ? "and not as both" : "and the call that was refused has neither")
+    (; keyword=density_given ? "logdensity" : "value_and_gradient", density=density_given, owed)
+end
+# What a message says of the backend to name and of what it needs loaded: one text for every answer and refusal of
+# the warm-ups that asks for `ad_backend`.
+const _BACKEND_LOADED = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
+# The target and the prototype in the call for a prototype that does not adapt.
+# A log density brings its backend there, and `_density_backend` is what an
+# answer says of it after `lead`.
+_frame_free(target) = target.density ? "logdensity, ad_backend, prototype" : "value_and_gradient, prototype"
+_density_backend(target, lead) = target.density ?
+    "$lead `ad_backend` the backend that differentiates the log density, $_BACKEND_LOADED" : ""
+# The call for a prototype without centring cells, which takes neither a frame
+# nor a map.
+_cell_free_call(target) = "`warmuphmc_method(; $(_frame_free(target)))`" * _density_backend(target, ", with") *
+    target.owed
+
+# The call that builds a method for a prototype, in the answer for a keyword
+# that the frame replaced. Each kind of prototype has its own: one that adapts
+# its centring takes the frame and a backend and no `to_model`, one with fixed
+# controls takes the frame's map alone, and one without centring cells takes
+# neither. The call has the target that the caller gave (`_frame_target`), and
+# with a log density its backend.
+function _warmuphmc_frame_call(prototype, to_model, target)
+    returned = "with `k` what `centering_kernels` or `brm_centering_kernels` returns"
+    if warmuphmc_centering(prototype) === :adapt
+        replaced = isnothing(to_model) ? "" : ", in place of `to_model` too"
+        differentiated = target.density ? "the log density and the frame's maps" : "the frame's maps"
+        return "Give the centring frame as one argument$replaced: " *
+            "`warmuphmc_method(; $(target.keyword), prototype, centering=k, ad_backend)`, $returned, and " *
+            "`ad_backend` the backend that differentiates $differentiated, $_BACKEND_LOADED" * target.owed
+    end
+    isempty(prototype.control) && return "The prototype has no centring cells, so the method takes no frame: " *
+        _cell_free_call(target)
+    "The prototype's centring is fixed, so the method takes the frame's map alone: " *
+        "`warmuphmc_method(; $(_frame_free(target)), to_model=k.map)`, $returned" *
+        _density_backend(target, ", and") * target.owed
+end
+
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`
 # or `brm_centering_kernels` returns, or a named tuple of the same kernels. A
 # fixed prototype has its map only. `retired` are keywords the method does not
-# take; the four the frame replaced are answered with the new spelling.
-function _warmuphmc_frame(prototype, to_model, centering, retired)
+# take; the four the frame replaced are answered with the new spelling. A
+# caller who writes what an answer shows gets a method, and not the next
+# refusal: the answer is chosen by the prototype's kind, a prototype that
+# adapts its centring is told of `ad_backend` and of what the backend needs
+# loaded, and a caller who passed `to_model` is told that the frame takes its
+# place. `target` is what the answers say of the call's target
+# (`_frame_target`): a caller who gave `logdensity` is not shown
+# `value_and_gradient`, which they do not have.
+function _warmuphmc_frame(prototype, to_model, centering, retired, target)
     for name in keys(retired)
         name in (:from_model, :geometry, :level, :score) && throw(ArgumentError(
-            "warmuphmc_method no longer takes `$name`. Give the centring frame as one argument: " *
-            "`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k` what " *
-            "`centering_kernels` or `brm_centering_kernels` returns"))
+            "warmuphmc_method no longer takes `$name`. " * _warmuphmc_frame_call(prototype, to_model, target)))
         throw(ArgumentError("warmuphmc_method has no keyword `$name`"))
     end
     if warmuphmc_centering(prototype) !== :adapt
-        isnothing(centering) || throw(ArgumentError(
+        # A prototype without centring cells takes no map either: the method refuses `to_model` for it.
+        isnothing(centering) || throw(ArgumentError(isempty(prototype.control) ?
+            "the prototype has no centring cells, so the method takes neither `centering` nor `to_model`: " *
+            _cell_free_call(target) :
             "the prototype's centring is fixed: pass the frame's map as `to_model=k.map`, and no `centering`"))
         return (; to_model, from_model=nothing, geometry=nothing, score=nothing, level=nothing)
     end
     isnothing(centering) && throw(ArgumentError(
-        "the prototype adapts its centring: pass its frame as `centering=k`, with `k` what " *
-        "`centering_kernels` or `brm_centering_kernels` returns"))
+        "the prototype adapts its centring: pass its frame as `centering=k`" *
+        (isnothing(to_model) ? "" : " in place of `to_model`") * ", with `k` what " *
+        "`centering_kernels` or `brm_centering_kernels` returns, and the backend that differentiates " *
+        (target.density ? "the log density and " : "") *
+        "the frame's maps as `ad_backend`, $_BACKEND_LOADED" * target.owed))
     isnothing(to_model) || throw(ArgumentError(
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
@@ -1079,59 +1141,11 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
        level=isnothing(level) || isempty(level.effect) ? nothing : level)
 end
 
-# A kernel whose text ends in `return -dot(q, q) / 2, -q` has one result, the tuple, under the name `__return__` that
-# ReactiveKernels gives it. A method counts the results of a kernel by their names, so the two parts get one each,
-# by their place. What the tuple holds is known when the kernel runs, as with a function.
-@kernel _returned_parts(returned) = begin
-    logdensity = returned[1]
-    gradient = returned[2]
-end
-Base.@nospecializeinfer function _name_returned(@nospecialize(kernel::PureKernel))
-    spec, whole = getfield(kernel, :spec), :__return__
-    getfield(kernel, :want) === whole && spec isa ReactiveKernels.KernelSpec &&
-        _port_type(getfield(spec, :ports)[whole]) === Any || return kernel
-    want = (Symbol(whole, 1), Symbol(whole, 2))
-    parts = ReactiveKernels.rename(_returned_parts, :returned => whole, :logdensity => want[1], :gradient => want[2])
-    PureKernel(ReactiveKernels.compose(spec, parts); have=getfield(kernel, :have), want, types=getfield(kernel, :types))
-end
-
-# The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`.
-# A function stays a call that each form of the method is given, and is passed on as it came. A kernel is part of
-# the method, so it is checked here: two inputs, which take a chain's position and its centring controls, and two
-# results. Names in the other order are refused, because both inputs are vectors and nothing later would tell.
-# A kernel without a `PureKernel` around it has the inputs and the results of its text, as in every method.
-# A kernel that names its results gives them in the order it names them, as every method takes them.
-# A kernel that declares no types is given the chain's, because `jax_source` asks for them. The copy keeps the
-# slot of the original (`_CalleeSlot`): what the slot holds does not depend on the types.
-Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}) where {T}
-    target isa ReactiveKernels.KernelSpec && (target = _sampler_binding(:value_and_gradient, target))
-    target isa PureKernel || return target
-    target = _name_returned(target)
-    given = getfield(target, :want)
-    results = given isa NamedTuple ? keys(given) : given
-    _names_results(target) && (target = _by_position(target))
-    have, want = getfield(target, :have), getfield(target, :want)
-    names, swapped = _symbol_names(have), (:gradient, :logdensity)
-    !isnothing(names) && length(names) == 2 && want isa Tuple && length(want) == 2 &&
-        have != (:control, :position) && want != swapped && results != swapped || throw(ArgumentError(
-        "a kernel given as `value_and_gradient` takes the position and the centring controls and returns the log " *
-        "density and its gradient, each in this order; this one takes $have and returns $given"))
-    V = Vector{T}
-    types = NamedTuple{(names...,)}((V, V))
-    declared, spec = _port_types(getfield(target, :types)), getfield(target, :spec)
-    declared == types && return target
-    for name in names
-        P = declared isa NamedTuple && haskey(declared, name) ? declared[name] :
-            spec isa ReactiveKernels.KernelSpec && haskey(spec.ports, name) ? _port_type(spec.ports[name]) : Any
-        V <: P || throw(ArgumentError("a kernel given as `value_and_gradient` declares its input `$name` as $P, " *
-            "and a chain of this prototype gives it a $V"))
-    end
-    PureKernel(spec, getfield(target, :prepared), have, want, types, getfield(target, :callee))
-end
-
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
-        randomness=warmuphmc_randomness(), observers=(), inputs=(;), step_size_rule=dual_averaging)
+        ad_backend=nothing, randomness=warmuphmc_randomness(), observers=(), inputs=(;),
+        step_size_rule=dual_averaging)
+    warmuphmc_method(; logdensity, ad_backend, prototype, ...)
 
 The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
@@ -1140,10 +1154,34 @@ its next transition as soon as its tree ends, with its own windows. `value_and_g
 is the sampler-frame target: a [`BlackBoxKernel`](@ref), which every form of the
 method calls from outside, or a kernel with those two inputs and two results,
 which every form has inside, so that no caller supplies it: a [`PureKernel`](@ref),
-or what `@kernel` defines, with the inputs and results of its text. The builder
+or what `@kernel` defines, with the inputs and results of its text. Its one
+result may also be the tuple of the two, as in `return pair`. The builder
 declares the kernel's inputs as vectors of the prototype's element type, and
 refuses a kernel whose own declaration does not hold them.
 `prototype` is [`warmuphmc_prototype`](@ref)'s exemplar state.
+
+`logdensity` takes the model's log density in the target's place: a kernel of
+ReactiveKernels (a `KernelSpec`, or a `PureKernel`) of the position in the
+model's own coordinates, with one result. The method maps a chain's position
+to these coordinates and adds the log Jacobian where there are centring cells,
+and `ad_backend` names the DifferentiationInterface backend that differentiates
+the whole, as in `ad_backend=AutoEnzyme()` after
+`using DifferentiationInterface, Enzyme`. Emitted JAX differentiates it with
+`jax.value_and_grad`. Every form of the method has the target inside, as with a
+`PureKernel`.
+
+Where the prototype has `data`, the target reads them: the model is
+`logdensity(position, data)`, and a `value_and_gradient` of either kind is
+called with `(position, control, data)`. The data are no part of what a chain
+carries. They are an input of the method (`method.data`), so one method serves
+every dataset of the model: a chain's state takes them from the prototype it is
+made from, a compiled round as declared data
+(`prepare_julia(program, prototypes; data=method.data)`), and an emitted module
+through `bind(data=module.prepare_data(data))`.
+
+The chains of a batch hold one `segment_evaluations`: the method names it as a
+`common` quantity of its [`QuorumMethod`](@ref), and a quorum refuses a batch
+whose chains were built with different values.
 
 With centring cells and fixed controls, `to_model(position, control) ->
 (model_position, log_jacobian)` maps retained draws to the model frame: the
@@ -1159,6 +1197,21 @@ another block still enters if that cell's location contains this one. Where
 fields, and one without `score` is refused: write `score=nothing` if every
 block has one cell and none is an HSGP weight. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
+
+A prototype that adapts its centring also names `ad_backend`, the
+DifferentiationInterface backend that differentiates the frame's two maps, as
+in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
+When a chain changes its controls, each retained halo row's gradient is taken
+into the new frame through that derivative, and the target is evaluated once,
+for the chain's current point. A gradient that is moved so is the target's
+where the target is the model's log density at the first result of
+`k.map(position, control)` plus the log Jacobian that `k.map` returns second.
+A target given as `logdensity` is built so. A `value_and_gradient` of the
+caller's own has to be that function of the position and the controls, and
+nothing checks it. Emitted JAX differentiates the maps with
+`jax.value_and_grad` and does not use the backend, but the method is built with
+it. With fixed controls only `logdensity` reads `ad_backend`.
+
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
 
@@ -1214,8 +1267,9 @@ reflections.
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref). On a chain the example is the
 input's value unless the prototype that a chain's state is made from has a field of the name. The chain
 keeps an observer's fields in its state: zero in a new state, and kept from one transition and one round
-to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
-and a setting of the prototype.
+to the next. An observer may also listen at `observe_chain_start!`, which the chain calls once, before its
+first transition, with the `position` that it starts from. In its header an observer may name `step_size`
+and `max_depth` of the transition under way, `epoch_transitions` and `restarts`, and a setting of the prototype.
 
 `pieces` are the texts of [`nuts_pieces`](@ref) in place of the chain's own. The warm-up has no `rule`:
 it tests a turn by the rule that its pieces are of, which is DynamicHMC's or Stan's, as in
@@ -1228,12 +1282,13 @@ prototype is built with the same rule, which carries the rule's other inputs as 
 ([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
-function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec},
-        prototype::NamedTuple,
+function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec}=nothing,
+        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
+        ad_backend=nothing, randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
-    (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
+    (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired,
+        _frame_target(!isnothing(value_and_gradient), !isnothing(logdensity)))
     randomness = _whmc_randomness(randomness, prototype)
     T = eltype(prototype.position)
     d = length(prototype.position)
@@ -1241,6 +1296,8 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
+    _check_target_given("warmuphmc_method", value_and_gradient, logdensity, ad_backend)
+    holds_data = haskey(prototype, :data)
     adapt_centering = warmuphmc_centering(prototype) === :adapt
     adapt_chains = !isnothing(level)
     score_pairs = adapt_centering && !isempty(prototype.centering_indices)
@@ -1248,6 +1305,9 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,
     if adapt_centering
         length(prototype.control) == length(prototype.centering_indices) + 2ns ||
             throw(DimensionMismatch("level states need both c and phi"))
+        isnothing(ad_backend) && throw(ArgumentError(
+            "the prototype adapts its centring: name the backend that differentiates the frame's maps, " *
+            "$_BACKEND_LOADED. It takes the retained gradients into a new frame when a chain changes its controls"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
@@ -1261,7 +1321,8 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,
     left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
-    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    target = _chain_target(value_and_gradient, logdensity, to_model, ad_backend, prototype)
+    bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
@@ -1285,6 +1346,8 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,
             controls_changed=rk(_controls_changed, :changed; selected=V, control=V),
             all_finite=rk(_all_finite, :finite; position=V, gradient=V),
             roundtrip_holds=rk(_roundtrip, :holds; before=V, after=V, tolerance=T),
+            transport_gradient=rk(_centering_transport(to_model, from_model, ad_backend), :moved_gradient;
+                position=V, old_gradient=V, old_control=V, new_control=V),
             centering_loss_gap=rk(_centering_gap, :gap; acc=Matrix{T}, control=V, candidates=V,
                 tolerance=T))
     end
@@ -1297,23 +1360,23 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
         halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
-        halo_kept_position=zeros(T, d), halo_kept_gradient=zeros(T, d), halo_stored_position=zeros(T, d),
-        halo_stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
+        # The chain holds the moved sums whether or not its centring adapts, and
+        # their mean and spread are quantities of every build.
+        moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_sum_q=zeros(T, d),
+        moved_sum_qq=zeros(T, d), moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d),
         (record ? (; zero_weight=z, stay_probability=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
-            trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5), row_gradient=zeros(T, d),
+            trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5),
             refit_control=zero(prototype.control), trial_control=zero(prototype.control),
             trial_count=0, row_index=0, choice=0, chain_groups=0, trial_options=4) : (;))...,
         (adapt_centering ? (; leaf_model=zeros(T, d), leaf_jacobian=z,
             leaf_location=zeros(T, length(prototype.control)-ns),
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
-            row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
-            moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
+            row_position=zeros(T, d), row_gradient=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
+            moved_position=zeros(T, d), moved_gradient=zeros(T, d),
             moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
             recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
-            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
-            moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
-            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_above_g=zeros(Int, d),
+            moved_q_delta=zeros(T, d), moved_g_delta=zeros(T, d), moved_above_g=zeros(Int, d),
             moved_below_g=zeros(Int, d), moved_finite=false,
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
@@ -1327,28 +1390,39 @@ function warmuphmc_method(; value_and_gradient::Union{BlackBoxKernel,PureKernel,
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
-    # before any extension does. Of the fields of the prototype a header names
+    # before any extension does, and names a third, its own start
+    # (`_NUTS_CHAIN_POINTS`). Of the fields of the prototype a header names
     # what the chain offers, which is the step size and the depth limit of the
     # transition under way and what the chain offers its step-size rule, and
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added), ruled=false)
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), points=_NUTS_CHAIN_POINTS, added=keys(added),
+        ruled=false)
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
             zero_turns=_zero_turns(specs, :dynamichmc))...,
-        mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
-    phases = (; z=euclidean_phasepoint)
+        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data)
+    phases = (; z=holds_data ? _data_phasepoint : euclidean_phasepoint)
+    # The text writes a row of the ring and a draw where its rule says so, in a
+    # branch. Under `vmap` a branch selects each array it writes whole, so these
+    # three are stored after their branches (`stored_outside.jl`).
+    stored_outside = (:halo_positions, :halo_gradients, :draws)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept, settings) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept, settings), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept, settings,
+            stored_outside) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept, settings, stored_outside), nothing)
+    prototypes = method_prototypes(ctx)
+    # A round is the same number of evaluations in every chain of a batch.
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
-        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
-        between, between_when=isnothing(between) ? nothing : :transport_pending, inputs=added)
+        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes,
+        between, between_when=isnothing(between) ? nothing : :transport_pending,
+        common=(:segment_evaluations,), data=holds_data ? (:data,) : (), inputs=added,
+        extension_fields=_extension_fields(ctx, prototypes))
 end
 
 """
@@ -1358,7 +1432,9 @@ One chain's initial state from WarmupHMC's `init = (; position, squared_scale)`,
 with `key` as the chain's root key:
 the start position and the diagonal of the initial covariance as inverse mass.
 Position, inverse mass and control must match the prototype's vector shapes.
-The chain owns its copies of those inputs.
+The chain owns its copies of those inputs. The `data` of the prototype it
+holds as they are, so the chains of a fit share one dataset. Data of another
+kind than the method was built with are refused.
 The first round evaluates the target there and runs the initial step-size search.
 """
 function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
@@ -1366,13 +1442,17 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
     T = eltype(prototype.position)
     inputs = _whmc_inputs(T, length(prototype.position), length(prototype.control),
         position, inverse_mass, control)
-    graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
     _whmc_check_inputs(method, prototype)
-    values = merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
-        (; chain_key=_whmc_root_key(prototype.chain_key, key)))
+    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
+        (; chain_key=_whmc_root_key(prototype.chain_key, key))))
+end
+# The state of one chain from `values`: its own copies, and the data of its fit as they are.
+function _whmc_start(method::QuorumMethod, values::NamedTuple)
+    foreach(name -> _check_data(method, name, values[name]), method.data)
+    graph = method.method.graph
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
-    MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
+    MethodState(graph; (n => n in method.data ? values[n] : deepcopy(values[n]) for n in sources)...)
 end
 
 # The method's layout exemplars, zeroed: they may hold uninitialized memory, and
@@ -1463,14 +1543,20 @@ target evaluation at the current point, and the locals that a round reads before
 it writes them, which are the NUTS tree a round can end inside of. They are the
 resolved quorum module's entry (`jax_source(method, carried)`). Every other
 local is scratch of one round. JAX would copy it for every chain in every round.
+A field of an observer, of a layer or of a step-size rule that the caller gave
+is no scratch: it is carried whether a round reads it or not, if it is a real
+number or an array of them.
+The data of the method (`method.data`) are an input of a round that no chain
+carries, and are not among them.
 """
 function warmuphmc_carried(q::QuorumMethod)
     graph = q.method.graph
     sources = Tuple(x.name for x in graph.quantities if x.kernel === nothing)
     entry = (sources..., :logdensity, :gradient)
-    isnothing(graph.layouts) && return entry
+    carried(names) = Tuple(n for n in names if n ∉ q.data)
+    isnothing(graph.layouts) && return carried(entry)
     read = union!(_entry_reads(q.method, entry, entry), (:logdensity, :gradient),
         _entry_reads(MethodSpec(graph, Sequence()), entry, (q.summary,)))
     isnothing(q.between) || union!(read, _entry_reads(MethodSpec(graph, q.between), entry, entry))
-    Tuple(n for n in entry if !haskey(graph.layouts, n) || n in read)
+    carried(n for n in entry if !haskey(graph.layouts, n) || n in read || n in q.extension_fields)
 end

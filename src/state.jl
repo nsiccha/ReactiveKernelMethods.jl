@@ -145,6 +145,39 @@ _entry_expr(c::_EntryKind, access) = :(typeof($(_entry_expr(c.value, access))) =
 _entry_check(c::_EntryCondition, access) =
     :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
 
+# A field of a NUTS method that keeps the size which it had at the examples of
+# its builder: `axis` of the added array `input` had `number` entries there. The
+# field has the size of that axis (`follows`), or the text combines the two
+# where they agree (`_held_sizes`, nuts_state.jl). `held` says that the build
+# kept the sizes of the caller's examples for every array that `axes` does not
+# name (`_second_layouts`), so that an example with another number of entries
+# is kept as well. `said` has the words for a value that is no field of a state,
+# and nothing for a field (`_own_value_said`).
+struct _HeldSize
+    field::Symbol
+    said::Union{Nothing,String}
+    input::Symbol
+    axis::Int
+    number::Int
+    follows::Bool
+    held::Bool
+end
+
+# The length of an array that a text declares by a name, as the build of the method found it
+# (`_check_bank_lengths`, kernel_bank.jl). `array = written` has as many entries as the quantity `counted` counts,
+# and the build followed that number through the instructions it was given to `found`: an integer of the text, or an
+# entry or a field of one that no instruction writes. `way` has every quantity that the build went through, in the
+# order it met them, each with the writes of it that the build saw, as `_number_writes!` notes them. An instruction
+# that is attached to the graph later may write one of these quantities in one of these ways and in no other
+# (`_check_kept_lengths`).
+struct _KeptLength
+    array::Symbol
+    written::Expr
+    counted::Symbol
+    found::Tuple
+    way::Vector{Pair{Symbol,Vector{Any}}}
+end
+
 struct MethodGraph
     quantities::Vector{Quantity}
     index::Dict{Symbol, Int}
@@ -162,10 +195,22 @@ struct MethodGraph
     # was built at (`method_entry_types`): what a value given for the entry
     # later is taken as, whether or not a kernel takes the entry.
     entry_types::Union{Nothing,Dict{Symbol,Any}}
+    # What each axis of an array entry follows, where the caller of a NUTS
+    # builder said it (`axes=`, nuts_state.jl).
+    entry_axes::Dict{Symbol,Tuple}
+    entry_held::Vector{_HeldSize}
+    # The lengths of the arrays that the text declares by a name, as the build found them. A graph that is made
+    # from the parts of this one takes them along: without them an instruction that is attached to it could give
+    # a length another value, and nothing would say so.
+    lengths::Vector{_KeptLength}
+    # A source that the text of a method without `!` names => the refusal, in the author's words, of a read that a path
+    # comes to without an assignment (`_unassigned_said`). Only `resolve_method` asks it.
+    unassigned::Dict{Symbol,String}
 end
 
 function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
-        layouts=nothing, conditions=_EntryCondition[], entry_types=nothing)
+        layouts=nothing, conditions=_EntryCondition[], entry_types=nothing, entry_axes=Dict{Symbol,Tuple}(),
+        entry_held=_HeldSize[], lengths=_KeptLength[], unassigned=Dict{Symbol,String}())
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -190,7 +235,8 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types)
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types, entry_axes,
+        entry_held, lengths, unassigned)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies
@@ -246,13 +292,49 @@ end
 
 isvalid(state::MethodState, name::Symbol) = state.valid[state.graph.index[name]]
 
+# What a state keeps of a kernel's result. A state holds its values by reference and nothing writes into one
+# (`assign!`). A kernel of ReactiveKernels returns arrays of its own. A black box is a function of somebody
+# else: one that fills and returns the same array at every call, as a kernel made by `prepare_nonallocating`
+# does, would change what the state already holds, the gradient that a step saved for a rejection for one.
+# So the state keeps its own copy of each array a black box returns (`_mapped_own`, mapped.jl), as the Julia
+# driver copies every result into storage of its own. `given` are the arguments of the call: an array that
+# the black box was given and hands back is one the state holds already, and is kept as it is.
+_kept(@nospecialize(kernel), @nospecialize(value), @nospecialize(given)) = value
+_kept(::BlackBoxKernel, @nospecialize(value), @nospecialize(given)) = _mapped_own(value, given)
+# The kernel of a filled call is a kernel of ReactiveKernels around a function of `bindings`, and hands back
+# what that function returns.
+_kept(kernel::PureKernel, @nospecialize(value), @nospecialize(given)) =
+    getfield(kernel, :callee).filled ? _mapped_own(value, given) : value
+
+# What a state held when a call began, and the state as it was then. With the rule above the two vectors are
+# the whole state: a call that throws puts them back (`_or_as_it_was`), so the state is never left between
+# two steps. A Julia generator among the values has still drawn what the failed call drew from it.
+_saved(state::MethodState) = (copy(state.values), copy(state.valid))
+function _restore!(state::MethodState, saved)
+    copyto!(state.values, first(saved))
+    copyto!(state.valid, last(saved))
+    state
+end
+
+# `f()` on a state or on a quorum (`_saved` and `_restore!` of each). If `f` throws, by an error or by an
+# interrupt, what is held is put back as it was before `f`, and then the error goes on.
+function _or_as_it_was(f, held)
+    saved = _saved(held)
+    try
+        f()
+    catch
+        _restore!(held, saved)
+        rethrow()
+    end
+end
+
 function read!(state::MethodState, name::Symbol)
     i = state.graph.index[name]
     if !state.valid[i]
         q = state.graph.quantities[i]
         q.kernel === nothing && throw(ArgumentError("uninitialized source $name"))
         args = map(dep -> read!(state, dep), q.dependencies)
-        value = invoke_kernel(q.kernel, args...)
+        value = _kept(q.kernel, invoke_kernel(q.kernel, args...), args)
         state.values[i] = value
         state.valid[i] = true
     end

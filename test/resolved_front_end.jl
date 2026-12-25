@@ -70,6 +70,33 @@ end
     end
 end
 
+# The lowering names a loop's number of rounds `count`, and `index` its counter where the author has no name for the
+# number of the round. The state's inputs of these names are arrays, and no loop mentions them.
+@kernel round_names(count, index, x, X, a) = begin
+    entries!() = begin
+        for k in eachindex(x)
+            a += k * x[k]
+        end
+    end
+    columns!() = begin
+        for j in axes(X, 2)
+            a += j * X[1, j]
+        end
+    end
+    numbered!() = begin
+        for (i, v) in enumerate(x)
+            a += i * v
+        end
+    end
+    # The author's name may be assigned in a round, and the next round has its own number.
+    reassigned!() = begin
+        for k in eachindex(x)
+            k = 2k
+            a += k
+        end
+    end
+end
+
 # ---- the named results of a function, and a kernel that is given one -------
 ReactiveKernels.@kernel exponential(x, rate) = begin
     value = exp(rate * x)
@@ -391,6 +418,12 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
             native=true) do
         owned(stations, :visit!, (; mean=[1.0 2.0 3.0; 4.0 5.0 6.0], total=zeros(4), station=[3, 1, 3, 2],
             mask=[true, false, true, true], gradient=[1.0 2.0 3.0 4.0; 5.0 6.0 7.0 8.0], rate=0.5), (:mean, :total))
+    end
+    rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
+    for (update, expected) in ((:entries!, 14.0), (:columns!, 5.0), (:numbered!, 14.0), (:reassigned!, 12.0))
+        on_route("round_" * chop(String(update)), (expected,)) do
+            owned(round_names, update, rounds, (:a,))
+        end
     end
 
     curve = PureKernel(exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))

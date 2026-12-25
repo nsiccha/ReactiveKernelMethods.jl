@@ -104,9 +104,9 @@ cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes;
 
 _sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
-    outputs = Tuple(spec.want_names)
+    outputs = Tuple(getfield(spec, :want_names))
     want = length(outputs) == 1 ? only(outputs) : outputs
-    PureKernel(spec; have=Tuple(spec.have_names), want)
+    PureKernel(spec; have=Tuple(getfield(spec, :have_names)), want)
 end
 function _sampler_binding(name, f)
     f isa _KernelState && _state_as_kernel(f, "`bindings` gives `$name` a state, and takes a function or a kernel there")
@@ -369,8 +369,20 @@ run!(s::SamplerTransition; updates...) = _run_sampler(s, nothing, (; updates...)
 """Draw fresh variates for one interpreted sampler transition."""
 run!(s::SamplerTransition, rng::Random.AbstractRNG; updates...) = _run_sampler(s, rng, (; updates...))
 
+# The entry of an interpreted step, with its own copy of a gradient that the call gave. A known gradient may be
+# the target's own array, which the target's next call fills: the step would save it for a rejection and return
+# it with the gradient of a later point. The state keeps its own copy of what a black box returns to it (`_kept`,
+# state.jl), and so of what a caller hands it in place of that. `gradient` is the one array among the cached
+# values of the built-in steps (`_target_cache`), and a call that names it is a call of a step that has it
+# (`resolved_inputs`). The copy goes by the name, as `_sampler_entry` does not say which step is a built-in one
+# without the checks that `transition!` shares: a transition of one's own with an input `gradient` gets the same
+# copy when a call gives it. A compiled step writes its results into storage of its own and holds no array of an
+# input past a call that could write it (julia.jl), and a constructor copies what it is given as `cached`.
+_own_given_gradient(entries, updates) =
+    haskey(updates, :gradient) ? merge(entries, (; gradient=_mapped_own(entries.gradient))) : entries
+
 function _run_sampler(s::SamplerTransition, rng, updates)
-    entries = _sampler_entry(s, updates, rng)
+    entries = _own_given_gradient(_sampler_entry(s, updates, rng), updates)
     graph = s.method.graph
     exemplars = getfield(s, :exemplars)
     locals = (; (q.name => _exemplar(exemplars[q.name]) for q in graph.quantities
