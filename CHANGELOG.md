@@ -38,7 +38,7 @@ this file. An entry that breaks something a dependant relies on says
     an array and then reads that array under another name** (0.2.281,
     0.2.316), where the store cannot be followed to that name. Store into
     a `copy`, or read the name that was written.
-- **The environment has one more package, ReactiveKernelsCpp.**
+- **Breaking: the environment has one more package, ReactiveKernelsCpp.**
   ReactiveKernels 0.2.346 moved its C++ back end into that package, which
   lives in the same repository. This package depends on it and loads it, so
   the C++ of a method needs nothing new in your text. Whoever names the
