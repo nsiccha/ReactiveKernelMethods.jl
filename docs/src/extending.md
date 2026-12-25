@@ -97,7 +97,7 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
-In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record, and a field left unset is 0.
+In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record. A field that an initialiser of the record leaves out is 0, as C has it, and the call runs with 0. A record that is declared without an initialiser holds whatever its memory held, so its caller sets every field.
 
 ## Keep a running statistic
 
@@ -121,7 +121,7 @@ code("test/extensions.jl"; from=r"^@kernel leaf_averaging", to=r"^end$", limit=2
 
 `observe_initial!` assigns the five fields, and `restart!` on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer's own text assigns it, and that assignment is its type and its shape.
 
-**The build has to know the shape of the right side of that assignment.** It knows that of dotted calls, of sums and of matrix products of two factors, also of a vector times a matrix of one row (`x * transpose(x)`); of several numbers that a pure function of Julia returns together (`half, rest = divrem(k, 2)`); and of a kernel of the module with one result (`y = mine(x)`, with `mine` a `@kernel` of the same module). Such a kernel takes names: give the argument a name first, `doubled = 2 .* x` and then `y = mine(doubled)`, since `mine(2 .* x)` is refused where the text is defined. It knows none for `x * x'` and for a product of three factors with an array among them: write `x * transpose(x)`, and `2 * (x * transpose(x))`. Where the build knows no shape, the method is refused with `cannot infer sampler layout for <field>`. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as `zero(z.position)` does. The second one, `hints`, is for `compile_state_transition`; no builder that takes observers has that keyword.
+**The build has to know the shape of the right side of that assignment.** It knows that of dotted calls, of sums and of matrix products of two factors, also of a vector times a matrix of one row (`x * transpose(x)`); of several numbers that a pure function of Julia returns together (`half, rest = divrem(k, 2)`); and of a kernel of the module with one result (`y = mine(x)`, with `mine` a `@kernel` of the same module). An argument of such a call may be an expression, as in `y = mine(2 .* x)`, and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`. An argument given by keyword, and one that is splatted, is refused where the text is defined. It knows none for `x * x'` and for a product of three factors with an array among them: write `x * transpose(x)`, and `2 * (x * transpose(x))`. Where the build knows no shape, the method is refused with `cannot infer sampler layout for <field>`. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as `zero(z.position)` does. The second one, `hints`, is for `compile_state_transition`; no builder that takes observers has that keyword.
 
 The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:
 
@@ -142,6 +142,8 @@ code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
 ```
+
+The JAX module of `jax_source(method, warmuphmc_carried(method))` holds less than a chain's state in Julia: it keeps a field only if a round reads the value that the round before left, as a count does, so a field that is only noted, as in `last_error = energy_error`, is missing there.
 
 `welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. In a method built by `reactive_nuts_method` it has not, as said above.
 
@@ -189,7 +191,7 @@ A rule may hold a state in its own text, and that state may be the package's dua
 code("test/extensions.jl"; from=r"^@kernel holds_averaging", to=r"^end$", limit=12)
 ```
 
-A rule's header may also name `epoch_transitions`, the number of transitions done in the current window, and `restarts`, the number of windows closed. An update of a rule writes the rule's own values, and not what it is told.
+A rule's header may also name two counts of the chain. `epoch_transitions` is the number of transitions since the chain last restarted: the first `fit!` after a restart is told 1, and `restart!` itself is still told the count before it. `restarts` is the number of restarts, with the one under way. A window that closes without a restart changes neither count. An update of a rule writes the rule's own values, and not what it is told.
 
 A rule state is taken by `warmuphmc_method` and by `warmuphmc_prototype`. `fixed_dense_method` has no such keyword. `nuts_segment_method` has a keyword of the same name that takes another thing: a `PureKernel` that the segment calls after every transition, as `dual_averaging_rule(float_type)` is. It refuses a rule state.
 
