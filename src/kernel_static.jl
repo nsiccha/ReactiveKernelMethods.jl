@@ -497,9 +497,13 @@ end
 # the names in both sides, wherever the equations that give them stand. A build without examples asks nothing of it.
 # That is the first of the two builds of a free update, which finds the fields that the update reads
 # (`_requested_fields`) and is never run. The second one asks.
+#
+# An equation of a kernel without methods is asked in the same way where a method takes it in
+# (`_recipe_identities!`): each of its values has storage of its own there, as a value of the method has.
 
-# The functions of Base that hand an anonymous function the entries of what stands after it.
-const _OVER_ENTRIES = (:map, :sum, :prod, :maximum, :minimum, :any, :all, :count)
+# Functions of Base that hand an anonymous function the entries of what stands after it, one by one. The build knows
+# what these hand on. It says nothing of the arguments of a function that is given to any other, as to `mapreduce`.
+const _OVER_ENTRIES = (:map, :sum, :prod, :maximum, :minimum, :any, :all, :count, :findfirst, :findlast, :findall, :filter)
 
 # Every `a === b` in the right side `x`, with the anonymous functions and the generators that it stands in, the
 # outermost first. Each of these is the names that it binds and what they go over, or `nothing` where that is not known.
@@ -519,9 +523,9 @@ function _identities!(found, x, caller, around=())
     mapper = nothing
     if x.head === :call
         f = x.args[1]
-        f in _IDENTITY_COMPARISONS && length(x.args) == 3 && push!(found, (x, around))
+        f isa Symbol && f in _IDENTITY_COMPARISONS && length(x.args) == 3 && push!(found, (x, around))
         given = filter(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
-        if f in _OVER_ENTRIES && length(given) >= 2 && Meta.isexpr(given[1], :->) &&
+        if f isa Symbol && f in _OVER_ENTRIES && length(given) >= 2 && Meta.isexpr(given[1], :->) &&
                 _layout_names_base(f, Dict{Symbol,Any}(), caller)
             mapper = given[1]
             inside(mapper.args[2], _kr_own_names(mapper.args[1]), given[2:end])
@@ -531,19 +535,24 @@ function _identities!(found, x, caller, around=())
     found
 end
 
+# Whether `a === b` has Julia's value whatever the sides are. A comparison with `nothing`, `missing` or a `Symbol` that
+# the text writes has it for every value of the run: false for a number, an array or a record, and true for an input
+# that is given as that very thing, and where a call gives it, as `findfirst` gives `nothing`. And one name is one
+# object in Julia and one value here, so `w === w` holds in both.
+function _same_everywhere(@nospecialize(a), @nospecialize(b))
+    written(@nospecialize(x)) = x isa QuoteNode || x === :nothing || x === :missing
+    written(a) || written(b) || a isa Symbol && a === b || a isa Expr && b isa Expr && a == b && _is_dotted_name(a)
+end
+
 # The code that asks the build about every `a === b` in `rhs`, in front of the equation that holds it.
 #
-# Two kinds are not asked. A comparison with `nothing`, `missing` or a `Symbol` that the text writes has Julia's value
-# for every value of the run: false for a number, an array or a record, and true for an input that is given as that
-# very thing. What the build alone knows to be `nothing` or a `Symbol` is no value of the run, and an equation that
-# reads it is refused (`_built_quantity`). And one name is one object in Julia and one value here, so `w === w` holds
-# in both.
+# What is not asked: `_same_everywhere`. What the build alone knows to be `nothing` or a `Symbol` is no value of the
+# run, and an equation that reads it is refused (`_built_quantity`).
 function _kr_identities(rhs, env, caller)
     asked = Any[]
     for (written, around) in _identities!(Any[], rhs, caller)
         a, b = written.args[2], written.args[3]
-        any(x -> x isa QuoteNode || x === :nothing || x === :missing, (a, b)) && continue
-        a == b && _is_dotted_name(a) && continue
+        _same_everywhere(a, b) && continue
         bound = Symbol[]
         foreach(part -> append!(bound, first(part)), around)
         outer(x) = _is_dotted_name(x) && _kr_root(x) ∉ bound
@@ -609,11 +618,18 @@ Base.@nospecializeinfer function _known_type(s, @nospecialize(x))
     x isa Union{Number,NamedTuple,Tuple} ? typeof(x) : Any
 end
 
-# What `===` between two sides comes to. An abstract type can be a number too, as `Union{Int,Float64}` is.
+# What `===` between two sides comes to. An abstract type can be a number too, as `Union{Int,Float64}` is. Of a side
+# that is one of two things, as a choice can be, an array or a record among them is enough to refuse it.
 function _compared_kind(@nospecialize(T))
     T === Union{} && return :unknown
-    T <: Number ? :number : T <: AbstractArray ? :array : T <: Union{NamedTuple,Tuple} ? :record :
-        isconcretetype(T) ? :other : :unknown
+    T <: Number && return :number
+    T <: AbstractArray && return :array
+    T <: Union{NamedTuple,Tuple} && return :record
+    if T isa Union
+        kinds = (_compared_kind(T.a), _compared_kind(T.b))
+        return :array in kinds ? :array : :record in kinds ? :record : :unknown
+    end
+    isconcretetype(T) ? :other : :unknown
 end
 
 # The words that refuse `written`, whose sides are of the types `T` and `U`, or `nothing` for two numbers. `free` is a
@@ -655,12 +671,14 @@ function _common_part(@nospecialize(T), @nospecialize(U))
     end
     T <: Tuple && U <: Tuple && fieldcount(T) > 0 && fieldcount(U) > 0 ? x -> Expr(:ref, x, 1) : nothing
 end
-# A part of the text in the words of a refusal. Julia prints `c ? a : b` as an `if` of five lines.
+# A part of the text in the words of a refusal. Julia prints `c ? a : b` as an `if` of five lines, and `a -> 2a` with a
+# `begin` around its body.
 function _text_said(@nospecialize(x))
     choices = Pair{String,String}[]
     function named(y)
         y isa Expr || return y
         y = Expr(y.head, Any[named(a) for a in y.args]...)
+        Meta.isexpr(y, :->, 2) && return Expr(:->, y.args[1], _strip_block(y.args[2]))
         Meta.isexpr(y, :if, 3) && !any(a -> Meta.isexpr(a, :block), y.args) || return y
         push!(choices, "choice_$(length(choices) + 1)_of_the_text" => "($(y.args[1]) ? $(y.args[2]) : $(y.args[3]))")
         Symbol(first(last(choices)))
@@ -696,12 +714,50 @@ Base.@nospecializeinfer function _kernel_identity!(s, written::Expr, @nospeciali
         getfield(names, i) isa Symbol || return nothing
     end
     written = _as_written(ctx.build.frame.written, written)
-    free = isempty(around) ? :t : nothing
-    used = _syntax_names!(Set{Symbol}(), written)
-    while !isnothing(free) && (free in used || _declared(ctx, free))
+    free = isempty(around) ? _advised_name(written, n -> _declared(ctx, n)) : nothing
+    _layout_rule!(_IdentityRule(written, _julia_names(ports), sides, around, author, free), ctx, (), names)
+end
+# A name for a line that the author can write before `written`: none that stands there, and none that is `taken`.
+function _advised_name(written::Expr, taken)
+    free, used = :t, _syntax_names!(Set{Symbol}(), written)
+    while free in used || taken(free)
         free = Symbol(free, :_)
     end
-    _layout_rule!(_IdentityRule(written, _julia_names(ports), sides, around, author, free), ctx, (), names)
+    free
+end
+
+# The same questions for one equation of a kernel without methods, where a method takes the kernel in. Its text has the
+# names of `_recipe_parameters` for the quantities `inputs`. `taken` says which names the kernel has.
+function _recipe_identities!(ctx, recipe, inputs, taken)
+    (isnothing(ctx.layouts) || !_holds_identity(recipe.source)) && return nothing
+    params, author = _recipe_parameters(recipe), _recipe_module(recipe)
+    own = _equation_names!(Set{Symbol}(), recipe.source)
+    for (written, around) in _identities!(Any[], recipe.source, author)
+        sides = (written.args[2], written.args[3])
+        _same_everywhere(sides...) && continue
+        # Only what the comparison reads: a callable field among the inputs is no quantity.
+        read = _syntax_names!(Set{Symbol}(), written)
+        entries = Any[(Tuple(own), nothing)]
+        for (names, over) in around
+            push!(entries, (Tuple(names), isnothing(over) ? nothing : Tuple(over)))
+            isnothing(over) || foreach(x -> _syntax_names!(read, x), over)
+        end
+        asked = [i for i in eachindex(params) if params[i] in read]
+        free = isempty(around) ? _advised_name(written, n -> taken(n) || n in own) : nothing
+        _layout_rule!(_IdentityRule(written, params[asked], sides, Tuple(entries), author, free), ctx, (), Tuple(inputs[asked]))
+    end
+end
+# The names that an equation of a kernel gives values itself: in a line of a block, in a loop, in a `let` or as a
+# function with its arguments. The build knows no example of them. The name of a field in `(a=1, b=2)` is none.
+function _equation_names!(names::Set{Symbol}, @nospecialize(x))
+    x isa Expr && x.head !== :quote || return names
+    if x.head === :tuple
+        foreach(a -> _equation_names!(names, Meta.isexpr(a, :(=), 2) ? a.args[2] : a), x.args)
+        return names
+    end
+    (x.head === :(=) || x.head === :function || haskey(_kr_updates, x.head)) && _syntax_names!(names, x.args[1])
+    foreach(a -> _equation_names!(names, a), x.args)
+    names
 end
 
 struct _IdentityRule <: Function
@@ -713,48 +769,42 @@ struct _IdentityRule <: Function
     free::Union{Nothing,Symbol}
 end
 function (r::_IdentityRule)(examples)
-    env = _kernel_arguments(r.ports, examples)
+    env, types = _kernel_arguments(r.ports, examples), Dict{Symbol,Any}()
     for part in r.around
         names, over = _julia_names(part[1]), part[2]
-        # An entry of an array of numbers, or an index. Every range is read before a name of this function is there.
+        # An entry of what the function goes over, or an index. All of them are read before a name of this function is there.
         entries = Any[]
         for i in eachindex(names)
-            push!(entries, over isa Tuple && i <= nfields(over) ? _layout_range_entry(getfield(over, i), env, r.author) : _unknown_layout)
+            known = over isa Tuple && i <= nfields(over)
+            push!(entries, known ? (_layout_range_entry(getfield(over, i), env, r.author),
+                _side_type(Expr(:call, GlobalRef(Base, :first), getfield(over, i)), env, types, r.author)) : (_unknown_layout, Any))
         end
         for i in eachindex(names)
-            env[names[i]] = entries[i]
+            env[names[i]], types[names[i]] = entries[i]
         end
     end
-    refused = _identity_refused(r.written, _side_type(r.sides[1], env, r.author), _side_type(r.sides[2], env, r.author), r.free)
+    refused = _identity_refused(r.written, _side_type(r.sides[1], env, types, r.author),
+        _side_type(r.sides[2], env, types, r.author), r.free)
     isnothing(refused) || throw(ArgumentError(refused))
     ()
 end
 
-# The type of a side, `Any` where nothing says it. An example says it where the side has a layout, in the first pass or
-# in the second. A few sides have none in an equation and are known all the same: a choice whose arms are known, and
-# the result of a function by Julia's inference, which reads the function's code and does not run it.
-function _side_type(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+# The type of a side, `Any` where nothing says it. `env` has the examples of the names in it, and `types` the types of
+# the names without one. An example says it where the side has a layout, in the first pass or in the second. Of any other
+# side Julia's inference says what a function of those names gives. It reads the code and runs nothing.
+function _side_type(@nospecialize(x), env::Dict{Symbol,Any}, types::Dict{Symbol,Any}, author::Module)
     x = _strip_block(x)
+    known(n) = env[n] === _unknown_layout ? get(types, n, Any) : typeof(env[n])
+    x isa Symbol && haskey(env, x) && return known(x)
     found = _layout_expr(x, env, author)
     found === _unknown_layout && (found = _layout_expr(x, merge(env, Dict{Symbol,Any}(_SECOND_PASS => true)), author))
     found === _unknown_layout || return typeof(found)
     x isa Expr || return Any
-    if x.head in (:if, :elseif) && length(x.args) == 3
-        T, U = _side_type(x.args[2], env, author), _side_type(x.args[3], env, author)
-        # An arm that is an array or a record is enough to refuse the choice.
-        return _compared_kind(T) in (:array, :record) ? T : _compared_kind(U) in (:array, :record) ? U : Union{T,U}
-    elseif x.head in (:&&, :||)
-        return _side_type(x.args[1], env, author) === Bool ? Union{Bool,_side_type(x.args[2], env, author)} : Any
-    elseif x.head in (:vect, :hcat, :vcat, :comprehension, :typed_comprehension)
-        return Array
-    elseif x.head === :call && x.args[1] isa Symbol && !haskey(env, x.args[1])
-        any(a -> Meta.isexpr(a, (:parameters, :kw, :..., :->, :generator)), x.args) && return Any
-        f = _layout_callee(author, x.args[1])
-        f isa Union{Function,Type} || return Any
-        T = Base.promote_op(f, Any[_side_type(a, env, author) for a in x.args[2:end]]...)
-        return T === Union{} ? Any : T
-    end
-    Any
+    names = Symbol[n for n in _syntax_names!(Set{Symbol}(), x) if haskey(env, n)]
+    f = ReactiveKernels._constructor_closure(author, Expr(:->, Expr(:tuple, names...), x))
+    # Julia's world has the function from now on, and this code runs in the world before it.
+    T = Base.invokelatest(Base.promote_op, f, Any[known(n) for n in names]...)
+    T === Union{} ? Any : T
 end
 
 # ---- The branch ----------------------------------------------------------------

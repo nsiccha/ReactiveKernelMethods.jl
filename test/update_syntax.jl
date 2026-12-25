@@ -1829,6 +1829,31 @@ const COMPARED = quote
     in_generator!() = begin
         x = sum(a for a in w if a !== u)
     end
+    # Two numbers of which no example tells the build, and Julia's inference does.
+    counted!() = begin
+        x = count(a -> a > u, w) === 1 ? 1.0 : 2.0
+    end
+    summed!() = begin
+        x = sum(w; init=0.0) === 3u ? 1.0 : 2.0
+    end
+    largest!() = begin
+        x = maximum(a for a in w) === 2u ? 1.0 : 2.0
+    end
+    of_module!() = begin
+        x = LinearAlgebra.tr(w * y') === 80.0 ? 1.0 : 2.0
+    end
+    part!() = begin
+        x = findmax(w)[2] === 2 ? 1.0 : 2.0
+    end
+    product!() = begin
+        x = w' * y === 80.0 ? 1.0 : 2.0
+    end
+    in_findfirst!() = begin
+        x = findfirst(a -> a === 2u, w) === nothing ? 1.0 : 2.0
+    end
+    in_pairs!() = begin
+        x = sum(p[1] === p[2] ? 1.0 : 0.0 for p in zip(w, y))
+    end
     # One name on both sides, and `nothing` as a side of a value of the run.
     itself!() = begin
         x = w === w ? 1.0 : 2.0
@@ -1865,6 +1890,9 @@ const COMPARED = quote
     in_generator_array!() = begin
         x = sum(a for a in w if w !== y)
     end
+    adjoint_array!() = begin
+        x = w' === y ? 1.0 : 2.0
+    end
     handed_twice!() = begin
         same_twice!(w, w)
     end
@@ -1874,9 +1902,10 @@ end
 end
 @eval function julia_compared(update, n, u, v, w, y, flag, x)
     $(COMPARED.args...)
-    (; of_method!, before_step!, of_function!, of_array!, chosen!, named_first!, in_sum!, in_any!, in_generator!, itself!,
-        never_nothing!, of_method_array!, before_step_array!, of_function_array!, chosen_array!, with_number!, unknown!,
-        in_sum_array!, in_any_array!, in_generator_array!, handed_twice!)[update]()
+    (; of_method!, before_step!, of_function!, of_array!, chosen!, named_first!, in_sum!, in_any!, in_generator!, counted!,
+        summed!, largest!, of_module!, part!, product!, in_findfirst!, in_pairs!, itself!, never_nothing!, of_method_array!,
+        before_step_array!, of_function_array!, chosen_array!, with_number!, unknown!, in_sum_array!, in_any_array!,
+        in_generator_array!, adjoint_array!, handed_twice!)[update]()
     x
 end
 # A side that is the result of a function of `bindings`, which the build calls in an equation of its own.
@@ -1925,6 +1954,32 @@ end
 @kernel compares_no_object!(z; limit) = begin
     t = abs(limit)
     z.a = z.b == t ? 1.0 : 2.0
+end
+# A kernel without methods. A method that reads one of its equations gives that value storage of its own, so there an
+# equation is asked as a line of the method is. One that the method does not read is no part of it.
+const NUMBER_EQUATIONS = quote
+    t = abs(v)
+    same = t === u
+    found = any(a -> a === u, w)
+    total = x + u + sum(w)
+end
+const ARRAY_EQUATIONS = quote
+    a = identity(w)
+    same = a === w
+    total = x + sum(a)
+end
+@eval @kernel same_numbers(u, v, w, x) = $NUMBER_EQUATIONS
+@eval @kernel same_arrays(w, x) = $ARRAY_EQUATIONS
+@eval julia_same_numbers(u, v, w, x) = ($(NUMBER_EQUATIONS.args...); same && found ? 1.0 : 2.0)
+@eval julia_same_arrays(w, x) = ($(ARRAY_EQUATIONS.args...); (same ? 1.0 : 2.0, total))
+@kernel reads_numbers!(z) = begin
+    z.x = z.same && z.found ? 1.0 : 2.0
+end
+@kernel reads_same!(z) = begin
+    z.x = z.same ? 1.0 : 2.0
+end
+@kernel reads_total!(z) = begin
+    z.x = z.total
 end
 
 # ---- a name that an update assigns is a value of the run -------------------
@@ -4619,7 +4674,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "compared_$(chop(string(update)))" for (update, value, more) in (
             (:of_method!, 1.0, (;)), (:before_step!, 2.0, (;)), (:of_function!, 1.0, (;)), (:of_array!, 1.0, (;)), (:chosen!, 1.0, (;)),
             (:named_first!, 1.0, (; hints=(; t=1.0))), (:in_sum!, 1.0, (;)), (:in_any!, 1.0, (;)), (:in_generator!, 8.0, (;)),
-            (:itself!, 1.0, (;)), (:never_nothing!, 2.0, (;)))
+            (:counted!, 1.0, (;)), (:summed!, 1.0, (;)), (:largest!, 1.0, (;)), (:of_module!, 1.0, (;)), (:part!, 1.0, (;)),
+            (:product!, 1.0, (;)), (:in_findfirst!, 2.0, (;)), (:in_pairs!, 2.0, (;)), (:itself!, 1.0, (;)),
+            (:never_nothing!, 2.0, (;)))
         @test julia_compared(update) == value
         @test both_values(compared(update; more...)) == (value, value)
     end
@@ -4648,6 +4705,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:in_sum_array!, 0.0, one_object("w === y", "two arrays"), "as in `w == y`"),
             (:in_any_array!, 2.0, one_object("w === y", "two arrays"), "as in `w == y`"),
             (:in_generator_array!, 12.0, one_object("w !== y", "two arrays"), "as in `w != y`"),
+            (:adjoint_array!, 2.0, one_object("w' === y", "two arrays"), "as in `w' == y`"),
             # Two names of one array: the text does not say that they are one, so it is refused whatever the call hands it.
             (:handed_twice!, 1.0, one_object("a === b", "two arrays"), "as in `a == b`"))
         @test julia_compared(update) == value
@@ -4667,6 +4725,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test both_values(compared_freely(S.compares_numbers!)) == (1.0, 1.0)
     @test both_values(compared_freely(S.compares_no_object!)) == (1.0, 1.0)
     @test_throws one_object("z.w === t", "two arrays") compared_freely(S.compares_arrays!)
+    # The equations of a kernel without methods. Julia's `identity` hands on its argument, so there `a === w` is true.
+    same_numbers = compile_state_transition(S.same_numbers, S.reads_numbers!, (; u=4.0, v=-4.0, w=[4.0, 8.0], x=0.0); outputs=(:x,))
+    for (u, value) in ((4.0, 1.0), (8.0, 2.0))
+        @test S.julia_same_numbers(u, -4.0, [4.0, 8.0], 0.0) == value
+        @test both_values(same_numbers; u) == (value, value)
+    end
+    same_arrays(update) = compile_state_transition(S.same_arrays, update, (; w=[1.0, 2.0], x=0.0); outputs=(:x,))
+    @test S.julia_same_arrays([1.0, 2.0], 0.0) == (1.0, 3.0)
+    @test_throws one_object("a === w", "two arrays") same_arrays(S.reads_same!)
+    @test_throws "as in `a == w`" same_arrays(S.reads_same!)
+    @test both_values(same_arrays(S.reads_total!)) == (3.0, 3.0)
     # The question waits for the examples of both sides. One that never got them is refused, not passed over: here
     # `gone` is no quantity of the source.
     unanswered = ReactiveKernelMethods.MethodSource(; inputs=(; u=1.0))

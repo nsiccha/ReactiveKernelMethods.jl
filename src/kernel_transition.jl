@@ -206,6 +206,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
     for recipe in plan.recipes
         inputs = map(field, recipe.inputs)
         outputs = map(field, recipe.outputs)
+        _recipe_identities!(ctx, recipe, inputs, n -> haskey(ports, n))
         joint = length(outputs) > 1
         dest = joint ? Symbol("#joint", length(ctx.quantities) + 1) : only(outputs)
         portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
@@ -246,6 +247,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
             ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
         all(n -> _declared(ctx, n), portcall ? Base.tail(Tuple(inputs)) : inputs) || continue
         portcall && !isdefined(bindings, first(inputs)) && continue
+        _recipe_identities!(ctx, recipe, inputs, n -> haskey(ports, n))
         second = _free_slot(ctx, Symbol("#second_", field(v)))
         if portcall
             _attach_field_call!(ctx, recipe, inputs, second, bindings)

@@ -183,7 +183,7 @@ end
 # `===` and `!==`, also as `≡` and `≢`. A size is an `Int`, and of two `Int`s they mean `==` and `!=` (`_static_compare`).
 const _IDENTITY_COMPARISONS = (:(===), :(!==), :≡, :≢)
 const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, _IDENTITY_COMPARISONS...)
-_holds_identity(x) = x isa Expr ? any(_holds_identity, x.args) : x in _IDENTITY_COMPARISONS
+_holds_identity(@nospecialize(x)) = x isa Expr ? any(_holds_identity, x.args) : x isa Symbol && x in _IDENTITY_COMPARISONS
 _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
     (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
 

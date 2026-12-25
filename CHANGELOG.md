@@ -215,14 +215,16 @@ this file. An entry that breaks something a dependant relies on says
 - **`===` and `!==` are built between two numbers.** Where the build does not
   decide them, the run compares the two by equal bits, as before:
   `-0.0 === 0.0` is false and `NaN === NaN` is true. A side can be any
-  expression that the build knows to be a number, as in `abs(v) === u`, and
-  the comparison can stand in an anonymous function or in a generator, as in
+  expression of which an example or Julia's inference says that it is a
+  number, as in `abs(v) === u` or `count(a -> a > u, w) === 1`, and the
+  comparison can stand in an anonymous function or in a generator, as in
   `any(a -> a === u, w)`. The JAX target refuses `===` of values that depend
   on data, in its own words. Write `==` there.
 - Two forms are built whatever the sides are. One name compared with itself,
   `w === w`, is true. And `===` with a `nothing`, `missing` or `Symbol` that
   the text writes asks nothing of the other side: it is false for a number,
-  an array or a record, and true for an input that is given as `nothing`.
+  an array or a record, and true for an input that is given as `nothing` and
+  for a call that gives it, as `findfirst` does.
 - **Breaking: every other `===` and `!==` is refused where the method is
   built.** Julia asks of two arrays or two records whether they are one
   object, and a kernel text has no answer to that, since every value is a
@@ -237,8 +239,20 @@ this file. An entry that breaks something a dependant relies on says
     an update is refused also where a call hands one array twice, as
     `same!(w, w)` does.
   - Two numbers are refused too where the build does not know them to be
-    numbers: in `f(u) === u`, with an `f` whose result Julia's inference does
-    not find. Write `t = f(u)` in a line before, and compare `t`.
+    numbers. That is so for a side whose type Julia's inference does not
+    find, as `f(u)` with such an `f`, or `findfirst(...)`, which can give
+    `nothing`. Write `t = f(u)` in a line before, and compare `t`.
+  - It is so as well for the argument of an anonymous function that is given
+    to another function than `map`, `filter`, `sum`, `prod`, `maximum`,
+    `minimum`, `any`, `all`, `count`, `findfirst`, `findlast` or `findall`,
+    and for a name that a generator takes from a pair, as `i` in
+    `for (i, a) in enumerate(w)`.
+  - The equations of a kernel without methods are asked too, where a method
+    reads them as its own. A name that such an equation gives a value itself,
+    as the index of a `for` loop, is not known to be a number there.
+  - The check does not reach into a kernel that a method calls as a
+    function, as in `y = k(w)`, nor into a Julia function. The arrays that
+    these are given are the method's copies.
   - The check needs an example of both sides. The first of the two builds of
     an update that is defined outside a state has types alone and is silent:
     it only finds the fields that the update reads and is never run, and the
