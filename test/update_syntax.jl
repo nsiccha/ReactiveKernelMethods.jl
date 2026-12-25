@@ -4607,11 +4607,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             S.holds_shrunk_dotted, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     # With the dot above the line that makes `kept` a state, `kept` is no state where `kept.a` is read. By the name the
     # order of the two lines does not matter. With the dot the text is refused, in words that say both ways out. A
-    # wrong build would read a field of a value `kept` that nothing has, and `lent` would be given that.
-    @test_throws "`kept.a` is read above the line `kept = ...` that makes `kept` a state held here. There `kept` is no " *
-        "state yet, so the dot would read a field of a value `kept` that nothing has. Write `kept = ...` above the first " *
-        "line that reads a field of it, or name the value itself, as in `kept_a`" owned(
-            S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    # wrong build would read a field of another value under the name `kept`, and `lent` would be given that: a value
+    # that nothing has here, and one of the caller's where the call that builds the method gives one under that name.
+    above = "`kept.a` is read above the line `kept = ...` that makes `kept` a state held here. There `kept` is no " *
+        "state yet, so the dot would read a field of another value under the name `kept`, and not the state's. Write " *
+        "`kept = ...` above the first line that reads a field of it, or name the state's value itself, as in `kept_a`"
+    @test_throws above owned(S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    @test_throws above owned(S.holds_shrunk_dotted_above, :fewer!,
+        (; kept=(; a=(; mu=2.0, n=5)), kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     # The same for a named tuple that an equation of the holder makes, where `hints` says its fields. Without `hints`
     # the build does not know that the value there is a named tuple, and the name would stand for one of the state's
     # own whatever its fields are, so the same fields are refused there too: `whole!` of `holds_computed`, which is
