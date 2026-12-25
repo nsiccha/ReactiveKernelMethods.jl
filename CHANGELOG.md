@@ -273,7 +273,9 @@ built for a count. No refusal of the first five meets a text of PreWarmupHMC.
     still stands for it. Two such inputs whose examples differ were refused
     there as an "inconsistent sampler layout", and are refused now in words
     that name both and say what to write: a name of its own for the value,
-    with its example in `hints`.
+    with its example in `hints`. Where that input is a transposed vector, so
+    is the value, and a product `r * y` of it is refused as that of a name is
+    (the section "The build of a method").
   - **In C++ an input named `result` has the field `rk_v_result`** in the
     record of inputs, in `cpp_source` and in every NUTS entry. The record of
     the results stays `rk_result`. A kernel of the method (`resolved_kernel`,
@@ -547,7 +549,7 @@ built for a count. No refusal of the first five meets a text of PreWarmupHMC.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1242 texts in `src`, `ext` and `test`
+    without it, and for each of the 1243 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.

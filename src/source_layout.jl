@@ -389,10 +389,11 @@ function _more_layouts!(s, waiting, missing, ready)
         if isnothing(k)
             n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
             isnothing(n) && break
-            input, example = s.layouts.spares[n]
+            input = first(s.layouts.spares[n])
             # No rule gives the value a layout at another example either: there it takes the input's other one (`_layouts_at`).
-            push!(s.layouts.handed, n => x -> x.values[input])
-            _give_layout!(s, n, example, waiting, missing, ready)
+            # Where the input is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+            push!(s.layouts.handed, n => x -> _given_example(x, input))
+            _give_layout!(s, n, _given_example(s.layouts, input), waiting, missing, ready)
             _follow_layouts!(s, waiting, missing, ready)
             continue
         end

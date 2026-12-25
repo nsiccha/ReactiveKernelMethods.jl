@@ -1460,6 +1460,15 @@ end
         inner = r * y
     end
 end
+@kernel picks_unknown_row(result, y, up) = begin
+    picked() = begin
+        up > 0 && return turned(y)
+        return turned(2 .* y)
+    end
+    go!() = begin
+        inner = picked() * y
+    end
+end
 @kernel doubles_result(x, y) = begin
     go!() = begin
         r = turned(x)
@@ -1630,6 +1639,15 @@ end
     for (turned, example) in ((unknown_type(transpose), transpose(x)), (transpose, flat)),
             form in both_forms(calls(turned, example; state=doubles_result, outputs=(:doubled,)))
         @test only(values(form())) == [2.0 4.0 6.0]
+    end
+    # The value that `picked` returns has no name in the text, and the build calls it `result`. With no shape of its own it
+    # takes the example of the input that has this name, and is a transposed vector where that one is.
+    picks(turned, result) = compile_state_transition(picks_unknown_row, :go!, (; result, y, up=1); bindings=(; turned),
+        outputs=(:inner,))
+    @test_throws "a value of this method is given a transposed vector. A name keeps one as a matrix of one row, and Julia gives" (
+        picks(unknown_type(transpose), transpose(x)))
+    for form in both_forms(picks(unknown_type(x -> reshape(x, 1, :)), flat))
+        @test only(values(form())) == [5.25]
     end
     # The transpose of a matrix is a matrix, also where it has one row: its product with a vector is a vector of one
     # entry. A low-rank factor with one column is such a matrix, and the size of the transpose does not tell the two apart.
@@ -5074,8 +5092,10 @@ end
     # resolved program's storage is laid out from, with the compiler's flags.
     unread, flag = Symbol("#unread"), Symbol("#flag")
     with_unread = MethodGraph([graph.quantities; Quantity(unread, (other, n), shares)]; graph.implicit, graph.seconds,
-        graph.layouts, graph.conditions, graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths)
+        graph.layouts, graph.conditions, graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths,
+        graph.unassigned)
     for_jax = R._without_unread_values(MethodSpec(with_unread, by_input.method.body))
+    @test for_jax.unassigned === graph.unassigned
     @test for_jax !== with_unread && !haskey(for_jax.index, unread) && for_jax.lengths === graph.lengths
     @test occursin(unchecked(n), refused(() -> MethodSpec(for_jax, SetValue(n, 2))))
     storage = R._resolved_storage_graph(R.ResolvedMethod(graph, (), (), R.ResolvedSequence(), (flag,)))
@@ -5406,13 +5426,24 @@ end
     end
     # A value of a routine that no equation gives a layout takes the example of an input that has its name, as the
     # `result` of a function that the build cannot look into. At another example it takes the input's other one.
-    at(n) = R.MethodSource(; inputs=(; result=zeros(n)))
-    source, value = at(2), Symbol("#picked_1_result")
-    R._source_slot(source, value)
-    source.layouts.spares[value] = :result => source.layouts.values[:result]
-    R._resolve_layouts!(source)
+    value = Symbol("#picked_1_result")
+    resolved(example) = begin
+        source = R.MethodSource(; inputs=(; result=example))
+        R._source_slot(source, value)
+        source.layouts.spares[value] = :result => source.layouts.values[:result]
+        R._resolve_layouts!(source)
+        source
+    end
+    source, other = resolved(zeros(2)), R.MethodSource(; inputs=(; result=zeros(3)))
     @test size(source.layouts.values[value]) == (2,)
-    @test isequal(R._layouts_at(source, at(3))[value], R._compact_exemplar(zeros(3), Base.IdSet{Any}()))
+    @test isequal(R._layouts_at(source, other)[value], R._compact_exemplar(zeros(3), Base.IdSet{Any}()))
+    # Where the input is a transposed vector the value is one too, at both examples. A line that reads it as such a
+    # vector, as `r * y` does, is refused by that (`_check_rows`).
+    @test isempty(source.layouts.rows)
+    source, other = resolved(transpose(zeros(2))), R.MethodSource(; inputs=(; result=transpose(zeros(3))))
+    @test size(source.layouts.values[value]) == size(source.layouts.rows[value]) == (1, 2)
+    R._layouts_at(source, other)
+    @test size(other.layouts.values[value]) == size(other.layouts.rows[value]) == (1, 3)
 end
 
 @testset "probe, nothing asserted: what the second example adds to the build of a method" begin
