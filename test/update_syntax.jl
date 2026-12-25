@@ -2782,8 +2782,56 @@ end
         out = stats.mu + stats.n
     end
 end
-# A name that holds a named tuple of the update's own takes one with the same fields, and no other. `new_name!` is
-# what the refusal advises.
+# A free update has every name that it assigns to itself, and nobody else reads such a name. It takes another named
+# tuple as in Julia: from the line on it stands for the new one, and a field that the new one lacks is no field of the
+# name any more. Under a condition that the run decides it takes the same fields only.
+@kernel fewer_own!(s) = begin
+    kept = (; a=1.0, b=2.0)
+    kept = (; a=s.x)
+    s.out = kept.a
+end
+@kernel more_own!(s) = begin
+    slim = (; a=1.0)
+    slim = (; a=s.x, b=2.0)
+    s.out = slim.a + slim.b
+end
+@kernel from_own!(s) = begin
+    wide = (; a=1.0, b=2.0)
+    other = (; a=s.x)
+    wide = other
+    s.out = wide.a
+end
+@kernel dropped_own!(s) = begin
+    kept = (; a=1.0, b=2.0)
+    kept = (; a=s.x)
+    s.out = kept.b
+end
+@kernel under_own!(s) = begin
+    kept = (; a=1.0, b=2.0)
+    if s.x > 0
+        kept = (; a=s.x)
+    end
+    s.out = kept.a
+end
+@kernel renames_own(x, out) = begin
+    fewer!() = begin
+        fewer_own!(__self__)
+    end
+    more!() = begin
+        more_own!(__self__)
+    end
+    from!() = begin
+        from_own!(__self__)
+    end
+    dropped!() = begin
+        dropped_own!(__self__)
+    end
+    under!() = begin
+        under_own!(__self__)
+    end
+end
+# A name that a method of a state assigns is the state's: it takes a named tuple with the same fields, and no other.
+# `new_name!` is what the refusal advises.
 @kernel renames_tuple(x, out) = begin
     fewer_again!() = begin
         kept = (; a=1.0, b=2.0)
@@ -5066,16 +5114,33 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test values(run!(s)) == expected
         @test values(transition!(prepare_julia(s))) == expected
     end
-    # A name that holds a named tuple of the update's own takes another one with the same fields only. Julia lets the
-    # name stand for the new one. By reading its source, 0.1.96 builds each of the three texts and writes the fields
-    # that both have: after `fewer_again!`, `kept.b` would read 2.0.
+    # A name that a free update assigns takes another named tuple as in Julia. By reading its source, 0.1.96 writes the
+    # fields that both have and leaves the others: after the second line of `fewer_own!`, `kept.b` would read 2.0.
+    renamed_own(update) = owned(S.renames_own, update, (; x=3.0, out=0.0), (:out,))
+    @testset "a name of a free update takes another named tuple: $update" for (update, expected) in (
+            (:fewer!, 3.0), (:more!, 5.0), (:from!, 3.0))
+        s = renamed_own(update)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    @testset "a name of a free update: a field that it no longer has, and a condition of the run" begin
+        @test_throws "`kept.b` is read after `kept = ...` in `dropped_own!`, which gave `kept` a named tuple with " *
+            "the fields (:a,). `kept` has no field `b` from that line on. Give the new named tuple a name of its " *
+            "own to keep both" renamed_own(:dropped!)
+        @test_throws "`kept = ...` in `under_own!` gives `kept` a named tuple with the fields (:a,) under a " *
+            "condition or in a loop that the run decides, and `kept` holds a named tuple with the fields (:a, :b). " *
+            "Which fields `kept` has is decided when the method is built, so it takes the same fields there. Give " *
+            "the new named tuple a name of its own" renamed_own(:under!)
+    end
+    # A name that a method of a state assigns is the state's, and takes another named tuple with the same fields only.
+    # By reading its source, 0.1.96 builds each of the three texts and writes the fields that both have.
     renamed(update) = owned(S.renames_tuple, update, (; x=3.0, out=0.0), (:out,))
     @testset "a name that holds a named tuple takes the same fields: $update" for (update, line, name, given, held) in (
             (:fewer_again!, "kept = ...", "kept", "(:a,)", "(:a, :b)"), (:more_again!, "slim = ...", "slim", "(:a, :b)", "(:a,)"),
             (:from_name!, "wide = other", "wide", "(:a,)", "(:a, :b)"))
         @test_throws "`$line` in `$update` gives `$name` a named tuple with the fields $given, and `$name` holds a " *
-            "named tuple with the fields $held. A name that holds a named tuple takes another one with the same " *
-            "fields only. Give the new named tuple a name of its own" renamed(update)
+            "named tuple with the fields $held. Other methods of the state may read `$name` with those fields, so " *
+            "it takes a named tuple with the same fields only. Give the new named tuple a name of its own" renamed(update)
     end
     @testset "a name of its own for the new named tuple, and the same fields again: $update" for update in
             (:new_name!, :same_again!)
