@@ -804,10 +804,11 @@ Two are rules kept from 0.1.91, which compute a pure field again inside a
 loop. After a loop on a Boolean that may make no round, a field that only a
 round computes is computed at the next read, also where a round ran; inside
 another loop that instruction runs in every outer round, and `strict` reports
-it (as for `velocity` in the NUTS example). And a method with a loop that no
-copy sets apart is scheduled with copies alone, where a pure field is computed
-at every read that finds it current on some paths only (as in the Riemannian
-example). The third is rare: the scheduler takes back a
+it (the NUTS example has two). And a method with a loop that no copy sets
+apart is scheduled with copies alone, where a pure field is computed at every
+read that finds it current on some paths only (the Riemannian example has
+twelve, ten of them in loops; `test/sampler_programs.jl` holds both counts).
+The third is rare: the scheduler takes back a
 computation it made on purpose and that `strict` reports, and the schedule
 without it is refused; it then returns the program it has, with one
 evaluation that no path needs, in place of a refusal.

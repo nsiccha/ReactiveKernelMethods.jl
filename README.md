@@ -420,10 +420,11 @@ are rules kept from 0.1.91, which compute a pure field again inside a loop.
 After a loop on a Boolean that may make no round, a field that only a round
 computes is computed at the next read, also where a round ran; inside another
 loop that is one evaluation more for every outer round (NUTS computes
-`velocity` so). And a method with a loop that no copy sets apart is scheduled
-with copies alone, which computes a pure field at every read that finds it
-current on some paths only, as in the Riemannian sampler. The third is rare:
-where the strict check
+`velocity` so at two places). And a method with a loop that no copy sets apart
+is scheduled with copies alone, which computes a pure field at every read
+that finds it current on some paths only (the Riemannian sampler, at twelve
+places, ten of them in loops). `test/sampler_programs.jl` holds both counts.
+The third is rare: where the strict check
 reports a computation that the scheduler made on purpose, the scheduler takes
 it back, and if the method cannot be scheduled without it, the program keeps
 that one evaluation in place of a refusal. The check also reports a
