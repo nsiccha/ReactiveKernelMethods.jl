@@ -57,7 +57,8 @@ const DIMENSIONS = (2, 5)
 # step whose draws are given. A step with fresh draws makes the arrays it
 # draws. The rounds that adapt the centring allocated for every evaluation, in
 # the leaf score and in the cells' own maps. A leaf score prepared alone made
-# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
+# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. The
+# case "warmuphmc leaf score alone" prepares it so and holds that number. A
 # window's number is the sum over its rounds. A window with a fixed centring
 # allocated nothing and has no entry. No round of that window holds a draw.
 # The rounds that do are a case of their own, "rounds with draws", whose
@@ -79,8 +80,10 @@ const DIMENSIONS = (2, 5)
 # there: a case that still allocates fails its zero assertion, which prints
 # the bytes, and gets its entry back with that number.
 #
-# The four entries with adaptive centring are still the numbers of 0.2.267 and
-# are expected to shrink. The two of a window are expected not to reach zero:
+# The four entries with adaptive centring and the one of the leaf score alone
+# are still the numbers of 0.2.267 and are expected to shrink. The leaf score
+# alone is expected to lose the 96 bytes of its `permutedims` and to keep the
+# vector of unit weights. The two of a window are expected not to reach zero:
 # a window made 43872 and 50848 bytes in 56 evaluations at most, 783 and 908
 # an evaluation or more, and a leaf score made at most 336 of them. For the
 # two of rounds with draws no such count holds: with the 592 bytes a round
@@ -105,6 +108,7 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
     "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
     "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
+    "warmuphmc leaf score alone, 2 cells, 11 candidates" => 336,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -601,6 +605,34 @@ function warmup_claims(name, case, d)
     claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
+# --- The leaf score alone ---------------------------------------------------------------
+
+# The leaf score of a warm-up that adapts its centring (`_score_leaf`), with
+# the ports the warm-up binds it by, prepared alone as the driver prepares a
+# kernel that it calls (`_julia_call!` in src/julia.jl): two cells and
+# WarmupHMC's 11 candidates. The bytes are those of the third call.
+function alone_bytes(prepared::K, arguments::Vararg{Any,N}) where {K,N}
+    prepared(arguments...)
+    prepared(arguments...)
+    @allocated prepared(arguments...)
+end
+function leaf_score_bytes()
+    kernel = RKM._leaf_score_kernel(Float64, RKM._score_leaf)
+    candidates = collect(0.0:0.1:1.0)
+    # acc, position, gradient, control, location, log_scale, indices, candidates, new_group
+    arguments = (zeros(2 * length(candidates), 8), [0.3, -0.2], [0.1, 0.4], [0.3, 0.8], [0.0, 0.1], [0.2, -0.3],
+        [1, 2], candidates, 1.0)
+    prepared = RKM.ReactiveKernels.prepare_nonallocating(
+        RKM._julia_source_plan(getfield(kernel, :prepared)), arguments...)
+    # In the newest world: the preparation may have defined the code that it returns.
+    Base.invokelatest(alone_bytes, prepared, arguments...)
+end
+function leaf_score_claims()
+    label = "warmuphmc leaf score alone, 2 cells, 11 candidates"
+    bytes = attempt(leaf_score_bytes)
+    bytes isa Exception ? unprepared(label, bytes) : claim(label, bytes)
+end
+
 # --- Every shipped native sampler -------------------------------------------------------
 
 function shipped()
@@ -643,6 +675,10 @@ end
     @testset "fixed dense chain" begin
         seconds = @elapsed round_claims("fixed dense chain", dense_round(first(DIMENSIONS)))
         println("claims_samplers: fixed dense chain, the round through the checker, ", round(seconds; digits=1), " s")
+    end
+    @testset "leaf score alone" begin
+        seconds = @elapsed leaf_score_claims()
+        println("claims_samplers: leaf score alone, ", round(seconds; digits=1), " s")
     end
     # Printed also when a case above failed.
     report()
