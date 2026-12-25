@@ -186,6 +186,14 @@ struct _KernelWhole
     scope::Any
 end
 Base.show(io::IO, ::_KernelWhole) = print(io, "a state that was handed whole")
+# A state that another holds, as the argument of a call: the record that the text which names the state reads for it,
+# and the state itself (`_kernel_handing`). The call binds the argument to the record, as it binds any record, and
+# keeps the state beside it (`_kernel_formals`), so that the call of an update on the argument is that state's
+# (`_kernel_member`). It lives from where the call is written to where its arguments are bound.
+struct _HandedState
+    record::NamedTuple
+    member::_KernelMember
+end
 
 # What the text of an extension may name while it is built: its arguments, its
 # own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
@@ -287,6 +295,7 @@ struct _KernelScope{S}
     groups::NamedTuple
     methods::NamedTuple
     arguments::Dict{Symbol,Any}
+    handed::Union{Nothing,Dict{Symbol,Any}}   # an argument that its call handed a held state => that state (`_kernel_formals`)
     records::Dict{Symbol,Any}      # the state's records by name
     members::Dict{Symbol,Any}      # the states inside it by name
     prologue::Vector{Any}          # copies that begin a step
@@ -297,14 +306,15 @@ struct _KernelScope{S}
     # once for each target (`src/bindings.jl`).
     Base.@nospecializeinfer function _KernelScope(source::S, @nospecialize(bindings::NamedTuple),
             @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple), @nospecialize(methods::NamedTuple),
-            arguments::Dict{Symbol,Any}, records::Dict{Symbol,Any}, members::Dict{Symbol,Any}, prologue::Vector{Any},
-            active::Vector{Any}, reader::Union{Nothing,_KernelReader}) where {S}
-        new{S}(source, bindings, constants, groups, methods, arguments, records, members, prologue, active, reader)
+            arguments::Dict{Symbol,Any}, handed::Union{Nothing,Dict{Symbol,Any}}, records::Dict{Symbol,Any},
+            members::Dict{Symbol,Any}, prologue::Vector{Any}, active::Vector{Any},
+            reader::Union{Nothing,_KernelReader}) where {S}
+        new{S}(source, bindings, constants, groups, methods, arguments, handed, records, members, prologue, active, reader)
     end
 end
 Base.@nospecializeinfer _KernelScope(source, @nospecialize(bindings), @nospecialize(constants), @nospecialize(groups),
         @nospecialize(methods), arguments) =
-    _KernelScope(source, bindings, constants, groups, methods, arguments, Dict{Symbol,Any}(),
+    _KernelScope(source, bindings, constants, groups, methods, arguments, nothing, Dict{Symbol,Any}(),
         Dict{Symbol,Any}(), Any[], Any[], nothing)
 
 Base.@nospecializeinfer function _kernel_arguments(@nospecialize(names), @nospecialize(values))
@@ -317,13 +327,19 @@ end
 _record_get(@nospecialize(x::NamedTuple), n::Symbol, @nospecialize(default)) =
     isdefined(x, n) ? getfield(x, n) : default
 
-_kernel_subscope(s, args::Dict{Symbol,Any}) =
-    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active, s.reader)
+# The scope of the same state with other arguments, and beside them the held states that they were handed: those of an
+# update that is called (`_kernel_formals`), or this scope's own, where the arguments are this scope's with names of
+# the build's making added (`_kernel_temps`).
+_kernel_subscope(s, args::Dict{Symbol,Any}, handed::Union{Nothing,Dict{Symbol,Any}}) =
+    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, handed, s.records, s.members, s.prologue,
+        s.active, s.reader)
 function _kernel_ref(s, n::Symbol)
     if haskey(s.arguments, n)
-        # An argument that is a state held here is read as that state is by its name (`_member_record`).
+        # An argument that is a held state is read as that state is by its name (`_member_record`): the state that the
+        # call handed it (`_handed_state`), or else a state held here whose record it is.
         actual = s.arguments[n]
-        member = _member_of(s, actual)
+        member = _handed_state(s, n, actual)
+        isnothing(member) && (member = _member_of(s, actual))
         return isnothing(member) ? actual : _member_record(member)
     end
     # A name that the lowering of an equation made (`_kernel_scratch!`) is no name of the text, so the reader is not asked.
@@ -369,6 +385,56 @@ Base.@nospecializeinfer function _member_of(s, @nospecialize(actual))
         _reads_member(member, actual) && return member
     end
     nothing
+end
+# The state that the argument `name`, which holds `actual`, was handed by its call (`_kernel_formals`), or `nothing`.
+# A name can come to stand for another record while its update is built, as where the update gives it a record with
+# other fields fixed (`_kernel_store!`). So it is that state for as long as it holds that state's record
+# (`_reads_member`).
+Base.@nospecializeinfer function _handed_state(s, name::Symbol, @nospecialize(actual))
+    handed = s.handed
+    isnothing(handed) && return nothing
+    member = get(handed, name, nothing)
+    isnothing(member) || !(actual isa NamedTuple) || !_reads_member(member, actual) ? nothing : member
+end
+# The state that `name` is in this text, where the text says which: one that the text's own state holds under the
+# name, or the one that the argument of that name was handed. `nothing` for every other name, also for an argument
+# that holds the values of a state and was handed none (`_kernel_member`).
+function _state_by_name(s, name::Symbol)
+    actual = get(s.arguments, name, name)
+    actual === name ? get(s.members, name, nothing) : _handed_state(s, name, actual)
+end
+# The state that a text names as `root` with the names `path` after its dots: a state by its name (`_state_by_name`),
+# or one that is reached from it through the states that hold one another, as `runner.mine` is the state that
+# `runner` holds as `mine`. The state of the text itself and a state that was handed whole (`_KernelWhole`) name the
+# states that they hold in the same way, as in `t.inner` in a free update that was given the state whole. `nothing`
+# where the names lead to no state.
+Base.@nospecializeinfer function _kernel_state_named(s, root::Symbol, @nospecialize(path::Tuple))
+    member = _state_by_name(s, root)
+    isempty(path) && return member
+    # The states among which the name after the next dot is looked up.
+    held = if !isnothing(member)
+        member.scope.members
+    else
+        whole = haskey(s.arguments, root) ? s.arguments[root] : root === :__self__ ? :self : nothing
+        whole === :self ? s.members : whole isa _KernelWhole ? whole.scope.members : nothing
+    end
+    for name in path
+        isnothing(held) && return nothing
+        member = get(held, name, nothing)
+        held = isnothing(member) ? nothing : member.scope.members
+    end
+    member
+end
+# What a call hands on for the argument that its text writes as `root` with the names `path` after its dots, and that
+# stands for `value` there (`_kr_handing`). A state that another holds is handed on as itself, with its record
+# (`_HandedState`). By the record alone the update that takes it cannot tell it from a second state that was given the
+# same values under the same input names and keeps nothing of its own: up to 0.1.95 a call of an update on the
+# argument ran the update of whichever of the two the build met first, and 0.1.96 refused that call. Every other value
+# is handed on as it is, a record of a state that the names do not lead to among them (`_check_one_held`).
+Base.@nospecializeinfer function _kernel_handing(s, @nospecialize(value), root::Symbol, @nospecialize(path::Tuple))
+    value isa NamedTuple || return value
+    member = _kernel_state_named(s, root, path)
+    isnothing(member) || !_reads_member(member, value) ? value : _HandedState(value, member)
 end
 # Whether `actual` is what `_member_record(member)` gives, or gave before. A name
 # of the state stands for its quantity until the state makes a record under it,
@@ -499,7 +565,10 @@ Base.@nospecializeinfer function _kernel_optional(@nospecialize(defaults::NamedT
     end
     true
 end
-# A routine's formals and their actual slots, and the formals in call order.
+# A routine's formals and their actual slots, the formals in call order, and the held states that the call handed on,
+# each by the formal that took it, or `nothing` where it handed on none. Such a formal is bound to the state's record,
+# as it is to any record, and the state is kept beside it for the scope in which the routine is built
+# (`_HandedState`, `_kernel_subscope`).
 Base.@nospecializeinfer function _kernel_formals(@nospecialize(f), @nospecialize(args), @nospecialize(kws))
     positional, keywords = _julia_names(f.positional), _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(positional) && _kernel_optional(f.defaults, positional[nfields(args)+1:end]) ||
@@ -508,8 +577,16 @@ Base.@nospecializeinfer function _kernel_formals(@nospecialize(f), @nospecialize
     expected = _julia_names(f.keywords)
     issubset(keywords, expected) && _kernel_optional(f.defaults, setdiff(expected, keywords)) ||
         throw(ArgumentError("$(f.name) expects keywords $(f.keywords)"))
-    merge!(_kernel_arguments(Tuple(positional),args), _kernel_arguments(fieldnames(typeof(kws)),kws)),
-        append!(positional,keywords)
+    formals = merge!(_kernel_arguments(Tuple(positional),args), _kernel_arguments(fieldnames(typeof(kws)),kws))
+    order = append!(positional,keywords)
+    handed = nothing
+    for n in order
+        given = formals[n]
+        given isa _HandedState || continue
+        isnothing(handed) && (handed = Dict{Symbol,Any}())
+        formals[n], handed[n] = given.record, given.member
+    end
+    formals, order, handed
 end
 
 _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
@@ -522,10 +599,14 @@ Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
         _kernel_write!(writes, getfield(record,i))
     end
 end
-Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws)) =
-    _formal_writes!(writes, s, f, first(_kernel_formals(f, args, kws)))
-# The same from the arguments by name, which it takes over.
-Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), formals::Dict{Symbol,Any})
+Base.@nospecializeinfer function _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
+    formals, _, handed = _kernel_formals(f, args, kws)
+    _formal_writes!(writes, s, f, formals, handed)
+end
+# The same from the arguments by name, which it takes over, with the held states that the call handed on: the update
+# of a state that is handed on writes what that state's update writes.
+Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}})
     # These locals cannot designate any caller-visible field, even if the
     # caller owns a field with the same name.
     for n in _julia_names(f.locals)
@@ -539,7 +620,7 @@ Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), fo
     end
     _kernel_enter!(s, f)
     try
-        f.writes!(_kernel_subscope(s, formals), writes)
+        f.writes!(_kernel_subscope(s, formals, handed), writes)
     finally
         pop!(s.active)
     end
@@ -579,7 +660,9 @@ Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Di
     default isa _NamedDefault || return nothing
     root = default.root
     haskey(formals, root) || root ∉ _julia_names(f.positional) && root ∉ _julia_names(f.keywords) || return nothing
-    scope = _kernel_subscope(s, formals)
+    # A state that another holds is none (below), and what is read of an argument here is the same whichever state it
+    # is taken for, so the states that the call handed on are not asked.
+    scope = _kernel_subscope(s, formals, nothing)
     x = _kernel_ref(scope, root)
     for field in default.path
         x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
@@ -590,11 +673,12 @@ end
 # Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
 # whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
 # more, with parts of a name in the place of `value` that nothing else has.
-Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, @nospecialize(value))
+Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, @nospecialize(value))
     told, writes, own = copy(formals), Set{Symbol}(), Symbol("#told")
     stand(@nospecialize(x)) = _Part(own, something(_whole_type(s.source, x), Any))
     told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
-    _formal_writes!(writes, s, f, told)
+    _formal_writes!(writes, s, f, told, handed)
     own in writes
 end
 
@@ -677,13 +761,13 @@ function _kernel_hold(s, prefix, name, slot)
 end
 
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
-    formals, order = _kernel_formals(f, args, kws)
+    formals, order, handed = _kernel_formals(f, args, kws)
     # `noisy(; r=rng) = randn(r)`: where the update writes the named tuple that the default names, leaving the argument
     # out is giving it that name. Otherwise it gets a copy, as from every default (`_kernel_expanded`).
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
         named = _named_default(s, f, formals, name, true)
-        isnothing(named) || !_writes_told(s, f, formals, name, named) ||
+        isnothing(named) || !_writes_told(s, f, formals, handed, name, named) ||
             (formals[name] = _named_default(s, f, formals, name, false))
     end
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
@@ -703,7 +787,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     read_first = Tuple{Symbol,Symbol,Int}[]
     if !isempty(byvalue)
         writes = Set{Symbol}()
-        _formal_writes!(writes,s,f,copy(formals))
+        _formal_writes!(writes,s,f,copy(formals),handed)
         whole = _wholes(s.source)
         for name in byvalue
             slot = formals[name]::Symbol
@@ -720,7 +804,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             end
             name in f.locals && continue # its private binding is initialized below
             if !_kernel_told_affected(s.source,slot,writes,whole) ||
-                    (!isnothing(_whole_type(s.source,slot)) && _writes_told(s,f,formals,name,slot))
+                    (!isnothing(_whole_type(s.source,slot)) && _writes_told(s,f,formals,handed,name,slot))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
@@ -743,7 +827,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     end
     facts.frame = frame
     try
-        return _kernel_expanded(s, f, formals, prefix, prelude, read_first)
+        return _kernel_expanded(s, f, formals, handed, prefix, prelude, read_first)
     finally
         facts.frame = outer
     end
@@ -786,12 +870,12 @@ Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_Buil
     end
     nothing
 end
-Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any}, prefix::Symbol,
-        prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}})
+Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol, prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}})
     frame = s.source.build.frame
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
-    scope = _kernel_subscope(s, copy(formals))
+    scope = _kernel_subscope(s, copy(formals), handed)
     for name in _julia_names(f.assigned)
         haskey(formals, name) && _check_own_argument(s, f, name, formals[name])
     end
@@ -882,38 +966,49 @@ end
 """The state inside this one that `name` stands for here, if it is one."""
 _kernel_member(s, ::Nothing) = nothing
 function _kernel_member(s, name::Symbol)
-    actual = get(s.arguments, name, name)
-    actual === name && return get(s.members, name, nothing)
-    # A member handed on to another update is known by its record.
-    _member_of(s, actual)
+    # A state that this one holds under the name, or the one that the argument of the name was handed.
+    member = _state_by_name(s, name)
+    # An argument that holds the values of a state and was handed none is known by its record (`_check_one_held`).
+    isnothing(member) && haskey(s.arguments, name) ? _member_of(s, s.arguments[name]) : member
 end
-# A state named through the state that holds it, as in `add!(m.inner)`: the receiver is the inner state's
-# record (`_kernel_receiver`), and the build keeps every held state of the method by its record
-# (`_kernel_held`). A record of another kind is no state. A text that is read as an extension's calls the
-# updates of the states it holds by their names, as before: what such a text writes through an update is
-# checked by the name under which it holds the state (`_check_update`).
+# A state named through the state that holds it, as in `add!(m.inner)`: the call knows it by those names
+# (`_kernel_handing`). A text that is read as an extension's calls the updates of the states it holds by
+# their names, as before: what such a text writes through an update is checked by the name under which it
+# holds the state (`_check_update`).
+_kernel_member(s, x::_HandedState) = isnothing(s.reader) ? x.member : nothing
+# The same where the names with the dots lead to no state and the receiver is the record of one all the same
+# (`_kernel_receiver`): the build keeps every held state of the method by its record (`_kernel_held`). A
+# record of another kind is no state.
 Base.@nospecializeinfer function _kernel_member(s, @nospecialize(record::NamedTuple))
     isnothing(s.reader) || return nothing
     held = _kernel_held(s, record)
     isnothing(held) ? nothing : last(held)
 end
-# A held state that is handed on, or named with a dot, is known by its record alone, and the call runs the update
-# of the first state that has it (`_kernel_member`). Two states have one record where they were given the same values
-# under the same input names and keep nothing of their own, as two states without an input or a field do. Two of one
-# text do the same, and either may answer. Where the texts differ and one of them has an update `name`, the call could
-# run the update of the wrong state, and it is refused. Every held state of the method is asked, in the order in which
-# they are held: the record can come from another state's text than the one that makes the call. A state that is
-# called by its own name is not in doubt, and neither is one whose fields are read, written or copied: both records
-# name the same quantities.
+# A call hands a state on as itself where its text names the state: by the name under which the text's state holds
+# it, by an argument that was handed it, or through the dots of the states that hold one another (`_kernel_handing`).
+# Such a state runs its own update, whatever else has its record.
+#
+# The values of a held state can reach a call by another way, with no name of a state: a state that was given
+# another state as an input hands that input on, as `other` in `run_it!(other)`. Then the state is known by its record
+# alone, and the call runs the update of the first state that has it (`_kernel_member`). Two states have one record
+# where they were given the same values under the same input names and keep nothing of their own, as two states
+# without an input or a field do. Two of one text do the same, and either may answer. Where the texts differ and one of
+# them has an update `name`, the call could run the update of the wrong state, and it is refused. Every held state of
+# the method is asked, in the order in which they are held: the record can come from another state's text than the
+# one that makes the call. A state whose fields are read, written or copied is not in doubt: both records name the
+# same quantities.
 #
 # Each state is asked as it is where the record is looked up (`_kernel_held`, `_member_of`): by the record that the
 # call gave, in which a name can stand for the record that the state has made under it since it was set up
 # (`_reads_member`). So a state that made such a record is the only one that answers to it, and the call is built.
 Base.@nospecializeinfer function _check_one_held(s, name::Symbol, @nospecialize(receiver))
-    # What the call gave: the record that the argument holds, or the one that the text named with a dot. A state
-    # that is called by its own name gives none.
+    # What the call gave with no name of a state: the record that the argument holds, or the one that the text named
+    # with a dot. A state that is called by its own name gives none, and neither does one that the call knows by the
+    # names with the dots (`_HandedState`).
     record = receiver isa Symbol ? get(s.arguments, receiver, receiver) : receiver
     record isa NamedTuple || return
+    # An argument that was handed a state is that state.
+    receiver isa Symbol && !isnothing(_handed_state(s, receiver, record)) && return
     found = Pair{Symbol,Any}[]
     for held in s.source.build.held_states
         _reads_member(last(held), record) || continue
@@ -932,9 +1027,23 @@ Base.@nospecializeinfer function _check_one_held(s, name::Symbol, @nospecialize(
         "text that holds the state, by the state's name there, as in $(join(calls, " or ")); or give one of " *
         "the definitions another input name or a field of its own."))
 end
-# What a receiver that is written with a dot stands for in a call: the record, where it is one. A field
-# that holds one value is an argument like any other, and names no state.
-Base.@nospecializeinfer _kernel_receiver(@nospecialize(x)) = x isa NamedTuple ? x : nothing
+# What a receiver that is written with a dot stands for in a call: the state that the names lead to
+# (`_kernel_handing`), or the record, where it is one. A field that holds one value is an argument like any
+# other, and names no state.
+Base.@nospecializeinfer _kernel_receiver(@nospecialize(x)) = x isa Union{NamedTuple,_HandedState} ? x : nothing
+# The name under which the state that a call names with a dot is held, for the words of a refusal: that of the state
+# itself where the call knows it (`_HandedState`), and else that of the first state which has the record
+# (`_kernel_held`). `nothing` for a receiver of another kind.
+Base.@nospecializeinfer function _dotted_state(s, @nospecialize(receiver))
+    if receiver isa _HandedState
+        for held in s.source.build.held_states
+            last(held) === receiver.member && return first(held)
+        end
+        receiver = receiver.record
+    end
+    held = receiver isa NamedTuple ? _kernel_held(s, receiver) : nothing
+    isnothing(held) ? nothing : first(held)
+end
 
 """The update that `name(receiver, ...)` calls. A state inside this one comes with its own updates."""
 Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer), @nospecialize(receiver))
@@ -954,16 +1063,15 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
         (isdefined(s.bindings, name) && getfield(s.bindings, name) isa _KernelRoutine)) &&
         return _callee_by_name(s, name, outer, nothing)
     # A state named through its holder is said by the name under which that holder holds it.
-    said = receiver isa Symbol ? receiver : first(_kernel_held(s, receiver))
+    said = receiver isa Symbol ? receiver : _dotted_state(s, receiver)
     throw(ArgumentError("the state `$said` has no update `$name`; its updates are $(keys(methods))"))
 end
 
 # What a refusal says of a call with a dot, `add!(m.inner, x)`, that finds no update: only the text of a plain
 # state looks for one of the state that is named so (`_kernel_member`). `nothing` for any other receiver.
 Base.@nospecializeinfer function _dotted_call(s, name::Symbol, @nospecialize(receiver))
-    held = receiver isa NamedTuple ? _kernel_held(s, receiver) : nothing
-    isnothing(held) && return nothing
-    state = first(held)
+    state = _dotted_state(s, receiver)
+    isnothing(state) && return nothing
     "no update `$name` is found here: the call names the state `$state` with a dot, and such a call is built in the text " *
         "of a plain state only. This text is read as an extension's, and calls an update on a state by the name under " *
         "which it holds that state. Where another state holds `$state`, give that one an update that makes the call, " *
@@ -1380,7 +1488,7 @@ end
 
 Base.@nospecializeinfer function _kernel_predicate(@nospecialize(build),s,tag::Symbol,guard::Bool=false)
     name = _source_predicate(s.source,guard)
-    build(_kernel_subscope(s,merge(s.arguments,Dict{Symbol,Any}(tag => name))))
+    build(_kernel_subscope(s,merge(s.arguments,Dict{Symbol,Any}(tag => name)),s.handed))
     name
 end
 
@@ -1638,7 +1746,7 @@ Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(
     end
     own = _julia_names(names)
     inner = merge(s.arguments,_kernel_arguments(names,slots))
-    step = f(_kernel_subscope(s,inner))
+    step = f(_kernel_subscope(s,inner,s.handed))
     # A name that took or lost a value of the build in the statement (kernel_static.jl) keeps that after it.
     for (n,v) in inner
         n in own || (haskey(s.arguments,n) && s.arguments[n] === v) || (s.arguments[n] = v)
@@ -2172,6 +2280,14 @@ function _kr_argument(x,env,caller; peek=false)
     x isa Symbol && return _kr_call(:_kernel_argument,env,QuoteNode(x),_kr_outer(x,caller))
     _kr_member(x,env; peek)
 end
+# The same for the call of an update. A name, alone or with dots, can be a state that another holds, and the call
+# hands such a state on as itself (`_kernel_handing`).
+function _kr_handing(x,env,caller; peek=false)
+    value = _kr_argument(x,env,caller; peek)
+    _is_dotted_name(x) || return value
+    root, path = _default_path(x)
+    _kr_call(:_kernel_handing,env,value,QuoteNode(root),QuoteNode(path))
+end
 function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
@@ -2182,24 +2298,26 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
     args, kws = Any[], Any[]
     peek = !isnothing(writes)       # collecting what the call can write declares nothing
+    # A draw is the update its generator has for it (random_draws.jl), and what it takes is a stream. Every other
+    # call hands a held state that its text names on as itself (`_kr_handing`).
+    draws = name in values(_DRAW_METHODS)
+    argument(a) = draws ? _kr_argument(a,env,caller; peek) : _kr_handing(a,env,caller; peek)
     for a in x.args[2:end]
         if Meta.isexpr(a,:parameters)
             for kw in a.args
                 k,v = kw isa Symbol ? (kw,kw) : kw.args
-                push!(kws,Expr(:kw,k,_kr_argument(v,env,caller; peek)))
+                push!(kws,Expr(:kw,k,argument(v)))
             end
         else
-            push!(args,_kr_argument(a,env,caller; peek))
+            push!(args,argument(a))
         end
     end
     receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
     receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
     # The state that the call is made on: a name, or a state named through the one that holds it, as in
-    # `add!(m.inner)`, which is the record that the first argument stands for (`_kernel_receiver`).
+    # `add!(m.inner)`, which is what the first argument stands for (`_kernel_receiver`).
     on = receiver isa Symbol ? QuoteNode(receiver) :
-        receiver isa Expr && _kr_isfield(receiver) ? _kr_call(:_kernel_receiver,_kr_member(receiver,env; peek)) : nothing
-    # A draw is the update its generator has for it (random_draws.jl).
-    draws = name in values(_DRAW_METHODS)
+        receiver isa Expr && _kr_isfield(receiver) ? _kr_call(:_kernel_receiver,_kr_handing(receiver,env,caller; peek)) : nothing
     draws && !isnothing(writes) && return _kr_call(:_kernel_draw_writes!,writes,env,QuoteNode(name),Expr(:tuple,args...))
     callee = draws ? _kr_call(:_kernel_draw,env,QuoteNode(name),args...) :
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),on)

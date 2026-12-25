@@ -657,8 +657,9 @@ end
 # held state, whose scope does not hold this one. Two held states with the same names for the same
 # quantities have one record, and this gives the first. For a field that is read, written or copied that
 # is right: they own no field, so no equation of theirs fixed one, and what `constants` gives is asked by
-# the quantity. For the call of an update it is not, and the call is refused where the two states have
-# different texts (`_check_one_held`).
+# the quantity. For the call of an update it is not. A call knows a state by the names that its text gives
+# it (`_kernel_handing`), and comes here only with a record that reached it with no name of a state: there
+# it is refused where the two states have different texts (`_check_one_held`).
 Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTuple))
     for held in s.source.build.held_states
         # A holder hands the record on with the records that the state has made so far in the place of

@@ -402,7 +402,7 @@ end
 
 # The scope that the text of the extension `reader` is built in.
 _kernel_reading(s, reader) = s.reader === reader ? s : _KernelScope(s.source, s.bindings, s.constants, s.groups,
-    s.methods, s.arguments, s.records, s.members, s.prologue, s.active, reader)
+    s.methods, s.arguments, s.handed, s.records, s.members, s.prologue, s.active, reader)
 
 # The inputs of the method as a message lists them: a method that carries its
 # state has a long list, of which the first are shown.

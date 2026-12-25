@@ -174,7 +174,8 @@ Base.@nospecializeinfer function _copied_holders(s, @nospecialize(from), @nospec
         append!(scopes, (scope for (record, scope) in facts.holders if record === from))
         for scope in scopes
             push!(holders, scope => _KernelScope(scope.source, scope.bindings, scope.constants, (;),
-                scope.methods, Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue, scope.active, scope.reader))
+                scope.methods, Dict{Symbol,Any}(), nothing, Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue,
+                scope.active, scope.reader))
         end
     end
     values = Tuple(Any[_copied_holders(s, getfield(from, i), getfield(to, i), holders) for i in 1:nfields(to)])
@@ -642,7 +643,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     # What the state keeps values in, for a state that it holds in turn.
     isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
-    scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(),
+    scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue

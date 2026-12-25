@@ -284,6 +284,103 @@ each with what to write. No default of a keyword changes.
   `.!flags` was refused with "no update `.!` is defined here", because a call
   whose name ends in `!` was read as a call of an update.
 
+### A held state that is handed on runs its own update
+
+- **The texts that 0.1.96 refuses for two states of one record are built.**
+  0.1.96 refuses the call of an update on a held state that was handed on
+  where two held states were given the same values under the same input
+  names and keep nothing of their own: "the build cannot tell which of these
+  it is" (0.1.96, "A state that another state holds"). In the text of that
+  entry, with `up = adds(t)`, `twice = doubles(t)` and
+  `run_it!(p) = begin step!(p) end`, the call `run_it!(twice)` runs `step!`
+  of `twice` now, and `run_it!(up)` runs `step!` of `up`. A text that was
+  changed as that entry says is built as it is.
+- **A call hands a state on as itself where its text names the state.** The
+  name is one under which the text's own state holds it, `run_it!(twice)`;
+  an argument that was handed the state, `run_it!(p)` in an update that took
+  `p`; or the names with dots through the states that hold one another,
+  `step!(runner.mine)`, and `step!(m.twice)` in a free update that was
+  handed the state whole. The build keeps the state beside the argument that
+  takes it, and the call of an update on that argument is that state's.
+  Built with it, each of which 0.1.96 refuses for two such states:
+  - the state handed to an update of the text that holds it, to an update of
+    another held state, `run_given!(runner, up)`, under a keyword,
+    `run_named!(; p=twice)`, and through two updates;
+  - the state named with a dot, `step!(runner.mine)`;
+  - the call where only one of the two states has the update;
+  - the call in the default of an argument,
+    `run_first!(p; y=step_and_tell!(p))`.
+
+  A compiled method is as before: the state is known where the method is
+  built, and nothing is added to what runs.
+- **Breaking, for one form: the update of the state that was handed comes
+  first in the text of another held state too.** Where a state is handed on
+  within the text that holds it, a call `step!(p)` runs the state's own
+  `step!` and looks for another `step!` only if the state has none. That was
+  so before. In 0.1.96 the call looks for the state among the states that
+  the text's own state holds. A state that was handed to an update of
+  another held state is none of those, and neither is a state that is named
+  with a dot and handed on, `run_it!(runner.mine)`. For such a state 0.1.96
+  takes `step!` for an update of the text's own state, for a free update or
+  for one that the state was given, with the values of the state as an
+  argument. Now the state's own `step!` runs there too. A text has another
+  value by this only where both have an update of the name:
+
+  ```julia
+  @kernel steps_its_own(t) = begin
+      step!(p) = begin
+          t += 100p.t
+      end
+      run_given!(p) = begin
+          step!(p)            # `step!` of the state that `p` was handed
+      end
+  end
+  @kernel holder(t) = begin
+      up = adds(t)
+      other = steps_its_own(t)
+      go!() = begin
+          run_given!(other, up)
+      end
+  end
+  ```
+
+  No text of this package or of PreWarmupHMC at `9226b47` has the form:
+  Julia's parser finds 22 calls of an update on an argument under a name
+  that is found both ways, and by reading none of them is handed such a
+  state. Where the update of the other state is meant, give it a name that
+  the state which is handed on does not have. A call that 0.1.96 refuses
+  there with "no update `step!` is defined here" is built.
+- **Still refused, in the words of 0.1.96: values of a held state that reach
+  a call with no name of a state.** A state that is given another state as an
+  input where it is held, and hands that input on:
+
+  ```julia
+  @kernel hands_its_input(t, other) = begin
+      mine = doubles(t)
+      run_it!(p) = begin
+          step!(p)
+      end
+      hand_on!() = begin
+          run_it!(other)      # `other` is an input here, no name of a state
+      end
+  end
+  @kernel gives_a_state(t) = begin
+      up = adds(t)
+      taker = hands_its_input(t, up)
+      go!() = begin
+          hand_on!(taker)
+      end
+  end
+  ```
+
+  In the text of `hands_its_input` the name `other` stands for the values
+  that the input was given, and by those `up` is the same as `mine`. The
+  build refuses `step!(p)` and names both states, as 0.1.96 does. Where one
+  state alone has the values, the call is built as before. What to change is
+  what 0.1.96 says: call the update in the text that holds the state, by its
+  name there, or give one of the two definitions another input name or a
+  field of its own.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
