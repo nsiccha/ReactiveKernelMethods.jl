@@ -1699,9 +1699,10 @@ this file. An entry that breaks something a dependant relies on says
   gradient at the start of a dense chain.** The first transition of a chain
   of `fixed_dense_method` takes both from the state.
   `rkm_warmuphmc.warmuphmc_state` does not hold the target, left both at
-  zero, and said nothing: the chain that the manual's call built took its
-  first step from a density of 0 and a gradient of zeros, and after one round
-  52 of its 97 carried values differed from those of the chain that Julia's
+  zero, and said nothing: a dense chain that the builder built from a start
+  and two keys took its first step from a density of 0 and a gradient of
+  zeros. In this version's test, before the repair, 52 of its 97 carried
+  values differed after one round from those of the chain that Julia's
   `fixed_dense_state` starts with the same keys. The builder now takes
   `logdensity` and `gradient` and refuses a dense chain without them, with
   either kind of key. Write
