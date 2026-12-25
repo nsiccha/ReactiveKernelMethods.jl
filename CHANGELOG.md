@@ -57,6 +57,32 @@ this file. An entry that breaks something a dependant relies on says
   one of that round alone. It names such a place under `first`, also where the
   text has one `body`.
 
+### The default of an argument sees the arguments declared before it
+
+- **Breaking: a default no longer reads an argument that is declared after
+  it and that the call gives.** As in Julia, the default of an argument sees
+  the arguments declared before it: the positional ones from left to right,
+  then those after the `;`. One declared after it is what the name means
+  outside the call: a field of the state, or a name of `constants` or of
+  `bindings`. That is so whether the call gives the later argument or leaves
+  it out. In 0.1.96 it was so only where the call left it out.
+  - `f!(z, n=2k; k=3)`, called with `k=7`: `n` is twice the `k` of the state.
+    In 0.1.95 and in 0.1.96 it was 14, twice the 7 that the call gives.
+  - `f!(z; n=2k, k=3)`, called with `k=7`, is the same.
+  - `f!(z; r=rng, rng)`, called with `rng=other`: `r` is the state's stream,
+    and a draw from `r` moves that stream on. In 0.1.96 `r` was `other`.
+  - To keep the old value, declare `k` before `n`, or compute `n` in the
+    body.
+- **Breaking: where such a name is nothing outside the call, the text is
+  refused where the method is built.** The refusal names both arguments and
+  says that a default sees only the arguments declared before it. Julia stops
+  there with `UndefVarError`. In 0.1.96 the call that gives `k` was built.
+- No update of this package has such a default, and none of PreWarmupHMC:
+  Julia's parser finds one in both repositories, in the test of 0.1.96 for
+  the call that leaves both out.
+- The defaults in the header of a state are equations, as in 0.1.96, and are
+  not changed.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

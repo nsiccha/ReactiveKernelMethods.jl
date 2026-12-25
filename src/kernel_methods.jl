@@ -430,6 +430,41 @@ Base.@nospecializeinfer function _kernel_enter!(s, @nospecialize(f))
     nothing
 end
 
+# Julia computes the default of an argument with the arguments declared before it: the positional ones from left to
+# right, then those after the `;`. An argument declared after it is what its name means outside the call, whether
+# the call gives it or leaves it out. These are the arguments of `f` that are declared after `name`.
+Base.@nospecializeinfer function _declared_after(@nospecialize(f), name::Symbol)
+    order = Symbol[_julia_names(f.positional); _julia_names(f.keywords)]
+    at = findfirst(==(name), order)
+    isnothing(at) ? Symbol[] : order[at+1:end]
+end
+# Whether the name `k` means something where no argument of an update has it: a record or a field of the state, a
+# state that it holds, one of its methods, a name of `constants` or of `bindings`, an input or a quantity of the
+# method, or a name that one of its texts assigns.
+function _kernel_outside(s, k::Symbol)
+    ctx = s.source
+    haskey(s.records, k) || haskey(s.members, k) || isdefined(s.groups, k) || isdefined(s.methods, k) ||
+        isdefined(s.constants, k) || isdefined(s.bindings, k) || k in ctx.entries || _declared(ctx, k) ||
+        haskey(ctx.types, k) || k in ctx.build.assigned || (!isnothing(ctx.layouts) && haskey(ctx.layouts.values, k))
+end
+# The text of the default of `n`, an argument of the update `routine`, names `later`, arguments declared after `n`
+# (`_kr_later`). They are taken out of the scope `s` while that default is built (`_kr_before`), so that each is what
+# its name means outside the call, also where the call gives it. What they stood for is returned, for
+# `_kernel_show_later!`. A name that means nothing outside the call is refused: Julia stops at it with `UndefVarError`.
+function _kernel_hide_later!(s, routine::Symbol, n::Symbol, later::Tuple)
+    hidden = Dict{Symbol,Any}()
+    for k in _julia_names(later)
+        haskey(s.arguments, k) && (hidden[k] = pop!(s.arguments, k))
+        _kernel_outside(s, k) && continue
+        merge!(s.arguments, hidden)
+        throw(ArgumentError("the default of `$n` in `$routine` names `$k`, an argument declared after `$n`. A default sees " *
+            "only the arguments declared before it, as in Julia, and `$k` is nothing outside the call: no field of the " *
+            "state, and no name of `constants` or of `bindings`. Declare `$k` before `$n`, or compute the value in the body"))
+    end
+    hidden
+end
+_kernel_show_later!(s, hidden::Dict{Symbol,Any}) = (merge!(s.arguments, hidden); nothing)
+
 # The default of an argument that is a name, as in `noisy(; r=rng) = randn(r)`: `root` and the fields `path` read of
 # it. `build` is the assignment that gives the argument a copy, as every default is (`_kr_routine`).
 struct _NamedDefault <: Function
@@ -452,8 +487,13 @@ Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Di
     default = getfield(f.defaults, name)
     default isa _NamedDefault || return nothing
     root = default.root
-    haskey(formals, root) || root ∉ _julia_names(f.positional) && root ∉ _julia_names(f.keywords) || return nothing
-    scope = _kernel_subscope(s, formals)
+    # An argument declared after `name` is no argument for this default (`_declared_after`): the root is then what the
+    # name means outside the call, also where the call gives the later argument. Where it means nothing there, the
+    # default is none of these, and its assignment is refused where it is built (`_kernel_hide_later!`).
+    later = root in _declared_after(f, name)
+    later && !_kernel_outside(s, root) && return nothing
+    later || haskey(formals, root) || root ∉ _julia_names(f.positional) && root ∉ _julia_names(f.keywords) || return nothing
+    scope = _kernel_subscope(s, later ? Dict{Symbol,Any}(k => v for (k, v) in formals if k !== root) : formals)
     x = _kernel_ref(scope, root)
     for field in default.path
         x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
@@ -2542,6 +2582,42 @@ function _kr_signature(args, what)
     end
     positional, keywords, defaults
 end
+# The names that the text `x` of a default reads as names: not the field in `z.k`, not the name of a keyword in
+# `f(a; k=1)` or of a field in `(; k=1)`, not what `:k` quotes, and not the variables of an anonymous function or
+# of a generator in it.
+function _kr_default_reads!(names::Set{Symbol}, x)
+    x isa Symbol && return push!(names, x)
+    x isa Expr || return names
+    if x.head === :. && length(x.args) == 2 && x.args[2] isa QuoteNode
+        _kr_default_reads!(names, x.args[1])
+    elseif x.head in (:kw, :(=)) && length(x.args) == 2 && x.args[1] isa Symbol
+        _kr_default_reads!(names, x.args[2])
+    elseif x.head === :-> && length(x.args) == 2
+        inner = _kr_default_reads!(Set{Symbol}(), x.args[2])
+        union!(names, setdiff!(inner, _syntax_names!(Set{Symbol}(), x.args[1])))
+    elseif x.head === :generator
+        inner, own = Set{Symbol}(), Set{Symbol}()
+        foreach(a -> _kr_default_reads!(inner, a), x.args)
+        clauses = length(x.args) == 2 && Meta.isexpr(x.args[2], :filter) ? x.args[2].args[2:end] : x.args[2:end]
+        foreach(c -> Meta.isexpr(c, :(=), 2) && _syntax_names!(own, c.args[1]), clauses)
+        union!(names, setdiff!(inner, own))
+    elseif x.head ∉ (:quote, :inert)
+        foreach(a -> _kr_default_reads!(names, a), x.args)
+    end
+    names
+end
+# The arguments declared after `n` that the text `x` of its default names, in the order `arguments` in which Julia
+# computes defaults. As in Julia, the default does not see them (`_kernel_hide_later!`).
+_kr_later(arguments, n, x) = Tuple(k for k in arguments[findfirst(==(n), arguments)+1:end]
+    if k in _kr_default_reads!(Set{Symbol}(), x))
+# `built`, which builds a default or collects what it writes in the scope `env`, with the arguments `later` out of
+# that scope meanwhile. A default that names no later argument is built as it was.
+function _kr_before(later, env, built, name, n)
+    isempty(later) && return built
+    hidden = gensym(:hidden)
+    Expr(:block, Expr(:(=), hidden, _kr_call(:_kernel_hide_later!, env, QuoteNode(name), QuoteNode(n), QuoteNode(later))),
+        Expr(:try, Expr(:block, built), false, false, Expr(:block, _kr_call(:_kernel_show_later!, env, hidden))))
+end
 function _kr_defaults(defaults, env, line, caller, derived)
     Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
         _kr_block(Expr(:(=),n,x),env,line,caller,derived))) for (n,x) in defaults)...))
@@ -2689,10 +2765,14 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         push!(defaults,n => block)
     end
     named = Dict{Symbol,Any}(n => _default_path(x) for (n,x) in stated if x !== :nothing && _is_dotted_name(x))
+    # As in Julia, a default sees the arguments declared before it. One declared after it that its text names is what
+    # the name means outside the call, where the default is built and where its writes are collected (`_kr_before`).
+    later = Dict{Symbol,Any}(n => _kr_later([pos;kw],n,x) for (n,x) in stated if x !== :nothing)
     assigned = filter(d -> !isnothing(last(d)),defaults)
     effects = Any[_kr_effects(body,env,writes,caller)]
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
-        push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () && $(_kr_effects(block,env,writes,caller))))
+        push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () &&
+            $(_kr_before(later[n],env,_kr_effects(block,env,writes,caller),name,n))))
     end
     if free
         for n in returns
@@ -2722,7 +2802,8 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,with_name(n,Expr(:->,env,
-                isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false))))
+                isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) :
+                    _kr_before(later[n],env,_kr_block(block,env,line,caller,false),name,n))))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
         QuoteNode(written))
 end
