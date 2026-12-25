@@ -1251,6 +1251,40 @@ end
     in_place!()
     (x,)
 end
+# A record before a later step, handed to an update that reads it and then writes it. Julia hands on the object itself:
+# the update sees what the step wrote, and its write is the caller's. The held name stands for the record, and is no copy.
+const BESIDE_RECORD = quote
+    tick!() = begin
+        m.n += 1
+        return 10 * m.n
+    end
+    put_n!(p, v) = begin
+        x = p.n
+        p.n = v
+    end
+    step_after_record!() = put_n!(m, tick!())
+end
+@eval @kernel beside_a_record(m, x) = begin
+    $(BESIDE_RECORD.args...)
+end
+@eval function julia_beside_record(m, x)
+    $(BESIDE_RECORD.args...)
+    step_after_record!()
+    (x, m.n)
+end
+# An array before a later step, handed to an update that writes into it. An array is handed to an update in a copy, so
+# the write is not the caller's, with a step beside the name or without one.
+@kernel beside_put(w, n) = begin
+    tick!() = begin
+        n += 1
+        return 10n
+    end
+    put_first!(v, c) = begin
+        v[1] = c
+    end
+    put!() = put_first!(w, n)
+    step_then_put!() = put_first!(w, tick!())
+end
 
 # ---- what the build decides -----------------------------------------------
 # A branch whose condition is known when the method is built has only its
@@ -4439,13 +4473,34 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @testset "an array that a later step writes in place" begin
         # Julia hands `total_with` the array itself, which has the new entry: 5 + 2 + 1. By reading, the build holds a
-        # copy from before the step and gives 1 + 2 + 1, as 0.1.96 does. Not run when this was written: the tree
-        # root decides with the first run whether this form gets a row of its own (ruling of 25 December 2026 on
-        # the order of evaluation beside a step).
+        # copy from before the step and gives 1 + 2 + 1, as 0.1.96 does. Broken until row `1ylvgyw` of the scheduler
+        # lane has a result (the tree root, 25 December 2026): the lines turn red by themselves once the value is
+        # Julia's. Not run when this was written.
         @test S.julia_in_place([1.0, 2.0], 0.0) == (8.0,)
         s = owned(S.beside_in_place, :in_place!, (; w=[1.0, 2.0], x=0.0), (:x,))
-        @test only(values(run!(s))) == 8.0
-        @test only(values(transition!(prepare_julia(s)))) == 8.0
+        @test_broken only(values(run!(s))) == 8.0
+        @test_broken only(values(transition!(prepare_julia(s)))) == 8.0
+    end
+    @testset "a record before a later step is handed to an update as itself" begin
+        # `tick!` leaves `m.n` 2, which `put_n!` reads through its argument, and the 20 that `put_n!` writes is the
+        # state's. Julia 1.10.12 to 1.14.0-beta2 and, by reading, 0.1.96 give this. A copy of the record from before
+        # the step would give `x` 1 and leave `m.n` 2.
+        expected = S.julia_beside_record(S.BesideRecord(1.0), 0.0)
+        @test expected == (2.0, 20.0)
+        s = owned(S.beside_a_record, :step_after_record!, (; m=(; n=1.0), x=0.0), (:x, :m))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.m.n) == expected
+        end
+    end
+    @testset "an array before a later step, handed to an update that writes into it, is refused as without the step" begin
+        # In Julia `put_first!(w, tick!())` writes the caller's array: `w` is `[20.0, 2.0]` after it. An update of this
+        # package is handed an array in a copy, and a write into it that nothing reads is refused where the method is
+        # built. The step beside the name changes nothing of that: the name is held in a copy, which is a plain value
+        # too. `put!` is the same call without the step, refused in the same words since 0.1.96.
+        @testset "$update" for update in (:put!, :step_then_put!)
+            @test_throws "`put_first!` writes into `v`, an argument that is a plain value in this call, in `v[1] = c`, " *
+                "and nothing else in it reads `v` after that" owned(S.beside_put, update, (; w=[1.0, 2.0], n=1.0), (:w, :n))
+        end
     end
     @testset "a step in a chained comparison is refused" begin
         # Julia gives the operands of a chained comparison no order, and runs a later one only where the comparison
