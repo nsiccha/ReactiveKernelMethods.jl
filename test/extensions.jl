@@ -1211,7 +1211,7 @@ end
 end
 
 @testset "a name that the lowering of an equation made is not asked of an extension" begin
-    stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
+    stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in keys(ctx.build.scratch))
     pieces = R._KernelPieces((paces,); points=(:after_pace!,))
     built(inputs, observer, outputs) = begin
         ctx = R.MethodSource(; inputs)
