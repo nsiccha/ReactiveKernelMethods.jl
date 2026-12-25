@@ -4780,6 +4780,17 @@ end
         "`axes=(; edges=(:own,))`, or with an example that has more entries there", said)
     wide = built(over_edges, (; edges=zeros(1)); axes=(; edges=(:own,)))
     @test size(read!(first(ran(wide, (; edges=[0.1, 0.2, 0.3]))), :over)) == (3,)
+    # Beside a text that ties `:own` axes the build goes by the numbers of the examples, and `:own` for `edges` would
+    # be one entry again. The refusal names the example alone, and that way out works.
+    beside(edges) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(keeps_misfit, over_edges), inputs=(; table=zeros(4, 9), observed=zeros(4), edges),
+        axes=(; table=(:own, :dimension)))
+    three = (; table, observed=[1.0, 2.0, 3.0], edges=[0.1, 0.2, 0.3])
+    said = message(() -> ran(beside(zeros(1)), three))
+    @test occursin(kept * "1 of the input `edges` had 1 entry. The value given here has 3 there. Build the method with " *
+        "an example that has more entries there, and the field has the size of the array that a state is given", said)
+    @test !occursin("edges=(:own,)", said)
+    @test size(read!(first(ran(beside(zeros(2)), three)), :over)) == (3,)
     # No field has the size of these two, so nothing is refused.
     state, _, _ = ran(built(sums_tables, (; edges=zeros(1), weights=zeros(1))), (; edges=ones(2), weights=ones(3)))
     @test isfinite(read!(state, :summed))
@@ -4794,6 +4805,18 @@ end
     said = message(() -> ran(joins, given))
     @test occursin("the field `joined` " * kept * "2 of the input `table` had 3 entries. The value given here has 2 there. " *
         "Build the method with examples of the sizes that are given here", said)
+    @test !occursin("(:own", said)
+    # Such a text keeps the sizes of the examples for every array that `axes` does not name, so a field from another
+    # array keeps its example's size too. The refusal names both ways out, and `axes` gives the field its size back.
+    keeps(axes) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(joins_tables, over_edges), inputs=(; table=zeros(2, 3), offsets=zeros(6), edges=zeros(4)), axes)
+    fits = (; table=ones(2, 3), offsets=ones(6), edges=[0.1, 0.2, 0.3])
+    said = message(() -> ran(keeps((;)), fits))
+    @test occursin(kept * "1 of the input `edges` had 4 entries. The value given here has 3 there. Build the method with " *
+        "examples of the sizes that are given here. If no text combines `edges` with another array, " *
+        "`axes=(; edges=(:own,))` does it too, and the field has the size of the array that a state is given", said)
+    state, _, _ = ran(keeps((; edges=(:own,))), fits)
+    @test size(read!(state, :over)) == (3,) && read!(state, :joined) == fill(2.0, 6)
     # What `axes` itself may say.
     takes = "It takes a tuple with one word for each axis: `:dimension` for the length of the position, `:max_depth` for the " *
         "depth limit, or `:own` for a size of the array's own"

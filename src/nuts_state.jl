@@ -453,15 +453,26 @@ function _nuts_workspace(graph::MethodGraph, d, depth; more::NamedTuple=(;), inp
 end
 _sizes_in(@nospecialize(x)) = x isa AbstractArray ? collect(Int, size(x)) :
     x isa Union{Tuple,NamedTuple} ? reduce(vcat, map(_sizes_in, Tuple(x)); init=Int[]) : Int[]
-# The refusal of an array that has another size than a field which keeps the size of the example.
+# The refusal of an array that has another size than a field which keeps the size of the example. `:own` for the
+# array gives a field that follows it the array's size, unless the build then goes by the caller's numbers
+# (`_first_built`). Where `axes` has that word for an array already it may have gone so, and the graph does not say:
+# the refusal then names the examples alone, which are a way out in both. A field keeps another number than 1 where
+# the caller's arrays kept their sizes (`_second_layouts`), and the word helps there for an array that stands alone.
 function _held_said(graph::MethodGraph, h::_HeldSize, found="another number")
-    own = haskey(graph.entry_axes, h.input) ? "" :
-        "$(_axes_text([h.input => ntuple(_ -> :own, ndims(_input_type(graph, h.input)))])), or with "
+    own = any(words -> :own in words, values(graph.entry_axes)) ? nothing :
+        _axes_text([h.input => ntuple(_ -> :own, ndims(_input_type(graph, h.input)))])
+    sized = "the field has the size of the array that a state is given"
+    way = if h.number != 1
+        "Build the method with examples of the sizes that are given here" * (!h.follows || isnothing(own) ? "" :
+            ". If no text combines `$(h.input)` with another array, $own does it too, and $sized")
+    elseif h.follows
+        "Build the method with $(isnothing(own) ? "" : "$own, or with ")an example that has more entries there, and $sized"
+    else
+        "Give it one entry there, or as many as the field has"
+    end
     "the field `$(h.field)` of this NUTS method keeps the size that it had at the examples given to its builder, where " *
         "axis $(h.axis) of the input `$(h.input)` had $(h.number) $(h.number == 1 ? "entry" : "entries"). The value given " *
-        "here has $found there. " * (h.number != 1 ? "Build the method with examples of the sizes that are given here" :
-        h.follows ? "Build the method with $(own)an example that has more entries there, and the field has the " *
-            "size of the array that a state is given" : "Give it one entry there, or as many as the field has")
+        "here has $found there. $way"
 end
 # The checks of an entry for those of its arrays `names` that keep such a size: the refusal's words, and the numbers
 # of which the axis of the argument has to have one. A number is an integer or one of `_entry_follows`.

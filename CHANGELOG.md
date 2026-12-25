@@ -19,10 +19,14 @@ this file. An entry that breaks something a dependant relies on says
   The state refused it before, or took a number of the example for a size of
   its own. So a NUTS method can hold `welford`, whose matrix has the shape of
   its input `eye`.
-  - An axis with one entry in the example stays one entry, since Julia repeats
-    such an axis beside any other. A state that gives more entries there is
-    refused by the field's name. The way out is `axes=(; edges=(:own,))`, or
-    an example with more entries.
+  - **Breaking:** an axis with one entry in the example stays one entry, since
+    Julia repeats such an axis beside any other, and a state that gives more
+    entries there is refused by the field's name. Before, the interpreter ran
+    such a state with right numbers and compiled Julia stopped. Build the
+    method with `axes=(; edges=(:own,))`, or with an example of more entries.
+    By a search of `inputs=` in the tests of 0.1.96, no call of the three
+    builders there gave an array with one entry on an axis for an example,
+    and PreWarmupHMC 0.1.76 gives them no `inputs`.
 - **A fixed number of entries is that number in every state,** as the 10 of
   `Vector{typeof(x)}(undef, 10)`, which was refused.
 - **Breaking: 5 entries are no longer the dimension, nor 7 the depth.** A
@@ -51,6 +55,16 @@ this file. An entry that breaks something a dependant relies on says
   size.** Where a field has that size and the values given later do not agree,
   the state and the entries refuse them by name, and show the `axes` that gives
   each array a size of its own.
+- **A text that ties sizes other than by one number keeps the sizes of the
+  examples,** as `vec(table) .+ offsets` does for a table of 2 by 3 and 6
+  offsets. The method is built at the caller's sizes for every added array
+  that `axes` does not name, also for one that this text does not read. A
+  number that the text makes of them is right for every size that fits. A
+  field keeps the size of the examples, and a state that gives another is
+  refused by the field's name. The way out is examples of the sizes that the
+  states have. For an array that no text combines with another,
+  `axes=(; edges=(:own,))` gives its fields the array's size, unless a text
+  ties an axis of that word (below).
 - **New: `axes` says what an axis of an added array follows.** The three
   builders take it beside `inputs`, by name and with one word for each axis,
   as in `axes=(; table=(:own, :dimension))`. An array that it does not name
@@ -59,15 +73,17 @@ this file. An entry that breaks something a dependant relies on says
     the depth limit in every state, whatever its example has there. A value
     with another number is refused by name, by the state and by the entries.
   - `:own`: the axis has the size of the value that a state is given, also
-    where its example has one entry.
+    where its example has one entry, unless a text ties an axis of that word
+    (next point).
   - A text that combines an `:own` axis with another ties the two, as
     `observed .- table * z.position` does for `table` given as
     `(:own, :dimension)`: they have to agree in the examples and in every
     state. Such a method is built by the numbers of the examples on every
     `:own` axis, so two of them with one number there are one size, also
-    where no text combines them. Where a state gives them different sizes,
-    the refusal names the arrays and says the way out: an example in which
-    the axis has another number of entries.
+    where no text combines them, and one with one entry there is one entry
+    in every state. Where a field has that size and a state gives them
+    different sizes, the refusal names the arrays and says the way out: an
+    example in which the axis has another number of entries.
   - A word that `axes` does not know, a name that `inputs` does not have and
     a tuple of another length than the array has axes are refused where the
     method is built.
