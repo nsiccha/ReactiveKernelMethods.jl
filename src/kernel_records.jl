@@ -328,7 +328,7 @@ Base.@nospecializeinfer function _holds_state(s, @nospecialize(x))
 end
 # `copy!(to, from)`, `copy!!` and `copyto!` between two named tuples of which neither is a state: the two have the
 # same fields, as far down as the build knows them. With fewer fields in `from`, a field of `to` would keep its value
-# without a word, and with more, a field of `from` would be left out: by reading its source, 0.1.96 copied the fields
+# without a word, and with more, a field of `from` would be left out: 0.1.96 copied the fields
 # that both have. Where one of the two is a state, the copy takes the fields that both have, as the samplers of this
 # package copy between a phase point and a named tuple of some of its fields: what an equation of `to` gives follows
 # the copy, the other inputs of `to` stay, and a field that `to` lacks is not copied. `said` is the call and its two
@@ -404,8 +404,8 @@ end
 # this update opened. The name would come to stand for a record of its own from that line on (`_kernel_store!`), and
 # which of the two a name stands for is decided when the method is built. A read after the condition is then of a field
 # of the record, which has no value where the run did not take the line, and the resolver refuses that in words that
-# name no line of the text (`_path_dependent_error`). In a loop the body is built once, so what the line reads of the
-# name is the value of before the loop in every round: a wrong value without a word. By reading its source, 0.1.96 does
+# name no line of the text (`_demand!`). In a loop the body is built once, so what the line reads of the
+# name is the value of before the loop in every round: a wrong value without a word. Runs of 0.1.96 gave
 # the two. A read under the condition alone has neither fault, and 0.1.96 builds that text as Julia means it. It is
 # refused with the others, since nothing here knows what comes after the line: a stopgap, until the name keeps what it
 # held where the run does not take the line. Not met: a first value under a condition, where the name stands for
@@ -440,11 +440,14 @@ end
 # named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
 # what a held state was given or keeps, or a field that is written with a dot. Any other name comes to stand for another
 # record (`_kernel_store!`). For the name of an argument that the call gave, that would leave the caller's value as it is
-# without a word, so there a record of other fields is refused.
+# without a word, so there a record of other fields is refused. Such an argument is not known by the example of an input
+# that has only the name in common with the caller's value: a field that the value has and the example has not would be
+# gone without a word. The line is then refused as for any value of unknown fields (`_check_told_unknown`).
 Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
     ctx = s.source
     value isa NamedTuple && dest !== :self || return dest
-    T = _whole_type(ctx, dest)
+    told = target isa _Name && _told_name(s, target.name)
+    T = _whole_type(ctx, dest; spare=!told)
     isnothing(T) && return dest
     shared(n) = haskey(s.arguments, n) ? !_own_name(s, n) : isdefined(s.groups, n)
     # What the call itself made, which a free update holds as one value under a name of its own, takes the same fields
@@ -460,7 +463,7 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
         fixed = _fixed_apart(record, value)
         isempty(fixed) && return record
     end
-    target isa _Name && _told_name(s, target.name) && dest ∉ ctx.entries || return dest
+    told && dest ∉ ctx.entries || return dest
     throw(ArgumentError(_other_record_said(s, target.name, true, fieldnames(T), value, fixed, nothing)))
 end
 # The fields in which the records `a` and `b` differ in what the build fixed (`_differs_built`).
@@ -700,7 +703,7 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     ctx = s.source
     caller = get(ctx.build.frame.callers, name, nothing)
     isnothing(caller) && return
-    isnothing(_whole_type(ctx, caller)) && _unknown_value(ctx, caller) || return
+    isnothing(_whole_type(ctx, caller; spare=false)) && _unknown_value(ctx, caller) || return
     update = _kernel_update(s)
     said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
@@ -747,9 +750,11 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     line = "`$said = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
     # Whether the fields of the value itself are asked, and not only those of a named tuple inside it.
     whole = true
+    # An argument that was told is not known by the example of an input that has its value's name (`_kernel_taking`).
+    spare = !(target isa _Name && _told_name(s, target.name))
     if target isa _Name
         name = target.name
-        if _told_name(s, name) || _given_name(s, name)
+        if !spare || _given_name(s, name)
             whole = false
         elseif haskey(s.arguments, name) || _own_name(s, name)
             return
@@ -765,7 +770,7 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
         # advice below would lead to them.
         _fixes_given(dest, value) && return
     elseif dest isa Symbol && dest !== :self
-        if isnothing(_whole_type(ctx, dest))
+        if isnothing(_whole_type(ctx, dest; spare))
             # A name is asked where it would come to stand for the new one (`_check_held_value`). A field that holds what
             # the build knows to be no named tuple keeps its older answer: the words of `_kernel_store!` are true of it.
             (target isa _Name || !_unknown_value(ctx, dest)) && return
@@ -774,7 +779,7 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     else
         return
     end
-    found = _fields_apart(ctx, dest, value)
+    found = _fields_apart(ctx, dest, value; spare)
     isnothing(found) && return
     path, has, given = found
     whole || !isempty(path) || return
@@ -792,7 +797,7 @@ end
 # has to itself, and the quantity `dest` holds that as one value. The same fields were written before this, where the
 # build knows them (`_kernel_taking`). From here on the name would stand for a named tuple of its own
 # (`_kernel_store!`), and the state that holds this one, which reads the quantity by `m.a`, would read the old value
-# without a word. By reading its source, 0.1.96 does that. So it is refused whatever the line has on its right side, also
+# without a word, as in a run of 0.1.96. So it is refused whatever the line has on its right side, also
 # where the holder does not read the value: nothing here knows what comes after the line.
 # Not met: a first value, for which there is no quantity yet, unless an equation of the state reads the name and has made
 # its quantity when the state was set up; an input that the state was given (`_check_other_record`); a name of a method

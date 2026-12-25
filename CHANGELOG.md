@@ -290,7 +290,10 @@ What each of the last seven of the same list meets is counted in its section.
   called by a state with an input `part`.
   - Where no equation gives such a value a layout, as the array that a
     function of `bindings` returns, the example of the input of that name
-    still stands for it. Two such inputs whose examples differ were refused
+    still stands for it. It does not for the fields of a value that an update
+    is told and gives a named tuple: that line needs `hints` (the section on
+    an assignment to the name of an argument). Two such inputs whose examples
+    differ were refused
     there as an "inconsistent sampler layout", and are refused now in words
     that name both and say what to write: a name of its own for the value,
     with its example in `hints`. Where that input is a transposed vector, so
@@ -569,7 +572,7 @@ What each of the last seven of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1311 texts in `src`, `ext` and `test`
+    without it, and for each of the 1312 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1576,8 +1579,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1396 texts under `@kernel` in this repository, with
-1792 methods of states and 234 free updates. Outside the tests these are
+Julia's parser finds 1397 texts under `@kernel` in this repository, with
+1797 methods of states and 233 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -1779,11 +1782,11 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
 
 A state that holds another one can give the value which that state was given
 a named tuple with a dot, as in `m.a = (; mu=0.0)` below
-`m = shrinks_mean(stats)`. By reading its source, 0.1.96 gave such a line two
-meanings where `stats` has the fields `mu` and `n`. Where the build held
-`stats` as a record, it wrote `mu` and left `n` as it was, without a word.
-Where it held `stats` as one value, it refused the text in the words "cannot
-store a record in the field stats, which holds one value". How the build
+`m = shrinks_mean(stats)`. 0.1.96 gave such a line two meanings where `stats`
+has the fields `mu` and `n`. Where the build held `stats` as a record, a run
+of it wrote `mu` and left `n` as it was, without a word. Where it held
+`stats` as one value, by reading its source, it refused the text in the words
+"cannot store a record in the field stats, which holds one value". How the build
 holds a value follows from the other methods of the state, and no text says
 it. This version gives the line one meaning in both forms.
 
@@ -1817,21 +1820,25 @@ it. This version gives the line one meaning in both forms.
   and a value that a held state has to itself, as the `a` of
   `kept = shrinks_mean()`, which the holder reads as `kept.a`. Where the
   name holds a named tuple with other fields, the text is refused in the
-  words of the first point, with `a` for `m.a`. By reading its source,
-  0.1.96 wrote the fields in common where it held the value as a record.
-  Where it held it as one value under the name of an input of the method,
-  it refused the text in the words "cannot assign a record to the input".
-  Where it held it as one value that is no input of the method, the name
-  came to stand for another named tuple in the state's update, and the
-  holder read the old one.
+  words of the first point, with `a` for `m.a`. What runs of 0.1.96 gave:
+  - For an input of a state that is built by itself it wrote the fields in
+    common. `stats = (; mu=0.0)` left `n` as it was, and the field `extra`
+    of `stats = (; stats..., extra=1.0)` was left out.
+  - For a value that a held state has to itself and that the method is given
+    as an input, as `kept_a`, it refused the text: "cannot assign a record to
+    the input kept_a here; assign its fields, or a named tuple `(; ...)`".
+  - Where an equation of the held state makes the value, the name came to
+    stand for another named tuple in the state's update, and the holder read
+    the old one.
 - **Breaking: a value that a held state has to itself takes no named tuple
   where the build cannot write its fields.** An equation of the held state
   makes such a value, as in `a = moments_of(x)`, and the build knows no
   fields of it without `hints`. In a state held as `m`, an update that
   writes `a = (; mu=0.0, n=a.n)` came to hold another named tuple under the
   name `a`, and the holder read the old one by `m.a`, without a word and
-  with the same fields too. By reading its source, 0.1.96 does that; no run
-  of it is on record. Now the line is refused when the method is built, in
+  with the same fields too. A run of 0.1.96 did that for `a = (; mu=0.0)`,
+  and by reading its source it does so for the same fields. Now the line is
+  refused when the method is built, in
   the words of the point on unknown fields: "`a = ...` in `blank!` gives a
   named tuple with the fields (:mu, :n) to `a`. The build does not know that
   the value there is a named tuple with these fields, so it cannot write
@@ -1878,8 +1885,9 @@ it. This version gives the line one meaning in both forms.
   `box.inner`, which holds a named tuple with the fields (:x, :y)". This
   is asked of the two kinds of line above, and of the names that the
   section on someone else's named tuple speaks of: an argument that was
-  told a named tuple, and an input that the state was given. By reading its source,
-  0.1.96 copied the fields in common there.
+  told a named tuple, and an input that the state was given. A run of
+  0.1.96 copied the fields in common for the line above: `box.inner.y` stayed
+  as it was.
 - **Breaking: the section of a field sweep has a `plan` with the fields of
   the plan that the sweep is handed.** This is the one text of the package
   that the point above asks. `prepare!` of `_field_sweep` in the SVI source
@@ -1940,9 +1948,9 @@ writes the caller's value, as `reset!(stats)` does with the line
 fields of the caller's value. It knows them of an input from its example,
 and of any other value from `hints`. It knows none of a named tuple that an
 equation of the state gets from a function, as in `stats = moments_of(x)`.
-By reading its source, 0.1.96 built the line there too, with another
-meaning: the name of the argument stood for a named tuple of the update's
-own from the assignment on, and `stats` stayed as it was, without a word.
+A run of 0.1.96 built the line there too, with another meaning: the name of
+the argument stood for a named tuple of the update's own from the assignment
+on, and `stats` stayed as it was, without a word.
 With `hints=(; stats=(; mu=0.0, n=0.0))` the same text wrote `stats`. So one
 text had two results, by whether `hints` named the caller's quantity.
 
@@ -1957,6 +1965,11 @@ text had two results, by whether `hints` named the caller's quantity.
   own".
   - With `hints` for the caller's quantity the text is built and writes
     the caller's value, as before.
+  - The example of an input that has only the name in common with the value
+    is not taken for it, also where it is a named tuple with these fields:
+    the caller's value may have one more, which would be gone without a word.
+    An example is a state with an input `result`, and the value that a method
+    returns, which the build calls `result` too.
   - What to change: give `hints` for the quantity that the words name, or
     give the new value a name of its own, as in `mine = (; mu=0.0, n=r.n)`.
 - **Breaking: the same line in a free update is refused too.** A free
@@ -2057,13 +2070,13 @@ text had two results, by whether `hints` named the caller's quantity.
   whichever way the run goes. After the `if`, `r.mu` is a field of that
   named tuple, which has no value where the run did not make the
   assignment. Plain Julia gives the `mu` of what `moved_mean` returned
-  there. By reading its source, 0.1.96 refuses the text too, in words that
-  name no line of it: "source ... has no entry value, and only some of the
-  paths that meet there assign it before it is read". It builds the line
+  there. By reading its source, 0.1.96 refuses the text too, in the words
+  that a run of it gave for a text of this form in the next section and that
+  name no line. It builds the line
   in a loop, and under a condition where nothing outside reads the name;
   the next section says what these two give, and that the second is right
   and refused as a stopgap. No run of 0.1.96 is on record
-  for any of them. Now the line is refused in all of
+  for this section's texts. Now the line is refused in all of
   them when the method is built, in an update of a state and in a free
   update: "`r = ...` in `reset_if!` gives `r` a named tuple under
   a condition or in a loop that the run decides. The build knows no fields
@@ -2101,8 +2114,9 @@ text had two results, by whether `hints` named the caller's quantity.
 tuple field by field, and so does `to = from` where `to` holds a named tuple
 already. By reading its source, 0.1.96 copied the fields that both have
 wherever one of the two has every field of the other. With fewer fields in
-`from`, a field of `to` kept its value without a word, and with more, a
-field of `from` was left out. The samplers of this package copy so between
+`from`, a field of `to` kept its value without a word, as a run of it did for
+`copy!(stats, part)` below, and with more, a field of `from` was left out.
+The samplers of this package copy so between
 a phase point and a named tuple of some of its fields, as in
 `copy!(z, left)`, and there the rest follows by the equations of the phase
 point. Between two named tuples of values nothing follows, and a value was
@@ -2181,7 +2195,10 @@ owns the name, and the line is refused where it does not.
 - **Breaking: an assignment between a state and a value with other fields
   is refused.** In Julia `to = from` makes the name stand for the other
   value, whole. By reading its source, 0.1.96 built the line as the copy of
-  the fields that both have. It is refused when the method is built:
+  the fields that both have. A run of it did so for a phase point that is
+  given a named tuple of four of its fields: the point's `energy`, which the
+  named tuple lacks, was read after the line, where Julia stops. It is
+  refused when the method is built:
   "`gate = ruled` in `fewer!` is between a state and a value with other
   fields: `gate` has the fields (:a, :enabled) and `ruled` has (:a, :cfg,
   :enabled). An assignment gives a name the whole of the other value. To
@@ -2197,9 +2214,9 @@ owns the name, and the line is refused where it does not.
 - **Breaking: a name that holds a named tuple takes another one as in Julia
   where the update owns the name, and with the same fields only everywhere
   else.** After `kept = (; a=1.0, b=2.0)` the line `kept = (; a=x)` makes
-  the name stand for the new named tuple in Julia, which has no `b`. By
-  reading its source, 0.1.96 wrote `a` and left `b` as it was, so `kept.b`
-  read 2.0 after the line.
+  the name stand for the new named tuple in Julia, which has no `b`. A run
+  of 0.1.96 wrote `a` and left `b` as it was, so `kept.b` read 2.0 after the
+  line.
   - A free update has every name that it assigns to itself. There the name
     stands for the new named tuple from the line on, as in Julia. The same
     for a named tuple with more fields, and for `wide = other` between two
@@ -2270,16 +2287,15 @@ owns the name, and the line is refused where it does not.
     build does not know at the line what comes after it. So this refusal
     is a stopgap: it goes when the build can carry the name as Julia does,
     with the value of before where the run does not take the line.
-  - What 0.1.96 gave for the other two, by reading its source; no run of
-    it is on record for any of the three:
+  - What runs of 0.1.96 gave for the other two:
     - Where the name is read after the condition, as here, it refuses the
-      text too, in words that name no line of it: "source ... has no entry
-      value, and only some of the paths that meet there assign it before
-      it is read".
+      text too, in words that name no line of it: "source t_mu is read
+      before it is assigned: it has no entry value, and a path to this read
+      does not assign it".
     - In a loop it builds the text with another value than Julia's. With
       `t = (; mu=0.0, n=t.n + 1.0)` and `out = t.n` in `for _ in 1:3`, the
       right side reads the `t` of before the loop in every round, so `out`
-      is one more than at the start and not three.
+      is one more than at the start and not three: 2.0 for Julia's 4.0.
   - What to change: write `t_made = moments_of(x)` and
     `t = (; mu=t_made.mu, n=t_made.n)` in the place of
     `t = moments_of(x)`, or give the new value a name of its own and read
