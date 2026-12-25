@@ -14,7 +14,8 @@ const trained_workspace = Ref{Type}()
 @compile_workload let data = C.fixture()
     trained_workspace[] = typeof(data.workspace)
     model = C.TrainingGaussian()
-    C.step(data, model)
+    # The direct arm's form: the training model compiled into the transition.
+    C.step(data, RKM.specialize_julia_oracle(model))
     C.step(data, RKM.bind_julia_oracle(data.workspace, model))
 end
 

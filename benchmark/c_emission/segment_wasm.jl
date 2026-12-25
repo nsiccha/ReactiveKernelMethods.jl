@@ -22,10 +22,12 @@
 #    with Eigen's assertions taken back makes a module that imports WASI's
 #    stdio, which `wasm_link` refuses.
 #
-# Including `test/nuts_segment.jl` runs its native and compiled testsets first,
-# unless a session has loaded it already. The toolchain variables are
-# documented in `wasm_bundle.jl`. Keep the generated sources private.
+# Including `test/nuts_segment.jl` and `test/nuts_segment_enzyme.jl` runs their
+# native and compiled testsets first, unless a session has loaded them already.
+# The toolchain variables are documented in `wasm_bundle.jl`. Keep the generated
+# sources private.
 isdefined(Main, :PortableNUTSSegment) || include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment.jl"))
+isdefined(Main, :PortableNUTSSegmentEnzyme) || include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment_enzyme.jl"))
 
 module PortableNUTSSegmentWasm
 using Test, Random
