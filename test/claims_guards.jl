@@ -173,12 +173,21 @@ const RK_FIELD_READS = Dict(
     # (captures, companion), _KernelSignatureCallable (target)
     "src/julia_math.jl" => [:ast => 1, :call => 1, :callables => 1, :captures => 1, :companion => 1, :target => 1],
     # KernelSpec
+    # `_equation_end` and `_value_end`, which follow a length to its end
+    # through a kernel that the text calls.
+    "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
     "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
+    # `_kernel_example`, which asks a kernel of one result for the layout of
+    # that result.
+    "src/source_layout.jl" => [:graph => 1, :have_names => 1, :ports => 1, :want_names => 1],
+    # `_name_returned`, which asks the type of the port that holds what a
+    # target returns.
+    "src/warmuphmc.jl" => [:ports => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
