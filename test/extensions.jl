@@ -1392,6 +1392,109 @@ end
     @test occursin("method names unknown quantity kept_left", text)
 end
 
+# A state that the method holds and hands on: at a point, and to a routine that it opens. The text that takes it is an
+# extension's, and a call of an update on its argument runs the update of the state that was handed
+# (`_kernel_formals`, `_handed_state`, src/kernel_methods.jl). `marks_more` and `marks_double` keep nothing of their
+# own and write into the record that they are told, so two of them that are given the same value under the same
+# input name have one record.
+@kernel marks_more(t) = begin
+    mark!(record) = begin
+        record.right = t + 1
+    end
+end
+@kernel marks_double(t) = begin
+    mark!(record) = begin
+        record.right = 2t
+    end
+end
+# The point passes the state that the method holds as `up`.
+@kernel walks(t) = begin
+    up = marks_more(t)
+    walk!() = begin
+        after_walk!(; walker=up)
+    end
+end
+# The observer holds a state of its own with an update of the same name, given the same value under the same input
+# name: by its record `mine` is the same as `up`. `kept` is a record of the observer's own, which the update writes.
+@kernel marks_at_the_point(pair, t) = begin
+    kept = copy(pair)
+    mine = marks_double(t)
+    after_walk!(; walker) = begin
+        mark!(walker, kept)
+        by_handed = kept.right
+    end
+end
+# The point passes a state that is named with a dot: `inner`, which the state `keeper` holds. No text at the top of
+# the method holds it, and no state there has its record.
+@kernel keeps_marker(t) = begin
+    inner = marks_double(t)
+    mark_inner!(record) = begin
+        mark!(inner, record)
+    end
+end
+@kernel strolls(t) = begin
+    keeper = keeps_marker(t)
+    stroll!() = begin
+        after_walk!(; walker=keeper.inner)
+    end
+end
+# A routine of the module with the name of the states' update. An observer's text finds it by that name where its
+# argument is no state.
+@kernel mark!(walker, record) = begin
+    record.right = 100 * walker.t
+end
+@kernel marks_far(pair) = begin
+    kept = copy(pair)
+    after_walk!(; walker) = begin
+        mark!(walker, kept)
+        by_handed = kept.right
+    end
+end
+# The method hands the state to a routine that it opens, and a layer replaces that routine.
+@kernel walks_judged(t) = begin
+    up = marks_more(t)
+    judge(p) = p.t > 0
+    walk!() = begin
+        ok = judge(up)
+    end
+end
+@kernel marks_in_the_routine(pair, t) = begin
+    kept = copy(pair)
+    mine = marks_double(t)
+    walks_judged.judge(p) = begin
+        mark!(p, kept)
+        by_handed = kept.right
+        return next(p)
+    end
+end
+
+@testset "a held state that a point or an open routine hands to an extension runs its own update there" begin
+    inputs = (; t=3.0, u=7.0, v=8.0)
+    groups = (; pair=(; left=:u, right=:v))
+    run_one(pieces, entry, outputs) = begin
+        ctx = R.MethodSource(; inputs)
+        method = R.kernel_method(ctx, pieces, entry; groups)
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs))
+    end
+    # At a point. The observer's own `mine` has the record of `up`, and both have an update `mark!`. By reading its
+    # source, the line before this change (and 0.1.96) knows the argument by its record alone and refuses the call:
+    # "`after_walk!` calls `mark!` on `walker`, a state that it was handed, and the build cannot tell which of these it
+    # is". The state that the point passed runs its update, 3 + 1. That of the observer's own state would give 2 * 3.
+    out = run_one(merge(R._KernelPieces((walks,); points=(:after_walk!,)), marks_at_the_point), :walk!, (:by_handed,))
+    @test out.by_handed == 4.0
+    # At a point, with a dot. By reading its source, the line before this change (and 0.1.96) looks for the state among
+    # those that the texts at the top of the method hold, finds none, and takes `mark!` for the routine of the module,
+    # with the values of `inner` as its argument: 100 * 3. The state's own update runs, 2 * 3.
+    out = run_one(merge(R._KernelPieces((strolls,); points=(:after_walk!,)), marks_far), :stroll!, (:by_handed,))
+    @test out.by_handed == 6.0
+    # In the routine of a layer, which is handed what the routine that it replaces is handed, and hands it on to `next`.
+    # As at the point, the layer's own `mine` has the record of `up`.
+    judged = R._KernelPieces((walks_judged,); open=(:judge,))
+    out = run_one(merge(judged, marks_in_the_routine; replace=(:judge,)), :walk!, (:ok, :by_handed))
+    @test out.ok
+    @test out.by_handed == 4.0
+end
+
 # What a caller of the five builders can copy. A header of theirs names no record: `point` stands for
 # values that the method computes, and the `inverse_mass` of a low-rank metric stands for one quantity,
 # the three parts of the metric in one value (`_metric_groups`). A point passes a record, the phase point.
