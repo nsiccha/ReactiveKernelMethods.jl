@@ -185,9 +185,10 @@ const RK_FIELD_READS = Dict(
     # `_kernel_example`, which asks a kernel of one result for the layout of
     # that result.
     "src/source_layout.jl" => [:graph => 1, :have_names => 1, :ports => 1, :want_names => 1],
-    # `_name_returned`, which asks the type of the port that holds what a
-    # target returns.
-    "src/warmuphmc.jl" => [:ports => 1],
+    # `_name_returned` and `_known_result`, which ask the type of the port that
+    # holds what a target returns, and the second also the layout of that
+    # result for examples of the inputs.
+    "src/warmuphmc.jl" => [:graph => 1, :ports => 3],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
