@@ -3379,6 +3379,30 @@ end
         out = mean_of(stats)
     end
 end
+# The same state held twice. `kept` has `a` as a value of its own, which the method carries as `kept_a`, and `lent` is
+# given that value. The two have the same names in their records: `a` is the first's own and the second's given.
+@kernel holds_shrunk_twice(kept_a, out) = begin
+    kept = shrinks_mean()
+    lent = shrinks_mean(kept_a)
+    fewer!() = begin
+        shrink!(lent)
+        out = mean_of(kept_a)
+    end
+end
+# A state that gives the name of its input the fields that it has, with another value in `n`. The test fixes `n` of the
+# holder's `stats` with `constants`.
+@kernel recounts_given(a) = begin
+    fix_again!() = begin
+        a = (; mu=0.0, n=4)
+    end
+end
+@kernel holds_recounts(stats, out) = begin
+    m = recounts_given(stats)
+    fixed!() = begin
+        fix_again!(m)
+        out = stats.mu
+    end
+end
 # The default of an argument names a phase point, and the update writes it.
 @kernel spot(at) = begin
     height = 2 * at
@@ -4506,13 +4530,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     # With the fields that it was told, the name takes no other value where one is fixed when the method is built:
     # another fixed value in `fixed!`, a value of the run in `counted!`. The name would stand for a record of the
-    # update's own from there on, and the caller's would stay as it is.
+    # update's own from there on, and the caller's would stay as it is. The words name the field.
     @testset "the name of an argument takes no other value in a field that is fixed: $update" for (update, name) in (
             (:fixed!, "fix_again!"), (:counted!, "count_again!"))
-        @test_throws "`r = ...` in `$name` gives a field that is fixed when the method is built to `r`, an argument that " *
-            "was told a named tuple with the fields (:mu, :n). The caller's value would stay as it is" compile_state_transition(
+        @test_throws "`r = ...` in `$name` gives `r` a named tuple that differs in `n` in what is fixed when the method is " *
+            "built. `r` is an argument that was told a named tuple with the fields (:mu, :n), and the caller's value would " *
+            "stay as it is. A field that is fixed when the method is built takes no other value: keep the field, as in " *
+            "`r = (; r..., field=value)`, or give the new value a name of its own" compile_state_transition(
                 S.recounts, update, (; stats=(; mu=1.0, n=3), seen=5, out=0.0); outputs=(:out,), constants=(; stats=(; n=3)))
     end
+    # The same for a state that another state holds and that was given the named tuple, in the same words.
+    @test_throws "`a = ...` in `fix_again!` gives `a` a named tuple that differs in `n` in what is fixed when the method is " *
+        "built. `a` is an input that the state was given as a named tuple with the fields (:mu, :n), and the value that it " *
+        "was given would stay as it is" compile_state_transition(S.holds_recounts, :fixed!, (; stats=(; mu=1.0, n=3), out=0.0);
+            outputs=(:out,), constants=(; stats=(; n=3)))
     # What a function returned in the call itself is held by nobody else, so nothing of a caller's is lost. `clear!` is
     # refused by the rule for an argument that was told as a value and that nothing reads, in that rule's words. `widen!`
     # reads its `r` and is built.
@@ -4533,6 +4564,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`a = ...` in `$name` gives a named tuple with the fields $fields to `a`, an input that the state was " *
             "given as a named tuple with the fields (:mu, :n). The value that it was given would stay as it is" shrunk(state, update)
     end
+    # The same state held twice, the second given the value that the first has as its own. The two have the same
+    # names in their records, and each is asked by its own: `a` is given in `lent`.
+    @test_throws "`a = ...` in `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input that the state was " *
+        "given as a named tuple with the fields (:mu, :n). The value that it was given would stay as it is" owned(
+            S.holds_shrunk_twice, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     # The same for a named tuple that an equation of the holder makes, where `hints` says its fields. Without `hints`
     # the build does not know that the value there is a named tuple, and the name would stand for one of the state's
     # own whatever its fields are, so the same fields are refused there too: `whole!` of `holds_computed`, which is
@@ -4546,7 +4582,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 ("replace!", "(:mu, :n)", () -> compile_state_transition(S.holds_computed, :whole!, (; x=1.0, out=0.0);
                     outputs=(:out, :stats))))
         @test_throws "`a = ...` in `$update` gives a named tuple with the fields $fields to `a`, an input that the state was " *
-            "given. The build does not know that the value there is a named tuple with these fields" build()
+            "given. The build does not know that the value there is a named tuple with these fields, so `a` would stand for " *
+            "a named tuple of the state's own, and the value that it was given would stay as it is. Say which fields " *
+            "`stats` has with `hints`, as in `hints=(; stats=(; field=0.0))`" build()
     end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.
