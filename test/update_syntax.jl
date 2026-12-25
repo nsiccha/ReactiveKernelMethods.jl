@@ -1179,6 +1179,62 @@ end
         lead = r[1]
     end
 end
+# The same forms in methods without `!`, where an author meets the refusal too. The names on the left are the
+# method's own, and an update of the state takes the method's value. With them: values under names that are kept
+# under one name and read by a name, and taken by name, the two forms that the stop of values taken by their place
+# names in such a method.
+@kernel entry_forms_own(k, half, scale, v, lead) = begin
+    both_of() = begin
+        twice = 2 * scale
+        moved = v .+ scale
+        return twice, moved
+    end
+    first_of_a_call() = begin
+        a, _ = both_of()
+        return a
+    end
+    first_of_a_tuple() = begin
+        a, _ = divrem(k, 2)
+        return a
+    end
+    first_of_a_part() = begin
+        a, r = both_of()
+        b = r[1]
+        return b
+    end
+    first_of_an_array() = begin
+        r = v .+ scale
+        a = r[1]
+        return a
+    end
+    low_of_named() = begin
+        r = widened((; low=scale, high=scale), 1.0)
+        a = r.low
+        return a
+    end
+    width_by_name() = begin
+        (; low, high) = widened((; low=scale, high=scale), 1.0)
+        return high - low
+    end
+    of_a_call!() = begin
+        scale = first_of_a_call()
+    end
+    of_a_tuple!() = begin
+        half = first_of_a_tuple()
+    end
+    of_a_part!() = begin
+        lead = first_of_a_part()
+    end
+    of_an_array!() = begin
+        lead = first_of_an_array()
+    end
+    of_named!() = begin
+        lead = low_of_named()
+    end
+    by_name!() = begin
+        lead = width_by_name()
+    end
+end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
@@ -5846,11 +5902,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # The two walks agree: neither takes what a function of the text assigns or declares.
         @test isnothing(ReactiveKernelMethods._kr_carried_assignment(Ref(LineNumberNode(1, :here)),
             :(f(u) = (local a = u; a)), ==(:a)))
-        below = declared(quote
+        declared_below = declared(quote
             c = 1
             local a = c
         end)
-        @test below.line > 1 && occursin("update_syntax.jl", String(below.file))
+        @test declared_below.line > 1 && occursin("update_syntax.jl", String(declared_below.file))
     end
     # A call that stands alone and changes nothing. Up to the version before, the names that such a method assigns were the
     # state's, and the call set them.
@@ -6015,15 +6071,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test !first_entry(text)
         end
         # The same form as a part of a larger left side, and the part that the refusal names.
-        part(text) = ReactiveKernelMethods._first_entry_part(first(Meta.parse(text).args))
+        entry_part(text) = ReactiveKernelMethods._first_entry_part(first(Meta.parse(text).args))
         @testset "`$text` has the part `$found`" for (text, found) in (("a, (b,) = f(x)", "(b,)"),
                 ("(a, (b,)) = f(x)", "(b,)"), ("(a,), b = f(x)", "(a,)"), ("a, (b, (c,)) = f(x)", "(c,)"),
                 ("a, (s.b,) = f(x)", "(s.b,)"))
-            @test string(part(text)) == found
+            @test string(entry_part(text)) == found
         end
         @testset "`$text` has none" for text in ("a, b = f(x)", "a, (b, c) = f(x)", "a, (; b) = f(x)", "(; a) = r",
                 "a, = f(x)", "a = f(x)")
-            @test isnothing(part(text))
+            @test isnothing(entry_part(text))
         end
     end
     @testset "refused where the method is built" begin
@@ -6965,6 +7021,17 @@ end
             (:of_a_call!, (; scale=4.0)), (:of_a_tuple!, (; half=3)), (:of_a_part!, (; scale=4.0, lead=3.0)),
             (:of_an_array!, (; lead=3.0)))
         s = compile_state_transition(UpdateSyntax.entry_forms, name, (; k=7, half=0, scale=2.0, v=[1.0, 2.0], lead=0.0);
+            outputs=keys(expected))
+        @test values(run!(s)) == values(expected)
+        @test values(transition!(prepare_julia(s))) == values(expected)
+    end
+    # The same forms in methods without `!` (`entry_forms_own`): the refusal is met there too, and the names are the
+    # method's own. With them the two forms of the stop of values taken by their place: `widened` gives 2.0 - 1.0
+    # under `low` and 2.0 + 1.0 under `high`, read by a name and taken by name.
+    @testset "the forms in place of one name with a comma, in a method without `!`: $name" for (name, expected) in (
+            (:of_a_call!, (; scale=4.0)), (:of_a_tuple!, (; half=3)), (:of_a_part!, (; lead=3.0)),
+            (:of_an_array!, (; lead=3.0)), (:of_named!, (; lead=1.0)), (:by_name!, (; lead=2.0)))
+        s = compile_state_transition(UpdateSyntax.entry_forms_own, name, (; k=7, half=0, scale=2.0, v=[1.0, 2.0], lead=0.0);
             outputs=keys(expected))
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)
