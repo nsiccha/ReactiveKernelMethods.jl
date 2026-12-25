@@ -267,24 +267,30 @@ struct _CountSkipped <: ResolvedInstruction
 end
 _execute_resolved!(values, graph, node::_CountSkipped) = (node.count[] += 1; nothing)
 
-# ReactiveKernels has the same mark for the text of a kernel, and it owns the
-# name from the version that has it. Two packages must not export two
-# functions of one name, so this one exists only where ReactiveKernels has
-# none; where it has one, the name exported here is that binding. A method's
-# text is read by name, so it does not matter which of the two it is. When the
-# floor of ReactiveKernels has the mark, only the `using` stays.
-@static if isdefined(ReactiveKernels, :only_saves_work)
-    using ReactiveKernels: only_saves_work
-else
-    @doc """
+# ReactiveKernels owns the name (since its 0.2.268, which the floor is past),
+# and the name exported here is its binding: two packages must not export two
+# functions of one name. A method's text is read by name. Its docstring speaks
+# of the text of a kernel; what the mark means in a method of a state is said
+# in the docstring of `check_only_saves_work`.
+using ReactiveKernels: only_saves_work
+
+"""
+    check_only_saves_work(program, args...) -> (; guards, skipped, differ)
+
+Test the claim of every [`only_saves_work`](@ref) in a scheduled program on
+the entry values `args` (as for [`run_resolved`](@ref)).
+
     if only_saves_work(condition)
         statements
     end
 
-In a method of a state, the author's word that `statements` change no result
-of the method when `condition` is false: skipping them only saves work.
+In a method of a state this is the author's word that `statements` change no
+result of the method when `condition` is false: skipping them only saves work.
+The name is ReactiveKernels'; its own docstring says what it means in the text
+of a kernel. In a method:
 
-- Compiled Julia (`prepare_julia`) tests the condition and skips the statements.
+- Compiled Julia (`prepare_julia`) and the interpreters test the condition and
+  skip the statements.
 - Emitted JAX does not test it and runs the statements always. A branch there
   costs more than these statements, above all with many chains.
 - C, C++ and WebAssembly run the statements always as well.
@@ -294,35 +300,28 @@ of the method when `condition` is false: skipping them only saves work.
   Every target tests such a guard as an ordinary `if`, and the printed program
   says so on the line of the branch.
 
-No emitter can check the claim. [`check_only_saves_work`](@ref) runs a program
-both ways and compares every output with `isequal`; run it on entry values on
-which the condition is false at least once. Statements whose results agree
-only to rounding are not this construct: write an ordinary `if`, which every
-target tests. The statements must also be able to run where the condition is
-false: an index out of range, a runtime check that fails or a loop that needs
-the condition to end is an error on the targets that run them always, and
-`check_only_saves_work` then throws, or does not return, instead of reporting.
-
-The form is fixed: no `else`, no `return`, `break` or `continue` in the
-statements, and no other use of the name in a method. In ordinary Julia
-`only_saves_work(condition)` returns `condition`.
-""" only_saves_work(condition::Bool) = condition
-end
-
-"""
-    check_only_saves_work(program, args...) -> (; guards, skipped, differ)
-
-Test the claim of every [`only_saves_work`](@ref) in a scheduled program on
-the entry values `args` (as for [`run_resolved`](@ref)). The interpreter runs
-the program twice: once it tests each guard, as compiled Julia does, and once
-it runs the guarded statements always, as emitted JAX does.
+No emitter can check the claim. This function tests it on the values it is
+given. The interpreter runs the program twice: once it tests each guard, as
+compiled Julia does, and once it runs the guarded statements always, as
+emitted JAX does.
 
 - `guards`: how many guarded branches the program has. With none, nothing
   runs.
 - `skipped`: how often a guard was false in the first run. With 0 these
-  values did not exercise the claim.
+  values did not exercise the claim, so run it on entry values on which the
+  condition is false at least once.
 - `differ`: the outputs that are not `isequal` between the two runs. The
   claim held on these values if it is empty.
+
+Statements whose results agree only to rounding are not this construct: write
+an ordinary `if`, which every target tests. The statements must also be able
+to run where the condition is false: an index out of range, a runtime check
+that fails or a loop that needs the condition to end is an error on the
+targets that run them always, and this function then throws, or does not
+return, instead of reporting.
+
+The form is fixed: no `else`, no `return`, `break` or `continue` in the
+statements, and no other use of the name in a method.
 
 For a transition `s` of `compile_state_transition` the program is `s.program`
 and its entry values are `(s.inputs[n] for n in s.program.inputs)`.
