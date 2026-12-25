@@ -75,16 +75,14 @@
 # extension's own, out as an output. A method that takes a prototype has the
 # loop inside, and this holds for it: the fields of an extension are zero in a
 # new state of a chain (a flag is `false`), and they keep their values from
-# one transition and from one round to the next. A statistic over a whole run
-# therefore starts once, behind a flag of the extension's own:
+# one transition and from one round to the next. A chain has a point of its
+# own that it calls once, before its first transition (`_NUTS_CHAIN_POINTS`).
+# A statistic over a whole run starts there:
 #
-#     observe_initial!(; z) = begin
-#         if !begun
-#             begun = true
-#             count = 0
-#             centre = zero(z.position)
-#             scatter = zero(eye)
-#         end
+#     observe_chain_start!(; position) = begin
+#         count = 0
+#         centre = zero(position)
+#         scatter = zero(eye)
 #     end
 #
 # Layers. The author of a method also names the routines that are open. A state
@@ -206,8 +204,8 @@ end
 _KernelPieces(states::Tuple; points=(), open=(), offered=(), rule=nothing) =
     _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), (), rule)
 # The same pieces with other states or other extensions. They stay of the rule they were of.
-_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added), p.rule)
+_pieces(p::_KernelPieces; states=p.states, points=p.points, extensions=p.extensions, offered=p.offered, added=p.added) =
+    _KernelPieces(states, Tuple(points), p.open, Tuple(offered), extensions, Tuple(added), p.rule)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]
@@ -1367,8 +1365,11 @@ function _computed_slots(s, name::Symbol)
 end
 
 # No name that the text of an extension assigns may be one the method has by
-# then: a field or an input of a state before it, or a quantity of the source
-# the method is built on.
+# then: a field or an input of a state before it, a quantity of the source the
+# method is built on, or a phase point (`phases` of `kernel_method`). A phase
+# point is a record under its name and no quantity, and it need not stand in the
+# header of a state. The names of the records that a state's text makes are
+# fields and inputs of that state.
 function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
     state = reader.owner
     for name in _julia_names(state.fields)
@@ -1385,9 +1386,15 @@ function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple),
         holder = _slot_holder(s, name)
         isnothing(holder) || throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, " *
             "under which `$holder`, a state that the method holds, keeps a value; $own"))
-        _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
-            isdefined(s.groups, name) || continue
-        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is a quantity of the method; $own"))
+        what = if _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
+                isdefined(s.groups, name)
+            "a quantity of the method"
+        elseif haskey(s.records, name)
+            "a phase point of the method"
+        else
+            continue
+        end
+        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is $what; $own"))
     end
 end
 

@@ -21,7 +21,12 @@ struct _SyntaxScope
     made::Vector{Symbol}          # those among them that hold what an argument of a call made itself (`_method_call!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
-    texts::Dict{Symbol,Any}       # one of `fresh` => the expression whose value it holds, for the words of a refusal (`_made_text`)
+    # For the words of a refusal: one of `fresh` => the expression whose value it holds, and a draw as this pass writes it =>
+    # the author's call (`_made_text`, `_as_written`); the statement being lowered; and the last expressions of the method
+    # that `_implicit_return` made a `return` (`_Authored`).
+    texts::Dict{Any,Any}
+    said::Base.RefValue{Union{Nothing,Expr}}
+    ends::IdDict{Any,Expr}
 end
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
@@ -72,6 +77,68 @@ _block(xs) = Expr(:block, xs...)
 
 const _COPIES = (:copy!, :copy!!, :copyto!)
 _is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
+
+# ---- What a refusal says -------------------------------------------------
+
+# An assignment that this pass makes of a part of a statement is none of the author's, and a refusal of it says what the
+# author wrote. This stands in front of such an assignment, or of an `if` whose condition is not as written. It is no
+# expression, so a walk over the body goes past it as past a line number, and `_kr_block` alone reads it.
+#
+# `said` is `Expr(:kr_arm, written, arm, made...)`: the author's statement, or the condition or the range that is
+# lowered; the arm of a choice in it that the assignment is, or nothing; and `name = expression` for each name of this
+# pass in the assignment, with what the author wrote there.
+struct _Authored
+    said::Expr
+end
+
+# `x` as the author wrote it: without the names and the draws of this pass.
+function _as_written(s, x)
+    x isa Symbol && return haskey(s.texts, x) ? _as_written(s, s.texts[x]) : x
+    x isa Expr || return x
+    x.head === :call && first(x.args) in values(_DRAW_METHODS) && haskey(s.texts, x) && (x = s.texts[x])
+    Expr(x.head, Any[_as_written(s, a) for a in x.args]...)
+end
+function _names_made!(made, s, x)
+    x isa Symbol && haskey(s.texts, x) && push!(made, Expr(:(=), x, _as_written(s, x)))
+    x isa Expr && foreach(a -> _names_made!(made, s, a), x.args)
+    made
+end
+# `built` is about to be a statement, and `computed` is the part of it that is computed. A name, a number and a flag
+# are refused for nothing.
+function _tell_written!(s, out, built, computed=built)
+    said = s.said[]
+    (isnothing(said) || !(computed isa Expr)) && return
+    written, arm = _as_written(s, said.args[1]), said.args[2]
+    isnothing(arm) && written == built && return
+    push!(out, _Authored(Expr(:kr_arm, written, _as_written(s, arm), _names_made!(Any[], s, computed)...)))
+end
+function _assign!(s, out, lhs, rhs)
+    built = Expr(:(=), lhs, rhs)
+    _tell_written!(s, out, built, rhs)
+    push!(out, built)
+end
+function _branch!(s, out, condition, arms...)
+    _tell_written!(s, out, _condition_said(condition), condition)
+    push!(out, Expr(:if, condition, arms...))
+end
+# A condition is said without the `!` in front, as `_kr_block` builds its test.
+_condition_said(c) = (c = _strip_block(c); Meta.isexpr(c, :call, 2) && c.args[1] === :! ? c.args[2] : c)
+_said_alone(x) = Expr(:kr_arm, x, nothing)
+
+# Lower the arm of a choice whose value `f` takes. An arm of one expression is said as the arm of the statement, also
+# one inside another arm. One of several statements has its value on a line of its own, which is said by itself.
+function _in_arm!(f, s, arm)
+    body = Any[]
+    statements = _statements(arm)
+    _lower_statements!(s, body, statements[1:end-1], nothing)
+    before, value = s.said[], statements[end]
+    alone = count(x -> !(x isa LineNumberNode), statements) == 1
+    shown = Meta.isexpr(value, :elseif) ? Expr(:if, value.args...) : value
+    s.said[] = alone && !isnothing(before) ? Expr(:kr_arm, first(before.args), shown) : _said_alone(shown)
+    f(body, value)
+    s.said[] = before
+    _block(body)
+end
 
 # ---- Draws ---------------------------------------------------------------
 
@@ -135,7 +202,9 @@ function _mark_draws(s, x)
     x = Expr(x.head, (_mark_draws(s, a) for a in x.args)...)
     x.head === :call && first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2 &&
         !Meta.isexpr(x.args[2], :parameters) && _is_generator_name(s, x.args[2]) || return x
-    _draw_call(s, x)
+    call = _draw_call(s, x)
+    s.texts[call] = x
+    call
 end
 
 # A name that ends in `!` names an update. An operator does not: `!done` and
@@ -257,18 +326,15 @@ _replace_node(x, node, value) = x === node ? value :
 # choice takes a name first.
 function _lower_choices!(s, out, lhs, rhs)
     choice = _build_choice(rhs)
-    isnothing(choice) && return push!(out, Expr(:(=), lhs, rhs))
+    isnothing(choice) && return _assign!(s, out, lhs, rhs)
     if choice !== rhs
         name = _fresh!(s, :choice)
+        s.texts[name] = choice
         _lower_choices!(s, out, name, choice)
         return _lower_choices!(s, out, lhs, _replace_node(rhs, choice, name))
     end
     arms = map(choice.args[2:3]) do arm
-        body = Any[]
-        statements = _statements(arm)
-        _lower_statements!(s, body, statements[1:end-1], nothing)
-        _lower_assignment!(s, body, Expr(:(=), lhs, statements[end]))
-        _block(body)
+        _in_arm!((body, value) -> _lower_assignment!(s, body, Expr(:(=), lhs, value)), s, arm)
     end
     push!(out, Expr(:if, _strip_block(choice.args[1]), arms...))
 end
@@ -343,22 +409,19 @@ function _lift!(s, out, x)
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds; text=x)
         rest = Any[]
-        push!(rest, Expr(:(=), name, _lift!(s, rest, x.args[2])))
+        _assign!(s, rest, name, _lift!(s, rest, x.args[2]))
         push!(out, Expr(:if, x.head === :&& ? name : Expr(:call, :!, name), _block(rest)))
         return name
     elseif x.head in (:if, :elseif)
         length(x.args) == 3 || _refuse("the value of an `if` without `else`", "give both branches a value")
         name = _fresh!(s, :value)
+        s.texts[name] = x
         condition = _lift!(s, out, _strip_block(x.args[1]))
         arms = Any[]
         for arm in x.args[2:3]
-            body = Any[]
-            statements = _statements(arm)
-            _lower_statements!(s, body, statements[1:end-1], nothing)
-            push!(body, Expr(:(=), name, _lift!(s, body, statements[end])))
-            push!(arms, _block(body))
+            push!(arms, _in_arm!((body, value) -> _assign!(s, body, name, _lift!(s, body, value)), s, arm))
         end
-        push!(out, Expr(:if, condition, arms...))
+        _branch!(s, out, condition, arms...)
         return name
     elseif _is_method_call(s, x)
         # A local takes its layout from a quantity of the same name, so a draw's
@@ -624,6 +687,7 @@ function _lower_comprehensions(s, body)
         i = findfirst(r -> r[1] === result, reads[name])
         if isnothing(i)
             push!(reads[name], (result, _fresh!(s, Symbol(name, :_, result)), number))
+            s.texts[reads[name][end][2]] = x
             return reads[name][end][2]
         end
         reads[name][i] = (result, reads[name][i][2], number || reads[name][i][3])
@@ -711,6 +775,7 @@ function _lower_statements!(s, out, xs::Vector{Any}, loop)
         x = _statement_form(s, x)
         if x isa Expr && x.head === :if && _leaves(x) && any(r -> !(r isa LineNumberNode), rest)
             # The rest belongs to the branches that reach it.
+            before, s.said[] = s.said[], _said_alone(_condition_said(x.args[1]))
             condition = _lift!(s, out, _strip_block(x.args[1]))
             arms = Any[x.args[2], length(x.args) == 3 ? x.args[3] : _block(())]
             if any(_never_falls, arms)
@@ -720,9 +785,11 @@ function _lower_statements!(s, out, xs::Vector{Any}, loop)
                     reach = _never_falls(arm) ? _statements(arm) : vcat(_statements(arm), rest)
                     push!(lowered, (body, _lower_statements!(s, body, reach, loop)))
                 end
-                push!(out, Expr(:if, condition, (_block(first(a)) for a in lowered)...))
+                _branch!(s, out, condition, (_block(first(a)) for a in lowered)...)
+                s.said[] = before
                 return _either(exits, _either(last(lowered[1]), last(lowered[2])))
             end
+            s.said[] = before
             x = Expr(:if, condition, arms...)
         end
         here = _lower_statement!(s, out, x, loop)
@@ -778,13 +845,19 @@ end
 function _lower_statement!(s, out, x, loop)
     (x isa Union{Nothing,Bool,Number} || x === :nothing) && return _FALLS
     x isa Expr || (push!(out, x); return _FALLS)
-    x = _statement_form(s, x)
+    before, x = s.said[], _statement_form(s, x)
+    s.said[] = x.head === :if ? _said_alone(_condition_said(x.args[1])) : get(s.ends, x, _said_alone(x))
+    exits = _lower_authored!(s, out, x, loop)
+    s.said[] = before
+    exits
+end
+function _lower_authored!(s, out, x, loop)
     if x.head === :block
         return _lower_statements!(s, out, x.args, loop)
     elseif x.head === :if
         condition = _lift!(s, out, _strip_block(x.args[1]))
         lowered = [_lower_block(s, arm, loop) for arm in x.args[2:end]]
-        push!(out, Expr(:if, condition, first.(lowered)...))
+        _branch!(s, out, condition, first.(lowered)...)
         exits = foldl(_either, last.(lowered))
         return length(lowered) == 1 ? _either(exits, _FALLS) : exits
     elseif x.head in (:for, :while)
@@ -1027,7 +1100,7 @@ function _lower_return!(s, out, x)
     for (i, v) in enumerate(sources)
         isnothing(_build_choice(v)) || (sources[i] = _save!(s, out, v, :value))
     end
-    push!(out, Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, sources...)))
+    _assign!(s, out, Expr(:tuple, targets...), Expr(:tuple, sources...))
 end
 function _leave_by_return!(s, out, loop)
     push!(out, Expr(:(=), _returned!(s), true))
@@ -1041,13 +1114,15 @@ function _collect_returns!(found, x)
     found
 end
 
-# Julia's value of a method body is its last expression.
-function _implicit_return(s, xs, named_update)
+# Julia's value of a method body is its last expression. `within` is the `c ? a : b` that `xs` is an arm of, for the
+# words of a refusal. An arm of an `if` over lines has its value on a line of its own.
+function _implicit_return(s, xs, named_update, within=nothing)
     i = findlast(x -> !(x isa LineNumberNode), xs)
     isnothing(i) && return xs
     x = xs[i]
-    as_return(y) = _block(_implicit_return(s, _statements(y), named_update))
     if x isa Expr && x.head in (:if, :elseif) && length(x.args) == 3 && !named_update
+        short = !any(a -> Meta.isexpr(a, :block), x.args[2:3])
+        as_return(y) = _block(_implicit_return(s, _statements(y), named_update, short ? something(within, x) : nothing))
         return Any[xs[1:i-1]..., Expr(x.head, x.args[1], as_return(x.args[2]), as_return(x.args[3]))]
     end
     value = if _is_dotted_name(x)
@@ -1059,7 +1134,10 @@ function _implicit_return(s, xs, named_update)
     else
         x isa Union{Number,Bool}
     end
-    value ? Any[xs[1:i-1]..., Expr(:return, x)] : xs
+    value || return xs
+    given = Expr(:return, x)
+    s.ends[given] = isnothing(within) ? _said_alone(x) : Expr(:kr_arm, within, x)
+    Any[xs[1:i-1]..., given]
 end
 _has_statement(s, x) = x isa Expr && (x.head in (:return, :break, :continue, :(=)) || haskey(_kr_updates, x.head) ||
     (x.head === :call && (_is_method(s, first(x.args)) || _is_statement_call(s, x) || first(x.args) in _COPIES)) ||
@@ -1148,6 +1226,7 @@ function _lower_loop!(s, out, x, outer)
         _lower_statements!(s, out, vcat(begins, statements), skip)
         _block(out)
     end
+    s.said[] = _said_alone(_strip_block(x.head === :for ? last(head.args) : head))
     if x.head === :for
         target, range = head.args
         # A loop that the text can leave counts by itself, in a name of its own: the author's may be assigned in a round.
@@ -1173,7 +1252,7 @@ function _lower_loop!(s, out, x, outer)
             else
                 test = Any[]
                 flag = _fresh!(s, :more)
-                push!(test, Expr(:(=), flag, _lift!(s, test, condition)))
+                _assign!(s, test, flag, _lift!(s, test, condition))
                 push!(out, Expr(:kr_while, _block(test), flag, body_block()))
             end
             return _FALLS
@@ -1196,7 +1275,7 @@ function _lower_loop!(s, out, x, outer)
     # part of its test, which runs before every iteration and once more on the
     # way out. What remains then runs only when the loop continues.
     test = Any[]
-    push!(test, Expr(:(=), loop.more, _lift!(s, test, condition)))
+    _assign!(s, test, loop.more, _lift!(s, test, condition))
     head_body = Any[Expr(:(=), loop.skip, false)]
     # `continue` keeps `more` and must still skip the rest of the body.
     exits = _lower_statements!(s, head_body, vcat(begins, statements[1:split]), loop)
@@ -1297,7 +1376,7 @@ the same update's other parts, such as the defaults of its arguments.
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[], Symbol[],
-        Ref{Union{Nothing,Symbol}}(nothing), Dict{Symbol,Any}())
+        Ref{Union{Nothing,Symbol}}(nothing), Dict{Any,Any}(), Ref{Union{Nothing,Expr}}(nothing), IdDict{Any,Expr}())
     _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
