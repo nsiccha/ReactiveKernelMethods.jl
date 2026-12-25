@@ -604,15 +604,15 @@ owns the name, and the line is refused where it does not.
     `y`, and `d` stays as it is. `metropolis!` reads the log density at its
     proposal so. A test holds it in a small text, which no test did.
   - No text has the form beside two tests of this version. Julia's parser
-    finds 93 named tuples that are written in a method of a state or in a
-    free update outside the tests. 25 of them take a field of another value
-    with a dot. By reading, seven of the 25 take fields of a phase point,
-    and none of the seven holds `control` or `inverse_mass`, which the
-    equations of those fields read. The other 18 take fields of an argument
-    or of what a call returned. In the tests of 0.1.96 it finds 88, and 38
-    of them take such a field. By reading, none of these holds every input
-    of an equation. The two tests of this version that do are the one of
-    this point, and the one whose copy the point above refuses.
+    finds 78 named tuples that are written in a method of a state or in a
+    free update outside the tests. 25 of them take a field of another value,
+    with a dot or with `...`. By reading, seven of the 25 take fields of a
+    phase point, and none of the seven holds `control` or `inverse_mass`,
+    which the equations of those fields read. The other 18 take fields of an
+    argument or of what a call returned. In the tests of 0.1.96 it finds 75,
+    and 38 of them take such a field. By reading, none of these holds every
+    input of an equation. The two tests of this version that do are the one
+    of this point, and the one whose copy the point above refuses.
 - **Breaking: an assignment between a state and a value with other fields
   is refused.** In Julia `to = from` makes the name stand for the other
   value, whole. By reading its source, 0.1.96 built the line as the copy of

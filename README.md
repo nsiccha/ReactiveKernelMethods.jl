@@ -238,8 +238,8 @@ and a method's name says what the method does:
   the new one, and a read of a field that the new one lacks is refused.
   Under a condition or in a loop that the run decides it takes the same
   fields only. So does a name that a method of a state assigns, which is
-  the state's. A name that holds one value there, as what a function
-  returned, takes no named tuple under such a condition.
+  the state's. A name that holds one value, as what a function returned,
+  takes no named tuple under such a condition.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
