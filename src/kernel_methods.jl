@@ -275,7 +275,7 @@ mutable struct _BuildFrame
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
     told::Set{Symbol}                # the arguments that the call gives, unless it made the value itself, or whose default names a named tuple (`_kernel_taking`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
-    callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value (`_check_told_unknown`)
+    callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
@@ -729,9 +729,9 @@ function _default_path(x)
     end
     x, Tuple(path)
 end
-# The named tuple that such a default names, where the call leaves the argument `name` out, or `nothing`. `formals` are
-# the arguments that have a value by then. A state that another one holds is none: its copy is a state of its own.
-Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
+# What such a default names, where the call leaves the argument `name` out, or `nothing`. `formals` are the arguments that
+# have a value by then.
+Base.@nospecializeinfer function _default_names(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
     default = getfield(f.defaults, name)
     default isa _NamedDefault || return nothing
     root = default.root
@@ -743,8 +743,21 @@ Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Di
     for field in default.path
         x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
     end
+    x
+end
+# The named tuple among these. A state that another one holds is none: its copy is a state of its own.
+Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
+    x = _default_names(s, f, formals, name, peek)
     x isa NamedTuple && return isnothing(_kernel_held(s, x)) ? x : nothing
     x isa Union{Symbol,_Part} && x !== :self && !isnothing(_whole_type(s.source, x; spare=true)) ? x : nothing
+end
+# The quantity among these of which the build knows nothing, for an update of a state that changes it. With `hints` for it
+# a line that gives the argument a named tuple writes it, and without them the argument has a copy. A free update has the
+# names that it assigns to itself in both cases.
+Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol)
+    endswith(String(f.name), '!') && name ∉ f.locals || return nothing
+    x = _default_names(s, f, formals, name, false)
+    x isa Symbol && x !== :self && _declared(s.source, x) && _unknown_value(s.source, x) ? x : nothing
 end
 # Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
 # whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
@@ -863,8 +876,13 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # A method without `!` that assigns the name is given it too, and is refused as with the argument written out
     # (`_check_own_argument`): the name is the method's own, which stands for nothing where its writes are collected
     # (`_formal_writes!`), so `_writes_told` does not see a draw from it.
+    # Where the build knows nothing of what the default names, the update is told it as with the argument written out
+    # (`_check_told_unknown`), also where the example of an input that shares its name had it handed over here.
+    unknown = Dict{Symbol,Symbol}()
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
+        value = _unknown_default(s, f, formals, name)
+        isnothing(value) || (unknown[name] = value)
         named = _named_default(s, f, formals, name, true)
         isnothing(named) || !(name in f.assigned || _writes_told(s, f, formals, handed, name, named)) ||
             (formals[name] = _named_default(s, f, formals, name, false))
@@ -940,6 +958,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             given isa Symbol && haskey(callers, name) && endswith(String(f.name), '!') && (frame.callers[name] = given)
         end
     end
+    merge!(frame.callers, unknown)
     for x in values(formals)
         _kernel_known!(frame, outer, x)
     end

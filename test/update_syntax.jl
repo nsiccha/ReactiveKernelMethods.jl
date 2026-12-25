@@ -5221,6 +5221,43 @@ end
     stats = moments_of(v)
     reset_whole!(t, stats)
 end
+# An update that leaves out an argument whose default names such a value, with an input that shares its name and
+# without one.
+@kernel resets_by_default(result, x, out) = begin
+    summed(u) = begin
+        return moments_of(u)
+    end
+    reset!(; r=made) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    go!() = begin
+        made = summed(x)
+        reset!()
+        out += made.mu
+    end
+end
+@kernel resets_left_out(x, out) = begin
+    reset!(; r=made) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    doubled!(; r=size_made) = begin
+        r = 2 * r
+        out = r
+    end
+    go!() = begin
+        made = moments_of(x)
+        reset!()
+        out += made.mu
+    end
+    twice!() = begin
+        size_made = total_moment(x)
+        doubled!()
+        out += size_made
+    end
+end
+@traceable total_moment(x) = moments_of(x).mu + moments_of(x).n
 # A value that has the name of an input, which is a named tuple with fewer fields: the build calls what `summed` and
 # `opened` return `result`. The build can ask `spread_of` for its fields. `opaque` is a function of `bindings`, which it
 # cannot ask. The two free updates give the name of the input to a value of their own.
@@ -7700,6 +7737,24 @@ end))
                 "the fields (:mu, :n, :var) to `r`, an argument that was told `made`"))
         @test_throws "$whose. The build does not know that the value there is a named tuple with these fields" compile_state_transition(
             state, update, (; input..., x=1.0, out=0.0); outputs=(:out,))
+    end
+    # The call leaves the argument out, and its default names the value. With `hints` the line writes `made`, so `out` is
+    # 0.0. Without them the name would stand for a named tuple of the update's own, and `out` would be 2.0: the `made` of
+    # before. By reading its source, 0.1.96 builds that where no input shares the name.
+    @testset "an update that leaves out an argument is told what its default names: $(length(input)) inputs of its name" for
+            (state, input) in ((S.resets_by_default, (; result=(; mu=2.0, n=3.0))), (S.resets_left_out, (;)))
+        left_out(; kw...) = compile_state_transition(state, :go!, (; input..., x=1.0, out=0.0); outputs=(:out,), kw...)
+        @test_throws "`r = ...` in `reset!` gives a named tuple with the fields (:mu, :n) to `r`, an argument that was told " *
+            "`made`. The build does not know that the value there is a named tuple with these fields" left_out()
+        s = left_out(; hints=(; made=(; mu=0.0, n=0.0)))
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # A number that a default names stays as it was: the update has a copy. `out` is 2 * 3 + 3.
+    @testset "a number given to such an argument changes the update's copy" begin
+        s = compile_state_transition(S.resets_left_out, :twice!, (; x=1.0, out=0.0); outputs=(:out,))
+        @test values(run!(s)) == (9.0,)
+        @test values(transition!(prepare_julia(s))) == (9.0,)
     end
     # What the words advise is built, whatever the input holds.
     @testset "with `hints` for the caller's value the example of the input is not asked" begin
