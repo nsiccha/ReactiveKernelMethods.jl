@@ -129,9 +129,9 @@ The record `point` puts the walk's quantities under one name. Nothing is copied.
 end
 ```
 
-A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
+A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. A holder gives none by leaving the input out: `observe! = nothing` belongs to the walk's own inputs, and where the walk is held it is refused with these words. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
 
-This is for a state that an author's own state holds. NUTS and the warm-ups of the package call an observer another way: a builder adds states to the method, and they listen at its points, `observe_initial!` and `observe_leaf!` ([Adding code to a sampler](../extending.md)).
+This is for a state that an author's own state holds. NUTS and the warm-ups of the package call an observer another way: a builder adds states to the method, and they listen at its points, `observe_initial!`, `observe_leaf!` and, on a chain, `observe_chain_start!` ([Adding code to a sampler](../extending.md)).
 
 The holder also reads what the rule keeps. A field is `path.n`. A record that an update of the rule has made, as in `right = (; x, v)`, is `path.right.x` in the holder after that update, and a transition returns it as the named tuple `path_right`. A record of names such as `point` is only a way to read: a transition returns the quantities it names.
 
@@ -265,10 +265,10 @@ In the default mode the keys are JAX keys, and transition `t` draws under `jax.r
 
 The builder leaves the step size at the prototype's. Write another one into the state with the module's writer of `step_size`.
 
-The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.15 times the default mode's at dimension 20 and 3.9 times at dimension 100. One chain alone took about the default mode's time.
+The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. So with four chains on a CPU an evaluation of the batch took longer than the default mode's, and at dimension 100 far more so than at 20. One chain alone took about the default mode's time.
 
-In compiled Julia a round of either warm-up takes the default mode's time: 0.87 to 1.06 times it at dimensions 3 and 100, measured on a busy machine.
+In compiled Julia a round of either warm-up takes about the default mode's time.
 
-Neither round has a C++ source in this mode with ReactiveKernels 0.2.267, and each stops at one call that has no C++ translation there. `warmuphmc_method` takes the lowest and the highest draw of each block of a chain with a minimum and a maximum over one dimension of a matrix. `fixed_dense_method` builds an identity matrix for its factor, which ReactiveKernels translates from 0.2.268. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+Neither round has a C++ source in this mode with ReactiveKernels 0.2.267, and each stops at one call that has no C++ translation there. `warmuphmc_method` takes the lowest and the highest draw of each block of a chain with a minimum and a maximum over one dimension of a matrix. `fixed_dense_method` builds an identity matrix for its factor, which ReactiveKernels translates from 0.2.268; that was not tried here. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
 
 The default, `:native`, draws with Julia functions of the package and their Python counterparts, and `:replay` reads supplied variates. Their numbers are unchanged, and they are not the numbers of `:stream`.

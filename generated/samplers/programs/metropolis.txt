@@ -1,25 +1,26 @@
-scheduled program: 10 instructions
+scheduled program: 11 instructions
   inputs: position, noise, uniform, scale, control, logdensity
   outputs: position, logdensity, accepted, log_acceptance
-  call sites: y_position 1, log_hastings 1, accepted 2, log_acceptance 2, logdensity() 1,
-      log_ratio 1
+  call sites: start 1, y_position 1, log_hastings 1, accepted 2, log_acceptance 2,
+      logdensity() 1, log_ratio 1
 
 quantities
-  stored: position, noise, uniform, scale, control, y_position, log_hastings, accepted,
-      log_acceptance, log_ratio
+  stored: position, noise, uniform, scale, control, start, y_position, log_hastings,
+      accepted, log_acceptance, log_ratio
   logdensity = logdensity(position, control)
   y_logdensity = logdensity(y_position, control)
   #condition1 = true
   example values the method supplies: #condition1 = false
 
 program
+  update start = _from_usable_start(logdensity, logdensity)
   update y_position = position .+ scale .* noise
   update log_hastings = zero(scale)
   update accepted = false
   update log_acceptance = oftype(scale, -Inf)
   compute y_logdensity = logdensity(y_position, control)
-  update log_ratio = (y_logdensity - logdensity) + log_hastings
-  update log_acceptance = ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
+  update log_ratio = (y_logdensity - start) + log_hastings
+  update log_acceptance = _proposal_log_acceptance(log_ratio, y_logdensity)
   update accepted = log(uniform) < log_acceptance
   if accepted
     merged: position, logdensity

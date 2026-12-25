@@ -560,7 +560,9 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #     an integer of the comparison as it was written, and, where the size is
 #     that of an array the method computes, the sizes its example gave the
 #     arrays of the entries (`_EntryShape`). No size of `prototypes` goes into
-#     the procedure: they supply types here as everywhere.
+#     the procedure: they supply types here as everywhere;
+#   - a number that has a range (`_EntryRange`): two comparisons, and a failed
+#     one is an `ArgumentError`.
 # A condition names an entry, and the conditions are those of everything the
 # method was built from. A program that does not take that entry as an input
 # cannot test it and is refused (`_entry_index`), also where this method reads
@@ -610,7 +612,8 @@ end
 function _procedure_check!(out, b::_ProcedureBuilder, c, op::Symbol, left::Symbol, right::Symbol)
     holds = _procedure_fresh!(b, :holds_at_entry)
     push!(out, Procedures.Call(holds, _own_callee(:compared, op), Symbol[left, right]))
-    push!(out, Procedures.Check(holds, Procedures.ErrorSite(:dimension, _entry_message(c))))
+    kind = _entry_error(c) === DimensionMismatch ? :dimension : :argument
+    push!(out, Procedures.Check(holds, Procedures.ErrorSite(kind, _entry_message(c))))
 end
 
 function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryComparison)
@@ -626,6 +629,14 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
     for (axis, n) in enumerate(c.size)
         _procedure_check!(out, b, c, :(==), _procedure_axis!(out, b, array, T, axis),
             _procedure_size!(out, b, program, c, n))
+    end
+    out
+end
+# A number in its range: one comparison with each end.
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryRange)
+    number, _ = _procedure_entry_value!(out, b, program, c, c.value, T -> T <: Integer)
+    for (op, bound) in (:(>=) => first(c.range), :(<=) => last(c.range))
+        _procedure_check!(out, b, c, op, number, _procedure_size!(out, b, program, c, bound))
     end
     out
 end

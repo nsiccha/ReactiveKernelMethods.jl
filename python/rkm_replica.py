@@ -98,15 +98,39 @@ class ReplicaExchangeBundle(WarmupHMCBundle):
 
 
 def _local(bundle, data, q, control, metric, epsilon, beta, key):
+    """One HMC transition at the temperature `beta`: the new position, and whether it diverged.
+
+    HMC refuses a start that no trajectory leaves: a log density of NaN or inf,
+    or a gradient that is not finite. An exchange can put a chain at such a
+    point. The chain at temperature 0 goes where the prior does, and the
+    exchange asks the log likelihood there, not its gradient. The chain then
+    stays where it is, counts a divergence, and waits for the next exchange.
+    """
     joint = jax.value_and_grad(bundle.logdensity((data, beta)))
     step = bundle.hmc.bind(value_and_gradient=joint).transition
     momentum, accept_key = momentum_and_tree(key, q, metric)
     uniform = jax.random.uniform(accept_key, dtype=q.dtype)
     # This fresh evaluation also rebuilds the destination temperature's cache after a swap.
     density, gradient = joint(q, control)
-    position, _, _, _, _, error = step(q, momentum, uniform, epsilon, bundle.steps, metric,
-                                       control, density, gradient)
-    return position, (~jnp.isfinite(error)) | (error > 1000)
+    usable = (density < jnp.inf) & jnp.all(jnp.isfinite(gradient))
+    # Under a map over lanes every lane runs the step, so one that sits it out hands it zeros.
+    position, _, _, _, _, error = step(q, momentum, uniform, epsilon, bundle.steps, metric, control,
+                                       jnp.where(usable, density, 0), jnp.where(usable, gradient, 0))
+    return jnp.where(usable, position, q), ~usable | ~jnp.isfinite(error) | (error > 1000)
+
+
+def _exchange_likelihood(bundle, data):
+    """The log likelihood that an exchange asks, with -inf in place of NaN and inf.
+
+    The exchange refuses to start from a chain above temperature 0 at NaN or
+    inf. It gives no chain such a point, but a centring map can round the point
+    that it gave across the edge of the likelihood's support. At -inf the chain
+    hands the point on towards temperature 0 with the next exchange.
+    """
+    def likelihood(x):
+        value = bundle.model.log_likelihood(x, **data)
+        return jnp.where(value < jnp.inf, value, -jnp.inf)
+    return likelihood
 
 
 def _sample_segments(bundle, data_axes=0):
@@ -121,7 +145,7 @@ def _sample_segments(bundle, data_axes=0):
 
     def segment(data, q, control, metric, epsilon, key, labels, blocks, start, width):
         pair = bundle.pair.bind(to_model=bundle.to_model, from_model=bundle.from_model,
-            likelihood=lambda x: bundle.model.log_likelihood(x, **data)).transition
+            likelihood=_exchange_likelihood(bundle, data)).transition
         def step(carry, index):
             q, labels = carry
             local_key, pair_key = jax.random.split(jax.random.fold_in(key, index))

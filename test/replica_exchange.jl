@@ -21,6 +21,38 @@ using Test, Random, ReactiveKernelMethods
         @test yes.accepted && yes.left ≈ T[4] && yes.right == T[0]
     end
 end
+@testset "an exchange gives no chain a log likelihood of NaN or Inf" begin
+    # NaN at 1, Inf at 2, -Inf at 3 and -q^2 / 2 elsewhere, in one frame for both chains.
+    told(q) = (x = only(q); T = typeof(x); x == 1 ? T(NaN) : x == 2 ? T(Inf) : x == 3 ? T(-Inf) : -x^2 / 2)
+    same(q, c) = (q, zero(eltype(q)))
+    back(q, c) = q
+    for T in (Float32, Float64), beta_left in (0, 0.5)
+        pair = replica_exchange_pair(told, same, back; left=T[0], right=T[0], beta_left, beta_right=1, uniform=T(0))
+        prepared = prepare_julia(pair)
+        for exchange in ((; kw...) -> run!(pair; kw...), (; kw...) -> transition!(prepared; kw...))
+            swapped(a, b) = (out = exchange(; left=T[a], right=T[b]);
+                @test (out.left, out.right) == (out.accepted ? (T[b], T[a]) : (T[a], T[b])); out.accepted)
+            @test swapped(0, 0.5) && swapped(0.5, 0)
+            # A chain at temperature 0 samples the prior, so it can stand where the likelihood is NaN or Inf. The
+            # chain at 1 samples the model and does not take that position.
+            if beta_left == 0
+                @test !swapped(1, 0.5) && !swapped(2, 0.5)
+            else
+                for a in (1, 2)
+                    @test_throws ArgumentError swapped(a, 0.5)
+                    @test_throws "the log likelihood at `left` is NaN or Inf" swapped(a, 0.5)
+                end
+            end
+            # -Inf goes to the hotter chain, which leaves it, and not to the colder one.
+            @test swapped(0.5, 3) && !swapped(3, 0.5) && !swapped(3, 3)
+            for b in (1, 2), a in (0.5, 3)
+                @test_throws ArgumentError swapped(a, b)
+                @test_throws "the log likelihood at `right` is NaN or Inf" swapped(a, b)
+            end
+        end
+    end
+end
+
 @testset "stationary cold mixture with alternating HMC and exchange" begin
     # At beta=1, phi(x) * cosh(a*x) normalizes to an equal mixture of
     # N(-a,1) and N(a,1). The beta=0 marginal is exactly standard normal.

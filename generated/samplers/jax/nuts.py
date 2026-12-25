@@ -15,6 +15,8 @@ def bind(**bindings):
         key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
         pending_first, pending_sum, half_weight, half_accept, logdensity, gradient,
     ):
+        if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:
+            raise ValueError("max_depth must be in 1:62")
         (momentum0, tree_key) = _outputs(callbacks.momentum_and_tree(key, position, inverse_mass), 2)
         momentum = momentum0
         momentum0 = momentum
@@ -602,6 +604,7 @@ transition = _default.transition
 INPUTS = _default.INPUTS
 OUTPUTS = _default.OUTPUTS
 
+from operator import index as _rk_index
 import jax.numpy as jnp
 TARGET_BINDING = "eval"
 POSITION_DTYPE = jnp.float64
@@ -609,6 +612,10 @@ METRIC_NDIM = 1
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
                 max_depth, divergence_threshold):
+    # The integer itself: a comparison of a `jnp` array is traced in a function that JAX traces, though its value is known.
+    max_depth = _rk_index(max_depth)
+    if not 1 <= max_depth <= 62:
+        raise ValueError("max_depth must be in 1:62")
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
     if gradient.shape != position.shape or gradient.dtype != position.dtype:
@@ -620,8 +627,6 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     zero = jnp.zeros((), dtype=position.dtype)
     counter = jnp.asarray(0)
     flag = jnp.asarray(False)
-    # JAX traces the read in the leaf loop even when no doubling is allowed.
-    depth = max(1, max_depth)
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
@@ -632,9 +637,6 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
                 or doubling_draws.ndim != 1 or directions.size < max_depth
                 or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
             raise ValueError("injected momentum or draw tape has the wrong shape")
-        if max_depth == 0:
-            # Empty tapes are valid here. Supply exemplars to the traced loop body.
-            key = (momentum, jnp.zeros((1,), dtype=bool), zero[None], zero[None])
         leaf_key = (key[2], jnp.ones_like(counter))
         doubling_key = zero
     else:
@@ -647,8 +649,8 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
         step_size,  # step_size
         max_depth,  # max_depth
         divergence_threshold,  # divergence_threshold
-        jnp.zeros((depth, d,), dtype=position.dtype),  # pending_first
-        jnp.zeros((depth, d,), dtype=position.dtype),  # pending_sum
+        jnp.zeros((max_depth, d,), dtype=position.dtype),  # pending_first
+        jnp.zeros((max_depth, d,), dtype=position.dtype),  # pending_sum
         zero,  # half_weight
         zero,  # half_accept
         logdensity,  # logdensity

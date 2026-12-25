@@ -1,5 +1,6 @@
 module ReactiveKernelMethods
 
+import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
@@ -125,6 +126,7 @@ include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("diagnostics_method.jl")
 include("random_draws.jl")
+include("acceptance.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("splitting.jl")

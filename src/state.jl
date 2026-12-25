@@ -23,7 +23,8 @@ Base.@nospecializeinfer Quantity(name::Symbol, @nospecialize(deps), @nospecializ
 # example is right for every value that decides it the same way. The method
 # keeps each such test as it held at the example, and every way of running the
 # method tests it on what it is given (`_check_entry`, `_entry_check`,
-# `_entry_python`).
+# `_entry_python`). A builder can add the range of a number that its method is
+# right for (`_EntryRange`), and that is tested in the same places.
 
 # A value of an entry: the entry `name`, or the field `fields` of the named
 # tuple or tuple it holds. `places` are the positions of those fields, for a
@@ -69,7 +70,13 @@ struct _EntryKind
     type::Type
     of::Symbol
 end
-const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind}
+# The value is an integer in `range`. The build decided nothing by it: the
+# builder of the method says so, as that of NUTS does of the depth limit.
+struct _EntryRange
+    value::_EntryPath
+    range::UnitRange{Int}
+end
+const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind,_EntryRange}
 
 _entry_text(a::_EntryPath) = string(a.name, (f isa Symbol ? ".$f" : "[$f]" for f in a.fields)...)
 _entry_text(x::Int) = string(x)
@@ -82,6 +89,7 @@ function _entry_text(c::_EntryType)
     c.holds ? "$x isa $(c.type)" : "!($x isa $(c.type))"
 end
 _entry_text(c::_EntryKind) = string("typeof(", _entry_text(c.value), ") == ", c.type)
+_entry_text(c::_EntryRange) = string(_entry_text(c.value), " in ", c.range)
 
 const _ENTRY_ADVICE = "build the method with an example of the sizes it runs at"
 const _ENTRY_TYPE_ADVICE = "build the method with an example of what it runs on (`nothing` or a value, and its type)"
@@ -96,9 +104,16 @@ _entry_message(c::_EntryType) = "this method was built for $(_entry_text(c)), wh
     _ENTRY_TYPE_ADVICE
 _entry_message(c::_EntryKind) = "this method was built for $(_entry_text(c)): the type of $(c.of), which the method " *
     "computes, decided a branch when it was built; " * _ENTRY_TYPE_ADVICE
-# A size that does not fit is a `DimensionMismatch`, a value of another kind an `ArgumentError`.
+_entry_message(c::_EntryRange) = "$(_entry_text(c.value)) must be in $(c.range)"
+# A size that does not fit is a `DimensionMismatch`, a value of another kind or out of its range an `ArgumentError`.
 _entry_error(::Union{_EntryComparison,_EntryShape}) = DimensionMismatch
-_entry_error(::Union{_EntryType,_EntryKind}) = ArgumentError
+_entry_error(::Union{_EntryType,_EntryKind,_EntryRange}) = ArgumentError
+# Why a program takes the entry `name` as an input though it may read it nowhere.
+function _entry_reason(conditions, name::Symbol)
+    ranged = any(c -> c isa _EntryRange && c.value.name === name, conditions)
+    ranged ? "the method asks at entry whether $name is in its range" :
+        "a size or the type of $name decided a branch when the method was built"
+end
 
 # On values: `get(name)` gives the value of an entry. A record that does not
 # hold the field gives `_EntryMissing()`, with which no condition holds.
@@ -125,6 +140,7 @@ end
 _entry_holds(c::_EntryShape, get) = (x = _entry_value(c.array, get); x isa AbstractArray && size(x) == c.size)
 _entry_holds(c::_EntryType, get) = (x = _entry_value(c.value, get); !(x isa _EntryMissing) && (x isa c.type) == c.holds)
 _entry_holds(c::_EntryKind, get) = typeof(_entry_value(c.value, get)) === c.type
+_entry_holds(c::_EntryRange, get) = (x = _entry_value(c.value, get); x isa Integer && x in c.range)
 function _check_entry(conditions, get)
     for c in conditions
         _entry_holds(c, get) || throw(_entry_error(c)(_entry_message(c)))
@@ -142,6 +158,7 @@ _entry_expr(c::_EntryComparison, access) = Expr(:call, c.op, _entry_expr(c.left,
 _entry_expr(c::_EntryShape, access) = :(size($(_entry_expr(c.array, access))) == $(c.size))
 _entry_expr(c::_EntryType, access) = :(($(_entry_expr(c.value, access)) isa $(c.type)) == $(c.holds))
 _entry_expr(c::_EntryKind, access) = :(typeof($(_entry_expr(c.value, access))) === $(c.type))
+_entry_expr(c::_EntryRange, access) = :($(_entry_expr(c.value, access)) in $(first(c.range)):$(last(c.range)))
 _entry_check(c::_EntryCondition, access) =
     :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
 
@@ -151,9 +168,11 @@ _entry_check(c::_EntryCondition, access) =
 # where they agree (`_held_sizes`, nuts_state.jl). `held` says that the build
 # kept the sizes of the caller's examples for every array that `axes` does not
 # name (`_second_layouts`), so that an example with another number of entries
-# is kept as well.
+# is kept as well. `said` has the words for a value that is no field of a state,
+# and nothing for a field (`_own_value_said`).
 struct _HeldSize
     field::Symbol
+    said::Union{Nothing,String}
     input::Symbol
     axis::Int
     number::Int
@@ -290,13 +309,49 @@ end
 
 isvalid(state::MethodState, name::Symbol) = state.valid[state.graph.index[name]]
 
+# What a state keeps of a kernel's result. A state holds its values by reference and nothing writes into one
+# (`assign!`). A kernel of ReactiveKernels returns arrays of its own. A black box is a function of somebody
+# else: one that fills and returns the same array at every call, as a kernel made by `prepare_nonallocating`
+# does, would change what the state already holds, the gradient that a step saved for a rejection for one.
+# So the state keeps its own copy of each array a black box returns (`_mapped_own`, mapped.jl), as the Julia
+# driver copies every result into storage of its own. `given` are the arguments of the call: an array that
+# the black box was given and hands back is one the state holds already, and is kept as it is.
+_kept(@nospecialize(kernel), @nospecialize(value), @nospecialize(given)) = value
+_kept(::BlackBoxKernel, @nospecialize(value), @nospecialize(given)) = _mapped_own(value, given)
+# The kernel of a filled call is a kernel of ReactiveKernels around a function of `bindings`, and hands back
+# what that function returns.
+_kept(kernel::PureKernel, @nospecialize(value), @nospecialize(given)) =
+    getfield(kernel, :callee).filled ? _mapped_own(value, given) : value
+
+# What a state held when a call began, and the state as it was then. With the rule above the two vectors are
+# the whole state: a call that throws puts them back (`_or_as_it_was`), so the state is never left between
+# two steps. A Julia generator among the values has still drawn what the failed call drew from it.
+_saved(state::MethodState) = (copy(state.values), copy(state.valid))
+function _restore!(state::MethodState, saved)
+    copyto!(state.values, first(saved))
+    copyto!(state.valid, last(saved))
+    state
+end
+
+# `f()` on a state or on a quorum (`_saved` and `_restore!` of each). If `f` throws, by an error or by an
+# interrupt, what is held is put back as it was before `f`, and then the error goes on.
+function _or_as_it_was(f, held)
+    saved = _saved(held)
+    try
+        f()
+    catch
+        _restore!(held, saved)
+        rethrow()
+    end
+end
+
 function read!(state::MethodState, name::Symbol)
     i = state.graph.index[name]
     if !state.valid[i]
         q = state.graph.quantities[i]
         q.kernel === nothing && throw(ArgumentError("uninitialized source $name"))
         args = map(dep -> read!(state, dep), q.dependencies)
-        value = invoke_kernel(q.kernel, args...)
+        value = _kept(q.kernel, invoke_kernel(q.kernel, args...), args)
         state.values[i] = value
         state.valid[i] = true
     end

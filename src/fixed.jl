@@ -167,6 +167,8 @@ end
         if evaluations == 0
             initial_step = step_size
             restart!(da, step_size)
+            # Once in a chain, in its first round: every round of an active chain evaluates the model.
+            observe_chain_start!(; position)
         end
         for _ in 1:segment_evaluations
             momentum_factor = refresh_factor(inverse_mass, momentum_factor, metric_changed)
@@ -232,8 +234,9 @@ the only function of the host that a round calls
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref). On a chain the example is the
 input's value unless the prototype that a chain's state is made from has a field of the name. The chain
 keeps an observer's fields in its state: zero in a new state, and kept from one transition and one round
-to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
-and a setting of the prototype.
+to the next. An observer may also listen at `observe_chain_start!`, which the chain calls once, before its
+first transition, with the `position` that it starts from. In its header an observer may name `step_size`
+and `max_depth` of the transition under way, and a setting of the prototype.
 """
 function fixed_dense_method(; value_and_gradient=nothing, prototype,
         logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, ad_backend=nothing,
@@ -272,7 +275,7 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
     added = _chain_examples(T, inputs)
     _add_inputs!(ctx, added)
     texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
-        offered=_NUTS_CHAIN_OFFERED, added=keys(added), ruled=false)
+        offered=_NUTS_CHAIN_OFFERED, points=_NUTS_CHAIN_POINTS, added=keys(added), ruled=false)
     groups = (; point=_POINT)
     settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
     round = kernel_method(ctx, texts, :round!;
@@ -285,9 +288,10 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
             :position, :logdensity, :gradient),
         share, (:average_step, :inverse_mass, :n_draws, :model_position, :model_density, :model_gradient))
     admission = rk(_fixed_admission, (:result, :admitted, :active); summaries=M, verdicts=M, settle=Bool, thresholds=V)
+    prototypes = method_prototypes(ctx)
     QuorumMethod(round, admission; summary=:summary, verdict=:verdict, phases=CENTERING_PHASES,
-        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready,
-        data=holds_data ? (:data,) : (), inputs=added)
+        statuses=CENTERING_STATUSES, prototypes, synchronize=sync, synchronize_when=:ready,
+        data=holds_data ? (:data,) : (), inputs=added, extension_fields=_extension_fields(ctx, prototypes))
 end
 
 """

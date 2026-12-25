@@ -205,6 +205,147 @@ end
     @test read!.(longer.states, :clock) == [0, 0]
 end
 
+@testset "quorum: a round that throws leaves the last complete round" begin
+    calls, fail_at = Ref(0), Ref(0)
+    tick = BlackBoxKernel(:tick; native=NativeBinding(clock -> begin
+        calls[] += 1
+        calls[] == fail_at[] && error("fails once")
+        clock + 1
+    end))
+    summary = PureKernel(scripted_summary; have=(:clock, :script), want=:summary,
+        types=(clock=Int, script=Vector{Float64}))
+    graph = MethodGraph([Quantity(:clock), Quantity(:script),
+        Quantity(:summary, (:clock, :script), summary), Quantity(:verdict)])
+    method = QuorumMethod(MethodSpec(graph, Transition(:clock, tick, (:clock,))),
+        ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    chain() = MethodState(graph; clock=0, script=Float64[3, 0, 0.5, 0.0, 0.0, 0.1, 1.0, NaN, NaN, 0],
+        verdict=[0.0, NaN, NaN, NaN])
+    # Two chains that complete in round 3. `fail` is the call of the tick that throws, once.
+    function fit(fail)
+        calls[], fail_at[] = 0, fail
+        states = [chain(), chain()]
+        carry = quorum_state(states, method)
+        threw, held = 0, nothing
+        while !carry.finished
+            try
+                advance!(carry)
+            catch err
+                err isa ErrorException || rethrow()
+                threw += 1
+                held = (; carry.rounds, carry.finished, clocks=[read!(s, :clock) for s in states])
+            end
+        end
+        (; threw, held, carry.rounds, carry.admitted, clocks=[read!(s, :clock) for s in states],
+            verdicts=[copy(read!(s, :verdict)) for s in states])
+    end
+    whole = fit(0)
+    @test whole.threw == 0 && whole.rounds == 3 && whole.clocks == [3, 3]
+    # The fourth call is the second chain's in round 2: the first chain has moved by then.
+    broken = fit(4)
+    @test broken.threw == 1
+    @test broken.held == (; rounds=1, finished=false, clocks=[1, 1])
+    @test broken.rounds == whole.rounds && broken.admitted == whole.admitted && broken.clocks == whole.clocks
+    @test isequal(broken.verdicts, whole.verdicts)
+end
+
+@testset "quorum: a streaming call that throws leaves what the call began with" begin
+    calls, fail_at = Ref(0), Ref(0)
+    # A round moves the clock and streams one draw, the new clock, at the place after the draws before it.
+    step = BlackBoxKernel(:step; native=NativeBinding(clock -> begin
+        calls[] += 1
+        calls[] == fail_at[] && error("fails once")
+        clock + 1, fill(Float64(clock + 1), 1, 1), clock
+    end))
+    summary = PureKernel(scripted_summary; have=(:clock, :script), want=:summary,
+        types=(clock=Int, script=Vector{Float64}))
+    graph = MethodGraph([Quantity(:clock), Quantity(:script), Quantity(:summary, (:clock, :script), summary),
+        Quantity(:verdict), Quantity(:draws), Quantity(:trace_start), Quantity(:trace_count), Quantity(:trace_epoch)])
+    method = QuorumMethod(MethodSpec(graph, Transition((:clock, :draws, :trace_start), step, (:clock,))),
+        ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    chain() = MethodState(graph; clock=0, script=Float64[3, 0, 0.5, 0.0, 0.0, 0.1, 1.0, NaN, NaN, 0],
+        verdict=[0.0, NaN, NaN, NaN], draws=zeros(1, 1), trace_start=0, trace_count=1, trace_epoch=1)
+    whole = advance_streaming!(quorum_state([chain(), chain()], method))
+    @test whole == [Dict(1 => [1.0 2.0 3.0]), Dict(1 => [1.0 2.0 3.0])]
+    # The fourth step is the second chain's in round 2. Round 1 is complete by then, with a draw of each
+    # chain that the call has not returned, and the first chain has made its step of round 2.
+    states = [chain(), chain()]
+    carry = quorum_state(states, method)
+    calls[], fail_at[] = 0, 4
+    @test_throws ErrorException advance_streaming!(carry)
+    @test carry.rounds == 0 && !carry.finished
+    @test [read!(s, :clock) for s in states] == [0, 0] && [read!(s, :trace_start) for s in states] == [0, 0]
+    # The same call again streams every draw, those of round 1 too.
+    @test advance_streaming!(carry) == whole
+    @test carry.finished && carry.rounds == 3
+    # An error of `stop` is put back as an error of a kernel is.
+    states = [chain(), chain()]
+    carry = quorum_state(states, method)
+    @test_throws ErrorException advance_streaming!(carry; stop=c -> c.rounds == 2 && error("stops badly"))
+    @test carry.rounds == 0 && [read!(s, :clock) for s in states] == [0, 0]
+    @test advance_streaming!(carry; stop=c -> c.rounds == 2) == [Dict(1 => [1.0 2.0]), Dict(1 => [1.0 2.0])]
+end
+
+# An admission that returns one row of verdicts, whatever the number of chains: the judging fails where it
+# writes the second chain's verdict, after it wrote the first chain's.
+@kernel short_admission(summaries, verdicts, settle, thresholds) = begin
+    next_verdicts = verdicts[1:1, :] .+ 1
+    admitted = size(verdicts, 1)
+    active = settle
+end
+
+@testset "quorum: a throw from inside the judging is put back as well" begin
+    reads, fail_at = Ref(0), Ref(0)
+    row = PureKernel(scripted_summary; have=(:clock, :script), want=:summary,
+        types=(clock=Int, script=Vector{Float64}))
+    summary = BlackBoxKernel(:summary; native=NativeBinding((clock, script) -> begin
+        reads[] += 1
+        reads[] == fail_at[] && error("fails once")
+        ReactiveKernelMethods.invoke_kernel(row, clock, script)
+    end))
+    tick = PureKernel(scripted_tick; have=(:clock,), want=:next_clock, types=(clock=Int,))
+    graph = MethodGraph([Quantity(:clock), Quantity(:script),
+        Quantity(:summary, (:clock, :script), summary), Quantity(:verdict)])
+    round = MethodSpec(graph, Transition(:clock, tick, (:clock,)))
+    method = QuorumMethod(round, ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    given = [0.0, NaN, NaN, NaN]
+    chain() = MethodState(graph; clock=0, script=Float64[3, 0, 0.5, 0.0, 0.0, 0.1, 1.0, NaN, NaN, 0], verdict=given)
+    states = [chain(), chain()]
+    carry = quorum_state(states, method)
+    @test reads[] == 2
+    # The judging of round 1 reads the summaries when both chains have moved and the round is counted.
+    # Its second reading fails.
+    fail_at[] = 4
+    @test_throws ErrorException advance!(carry, 1)
+    @test carry.rounds == 0 && [read!(s, :clock) for s in states] == [0, 0]
+    # Each of the four counts of a carry is put back.
+    was = (carry.admitted, carry.active, carry.finished, carry.rounds)
+    saved = ReactiveKernelMethods._saved(carry)
+    carry.admitted, carry.active, carry.finished, carry.rounds = was[1] + 1, !was[2], !was[3], was[4] + 1
+    ReactiveKernelMethods._restore!(carry, saved)
+    @test (carry.admitted, carry.active, carry.finished, carry.rounds) == was
+    # An interrupt is put back as an error is.
+    halting = QuorumMethod(MethodSpec(graph, Sequence(Transition(:clock, tick, (:clock,)),
+            Transition(:clock, BlackBoxKernel(:halt; native=NativeBinding(clock -> throw(InterruptException()))), (:clock,)))),
+        ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    halted = quorum_state([chain(), chain()], halting)
+    @test_throws InterruptException advance!(halted, 1)
+    @test halted.rounds == 0 && [read!(s, :clock) for s in halted.states] == [0, 0]
+    advance!(carry)
+    @test carry.finished && carry.rounds == 3 && [read!(s, :clock) for s in states] == [3, 3]
+    # The first judging, in `quorum_state`: it fails after it wrote the first chain's verdict, and both
+    # chains hold the verdict they were given.
+    short = QuorumMethod(round, PureKernel(short_admission; have=(:summaries, :verdicts, :settle, :thresholds),
+            want=(:next_verdicts, :admitted, :active));
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    states = [chain(), chain()]
+    @test_throws BoundsError quorum_state(states, short)
+    @test all(s -> read!(s, :verdict) === given, states)
+end
+
 @testset "quorum: a score is judged again at every pass" begin
     admit(summary, verdict; settle=false, kwargs...) = ReactiveKernelMethods._admit(summary, verdict, settle,
         ReactiveKernelMethods._quorum_thresholds(values((; CHAIN_VERDICT_DEFAULTS..., kwargs...))...))
