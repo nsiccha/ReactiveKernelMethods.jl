@@ -2812,6 +2812,45 @@ end
         out = both.a + both.b
     end
 end
+# A name of the update's own that holds one value takes a named tuple under a condition that the run decides.
+# `moments_of` returns a named tuple with the fields `mu` and `n`, and `t` holds it as one value.
+@kernel renames_under(x, out) = begin
+    again_if!() = begin
+        t = moments_of(x)
+        if x > 0
+            t = (; mu=0.0, n=t.n)
+        end
+        out = t.mu
+    end
+    # The first assignment on its way of the run, and the second in the text.
+    in_other_arm!() = begin
+        if x > 0
+            t = moments_of(x)
+        else
+            t = (; mu=0.0, n=1.0)
+        end
+        out = t.mu
+    end
+    # What the refusal advises first: a named tuple for the name before the condition.
+    tuple_first!() = begin
+        t = moments_of(x)
+        t = (; mu=t.mu, n=t.n)
+        if x > 0
+            t = (; mu=0.0, n=t.n)
+        end
+        out = t.mu
+    end
+    # And second: a name of its own for the new value. That is a first value under a condition.
+    own_name!() = begin
+        t = moments_of(x)
+        if x > 0
+            under = (; mu=0.0, n=t.n)
+            out = under.mu + under.n
+        else
+            out = t.mu
+        end
+    end
+end
 # An assignment between a state and a value with other fields. `switched` has `a` and `enabled`, and `ruled_by` has
 # `cfg` beside them. `enabled` is `true` in both states, as in `holds_both_ways`.
 @kernel assigns_states(a, b) = begin
@@ -5021,6 +5060,31 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         s = renamed(update)
         @test values(run!(s)) == (5.0,)
         @test values(transition!(prepare_julia(s))) == (5.0,)
+    end
+    # A name that holds one value takes a named tuple under a condition that the run decides. The name comes to stand
+    # for a named tuple of the update's own when the method is built, whichever way the run goes, so `out = t.mu` after
+    # the `if` would read a field of that one also where the run did not take the line. Plain Julia gives the `mu` of
+    # what `moments_of` returned there. By reading its source, 0.1.96 builds both texts; no run of it is on record.
+    renamed_under(update, x) = owned(S.renames_under, update, (; x, out=5.0), (:out,))
+    @testset "a name that holds one value takes no named tuple under a condition of the run: $update" for update in
+            (:again_if!, :in_other_arm!)
+        @test_throws "`t = ...` in `$update` gives `t` a named tuple under a condition or in a loop that the run " *
+            "decides, where `t` holds one value. `t` would stand for the named tuple from that line on, whichever way " *
+            "the run goes: which of the two a name stands for is decided when the method is built. Give `t` a named " *
+            "tuple with the fields (:mu, :n) before the condition or the loop, or give the new value a name of its " *
+            "own" renamed_under(update, 1.0)
+    end
+    # What the words advise, each with both ways of the run. `moments_of(x)` is `(; mu=2x, n=x)`. With a named tuple
+    # for the name before the condition, `out` is 0 where the run takes the line and `2x` where it does not. A name of
+    # its own for the new value is a first value under a condition, which the refusal does not meet: `out` is 0 + x
+    # where the run takes the line.
+    @testset "a named tuple before the condition, and a first value under it: $update" for (update, taken) in
+            ((:tuple_first!, 0.0), (:own_name!, 1.0))
+        for (x, expected) in ((1.0, taken), (-1.0, -2.0))
+            s = renamed_under(update, x)
+            @test values(run!(s)) == (expected,)
+            @test values(transition!(prepare_julia(s))) == (expected,)
+        end
     end
     # An assignment gives a name the whole of the other value, so one between a state and a value with other fields
     # is refused, in words that advise the copy. By reading its source, 0.1.96 builds each as the copy of the fields
