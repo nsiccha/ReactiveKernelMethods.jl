@@ -92,7 +92,9 @@ separate no-op case.
   `E = √d Q`, so an update costs 2 × 62 × 32 = 3,968 station gradients for the
   baseline (2.910 s per update natively). The clustered model adds
   LinearCoupling's auxiliary baseline, one more call per station: 288 per
-  update (0.684 s). On the device the station terms are one call: an outer
+  update (0.684 s). The device takes that call only in an iteration whose
+  coupling rate is positive; while a fit explores with `coupling_warmup` the
+  rate is zero. On the device the station terms are one call: an outer
   `jax.lax.map` over the batch's stations around an inner `jax.vmap` over a
   station's 2d design points. The BRM handler measured it on the full-size
   baseline on the RTX: all 3,968 gradients in one call with 142 MB of compiled

@@ -9,6 +9,29 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased
+
+### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
+
+- A station's linear coupling to the global draw is updated from the gradient
+  of the station's density, less a baseline: the same gradient at the
+  station's variational mean. Only that update reads the baseline, and the
+  update does nothing unless its rate is positive. BayesianRegressionModels
+  holds the rate at zero while a fit explores with `coupling_warmup`, and
+  the JAX program of the iteration (`python/rkm_svi.py`) took the baseline
+  in those iterations too: one gradient of the density for each slot of the
+  batch, which nothing read. An iteration now takes the baseline only at a
+  positive rate. A dense station of dimension d with orthogonal curvature
+  costs 2d evaluations of its density for each slot while the fit explores,
+  where it cost 2d + 1; from the first settling iteration on it costs
+  2d + 1 as before.
+- No public name changes and no call changes. `test/brm_svi_iteration.jl`
+  counts the evaluations that the program runs ("no baseline while the
+  coupling is held at zero"), and its comparisons of the program with
+  BayesianRegressionModels' own iteration are as they were.
+- `src/svi_iteration.jl`, the text of the iteration that the package does
+  not load yet, takes the same condition.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
