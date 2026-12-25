@@ -42,13 +42,20 @@ end
 
 function _python()
     base = _jax_runtime()
-    _python_path(_treebars_python())
+    treebars = _treebars_python()
+    _python_path(treebars)
     try
         pyimport("treebars")
     catch err
         err isa PyException || rethrow()
-        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. Put " *
-            "Treebars.jl's `python` directory on PYTHONPATH. Python said: " * sprint(showerror, err)))
+        # With the directory on the path the import failed for another reason,
+        # which Python's words carry. PYTHONPATH helps only where Julia found
+        # no directory.
+        tried = isnothing(treebars) ?
+            "Julia found no `python` directory of Treebars.jl to put on Python's path. Put that directory on PYTHONPATH" :
+            "Python could not import it from Treebars.jl's `python` directory, $treebars, which is on Python's path"
+        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. " * tried *
+            ". Python said: " * sprint(showerror, err)))
     end
     (; base..., json=pyimport("json"), bundle=pyimport("rkm_bundle"),
        fits=pyimport("rkm_fits"))

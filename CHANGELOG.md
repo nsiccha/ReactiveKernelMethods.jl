@@ -64,8 +64,12 @@ this file. An entry that breaks something a dependant relies on says
     `cache_mode=:auto`.
 - **Fixed: the refusal of a fit with `device=:gpu` whose Python cannot import
   `treebars`** no longer advises to add Treebars.jl to the Julia environment.
-  Treebars is a dependency of this package, so the environment has it. The
-  refusal advises what is left: Treebars.jl's `python` directory on PYTHONPATH.
+  Treebars is a dependency of this package, so the environment has it.
+  - Where Julia found Treebars.jl's `python` directory and put it on Python's
+    path, the refusal names the directory and gives no advice: the import
+    failed for another reason, which Python's words say.
+  - Where Julia found no such directory, the refusal says so and advises to
+    put it on PYTHONPATH.
 
 ## 0.1.96
 
