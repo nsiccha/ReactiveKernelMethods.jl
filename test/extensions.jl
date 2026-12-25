@@ -1575,6 +1575,8 @@ end
         if (abs(energy_error) > limit) & (epoch_transitions + restarts >= 0)
             large += 1
         end
+        paced_epoch = epoch_transitions
+        paced_restarts = restarts
     end
 end
 # In the routine it replaces, a layer writes a field of the method through the
@@ -1953,16 +1955,18 @@ end
     @test occursin("the observer `reads_control` reads `control` of a value it was passed",
         message(() -> build(observers=(reads_control,))))
     six = build(observers=(reads_six,), record_leaves=true)
-    state = reactive_nuts_state(six; EXT_ARGS...)
+    # Under a unit metric the velocity is the momentum, and the two fields could change places unseen.
+    metric = [0.5, 2.0]
+    state = reactive_nuts_state(six; EXT_ARGS..., inverse_mass=metric)
     run!(state, six)
-    # They are those of the last leaf, for a standard Gaussian and a unit metric.
+    # They are those of the last leaf, for a standard Gaussian and this metric.
     last_row = read!(state, :n_states) + 1
     q, p = read!(state, :at_position), read!(state, :at_momentum)
     @test q == read!(state, :leaf_positions)[last_row, :]
     @test read!(state, :at_logdensity) ≈ -dot(q, q) / 2
     @test read!(state, :at_gradient) == -q
-    @test read!(state, :at_velocity) == p
-    @test read!(state, :at_energy) ≈ dot(p, p) / 2 + dot(q, q) / 2
+    @test read!(state, :at_velocity) == metric .* p != p
+    @test read!(state, :at_energy) ≈ dot(p, metric .* p) / 2 + dot(q, q) / 2
     @test read!(state, :at_energy) ≈ read!(state, :energy0) - read!(state, :energy_errors)[last_row]
     # Nor does a state that an observer holds reach the metric: the value that the
     # state assigns would have the name of an input in the observer's own header.
@@ -1985,11 +1989,16 @@ end
     @test occursin("at the point `observe_leaf!` the observer `splits_named` writes `a`, which is not its own", text)
     @test occursin("Write `a = record.a`, or take a tuple apart, `a, b = pair`", text)
     for observer in (splits_by_field, splits_tuple)
-        apart = build(observers=(observer,))
+        apart = build(observers=(observer,), record_leaves=true)
         state = reactive_nuts_state(apart; EXT_ARGS...)
         run!(state, apart)
-        # The energy error is the energy at the start less the leaf's, so the two parts sum to the first.
-        @test read!(state, :total) ≈ read!(state, :energy0)
+        # Each part is the one that its name was given: the energy error of the last leaf, which the tape has
+        # too, and the leaf's energy, which is the energy at the start less that error. The two differ, so
+        # parts that changed places fail here, where their sum would pass.
+        error_there = read!(state, :energy_errors)[read!(state, :n_states) + 1]
+        @test read!(state, :a) == error_there != read!(state, :b)
+        @test read!(state, :b) ≈ read!(state, :energy0) - error_there
+        @test read!(state, :total) == read!(state, :a) + read!(state, :b)
     end
 
     # The refusals that state a rule say what to write instead.
@@ -2063,8 +2072,8 @@ R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJ
 
     # A start where every dot product is exactly zero tells the rules apart:
     # DynamicHMC's goes on to the depth limit, Stan's turns at once.
-    still(method) = begin
-        state = reactive_nuts_state(method; key=([0.0], [false, true], zeros(3), zeros(2)), position=[0.0],
+    still(method, momentum=0.0) = begin
+        state = reactive_nuts_state(method; key=([momentum], [false, true], zeros(3), zeros(2)), position=[0.0],
             control=(), step_size=0.25, inverse_mass=[1.0], max_depth=2)
         run!(state, method)
         map(name -> read!(state, name), (:n_states, :depth, :turning))
@@ -2078,7 +2087,11 @@ R.nuts_pieces(::BlackJAXCountedRule, metric::Val) = merge(R.nuts_pieces(R.BlackJ
     @test still(injected(layers=(zero_is_a_turn,))) == stan
     # Under a layer the text is the method's again: the routine that `next` reaches reads the method's own
     # names, here the constant of Stan's rule. The layer hands it a sum of zero, which is a turn for Stan.
-    @test still(injected(rule=:stan, layers=(turns_on_nothing,))) == stan
+    # With a momentum of 1 no dot product is zero: one step back and two forward cover less than a quarter turn,
+    # and every momentum on the way is positive. Stan's own rule goes on to the depth limit there, so it is the
+    # layer that turns.
+    @test still(injected(rule=:stan), 1.0) == (3, 2, false)
+    @test still(injected(rule=:stan, layers=(turns_on_nothing,)), 1.0) == stan
     @test_throws "unknown stopping rule walnuts" build(rule=:walnuts)
 
     # The pieces say which rule they are of, and a method takes its test of a turn from them. So the pieces
@@ -2452,6 +2465,12 @@ end
     # Every leaf passes a limit of -1, and both counts that the warm-up offers are at least zero.
     pacing = inside_a_tree(:warmup, paced; limit=-1.0)
     @test read!(pacing, :large) == read!(pacing, :n_states) > 0
+    # The two counts are the chain's own. In its first round of 8 evaluations the chain begins a tree, which it
+    # counts before the first leaf. A window has 48, so none has ended and the chain has not restarted.
+    once = warmuphmc_state(paced, prototype; key=UInt64(5), position=[0.25, -0.5], inverse_mass=ones(2))
+    R._run!(once, paced.method.body)
+    @test read!(once, :paced_epoch) == read!(once, :epoch_transitions) > 0
+    @test read!(once, :paced_restarts) == read!(once, :restarts) == 0
     # The tuple of names that the chains took is refused with the form to write.
     @test occursin("`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
         "it is a `Tuple{Symbol}`", refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
