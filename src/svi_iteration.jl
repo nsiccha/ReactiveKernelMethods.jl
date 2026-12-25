@@ -236,7 +236,12 @@ end
     # step reads the baseline, and that step does nothing unless
     # `coupling_rate` is positive: an iteration at rate zero takes no baseline,
     # and the record holds zeros. BRM holds the rate at zero while a fit
-    # explores with `coupling_warmup`.
+    # explores with `coupling_warmup`. Nothing builds this text yet. Its test
+    # of the rate stands inside the loop over the slots, which runs in order,
+    # and a build has to take or leave that branch when the program runs: one
+    # that evaluated both sides would take the baseline at rate zero again.
+    # test/brm_svi_iteration.jl counts the evaluations of the program that
+    # runs, whatever text made it (`check_idle_baseline`).
     batch_terms(; g, anchor, batch, epsilon, eta, coupling_rate, target, packed, readers, sweeps, frame) = begin
         B, d, D = length(batch.index), size(stations.mean, 1), length(g)
         if bucket.structured

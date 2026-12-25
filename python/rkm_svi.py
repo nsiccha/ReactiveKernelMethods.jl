@@ -432,7 +432,10 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                     # holds the rate at zero while a fit explores with
                     # `coupling_warmup`. The test stands outside the map over
                     # the batch's slots, so an iteration at rate zero takes no
-                    # gradient for the baseline.
+                    # gradient for the baseline. Both sides have the shape and
+                    # type of `means`: the baseline is, for each slot, the
+                    # gradient with respect to that slot's column of `means`,
+                    # or zeros in its place (`kernels.coupling_baseline`).
                     aux = jax.lax.cond(coupling_rate > 0,
                                        lambda: baseline(state[0], means, batch, logits),
                                        lambda: jnp.zeros_like(means))

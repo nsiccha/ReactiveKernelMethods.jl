@@ -577,7 +577,8 @@ function check_idle_baseline(; dimension=2, count=4)
                 step!(count, phase)
                 sync!(:state)
                 # A dense station of dimension d with orthogonal curvature
-                # takes the gradients of 2d points for each visit.
+                # takes the gradients of 2d points, and the device evaluates
+                # every slot of the batch, a padded one too.
                 @test evaluations() - before == count * c.batch_size * (2dimension + baseline)
             end
         end
