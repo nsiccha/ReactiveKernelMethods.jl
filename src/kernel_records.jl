@@ -432,6 +432,42 @@ Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target)
         "tuple with the fields $held. Other methods of the state may read $there with those fields, so it takes a " *
         "named tuple with the same fields only. Give the new named tuple a name of its own"))
 end
+# `to = from` between two named tuples with the same fields, where one of them holds a named tuple in a field and the other
+# holds one value there: `nest = (; part=1.0, n=1.0)`, where `nest.part` has fields. `dest` and `value` are the two as they
+# are copied (`_kernel_paired`), so what is one value there is one of which the build knows no fields. What a field holds
+# is decided when the method is built, also for a name that the update owns, and the words name the field.
+# `left` and `right` are as in `_check_assigned_fields`.
+Base.@nospecializeinfer function _check_inside(s, @nospecialize(target), @nospecialize(dest), @nospecialize(value),
+        left::String, right::String)
+    found = _kinds_apart(dest, value)
+    isnothing(found) && return
+    path, held, given = found
+    ctx, update = s.source, _kernel_update(s)
+    isempty(left) && (left = target isa _Name ? String(target.name) : "...")
+    line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    there = "`" * join(Any[left; path], ".") * "`"
+    decided = "Which of the two it holds is decided when the method is built. Give the new named tuple a name of its own"
+    held isa NamedTuple && throw(ArgumentError("$line gives one value to $there, which holds a named tuple with the fields " *
+        "$(fieldnames(typeof(held))). " * (_nothing_says(ctx, given) ? "The build does not know the fields of that value, " *
+            "so it cannot write them there. $(_name_or_hint_said(given))" : decided)))
+    line *= " gives a named tuple with the fields $(fieldnames(typeof(given))) to $there"
+    throw(ArgumentError(_nothing_says(ctx, held) ? "$line. The build does not know that the value there is a named tuple " *
+        "with these fields, so it cannot write them there. Give the new named tuple a name of its own" :
+        "$line, which holds one value. $decided"))
+end
+# The first place in which one of the records `held` and `given` has a named tuple and the other one value: the fields that
+# lead there, and what each of the two has. `nothing` where there is none.
+Base.@nospecializeinfer function _kinds_apart(@nospecialize(held), @nospecialize(given), path::Vector{Symbol}=Symbol[])
+    one(@nospecialize(x)) = x isa Symbol && x !== :self
+    (held isa NamedTuple && one(given) || one(held) && given isa NamedTuple) && return path, held, given
+    held isa NamedTuple && given isa NamedTuple || return nothing
+    for k in _julia_names(fieldnames(typeof(held)))
+        isdefined(given, k) || continue
+        found = _kinds_apart(getfield(held, k), getfield(given, k), Symbol[path; k])
+        isnothing(found) || return found
+    end
+    nothing
+end
 # `name = ...` gives the record `value` to a name that holds one value, under a condition or in a loop of the run that
 # this update opened. The name would come to stand for a record of its own from that line on (`_kernel_store!`), and
 # which of the two a name stands for is decided when the method is built. A read after the condition is then of a field
@@ -929,12 +965,13 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
         "and no others, or assign the fields that change, as in `$place.field = value`"))
 end
 
-# `name = ...` in an update of a state gives the record `value` to a value that has one place, and the quantity `dest`
-# holds that as one value. The same fields were written before this, where the build knows them or an equation says them
-# (`_kernel_taking`). From here on the name would stand for a named tuple of its own (`_kernel_store!`), and whoever reads
-# the quantity would read the old value without a word: an equation of the state, another method of the build, or the
-# state that holds this one and reads it as `m.a`. So it is refused whatever the line has on its right side, also
-# where nobody reads the value after it: nothing here knows what comes after the line.
+# `name = ...` in an update of a state gives the record `value`, a named tuple or a tuple with one inside, to a value that
+# has one place, and the quantity `dest` holds that as one value. The same fields of a named tuple were written before
+# this, where the build knows them or an equation says them (`_kernel_taking`). From here on the name would stand for a
+# record of its own (`_kernel_store!`), and whoever reads the quantity would read the old value without a word: an
+# equation of the state, another method of the build, or the state that holds this one and reads it as `m.a`. So it is
+# refused whatever the line has on its right side, also where nobody reads the value after it: nothing here knows what
+# comes after the line.
 # Not met: the first value of a name that a held state has to itself, for which there is no quantity yet, unless an
 # equation of the state reads the name; an input that the state was given (`_check_other_record`); a name of a method
 # without `!`, which owns it; and a name that only methods give and read, in a state that no other holds. That one comes
@@ -943,11 +980,11 @@ end
 Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbol, @nospecialize(value), left::String,
         right::String, made::Bool)
     name, ctx = target.name, s.source
-    value isa NamedTuple && _one_place(s, target, dest) || return
+    _holds_record(value) && _one_place(s, target, dest) || return
     # Who reads the value: the state that holds this one, or those of `_note_places!`.
     held = _own_of_held(s, dest)
     fixed = Symbol[]
-    if !isnothing(_whole_type(ctx, dest))
+    if value isa NamedTuple && !isnothing(_whole_type(ctx, dest))
         # The same words as where the build holds the value as a record.
         parts = _parts!(ctx, dest)
         _check_assigned_fields(s, target, parts, value, left, right, made)
@@ -956,6 +993,12 @@ Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbo
     isempty(left) && (left = String(name))
     update = _kernel_update(s)
     line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    # A tuple with a named tuple inside, as `take!((left, right))` tells it: it has no fields to write one by one.
+    value isa NamedTuple || throw(ArgumentError("$line gives `$name` a tuple with a named tuple inside. " *
+        (held ? "The state that holds this one would read the old value" :
+            "An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot come to " *
+                "stand for one") *
+        ". Give the tuple a name of its own"))
     isempty(fixed) || throw(ArgumentError("$line gives `$name` a named tuple in which " *
         "$(join(("`$f`" for f in fixed), ", ")) $(length(fixed) == 1 ? "is" : "are") fixed when the method is built. " *
         (held ? "The state that holds this one reads `$name` as a value of the run, and would read the old one" :
@@ -1127,7 +1170,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)
             paired = length(inputs)
-            _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, value), _kernel_paired(s, value, dest))
+            to, from = _kernel_paired(s, dest, value), _kernel_paired(s, value, dest)
+            # Nor does a field that holds a named tuple take one value, or the other way round.
+            fresh || _holds_state(s, dest) || isempty(said) && _holds_state(s, value) ||
+                _check_inside(s, target, to, from, !isempty(said) ? said : one ? left : "", isempty(said) && one ? right : "")
+            _kernel_copy_fields!(outputs, inputs, to, from)
             # A field of the record whose value the build knows gives that value, as in `copy!`.
             _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self

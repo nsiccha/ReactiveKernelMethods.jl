@@ -577,7 +577,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1362 texts in `src`, `ext` and `test`
+    without it, and for each of the 1365 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1584,8 +1584,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1447 texts under `@kernel` in this repository, with
-2084 methods of states and 254 free updates. Outside the tests these are
+Julia's parser finds 1450 texts under `@kernel` in this repository, with
+2093 methods of states and 254 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -1979,15 +1979,21 @@ it. This version gives the line one meaning in both forms.
   - Other fields than the value has: `a = (; mu=0.0)`, and then `out = a.mu`.
     Write `made = (; mu=0.0)` and `out = made.mu`. The words are those of the
     first point of the section above.
-  - A field of another type or size, as `a = (; mu=three_of(x), n=a.n)` where
-    `a.mu` has two entries. Write `made = (; mu=three_of(x), n=a.n)`. The words
-    are those of every value that a line writes: "must agree in type and array
-    axes".
   - A named tuple in the place of a number or an array: `tripled = (; mu=0.0)`,
     with the equation `tripled = 3 * x`. Write `made = (; mu=0.0)`. The words:
     "to `tripled`, which holds no named tuple. An equation of the state makes
     or reads `tripled`, or a state that it holds reads it, so `tripled` cannot
     come to stand for one. Give the named tuple a name of its own".
+    The same holds for a field of the named tuple, in both directions:
+    `a = (; mu=(; lo=1.0), n=a.n)`, and `nest = (; part=1.0, n=1.0)` where
+    `nest.part` has fields. The words name the field: "gives one value to
+    `nest.part`, which holds a named tuple with the fields (:mu, :n)". A name
+    that has its fields from an earlier line, or from the caller, was refused
+    there before, in the build's own names ("incompatible reactive copy
+    fields"), and has these words now. In `nest = (; part=opaque(x), n=1.0)`,
+    where `opaque` is a function of `bindings`, they ask for a name and its
+    `hints`: write `drawn = opaque(x)` and `nest = (; part=drawn, n=1.0)`, with
+    `hints=(; drawn=(; mu=0.0, n=0.0))`.
   - A field that is fixed when the method is built, as `table.rounds` of a
     table of `constants` in `a = (; mu=0.0, n=table.rounds)`. Write
     `made = (; mu=0.0, n=table.rounds)`. The words: "gives `a` a named tuple in
@@ -1999,16 +2005,25 @@ it. This version gives the line one meaning in both forms.
     `double = 2 * fresh.mu`. Give `hints=(; a=(; mu=0.0, n=0.0))`, as the words
     say: "Say which fields `a` has with `hints`, as in
     `hints=(; a=(; field=0.0))`".
+  - A tuple with a named tuple inside: `pair = p` in `take!(p)`, which the
+    method calls as `take!((left, right))`, with the equation
+    `pair = two_of(x)`. Write `made = p`. The words: "`pair = p` in `take!`
+    gives `pair` a tuple with a named tuple inside".
+- **Such a line takes a number of another type.** `a = (; mu=0, n=a.n)` gives
+  `b` the value 0. An array of another length, as `a = (; mu=three_of(x),
+  n=a.n)` where `a.mu` has two entries before, is built too, and `run!` gives
+  Julia's value. Compiled Julia keeps an array of the length of before for
+  `a.mu`, and stops at the first run with "Julia transition result axes".
 - What stays as it was: a name of a method without `!`, and a name that only
   methods with `!` give and read. Such a name comes to stand for the new named
   tuple in the method that has the line. **Not repaired:** another method that
   is built with it by `kernel_method` reads the value before, where the first
-  one had such a name hold one value whose fields the build does not know.
-- Julia's parser finds 734 states in this repository. Outside the tests no line
+  one had such a name hold one value.
+- Julia's parser finds 737 states in this repository. Outside the tests no line
   gives a named tuple to a name that an equation of the state makes or reads:
   the names that a method with `!` assigns there hold numbers and arrays. The
-  archived NUTS text in `docs/examples`, which no method is built from, has one
-  line that gives such a name an entry of an array.
+  archived NUTS text in `docs/examples`, which no method is built from, has two
+  lines that give such a name an entry of an array.
 
 ### An assignment to the name of an argument is refused where the build does not know the fields of the caller's value
 
