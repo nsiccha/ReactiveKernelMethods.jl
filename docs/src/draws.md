@@ -41,6 +41,8 @@ code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentu
 
 `hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written, as in Julia: the momentum takes the first numbers of the stream and the uniform the next one.
 
+The method keeps the stream that it was built with as the default of `rng`. A call that gives neither a stream nor a generator starts from that stream again, so every such call draws the same numbers. Give each step of a chain its own stream, `transition!(prepared; rng = random_stream(seed, t, 0))`.
+
 `transition!(prepared, generator)` with a Julia generator takes one key from it for the step. An error in the other inputs is found first and leaves the generator as it was.
 
 ## Draws in the body, in a loop and in a branch

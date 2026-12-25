@@ -94,6 +94,15 @@ In the warm-up:
   layer or a step-size rule of the caller's that notes a value which no round
   reads. The emitted JAX module and a chain's state in it grow with the list.
 
+In NUTS:
+
+- **A depth limit of 0 is refused** among the prototypes with which a method is
+  built, also where they only fix types, and by the C++ and JAX entries. A call
+  of a prepared transition or segment is not asked.
+- **Low-rank `metric_directions` that are not orthonormal are refused** among
+  these prototypes too, and by the C++ entries of a segment and of a search. A
+  column that is not used is zero, as before.
+
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
@@ -759,7 +768,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1413 texts in `src`, `ext` and `test`
+    without it, and for each of the 1415 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1876,8 +1885,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1498 texts under `@kernel` in this repository, with
-1964 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1500 texts under `@kernel` in this repository, with
+1966 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2860,6 +2869,58 @@ the write, and `var` is gone without a word. The same for a spread, as in
   `index` of `stan_windows`, and both are numbers. No free update outside the
   tests assigns a name that is an input of a state which calls it. In the tests
   of 0.1.96 nine states have such an input, and none of them is a named tuple.
+
+### NUTS refuses a depth limit of 0
+
+- **Breaking: `max_depth = 0` is refused** by `reactive_nuts_state`,
+  `reactive_nuts_prototypes`, `nuts_segment_prototypes`, the entries of a
+  transition and of a segment as a kernel (`nuts_transition_kernel`,
+  `nuts_segment_kernel`) and in C++ (status 1), `pack_inputs` of an emitted
+  JAX module and `bind_nuts` of `rkm_nuts`. All of these took it up to 0.1.96.
+  The transition then took no step: it stayed where it was and returned `NaN`
+  as its acceptance rate, which a segment that adapts gave on to its step size.
+  The warm-ups and the entry of one leaf refused it already, and DynamicHMC
+  does.
+  - The refusal names the range, `max_depth must be in 1:62`, also for a limit
+    that is too large. `bind_nuts` had no upper limit of its own.
+  - The examples from which a kernel or a C++ source is built only fix types,
+    and a limit of 0 among them is refused too. This is the one class of texts
+    that ran right and is refused.
+  - Not asked, as before: the inputs of a call of a prepared transition or
+    segment, and `assign!(state, :max_depth, 0)`. Both still give `NaN`.
+  - What to change: a depth limit of at least 1. A chain that is not to move
+    needs no transition.
+  - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
+    step-size search, which has no tree.
+
+### Low-rank directions have to be orthonormal
+
+- **Breaking: `metric_directions` that are not orthonormal are refused** by
+  `nuts_segment_prototypes`, `nuts_advance_prototypes` and
+  `nuts_step_size_search_prototypes`, and so by everything that builds with
+  them. The documentation asked for orthonormal columns and nothing checked
+  it. With other columns the momentum has not the covariance that the kinetic
+  energy has, so the chain has another distribution than the target, without
+  an error: one column `(1, 1)` is enough.
+  - A column that is not used is zero, as before.
+  - Rounding is allowed for: the variance of the momentum may be 1 % from the
+    metric's along any of the columns. How much an error of the columns matters
+    depends on `metric_variances`, about that error times the larger of `S`
+    and `1 / S`. With the `Q` of a QR in single precision and variances
+    between 1e-4 and 1e4 the variance is up to about 0.2 % off, for 3000 ×
+    100, by a calculation in plain Julia.
+  - The C++ entries of a segment and of a search ask the same of each call and
+    return status 1. The kernels that another method binds
+    (`nuts_segment_kernel`, `nuts_step_size_search_kernel`,
+    `nuts_advance_kernel`) check the shapes alone, as before. So does a call
+    of a prepared segment, which can be given new directions each time.
+  - The examples from which a kernel or a C++ source is built only fix types,
+    and random directions among them are refused too, unless every variance is
+    1: the metric is then the diagonal one. This is the one class of texts that
+    ran right and is refused.
+  - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
+    these directions. In an example that only fixes types, columns of zeros
+    will do.
 
 ## 0.1.96
 
@@ -4203,6 +4264,35 @@ the write, and `var` is gone without a word. The same for a spread, as in
 - An argument of the update is no such name. A call of it calls what the
   update was given.
 - Tested in `test/update_syntax.jl`.
+
+### Several names take what one call of a function of Julia returns, in every method
+
+- **Fixed: `half, rest = divrem(k, 2)` in an update stopped the build** with a
+  `BoundsError` that named no line of the text, where the same method also
+  copies a named tuple or a state, as in `r = (; half, rest)`, or has a loop
+  that can end early, as one with a `break`. There the build follows the paths
+  through the method, and it asked the call for a second result, where the
+  call has one that both names share.
+  - Met is a function that is no kernel, as `divrem`, `sincos` or one of the
+    author's own that returns a tuple, and a function of `bindings` with one
+    result that is a tuple, as `PureKernel(spec; have=(:k,), want=(:value,))`.
+    A kernel with a result for each name is not met.
+  - It was an error in the build and never a wrong value.
+- **Fixed: `check_program` refused a right program,** in which one call gives
+  several names the parts of its result, or one name all its results as a
+  tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
+  kernel of 1 arguments and 1 results", in any method. The two numbers may
+  differ now where one of them is 1. Two results for three names are still
+  refused.
+  - The scheduler asks the same check whether a field that it computes a
+    second time is needed there. Beside such a call it had no answer, so a
+    computation that no path needs could stay, and `program_notes` gave an
+    empty list. The values were right.
+- 0.1.96 has both, read in its source; no build and no check of such a line
+  has run.
+- **Tested,** and not run yet: both forms of the line, two calls against plain
+  Julia, on the interpreter and as compiled Julia; a scheduled call with one
+  result for two quantities and with two for one; and the checker on each.
 
 ### The arguments of a call are computed in Julia's order
 

@@ -4,7 +4,7 @@
 # comparison.
 module PortableNUTSSegment
 using Test, Random
-using LinearAlgebra: dot, qr, Diagonal, I
+using LinearAlgebra: dot, norm, qr, Diagonal, I
 using ReactiveKernelMethods
 using ReactiveKernels: prepare, random_fold, random_normal, random_uniform, random_bool
 import JSON
@@ -38,11 +38,9 @@ function reference(rule, args; m=single(rule), inverse_mass=args.inverse_mass,
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     for t in 1:n
         key = (momentum(v[1][:, t]), v[2][:, t], v[3][:, t], v[4][:, t])
-        # A depth limit of 0 takes no step, so the acceptance and the adapted
-        # step size are NaN; the validating constructor refuses that step size.
-        values = merge(reactive_nuts_prototypes(m; key, position=q, control=args.control, step_size=1.0,
+        values = reactive_nuts_prototypes(m; key, position=q, control=args.control, step_size=eps,
             inverse_mass, max_depth=args.max_depth,
-            divergence_threshold=args.divergence_threshold, logdensity=lp, gradient=g), (; step_size=eps))
+            divergence_threshold=args.divergence_threshold, logdensity=lp, gradient=g)
         o = NamedTuple{nuts_outputs(m)}(run_resolved(program, map(n -> values[n], nuts_inputs(m))...))
         q, lp, g = o.position, o.logdensity, o.gradient
         trace.positions[:, t], trace.gradients[:, t] = q, g
@@ -61,6 +59,7 @@ function failures(a, out)
     shapes = (
         (; position=Float64[]) => DimensionMismatch,
         (; max_depth=-1) => ArgumentError,
+        (; max_depth=0) => ArgumentError,
         (; max_depth=63) => ArgumentError,
         (; n_transitions=-1) => ArgumentError,
         (; inverse_mass=ones(d + 1)) => DimensionMismatch,
@@ -537,7 +536,9 @@ bound_inputs(a, keywords=BOUND_KEYWORDS) = (; position0=a.position, step0=a.step
     trace0=zeros(length(a.position), a.n_transitions), (n => a[n] for n in keywords)...)
 bound_expected(out) = (; position=out.position, step=out.step_size, rates=out.acceptance_rates, trace=out.positions)
 const BOUND_CASES = ((2, 0, 1, true), (5, 6, 2, false), (3, 4, 5, true), (1, 7, 8, true))
-bound_cases() = (rng = Xoshiro(20261207); [case(rng, d, D, n; adapting) for (d, D, n, adapting) in BOUND_CASES])
+every_bound_case() = (rng = Xoshiro(20261207);
+    [case(rng, d, D, n; adapting) for (d, D, n, adapting) in BOUND_CASES])
+bound_cases() = allowed(every_bound_case())
 
 # The composed method, built from one case's values: the binding's result
 # layout is a hint, a result of the kernel for that case.
@@ -555,10 +556,10 @@ bound_args(t, a, keywords=BOUND_KEYWORDS) = (values = merge(t.prototypes, bound_
 @testset "NUTS segment bound in a closed method: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule)
     all_cases = bound_cases()
-    t = bound_segment(rule, all_cases[3])
+    t = bound_segment(rule, all_cases[2])
     # RKM's native driver of the composed method runs the segment it binds.
     got = transition!(prepare_julia(t))
-    want = bound_expected(native(m, all_cases[3]))
+    want = bound_expected(native(m, all_cases[2]))
     @test all(n -> isequal(got[n], want[n]), keys(want))
     # Lowered to one kernel, the method runs every case: other dimensions,
     # depth limits and counts than the case it was built from.
@@ -567,13 +568,13 @@ bound_args(t, a, keywords=BOUND_KEYWORDS) = (values = merge(t.prototypes, bound_
         got, want = lowered(bound_args(t, a)...), bound_expected(native(m, a))
         @test all(n -> isequal(got[n], want[n]), keys(want))
     end
-    @test_throws DimensionMismatch lowered(bound_args(t, merge(all_cases[2], (; inverse_mass=ones(6))))...)
+    @test_throws DimensionMismatch lowered(bound_args(t, merge(all_cases[1], (; inverse_mass=ones(6))))...)
 end
 
 @testset "NUTS segment bound in a closed method, compiled: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule)
     all_cases = bound_cases()
-    t = bound_segment(rule, all_cases[3])
+    t = bound_segment(rule, all_cases[2])
     source, header = cpp_source(t.program, t.prototypes; name=:bound_segment),
         cpp_header(t.program, t.prototypes; name=:bound_segment)
     expected = map(a -> bound_expected(native(m, a)), all_cases)
@@ -590,8 +591,8 @@ end
     end
     # The segment's own shape check, inside the composed entry: an inverse
     # mass of the wrong length is status 1 and writes no output.
-    refusal!(body, decl, :bound_segment, "refused", 1, named(merge(all_cases[2], (; inverse_mass=ones(6)))),
-        expected[2])
+    refusal!(body, decl, :bound_segment, "refused", 1, named(merge(all_cases[1], (; inverse_mass=ones(6)))),
+        expected[1])
     calls = vcat(["bound_$k" for k in eachindex(all_cases)], ["refused_1"])
     lines = output_lines(compile_and_run(source, header, host_program(decl, String(take!(body)), calls)))
     for (k, out) in enumerate(expected)
@@ -703,7 +704,8 @@ drawn_case(rng, seed, first_transition, d, D, n; adapting=true) =
     merge(case(rng, d, D, n; adapting), (; seed, first_transition, dimension=d))
 const DRAWN_CASES = ((20261207, 1, 1, 0, 2, true), (20261207, 4, 3, 4, 5, true), (-3, 9, 5, 7, 3, false),
     (11, 1, 2, 2, 0, true))
-drawn_cases() = (rng = Xoshiro(20261207); [drawn_case(rng, c[1:5]...; adapting=c[6]) for c in DRAWN_CASES])
+drawn_cases() = (rng = Xoshiro(20261207);
+    allowed([drawn_case(rng, c[1:5]...; adapting=c[6]) for c in DRAWN_CASES]))
 
 function drawn_segment(rule)
     exemplar = drawn_case(Xoshiro(1), 1, 1, 2, 3, 4)
@@ -762,7 +764,7 @@ end
         @test all(n -> isequal(cat(s1[n], s2[n]; dims=ndims(want[n])), want[n]), TRACE)
         @test all(n -> isequal(s2[n], want[n]), (:position, :logdensity, :gradient, :step_size, :adaptation))
     end
-    @test_throws ArgumentError f(drawn_inputs(merge(drawn_cases()[2], (; first_transition=-1)))...)
+    @test_throws ArgumentError f(drawn_inputs(merge(drawn_cases()[1], (; first_transition=-1)))...)
 end
 
 @testset "NUTS variates bound in a closed method, compiled: $rule" for rule in (:dynamichmc, :blackjax)
@@ -772,8 +774,8 @@ end
     expected = map(a -> drawn_expected(rule, a), all_cases)
     # A negative first transition (the generator's check) and a dimension that
     # is not the position's (the segment's) are status 1.
-    a = all_cases[2]
-    refusals = [(; args=merge(a, change), outputs=expected[2]) for change in
+    a = all_cases[1]
+    refusals = [(; args=merge(a, change), outputs=expected[1]) for change in
         ((; first_transition=-1), (; dimension=a.dimension + 1))]
     lines = output_lines(compile_and_run(source, header, drawn_host_source(all_cases, expected; refusals)))
     for (k, out) in enumerate(expected)
@@ -783,7 +785,7 @@ end
                 foreach(f -> @test(parity(lines, k, "drawn.$n.$f", out[n][f])), keys(out[n]))
             elseif n === :acceptance_rates
                 # A rate is exp of an energy error, and a rounding difference
-                # in that error moves the rate by as much relative: case 2's
+                # in that error moves the rate by as much relative: case 1's
                 # third rate is exp(-204.5), where native and C differ by
                 # 1.1e-12. So a rate's tolerance grows with |log rate|.
                 words = split(lines[("$k", "drawn.$n")])
@@ -825,7 +827,8 @@ function with_directions(rng, args, k; used=k)
     end
     merge(args, (; metric_directions=U, metric_variances=S))
 end
-lowrank_cases(k; used=k) = (rng = Xoshiro(20261211); [with_directions(rng, a, k; used) for a in cases()])
+lowrank_cases(k; used=k) = (rng = Xoshiro(20261211);
+    allowed([with_directions(rng, a, k; used) for a in every_case()]))
 
 # The dense inverse mass with the same M⁻¹, its action, and the momentum map
 # both metrics use.
@@ -937,6 +940,35 @@ rounding_equal(got, want) = isequal(got, want)
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_variances=ones(3))
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_directions=zeros(d + 1, 2))
     @test_throws ArgumentError nuts_segment_prototypes(m; a..., metric_variances=[1.0, 0.0])
+    # Directions that are not orthonormal: the momentum would not have the covariance of the metric.
+    # A column that is not used is zero, and an error of the columns that moves the momentum's variance by less than
+    # 1 % is allowed.
+    U = a.metric_directions
+    u, v = U[:, 1], U[:, 2]
+    given(V, S) = nuts_segment_prototypes(m; a..., metric_directions=V, metric_variances=S)
+    @testset "$words" for (V, words) in ([u (u .+ v) ./ sqrt(2)] => "its largest inner product with another column is 0.70",
+            [u 1.1 .* v] => "Along column 2 ", [0.5 .* u v] => "Along column 1 ")
+        @test_throws words given(V, [4.0, 0.25])
+    end
+    @test_throws "Along column 1 the variance of the momentum is 34.0 % off" given([0.5 .* u v], [4.0, 0.25])
+    for V in ([u zeros(d)], (1 + 1e-12) .* U)
+        @test given(V, [4.0, 0.25]).metric_directions == V
+    end
+    # The same error of the columns: 0.05 % of the variance with the first two variances, and ten times it with the others.
+    slanted = [u (v .+ 3e-4 .* u)]
+    @test given(slanted, [4.0, 0.25]).metric_directions == slanted
+    @test_throws "must be orthonormal" given(slanted, [1e4, 1e-4])
+    # The error from the products of the columns is that of the draw and of the kinetic energy themselves.
+    errors_of = ReactiveKernelMethods._momentum_errors
+    rng = Xoshiro(20261224)
+    for S in ([3.0, 0.2, 10.0], [1.0, 1.0, 1.0], [2.0, 5.0, 0.7])
+        V = randn(rng, 8, 3)
+        b = (; inverse_mass=exp.(randn(rng, 8)), metric_directions=V, metric_variances=S)
+        draw = stack(lowrank_momentum(b).(eachcol(Matrix(1.0I, 8, 8))))
+        left = draw' * dense_inverse(b) * draw - I
+        @test errors_of(V, S) ≈ [norm(left * w) / norm(w) for w in eachcol(V)] rtol = 1e-8 atol = 1e-10
+    end
+    @test isempty(errors_of(zeros(5, 0), Float64[]))
     @test_throws DimensionMismatch entry(merge(a, (; metric_variances=ones(3))))
     @test_throws DimensionMismatch entry(merge(a, (; metric_directions=zeros(d + 1, 2))))
 end
@@ -954,6 +986,8 @@ end
     broken = [(; args=merge(a, change), outputs=expected[end], spare=Dict{Symbol,Int}(), status=1,
         exception=DimensionMismatch)
         for change in ((; metric_variances=ones(4)), (; metric_directions=zeros(length(a.position) + 1, 3)))]
+    push!(broken, (; args=merge(a, (; metric_directions=2 .* a.metric_directions, metric_variances=[4.0, 0.25, 4.0])),
+        outputs=expected[end], spare=Dict{Symbol,Int}(), status=1, exception=ArgumentError))
     lines = output_lines(compile_and_run(source, header,
         host_source(:nuts_segment, all_cases, expected; failures=broken, entry=LOWRANK_ENTRY)))
     segment_parity(lines, all_cases, expected)
@@ -996,6 +1030,7 @@ const LOWRANK_SEARCHES = (
     b = with_directions(rng, all_cases[2], 2)
     @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, metric=:dense)
     @test_throws ArgumentError nuts_step_size_search_prototypes(diagonal; b...)
+    @test_throws ArgumentError nuts_step_size_search_prototypes(m; b..., metric_directions=2 .* b.metric_directions, metric_variances=[4.0, 0.25])
     @test_throws DimensionMismatch invoke_kernel(kernel, map(n -> merge(b, (; metric_variances=ones(3)))[n], s.entry)...)
 end
 
@@ -1008,7 +1043,8 @@ end
     source = nuts_step_size_search_cpp_source(m; name, all_cases[1]...)
     header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
     @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
-    broken = [(; args=merge(all_cases[2], (; metric_variances=ones(4))))]
+    doubled = (; metric_directions=2 .* all_cases[2].metric_directions, metric_variances=[4.0, 0.25, 4.0])
+    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled)]
     check_compiled_search(source, header, all_cases, expected, broken; name, entry=s.entry)
 end
 
@@ -1029,7 +1065,8 @@ using ReactiveKernelMethods: @kernel
 end
 end
 const LOWRANK_BOUND_KEYWORDS = after_inverse_mass(BOUND_KEYWORDS)
-lowrank_bound_cases(k; used=k) = (rng = Xoshiro(20261214); [with_directions(rng, a, k; used) for a in bound_cases()])
+lowrank_bound_cases(k; used=k) = (rng = Xoshiro(20261214);
+    allowed([with_directions(rng, a, k; used) for a in every_bound_case()]))
 
 function bound_lowrank(rule, a; outputs=(:position, :step, :rates, :trace))
     m = lowrank_segment(rule)
@@ -1042,16 +1079,16 @@ end
 @testset "NUTS segment, low-rank metric, bound in a closed method: $rule" for rule in (:dynamichmc, :blackjax)
     m = lowrank_segment(rule)
     all_cases = lowrank_bound_cases(3)
-    t = bound_lowrank(rule, all_cases[3])
+    t = bound_lowrank(rule, all_cases[2])
     got = transition!(prepare_julia(t))
-    want = bound_expected(native(m, all_cases[3]))
+    want = bound_expected(native(m, all_cases[2]))
     @test all(n -> isequal(got[n], want[n]), keys(want))
     lowered = prepare(resolved_kernel(t.program, t.prototypes); want=:result)
     for a in all_cases
         got, want = lowered(bound_args(t, a, LOWRANK_BOUND_KEYWORDS)...), bound_expected(native(m, a))
         @test all(n -> isequal(got[n], want[n]), keys(want))
     end
-    a = all_cases[2]
+    a = all_cases[1]
     @test_throws DimensionMismatch lowered(bound_args(t, merge(a, (; metric_variances=ones(4))),
         LOWRANK_BOUND_KEYWORDS)...)
 end
@@ -1070,9 +1107,8 @@ jsonable(x) = x
         @test_skip "set RK_JAX_PYTHON to run the low-rank segment in JAX"
     else
         m = lowrank_segment(rule)
-        # Depth limits of at least 1, so every expected value is finite.
-        all_cases = filter(a -> a.max_depth > 0, lowrank_bound_cases(3))
-        unused = filter(a -> a.max_depth > 0, lowrank_bound_cases(3; used=0))
+        all_cases = lowrank_bound_cases(3)
+        unused = lowrank_bound_cases(3; used=0)
         lowrank = bound_lowrank(rule, all_cases[1]; outputs=(:seg,))
         diagonal = bound_segment(rule, NamedTuple{ENTRY}(all_cases[1]); outputs=(:seg,))
         data = (:n_transitions, :max_depth)
