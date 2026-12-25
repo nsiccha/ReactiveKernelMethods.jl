@@ -1715,6 +1715,49 @@ end
     (; same!, differ!, equal!)[update]()
     (x,)
 end
+# Two arrays, and two records. Julia asks whether the two are one object. Every value is a copy in a kernel text, so
+# that has no answer there: `u = w` gives `u` an array of its own, where in Julia `u === w` holds after it. The
+# three comparisons with `===` or `!==` are refused where the method is built, and the words advise the comparison
+# of what the two hold, which the last three updates are.
+const SAME_OBJECT = quote
+    arrays!() = begin
+        x = w === v ? 1.0 : 2.0
+    end
+    copied!() = begin
+        u = w
+        if u !== w
+            x = 1.0
+        else
+            x = 2.0
+        end
+    end
+    records!() = begin
+        x = m === q ? 1.0 : 2.0
+    end
+    equal!() = begin
+        x = w == v ? 1.0 : 2.0
+    end
+    copied_differs!() = begin
+        u = w
+        if u != w
+            x = 1.0
+        else
+            x = 2.0
+        end
+    end
+    fields_equal!() = begin
+        x = m.n == q.n ? 1.0 : 2.0
+    end
+end
+@eval @kernel same_object(w, v, m, q, x) = begin
+    $(SAME_OBJECT.args...)
+end
+# On the Julia side a record is an object with that field (`BesideRecord`).
+@eval function julia_same_object(update, w, v, m, q, x)
+    $(SAME_OBJECT.args...)
+    (; arrays!, copied!, records!, equal!, copied_differs!, fields_equal!)[update]()
+    (x,)
+end
 
 # ---- a name that an update assigns is a value of the run -------------------
 # The build takes no knowledge from an assignment. In each text below a name is assigned from a size,
@@ -4377,6 +4420,27 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test only(values(run(s; u=NaN, v=NaN))) == nans_value
             @test only(values(run(s; u=1.5, v=1.5))) == equal_value
         end
+    end
+    # Two arrays, and two records (0.1.97): `===` and `!==` are refused where the method is built. Julia's answers
+    # for the three texts: two equal arrays are two objects, a name assigned from an array is that array, and two
+    # records are two objects. What the words advise is built, and gives Julia's value.
+    objects = (; w=[1.0, 2.0], v=[1.0, 2.0], m=(; n=1.0), q=(; n=1.0), x=0.0)
+    object(update) = owned(S.same_object, update, objects, (:x,))
+    julia_object(update) = S.julia_same_object(update, [1.0, 2.0], [1.0, 2.0], S.BesideRecord(1.0), S.BesideRecord(1.0), 0.0)
+    @test julia_object(:arrays!) == (2.0,)
+    @test julia_object(:copied!) == (2.0,)
+    @test julia_object(:records!) == (2.0,)
+    @test_throws "`w === v` asks whether two arrays are one object, and a kernel text has no answer to that: every value is a copy here" object(:arrays!)
+    @test_throws "Compare what they hold, as in `w == v`" object(:arrays!)
+    @test_throws "`u !== w` asks whether two arrays are one object" object(:copied!)
+    @test_throws "Compare what they hold, as in `u != w`" object(:copied!)
+    @test_throws "`m === q` asks whether two records are one object" object(:records!)
+    @test_throws "Compare what they hold, field by field, as in `m.n == q.n`" object(:records!)
+    @testset "same_object_$(chop(string(update)))" for (update, value) in ((:equal!, 1.0), (:copied_differs!, 2.0), (:fields_equal!, 1.0))
+        @test julia_object(update) == (value,)
+        s = object(update)
+        @test only(values(run!(s))) == value
+        @test only(values(transition!(prepare_julia(s)))) == value
     end
     # The route to one kernel tests the same ahead of its first step: the form of
     # the method has a check for each comparison of sizes, and its inputs have

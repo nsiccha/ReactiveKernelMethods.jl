@@ -28,7 +28,8 @@
 #
 # `===` between two values of the run is not decided here. Between two numbers
 # it is computed when the method runs, as Julia computes it: by their bits, so
-# `-0.0 === 0.0` is false and `NaN === NaN` is true.
+# `-0.0 === 0.0` is false and `NaN === NaN` is true. Between two arrays, or two
+# records, it is refused where the method is built (`_kernel_same_object`).
 #
 # Nothing else is. A `Bool` or an integer of a table that `constants` does not
 # name is a value of the run, and its branch has both arms. So is every name
@@ -482,6 +483,55 @@ function _kr_leaves(c)
     flatten(x) = (x = _kr_condition(x); Meta.isexpr(x, c.head) ? foreach(flatten, x.args) : push!(leaves, x))
     flatten(c)
     leaves
+end
+
+# ---- `a === b` that the build does not decide ------------------------------------
+
+# The calls of `===` and `!==` between two names in the right side `x`, each as the code that asks the build what
+# the two names stand for (`_kernel_same_object`). A name or a field is asked for: what a call or an index gives
+# is a value of its own. Not inside a function or a comprehension, where a name can be the function's own.
+function _kr_same_object!(asked, x, env)
+    x isa Expr && x.head ∉ (:->, :generator, :comprehension, :typed_comprehension, :quote, :kr_map) || return asked
+    if x.head === :call && length(x.args) == 3 && first(x.args) in _IDENTITY_COMPARISONS
+        a, b = x.args[2], x.args[3]
+        # One name is one object in Julia and one value here: `w === w` holds in both.
+        _is_dotted_name(a) && _is_dotted_name(b) && a != b &&
+            push!(asked, _kr_call(:_kernel_same_object, env, QuoteNode(x), _kr_known(a, env), _kr_known(b, env)))
+    end
+    foreach(y -> _kr_same_object!(asked, y, env), x.args)
+    asked
+end
+
+# What the build knows the name to stand for, where that is of a kind that Julia compares by the object: the example
+# of an array, or a record, which a text writes in place as Julia writes a mutable object. `nothing` for a number,
+# for a value of the build, and where the equations written so far do not say what the name holds.
+Base.@nospecializeinfer function _object_held(s, @nospecialize(x))
+    x === () && return nothing                                  # a local, while collecting what an update can write
+    x isa Union{NamedTuple,Tuple} && return x
+    x isa Symbol && (x = _known_example(s, x))
+    x isa _Example && x.value isa Union{AbstractArray,NamedTuple,Tuple} ? x.value : nothing
+end
+
+"""
+`a === b` or `a !== b` between two names, where the equation that holds it is built.
+
+Julia asks of two arrays, and of two records, whether they are one object. A kernel text has no answer to that:
+every value is a copy here, so `v = w` gives `v` an array of its own where Julia hands on the same one. Such a
+comparison is refused where the build knows both names to be arrays, or both to be records. Two numbers are compared
+when the method runs, by their bits, and the two operators have Julia's meaning there.
+"""
+Base.@nospecializeinfer function _kernel_same_object(s, written::Expr, @nospecialize(a), @nospecialize(b))
+    held, other = _object_held(s, a), _object_held(s, b)
+    record(x) = x isa Union{NamedTuple,Tuple}
+    (held isa AbstractArray && other isa AbstractArray) || (record(held) && record(other)) || return nothing
+    equal = first(written.args) in (:(===), :≡) ? :(==) : :(!=)
+    # The first field of a record, where it has one: a record is compared by what its fields hold.
+    part(x) = record(held) && !isempty(held) ?
+        (held isa NamedTuple ? Expr(:., x, QuoteNode(first(keys(held)))) : Expr(:ref, x, 1)) : x
+    advised = Expr(:call, equal, part(written.args[2]), part(written.args[3]))
+    throw(ArgumentError("`$written` asks whether two $(record(held) ? "records" : "arrays") are one object, and a " *
+        "kernel text has no answer to that: every value is a copy here, so after `v = w` the two are equal and are " *
+        "not the same. Compare what they hold" * (record(held) ? ", field by field," : ",") * " as in `$advised`"))
 end
 
 # ---- The branch ----------------------------------------------------------------

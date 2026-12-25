@@ -364,7 +364,9 @@ such a value, `isnothing(x)`, `x isa T`, a size compared with an integer
 and `!==` between two such values are decided too, with Julia's meaning:
 `family === :normal`, `flag === 1`, which is false where `flag` is `true`, and
 `x === nothing`, which is `isnothing(x)`. Between two numbers of the run they
-are computed when the method runs, by their bits. `if`,
+are computed when the method runs, by their bits. Between two arrays or two
+records they are refused, since every value is a copy in a kernel text:
+compare what the two hold, with `==`. `if`,
 `c ? a : b` and `c && return x` mean the same. The arms can then differ in
 shape and read a part that the other does not have. A part that is not there
 is `nothing`: an input, a name that an equation of the state gives `nothing`,

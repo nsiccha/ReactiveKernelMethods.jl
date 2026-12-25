@@ -193,6 +193,19 @@ this file. An entry that breaks something a dependant relies on says
   by equal bits, as before: `-0.0 === 0.0` is false and `NaN === NaN` is
   true. The JAX target refuses `===` of values that depend on data, in its
   own words. Write `==` there.
+- **Breaking: `===` and `!==` between two arrays, or between two records, are
+  refused where the method is built.** Julia asks whether the two are one
+  object, and a kernel text has no answer to that, since every value is a
+  copy there: after `v = w`, `v === w` holds in Julia, and here `v` is an
+  array of its own. The refusal says so and advises the comparison of what
+  the two hold, `v == w`, or field by field for a record, `m.n == q.n`. In
+  0.1.96 such a text went to the run as it was written, and what it gave
+  there depended on whether a copy was made. One name compared with itself,
+  `w === w`, is built as before.
+  - It is refused where the build knows both names to be arrays, or both to
+    be records.
+  - No text of this package compares with `===`, `!==`, `≡` or `≢` outside
+    the tests of this entry, and none of PreWarmupHMC, by Julia's parser.
 
 ## 0.1.96
 

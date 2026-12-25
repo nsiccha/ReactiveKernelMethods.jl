@@ -1988,6 +1988,9 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
         isnothing(write) || return write
     end
+    # `a === b` between two names is asked of the build in front of the equation that holds it (kernel_static.jl).
+    same = _kr_same_object!(Any[],rhs,env)
+    asking(code) = isempty(same) ? code : Expr(:block,same...,code)
     ctx = _kr_scope_field(env,:source)
     l = _kr_expr(lhs,env,caller; target=true)
     r = _kr_expr(rhs,env,caller)
@@ -2001,7 +2004,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         if any(a -> Meta.isexpr(a,(:parameters,:kw)),args)
             derived || (fallback = :($(_kr_call(:_kernel_given_function,env,given)) ?
                 $(_kr_call(:_kernel_passed_keywords,QuoteNode(f))) : $fallback))
-            return :($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f))) : $fallback)
+            return asking(:($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f))) : $fallback))
         end
         # An equation calls a function of `bindings`. An update also calls a
         # kernel of the module that is given one, or that has several results,
@@ -2034,9 +2037,9 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
             _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,prelude...,bound)),env,
                 QuoteNode(Tuple(temps)),QuoteNode(ntuple(_ -> nothing,length(temps))))
         end
-        return :($named_here ? $call : $fallback)
+        return asking(:($named_here ? $call : $fallback))
     end
-    fallback
+    asking(fallback)
 end
 
 # Looked up when the method is built, so updates can be defined in any order.
