@@ -177,18 +177,18 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [Symbol("#fit!_330_record"), Symbol("#restart!_136_record"), Symbol("#restart!_350_record"),
+        julia = [Symbol("#fit!_331_record"), Symbol("#restart!_136_record"), Symbol("#restart!_351_record"),
             :block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition7"), Symbol("#fit!_330_record"), Symbol("#restart!_136_record"),
-            Symbol("#restart!_350_record"), :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
+        jax = [Symbol("#condition8"), Symbol("#fit!_331_record"), Symbol("#restart!_136_record"),
+            Symbol("#restart!_351_record"), :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
             :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths, :stopped, :summary, :thin,
             :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [Symbol("#fit!_352_record"), Symbol("#restart!_147_record"), Symbol("#restart!_373_record"),
+        julia = [Symbol("#fit!_353_record"), Symbol("#restart!_147_record"), Symbol("#restart!_374_record"),
             :block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
             :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition8"), Symbol("#fit!_352_record"), Symbol("#restart!_147_record"),
-            Symbol("#restart!_373_record"), :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
+        jax = [Symbol("#condition9"), Symbol("#fit!_353_record"), Symbol("#restart!_147_record"),
+            Symbol("#restart!_374_record"), :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
             :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :log_density_rise,
             :logdensity, :mass, :moved_position, :pending_control, :row_model, :row_returns, :sampling_depths,
             :stopped, :summary, :thin, :variance_cond]),
@@ -452,8 +452,9 @@ end
 # placeholders. `search_stepsize!` begins with `point.position =
 # point.position`, which marks them stale, so the round evaluates the model
 # at the start before the search reads them. That is the chain's first
-# evaluation of the model, and it happens once: the search runs only while
-# `phase == 2`, which is the phase of a new chain's state alone. The
+# evaluation of the model. The search runs only while `phase == 2`: in a
+# new chain's first round, and with a `stepsize_adaptation_limit` of 0 or 1
+# in the round after each restart too, where it evaluates its point. The
 # scheduled program has no instruction for that write and takes the round's
 # inputs for current, so the check sees a current value computed again. The
 # model is called once there, and the two instructions take its two results.

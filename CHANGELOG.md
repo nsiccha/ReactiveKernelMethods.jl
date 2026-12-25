@@ -93,6 +93,9 @@ In the warm-up:
 - **`warmuphmc_carried` lists more names** for a method with an observer, a
   layer or a step-size rule of the caller's that notes a value which no round
   reads. The emitted JAX module and a chain's state in it grow with the list.
+- **With a `stepsize_adaptation_limit` of 0 or 1, `warmuphmc_method` gives
+  other draws:** such a chain samples with a step size that passed its
+  search, and searches again after each restart.
 
 In NUTS:
 
@@ -1290,6 +1293,56 @@ each with what to write. No default of a keyword changes.
   Five scripts beside it say where the round's trace and compile time is
   (`warmup_round_branches.py`, `warmup_round_parts.py`,
   `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
+
+### A chain whose step size nothing adapts samples with one that passed its search
+
+- **Breaking: with a `stepsize_adaptation_limit` of 0 or 1, `warmuphmc_method`
+  gives other draws.** Neither limit adapts a step size. Up to 0.1.96 such a
+  chain sampled at a step size of 1, with 1 from its second transition on and
+  with 0 from its first restart on, which the entry of 0.1.96 names as a
+  fault. It now samples with a step size that passed the test of its search:
+  the search's result where it halved, and half of it where it doubled, since
+  a doubling search ends at the first step size to fail. This is WarmupHMC's
+  rule from 0.3.61. Nothing is to change in a call.
+- **A limit of 2 or more runs as before.** Every changed line takes its former
+  value there.
+- **Such a chain searches again after each restart,** at the point where it is
+  and under the metric of the restart. The search runs at the start of the
+  chain's next round. Until then the chain evaluates nothing, and its `phase`
+  is 2 (`"initializing"`), which only a new chain had: a caller that read
+  `phase == 2` as a chain without a transition reads `transitions == 0`.
+- **What a result says at these limits.** `initial_step`, the runner's
+  `initial_step_size`, is the step size that the latest search gave. The
+  trials of a search are no evaluations of the chain's count, after a restart
+  as for a new chain. A search that does not cross the threshold within
+  `max_search_iterations` trials ends the chain as `"exhausted"`.
+- **The random numbers at these limits.** Each search draws one momentum under
+  a number of its own, between those of the transitions: a transition or a
+  search takes the number `transitions + restarts`. So a chain draws other
+  numbers than in 0.1.96 from its first restart on. The tapes of
+  `warmuphmc_randomness(:replay)` need a row for every search:
+  `warmuphmc_replay_tapes` takes the number of transitions plus the number of
+  restarts.
+- **The step sizes that the judgment of collapsed step sizes compares** are
+  those of the chain's last two window ends, as before. The step size of a
+  window end with a restart is the one of the search after it, as WarmupHMC
+  publishes it, so at these limits the two move up when that search has run.
+  In the judgment between the round of the restart and the round of the search
+  the chain shows the two of before. A chain that is left out there does not
+  search and stays at `phase` 2.
+- **The point at a chain's start comes once at these limits too.** The warm-up
+  calls `observe_chain_start!` after the chain's first search, and not after
+  the search that follows a restart: there `restarts` is above zero.
+- Differences from WarmupHMC: its restart searches before the window's end is
+  reported, and here the search waits for the next round. WarmupHMC also
+  divides the step size of such a search by two for each halving that its
+  health gates recorded, and this package has no such halvings.
+- `test/warmuphmc_inputs.jl` holds, for both limits and for a search that
+  doubles and one that halves, that the step size after each of three
+  restarts passes the test of one leapfrog step and that twice it fails,
+  what the chain shows of its last two window ends before and after each
+  search, and that an observer at the chain's start is called once, with the
+  position that the chain started from.
 
 ### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
 
@@ -3013,7 +3066,9 @@ it.
   - **A builder that takes examples,** as `reactive_nuts_method`, refuses an
     observer that defines the point: there the loop over transitions is the
     caller's.
-  - A chain without a listener there has the program that it had.
+  - A chain without a listener there calls nothing at the point. On the
+    warm-up the comparison that finds the first search, `restarts == 0`, stays
+    in the program.
 - **The manual page on code added to a sampler** lists `epoch_transitions` and
   `restarts` among the names that a header may take on the warm-up. They were
   offered since observers came, and only the part on step-size rules said so.
