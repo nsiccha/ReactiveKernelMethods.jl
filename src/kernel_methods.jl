@@ -2934,10 +2934,37 @@ function _kr_check_carried(name, text, carried, owned, arguments, line)
     found = _kr_carried_assignment(Ref(line), text, n -> haskey(carried,n) && n in owned && n ∉ arguments)
     isnothing(found) && return
     n, place = first(found), _kr_place(last(found))
+    # `local best = x` asks for a `best` of the method's own, so words that say the state's would stay as it is tell the
+    # author what they wrote. The name is refused all the same: the build makes no name of a method's own that the
+    # state carries too.
+    declared = _kr_local_declaration(Ref(line), text, n)
+    if !isnothing(declared)
+        place = _kr_place(declared)
+        throw(ArgumentError("the method `$name` declares `local $n`$(isempty(place) ? "" : " (at $place)"), and the state " *
+            "has a `$n` too: it is $(carried[n]). In Julia the declaration makes a `$n` of the method's own, which hides " *
+            "the state's for the rest of the method. The build makes no name of a method's own that the state carries " *
+            "too. Give the method's own value another name"))
+    end
     throw(ArgumentError("the method `$name` assigns `$n`$(isempty(place) ? "" : " (at $place)"), which is $(carried[n]). " *
         "A method without `!` owns every name that it assigns, so the state's `$n` would stay as it is. Name the method " *
         "`$(name)!` if it is to set that one. Or give the method's own value another name"))
 end
+# The line of the first `local` in the author's text `x` that declares `n`, or `nothing`: `local n`, `local n = v`,
+# `local n::T`, and `n` as a part of a tuple on the left. What a closure or a generator declares is its own.
+function _kr_local_declaration(line::Base.RefValue{LineNumberNode}, x, n::Symbol)
+    x isa LineNumberNode && (line[] = x)
+    x isa Expr && x.head ∉ (:->,:generator,:quote,:function) || return nothing
+    if x.head === :local
+        return any(a -> _kr_declares(Meta.isexpr(a,:(=)) ? first(a.args) : a, n), x.args) ? line[] : nothing
+    end
+    for a in x.args
+        found = _kr_local_declaration(line,a,n)
+        isnothing(found) || return found
+    end
+    nothing
+end
+_kr_declares(t, n::Symbol) = t === n || (t isa Expr && (t.head === :(::) ? _kr_declares(first(t.args),n) :
+    t.head in (:tuple,:parameters) && any(p -> _kr_declares(p,n), t.args)))
 # The first assignment in the author's text `x` of a name that `counts` takes, as the name => its line, or `nothing`. A
 # name is assigned by `=` and by an update as `+=`, also as a part of a tuple on the left. `v .= w` and an entry or a
 # field on the left write, and assign no name. The variable of a `for` is the loop's, and what a closure or a generator

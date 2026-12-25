@@ -5516,9 +5516,47 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     x = ends() + high
                 end
             end)),
+        # `local best = x` asks for a `best` of the method's own. It is refused too, in words of its own: that the
+        # state's `best` would stay is what the author wrote. Up to 0.1.96 the line set the state's `best`.
+        "an input declared `local` with a value" => (r"the method `reset` declares `local best` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
+            r"and the state has a `best` too: it is an input of the state\. In Julia the declaration makes a `best` of the " *
+            r"method's own, which hides the state's for the rest of the method\. The build makes no name of a method's own " *
+            r"that the state carries too\. Give the method's own value another name",
+            :(@kernel hides_best(x, best) = begin
+                reset() = begin
+                    local best = x
+                    return 2 * best
+                end
+                step!() = begin
+                    x = reset() + best
+                end
+            end)),
+        "a name of an equation declared `local`, and assigned in a later line" => (r"the method `again` declares `local twice` " *
+            r"\(at [^)]*update_syntax\.jl:[0-9]+\), and the state has a `twice` too: it is given by an equation of the state\. ",
+            :(@kernel hides_twice(x) = begin
+                twice = 2 * x
+                again() = begin
+                    local twice
+                    twice = 4 * x
+                    return twice
+                end
+                go!() = begin
+                    x = again() + twice
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
     end
+    # The way out that the words name: another name for the method's own value, with `local` or without it.
+    @test macroexpand(S, :(@kernel hides_nothing(x, best) = begin
+        reset() = begin
+            local kept = x
+            return 2 * kept
+        end
+        step!() = begin
+            x = reset() + best
+        end
+    end)) isa Expr
     # An argument is the method's own already, also where it has the name of an input.
     @test macroexpand(S, :(@kernel argument_named_as_input(x, seen) = begin
         wobbled(seen) = begin
@@ -5549,6 +5587,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             a = c
         end))
         @test line isa LineNumberNode && occursin("update_syntax.jl", String(line.file))
+        # A `local` that declares the name, and the line of the declaration. A declaration of another name, one in a
+        # closure and a plain assignment are none.
+        declared(text) = ReactiveKernelMethods._kr_local_declaration(Ref(LineNumberNode(1, :here)), text, :a)
+        @testset "`$text` declares `a` with `local`" for text in (:(local a = 1), :(local a), :(local a::Int = 1),
+                :(local c, a = pair), :(if c; local a = 1; end))
+            @test declared(text) isa LineNumberNode
+        end
+        @testset "`$text` declares no `a` with `local`" for text in (:(a = 1), :(local c = a), :(local c),
+                :(c = map(x -> (local a = x; a), v)))
+            @test isnothing(declared(text))
+        end
+        below = declared(quote
+            c = 1
+            local a = c
+        end)
+        @test below.line > 1 && occursin("update_syntax.jl", String(below.file))
     end
     # A call that stands alone and changes nothing. Up to the version before, the names that such a method assigns were the
     # state's, and the call set them.
