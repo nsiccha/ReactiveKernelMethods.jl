@@ -3985,6 +3985,77 @@ end
         out = mean_of(kept.a)
     end
 end
+# The same where the build knows no fields of the value: an equation of the held state makes `a`, and `refill!` gives `t`
+# what a function returned. Each update gives such a value a named tuple, and the holder reads it with the dot after
+# that. `blank_named!` gives it by a name. `blank_fixed!` gives `n` a field of a table of `constants`, which is fixed when
+# the method is built. `twice` is a number. `first_value!` gives `fresh` its first value.
+@kernel remakes_mean(x, table) = begin
+    a = moments_of(x)
+    twice = 2 * x
+    blank!() = begin
+        a = (; mu=0.0, n=a.n)
+    end
+    blank_fewer!() = begin
+        a = (; mu=0.0)
+    end
+    blank_named!() = begin
+        part = (; mu=0.0, n=a.n)
+        a = part
+    end
+    blank_fewer_named!() = begin
+        part = (; mu=0.0)
+        a = part
+    end
+    blank_fixed!() = begin
+        a = (; mu=0.0, n=table.rounds)
+    end
+    refill!() = begin
+        t = moments_of(x)
+        t = (; mu=0.0, n=t.n)
+    end
+    blank_number!() = begin
+        twice = (; mu=0.0)
+    end
+    first_value!() = begin
+        fresh = (; mu=x + 2.0)
+        seen = fresh.mu
+    end
+end
+@kernel holds_remade(x, table, out) = begin
+    m = remakes_mean(x, table)
+    same!() = begin
+        blank!(m)
+        out = mean_of(m.a)
+    end
+    fewer!() = begin
+        blank_fewer!(m)
+        out = mean_of(m.a)
+    end
+    by_name!() = begin
+        blank_named!(m)
+        out = mean_of(m.a)
+    end
+    fewer_by_name!() = begin
+        blank_fewer_named!(m)
+        out = mean_of(m.a)
+    end
+    fixed!() = begin
+        blank_fixed!(m)
+        out = mean_of(m.a)
+    end
+    refilled!() = begin
+        refill!(m)
+        out = mean_of(m.t)
+    end
+    number!() = begin
+        blank_number!(m)
+        out = mean_of(m.twice)
+    end
+    begun!() = begin
+        first_value!(m)
+        out = m.seen
+    end
+end
 # A named tuple inside a named tuple: `box.inner` has `x` and `y`, and the new value gives it `x` alone.
 @kernel nests(box, out) = begin
     fewer!() = begin
@@ -4946,6 +5017,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         hints=(; stats=(; mu=0.0, n=0.0)))
     computed_set(update; hints=(;)) = compile_state_transition(S.sets_held_computed, update, (; x=1.0, out=0.0);
         outputs=(:out, :stats), hints)
+    remade(update; hints=(;), outputs=(:out,)) = compile_state_transition(S.holds_remade, update, (; x=1.0, out=5.0);
+        outputs, hints, constants=(; table=(; rounds=3)))
+    known_a = (; m_a=(; mu=0.0, n=0.0))
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
     spd = [4.0 1.0; 1.0 3.0]
@@ -5124,6 +5198,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 (:out, :stats)), (3.0, (; mu=3.0, n=3))),
             ("dotted_same_fields_computed", () -> computed_set(:same!; hints=(; stats=(; mu=0.0, n=0.0))),
                 (4.0, (; mu=4.0, n=1.0))),
+            # So does a value that a held state has to itself, by its name in the state's own update, where `hints` says its
+            # fields. A first value has any fields. And a state that no other holds returns what its name stands for.
+            ("held_own_same_fields", () -> remade(:same!; hints=known_a, outputs=(:out, :m_a)), (0.0, (; mu=0.0, n=1.0))),
+            ("held_own_same_fields_by_name", () -> remade(:by_name!; hints=known_a, outputs=(:out, :m_a)),
+                (0.0, (; mu=0.0, n=1.0))),
+            ("held_own_first_value", () -> remade(:begun!), (3.0,)),
+            ("alone_other_fields", () -> compile_state_transition(S.remakes_mean, :blank_fewer!, (; x=1.0); outputs=(:a,),
+                constants=(; table=(; rounds=3))), ((; mu=0.0),)),
             # A field that a copy leaves out, and that the method does not read as it was left. `b.total` is copied.
             ("left_out_not_read", () -> left_out(:returned!), (7.0,)),
             ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
@@ -5540,6 +5622,33 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws part("a", at, gives, rest) owned(S.holds_own_shrunk, update, (; kept_a=(; mu=1.0, n=3), out=0.0),
             (:out, :kept_a))
     end
+    # Where the build knows no fields of such a value, the name would stand for a named tuple of the state's own, whatever
+    # its fields are, and the holder would read the old value by `m.a`. So it is refused as a field with a dot is, also
+    # where the line gives the named tuple by a name, and where an update gave the value.
+    @testset "a value of unknown fields that a held state has to itself takes no named tuple: $update" for
+            (update, line, name, fields) in (
+                (:same!, "`a = ...` in `blank!`", "a", "(:mu, :n)"),
+                (:fewer!, "`a = ...` in `blank_fewer!`", "a", "(:mu,)"),
+                (:by_name!, "`a = part` in `blank_named!`", "a", "(:mu, :n)"),
+                (:fewer_by_name!, "`a = part` in `blank_fewer_named!`", "a", "(:mu,)"),
+                (:refilled!, "`t = ...` in `refill!`", "t", "(:mu, :n)"))
+        @test_throws "$line gives a named tuple with the fields $fields to `$name`. The build does not know that the value " *
+            "there is a named tuple with these fields, so it cannot write them there. Say which fields `m_$name` has with " *
+            "`hints`, as in `hints=(; m_$name=(; field=0.0))`" remade(update)
+    end
+    # With `hints` the same fields are written (`held_own_same_fields` above), and other fields are refused, in the line
+    # that makes the named tuple and by a name.
+    @test_throws part("a", "blank_fewer!", "(:mu,)", stays) remade(:fewer!; hints=known_a)
+    @test_throws "`a = part` in `blank_fewer_named!` gives `a` a named tuple with the fields (:mu,), and `a` holds a named " *
+        "tuple with the fields (:mu, :n)" remade(:fewer_by_name!; hints=known_a)
+    # A field that is fixed when the method is built is no value that the run can write there.
+    @test_throws "`a = ...` in `blank_fixed!` gives `a` a named tuple in which `n` is fixed when the method is built. The " *
+        "state that holds this one reads `a` as a value of the run, and would read the old one. Give the new value a name " *
+        "of its own" remade(:fixed!; hints=known_a)
+    # And a value that is no named tuple takes none: the holder would read the number.
+    @test_throws "`twice = ...` in `blank_number!` gives a named tuple with the fields (:mu,) to `twice`, which holds no " *
+        "named tuple. The state that holds this one would read the old value. Give the named tuple a name of its own" remade(
+            :number!)
     # And for a named tuple inside the one that is given: the words name the place.
     @test_throws part("box", "fewer!", "(:x,)", "`y` would stay as it is"; place="box.inner", has="(:x, :y)") owned(
         S.nests, :fewer!, (; box=(; inner=(; x=1.0, y=2.0), n=3.0), out=0.0), (:out, :box))
