@@ -96,9 +96,8 @@ this file. An entry that breaks something a dependant relies on says
     and calls, also where the helper's name ends in `!`.
   - **What to change:** nothing in a text that was met. By Julia's parser no
     statement of a body under `@kernel` holds a method under an `if`, in a
-    `let`, in a loop or behind a macro: 0 of 1084 texts of this package, 0
-    of 61 of PreWarmupHMC, 0 of 7044 of ReactiveKernels with its tests and
-    documents.
+    `let`, in a loop or behind a macro. No text of this package, of
+    PreWarmupHMC or of ReactiveKernels has the form.
 - **Words: a method under an `if`, in a `let`, in a loop or behind a macro
   is refused with the method and the place,** in a state and in a body of
   several statements, and the refusal says to write it among the statements
@@ -106,17 +105,32 @@ this file. An entry that breaks something a dependant relies on says
   method: "expected a quantity name or tuple", "unsupported reactive method
   statement", "a `for` loop stands among the equations of a state", and, by
   reading its source, ReactiveKernels' "unsupported @kernel statement".
-- **A docstring before a method is allowed.** A string in the line before a
-  method makes the two one statement for Julia's parser. The method is now
-  read without it, and its text is dropped: a method of a state is no name
-  of a module, and nothing would show the text. Beside another method such
-  a definition was refused. As the one statement of a body it was handed to
-  `ReactiveKernels.@kernel` without a word, and is a state now.
+- **Breaking: a docstring before a method is allowed, and a body whose one
+  statement is a documented method is a state.** A string in the line
+  before a method makes the two one statement for Julia's parser. The
+  method is now read without it, and its text is dropped: a method of a
+  state is no name of a module, and nothing would show the text.
+  - `@doc text method` is the same statement as an author writes it, and is
+    read the same way whatever gives the text: a string, a string macro as
+    `raw"..."`, or a name.
+  - **What changes:** beside another method such a definition was refused,
+    and is built. As the one statement of a body it was handed to
+    `ReactiveKernels.@kernel` without a word, as a kernel whose value is
+    that statement, and is a state now. No text of this package or of
+    PreWarmupHMC has a docstring before a method.
+  - `@doc` with a method and no text is a macro as any other, and the
+    method is refused as one behind `@doc`.
 - **Not looked for, as before:** a function on the right side of an
   equation, which is that equation's own; one in a cell of ReactiveKernels'
-  `@plate`, `@scan`, `@recipe` or `@node`, which ReactiveKernels reads; one
-  behind `&&` or `||`, or in a `try`; and one in a free update, a
-  definition whose name ends in `!`, which is refused in older words.
+  `@plate`, `@scan` or `@recipe`, which ReactiveKernels reads itself; one
+  behind `&&` or `||`, in a `try` or declared `local`; and one in a free
+  update, a definition whose name ends in `!`, which is refused in older
+  words.
+  - **`@node` is a macro as any other here.** ReactiveKernels lifts what
+    stands behind it out under a name of its own, a function's definition
+    too, and says nothing. So a statement that is `@node(<definition>)` is
+    refused as one behind `@node`. A `@node` inside an equation or a call
+    is not asked.
 
 ## 0.1.96
 

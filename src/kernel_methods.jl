@@ -2334,14 +2334,14 @@ _kr_macro_name(m) = m isa Symbol ? m : m isa GlobalRef ? m.name :
     Meta.isexpr(m,:.,2) && last(m.args) isa QuoteNode ? last(m.args).value : nothing
 # A string in the line before a method makes the two one statement for Julia's parser, `Core.@doc "text" method`.
 # The method is read as if the string were not there, and the text is dropped: a method of a state is no name of a
-# module, so nothing would show it.
-function _kr_undocumented(x)
-    Meta.isexpr(x,:macrocall,4) && _kr_macro_name(first(x.args)) === Symbol("@doc") || return x
-    text, def = x.args[3], x.args[4]
-    (text isa AbstractString || Meta.isexpr(text,:string)) && _kr_method(def) ? def : x
-end
-# The macros of ReactiveKernels that stand in the body of a kernel. What their cells hold is theirs to read.
-const _KR_KERNEL_MACROS = (Symbol("@plate"), Symbol("@scan"), Symbol("@recipe"), Symbol("@node"))
+# module, so nothing would show it. `@doc text method` is the same statement as an author writes it, and the text
+# there is whatever gives one: a string, one with `$`, a string macro as `raw"..."`, or a name. It is not read.
+_kr_documents(x) = Meta.isexpr(x,:macrocall,4) && _kr_macro_name(first(x.args)) === Symbol("@doc")
+_kr_undocumented(x) = _kr_documents(x) && _kr_method(x.args[4]) ? x.args[4] : x
+# The macros of ReactiveKernels that stand in the body of a kernel and read what they hold themselves: a function's
+# definition there is refused by ReactiveKernels, or is the cell's own. `@node` is none of them: ReactiveKernels lifts
+# whatever stands behind it out under a name of its own, a function's definition too, and says nothing.
+const _KR_KERNEL_MACROS = (Symbol("@plate"), Symbol("@scan"), Symbol("@recipe"))
 # The methods that stand inside the statement `x` and are no statements of the body: under an `if`, in a `let`, in a
 # loop or behind a macro, at any depth, each with the outermost of these places in the words of a refusal. The
 # methods of a definition are looked for among the statements of its body alone (`@kernel`), so none of these is
@@ -2361,7 +2361,8 @@ function _kr_hidden_methods!(found, x, place=nothing)
     elseif x.head === :macrocall
         name = _kr_macro_name(first(x.args))
         name in _KR_KERNEL_MACROS && return found
-        (name === Symbol("@doc") ? "behind a docstring" : "behind `$(something(name,first(x.args)))`"), x.args[end:end]
+        # A docstring is no place: what it documents is asked as if the text were not there.
+        (_kr_documents(x) ? place : "behind `$(something(name,first(x.args)))`"), x.args[end:end]
     elseif x.head === :block
         place, x.args
     else
@@ -2844,10 +2845,10 @@ methods, as in `@eval @kernel name(x) = \$BLOCK`, defines a state.
 A method stands among the statements of the body. One under an `if`, in a
 `let`, in a loop or behind a macro is not looked for, and the definition is
 refused with the method and the place. A docstring before a method is
-allowed: the method is read without it, and its text is dropped. A body of
-one statement may define a function for that statement's own use, as a
-helper that an arm of an `if` calls; a function there that nothing in the
-statement reads is refused.
+allowed, also one written with `@doc`: the method is read without it, and
+its text is dropped. A body of one statement may define a function for that
+statement's own use, as a helper that an arm of an `if` calls; a function
+there that nothing in the statement reads is refused.
 """
 macro kernel(given)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))

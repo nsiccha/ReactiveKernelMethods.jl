@@ -5270,13 +5270,22 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
             ("for i in 1:2; f(u) = 2u; end", [("f", "in a `for` loop")]),
             ("while c; function f(u); 2u; end; end", [("f", "in a `while` loop")]),
             ("@inline f(u) = 2u", [("f", "behind `@inline`")]),
-            ("for i in 1:2; if c; f(u) = 2u; end; end", [("f", "in a `for` loop")]))
+            ("for i in 1:2; if c; f(u) = 2u; end; end", [("f", "in a `for` loop")]),
+            # ReactiveKernels lifts what stands behind `@node` out under a name of its own, a function too.
+            ("@node(f(u) = 2u)", [("f", "behind `@node`")]),
+            # `@doc` with a method alone has no text, and is a macro as any other.
+            ("@doc f(u) = 2u", [("f", "behind `@doc`")]),
+            # A docstring is no place: what stands under it is asked as if the text were not there.
+            ("@doc \"About f.\" @inline f(u) = 2u", [("f", "behind `@inline`")]),
+            ("if c; @doc \"About f.\" f(u) = 2u; end", [("f", "under an `if`")]))
         @test hidden(text) == found
     end
     # A method among the statements is no hidden one, an equation's right side is its own, and the cells of
-    # ReactiveKernels' macros are ReactiveKernels' to read.
+    # ReactiveKernels' macros that read what they hold are ReactiveKernels' to read. A `@node` inside an equation
+    # or a call is no statement that holds a method.
     @testset "`$text` has none" for text in ("f(u) = 2u", "y = let; f(u) = 2u; f(x); end", "y = 2x",
             "@plate for i in 1:3; f(u) = 2u; f(x[i]); end", "@scan for i in 1:3; f(u) = 2u; f(x[i]); end",
+            "@recipe f(u) = 2u", "@recipe (a, b) = both(x)", "y = g(@node(h(x)))", "g(@node(h(x)))", "@node h(x)",
             "if c; y = 1; else; y = 2; end")
         @test isempty(hidden(text))
     end
@@ -5309,6 +5318,11 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
                 defined(:hidden, in_loop(:while, go), stay)),
             ("a method behind a macro", "the method `go!` in `@kernel hidden` stands behind `@inline`, where",
                 defined(:hidden, Expr(:macrocall, Symbol("@inline"), at, go), stay)),
+            ("a method behind `@node`", "the method `go!` in `@kernel hidden` stands behind `@node`, where a method is " *
+                "not looked for. Write it among the statements of the body of `hidden`",
+                defined(:hidden, Expr(:macrocall, Symbol("@node"), at, go), stay)),
+            ("a method behind `@doc` without a text", "the method `go!` in `@kernel hidden` stands behind `@doc`, where",
+                defined(:hidden, Expr(:macrocall, Symbol("@doc"), at, go), stay)),
             ("a method under an `if` in a loop is said with the outer place",
                 "the method `go!` in `@kernel hidden` stands in a `for` loop, where",
                 defined(:hidden, in_loop(:for, under_if(go)), stay)),
@@ -5328,6 +5342,10 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
             ("a function behind a macro that nothing reads", "the function `tick!` in `@kernel counter` stands behind " *
                 "`@inline`, and nothing there reads its name",
                 defined(:counter, Expr(:macrocall, Symbol("@inline"), at, tick))),
+            # ReactiveKernels would make a kernel whose value is the function, without a word.
+            ("a function behind `@node` that nothing reads", "the function `tick!` in `@kernel counter` stands behind " *
+                "`@node`, and nothing there reads its name",
+                defined(:counter, Expr(:macrocall, Symbol("@node"), at, tick))),
             ("a helper that is called, and a function that nothing reads", "the function `tick!` in `@kernel counter` " *
                 "stands under an `if`, and nothing there reads its name",
                 defined(:counter, Expr(:if, :flag, Expr(:block, at, :(twice(u) = 2u), :(twice(n))), Expr(:block, at, tick)))),
@@ -5346,6 +5364,26 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
             ("the one statement of the body", defined(:noted, documented(go)), defined(:noted, go)))
         @test code(with) == code(without)
     end
+    # The same for every way to write the text, each as Julia's parser gives it: `@doc` with a string, a string macro,
+    # a string with `$` or a name. The text is not read.
+    @testset "a docstring written as `$text`" for text in ("@doc \"Adds one.\"", "@doc raw\"Adds \\alpha.\"",
+            "@doc md\"Adds *one*.\"", "@doc \"Adds \$n.\"", "@doc TEXT", "Core.@doc \"Adds one.\"")
+        parsed = Meta.parse("$text f() = 1")
+        @test R._kr_documents(parsed) && R._kr_undocumented(parsed) === parsed.args[4]
+        # The macro and the text as the parser gives them, before the method that the other definitions have: the
+        # macro's code holds the lines of a method's text.
+        written = Expr(:macrocall, parsed.args[1], at, parsed.args[3], go)
+        @test R._kr_undocumented(written) === go
+        @test code(defined(:noted, written, stay)) == code(defined(:noted, go, stay))
+        @test code(defined(:noted, written)) == code(defined(:noted, go))
+    end
+    # What ReactiveKernels reads itself is handed to it as before: a definition behind `@recipe`, which it refuses in
+    # its own words, and a statement with a `@node` in it.
+    handed(definition) = (x = macroexpand(S, definition; recursive=false);
+        Meta.isexpr(x, :macrocall) && first(x.args) == GlobalRef(ReactiveKernels, Symbol("@kernel")))
+    @test handed(defined(:counter, Expr(:macrocall, Symbol("@recipe"), at, tick)))
+    @test handed(defined(:counter, :(twice(@node(half(n))))))
+    @test handed(defined(:counter, :(y = twice(@node(half(n)))), :(return y)))
     @test DOCUMENTED_STATE isa R._KernelState
     @test keys(DOCUMENTED_STATE.methods) == (:tick!,)
     @testset "the method under a docstring is built" begin
