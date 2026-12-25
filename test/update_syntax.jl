@@ -1051,6 +1051,45 @@ const HEADER = :(header_order(n, twice=2n, part=nothing; six=3twice, mine=part))
     end
 end
 @eval $(Expr(:call, :julia_header, HEADER.args[2:end]...)) = (n + (isnothing(mine) ? six : 1.0),)
+# A default sees the arguments declared before it and no later one, as in Julia: a later one is what its name means
+# outside the call, also where the call gives it. The methods stand once, for the state and for Julia. They are a state
+# of their own, so that a text which is refused costs its own tests and not those of `argument_order`.
+const SCOPE = quote
+    # The default of `a` reads the `n` of the state, whether the call gives the argument `n` or leaves it out.
+    weigh_outside!(a=2n; n=5.0) = begin
+        x = a + 10n
+    end
+    # The same between two arguments after the `;`.
+    weigh_later!(; a=2n, n=5.0) = begin
+        x = a + 10n
+    end
+    # The same for a default that is a name alone.
+    weigh_named!(a=n; n=5.0) = begin
+        x = a + 10n
+    end
+    given_outside!() = weigh_outside!(; n=7.0)
+    default_later!() = weigh_later!()
+    given_later!() = weigh_later!(; n=7.0)
+    default_named!() = weigh_named!()
+    given_named!() = weigh_named!(; n=7.0)
+end
+@eval @kernel default_scope(n, x) = begin
+    $(SCOPE.args...)
+end
+@eval function julia_default_scope(method, n, x)
+    $(SCOPE.args...)
+    getfield((; given_outside!, default_later!, given_later!, default_named!, given_named!), method)()
+    (x, n)
+end
+# The same header where the state has no `k`: the name is nothing outside the call. Julia stops there with
+# `UndefVarError`, whether the call gives `k` or leaves it out.
+@kernel default_nowhere(n, x) = begin
+    weigh_nowhere!(a=2k; k=5.0) = begin
+        x = a + 10k
+    end
+    left_out!() = weigh_nowhere!()
+    given!() = weigh_nowhere!(; k=7.0)
+end
 
 # ---- what the build decides -----------------------------------------------
 # A branch whose condition is known when the method is built has only its
@@ -4172,6 +4211,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(transition!(native)), expected)
         @test calls[] == 2n
     end
+    # A default sees the arguments declared before it and no later one, also where the call gives the later one
+    # (0.1.97). Each is built by itself and held to the same text in plain Julia, which gives these values from 1.10.12
+    # to 1.14.0-beta2. Up to 0.1.96 the default of `a` read the 7 that the call gives for `n`: `x` was 84 in
+    # `given_outside!` and in `given_later!`, and 77 in `given_named!`. The two that leave `n` out are the control:
+    # they gave Julia's value before.
+    @testset "scope_$(chop(string(method)))" for (method, value) in ((:given_outside!, 76.0), (:default_later!, 56.0),
+            (:given_later!, 76.0), (:default_named!, 53.0), (:given_named!, 73.0))
+        expected = S.julia_default_scope(method, 3.0, 0.0)
+        @test expected == (value, 3.0)
+        s = owned(S.default_scope, method, (; n=3.0, x=0.0), (:x, :n))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
     # A state that another state holds, in the texts of the repairs after 0.1.95. Each is built by itself, so
     # that a text which is refused costs its own test and not the list above.
     kept = (; out=0.0, inner_total=0.0, spare_total=1.0)
@@ -4831,6 +4883,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws text macroexpand(S, definition)
     end
     @testset "refused where the method is built" begin
+        # A default sees only the arguments declared before it. `k` is declared after `a`, and the state has no `k`.
+        # Up to 0.1.96 `given!` was built, and the default of `a` read the 7 that the call gives for `k`.
+        @testset "a default names a later argument that is nothing outside the call: $update" for update in (:left_out!, :given!)
+            @test_throws "the default of `a` in `weigh_nowhere!` names `k`, an argument declared after `a`. A default sees " *
+                "only the arguments declared before it" owned(S.default_nowhere, update, (; n=3.0, x=0.0), (:x,))
+        end
         # The cell of a comprehension.
         @test_throws "the cell of a comprehension calls a kernel, and dot is a Julia function; write the cell as a kernel of its own" owned(
             S.cells, :function!, columns, (:X,))
@@ -5058,6 +5116,38 @@ end
     bindings = (; given=x -> x)
     @test_throws r"given is a function given in `bindings`.*by position" build(:bound!, :x; bindings)
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
+end
+
+# A dotted call of a Julia function with a keyword on each side of the `;` and a step before the `;`. Julia reads the
+# keyword before the `;` when it makes the call, after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4.
+# Read before the step it would be 11. Julia 1.10.12 to 1.14.0-beta2 give 12.
+#
+# The text is defined inside the test. ReactiveKernels 0.2.267 writes a call that has a keyword on each side of the `;`
+# with two parts after a `;`, and Julia refuses that where the text is defined: here that is this test's failure and not
+# the file's. Written for the pin that takes such a call, and not run.
+@testset "a dotted call with a keyword on each side of the `;` reads the one before it after a step" begin
+    text = quote
+        tick!() = begin
+            n += 1
+            return 2n
+        end
+        read_dotted!() = begin
+            x = shifted.(by=n, tick!(); scale=1.0)
+        end
+    end
+    julia = Core.eval(UpdateSyntax, :(function julia_dotted(n, x)
+        $(text.args...)
+        read_dotted!()
+        (x, n)
+    end))
+    @test Base.invokelatest(julia, 3.0, 0.0) == (12.0, 4.0)
+    state = Core.eval(UpdateSyntax, :(@kernel dotted_order(n, x) = begin
+        $(text.args...)
+    end))
+    s = Base.invokelatest(compile_state_transition, state, :read_dotted!, (; n=3.0, x=0.0); outputs=(:x, :n))
+    @test isapprox_values(values(Base.invokelatest(run!, s)), (12.0, 4.0))
+    native = Base.invokelatest(prepare_julia, s)
+    @test isapprox_values(values(Base.invokelatest(transition!, native)), (12.0, 4.0))
 end
 
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
