@@ -5339,6 +5339,22 @@ end
     result.mu = 0.0
     t.out = sum_of_spread(result)
 end
+# `made` is a name of the state below, and these have a value of their own under it.
+@kernel fill_made!(t, v) = begin
+    made = opaque(v)
+    made.mu = 0.0
+    t.out = sum_of_spread(made)
+end
+@kernel spread_made!(t, v) = begin
+    made = opaque(v)
+    full = (; made..., extra=1.0)
+    t.out = sum_of_spread(full) + full.extra
+end
+@kernel spread_result!(t, v) = begin
+    result = opaque(v)
+    full = (; result..., extra=1.0)
+    t.out = sum_of_spread(full) + full.extra
+end
 @kernel shares_a_name(result, x, out) = begin
     summed(u) = begin
         return spread_of(u)
@@ -5392,6 +5408,23 @@ end
         made = opened(x)
         made.mu = 0.0
         out = made.mu + made.n
+    end
+    filled(u) = begin
+        made = opaque(u)
+        made.mu = 0.0
+        return sum_of_spread(made)
+    end
+    fills_in_method!() = begin
+        out = filled(x)
+    end
+    fills_in_free!() = begin
+        fill_made!(__self__, x)
+    end
+    spreads_in_free!() = begin
+        spread_made!(__self__, x)
+    end
+    spreads_named!() = begin
+        spread_result!(__self__, x)
     end
 end
 @kernel hands_on_stats(stats, x, out) = begin
@@ -7894,12 +7927,24 @@ end))
         @test values(transition!(prepare_julia(s))) == (12.0,)
     end
     @testset "nor is it spread by that example" begin
-        @test_throws "made is not a named tuple whose fields are known here. Say which fields `made` has with `hints`, " *
+        @test_throws "`made` is not a named tuple whose fields are known here. Say which fields `made` has with `hints`, " *
             "as in `hints=(; made=(; field=0.0))`" shared(:spreads_opaque!; bindings)
         s = shared(:spreads_opaque!; bindings, hints=told_fields)
         @test values(run!(s)) == (19.0,)
         @test values(transition!(prepare_julia(s))) == (19.0,)
     end
+    # An example that the author gives with `hints` says the fields of each value of that name, also of one that a method
+    # without `!` or a free update has to itself while the state assigns the name too.
+    @testset "`hints` say the fields of a routine's own value: $update" for (update, expected) in (
+            (:fills_in_method!, 12.0), (:fills_in_free!, 12.0), (:spreads_in_free!, 19.0))
+        s = shared(update; bindings, hints=told_fields)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # No hint can go under the name of an input, so the words advise another name first.
+    @test_throws "`result` is not a named tuple whose fields are known here. Give the value a name that no input has, as in " *
+        "`drawn = f(x)`, also where a method returns it, and give its example by that name, `hints=(; drawn=...)`" shared(
+            :spreads_named!; bindings)
     # A read of the fields alone needs no other field.
     @testset "the fields of such a value are read after a write of one" begin
         s = shared(:parts_of_opaque!; bindings, hints=told_fields)
