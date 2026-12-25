@@ -1,6 +1,6 @@
 # The Python forms of the values that the entry makes (`_nuts_starts`). `added`
 # are the names of the added inputs, which the entry has in one tuple.
-_jax_axis(n, added) = n === :dimension ? "d" : n === :max_depth ? "depth" : n === :tape ? "1 << max_depth" :
+_jax_axis(n, added) = n === :dimension ? "d" : n === :tape ? "1 << max_depth" :
     n isa _ArgumentAxis ? _jax_axis(first(n.of), added) : string(n)
 _jax_axis((name, i)::Pair{Symbol,Int}, added) = "rk_added[$(findfirst(==(name), added) - 1)].shape[$(i - 1)]"
 _jax_start(name::Symbol, added) = String(name)
@@ -91,7 +91,7 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
         taken *= "\n    if not (" * join(sizes, " == ") * "):\n        raise ValueError(" * repr(_one_size_said(graph, of)) * ")"
     end
     # The axes that the builder was told to follow the position or the depth, and those whose size at the builder's
-    # example a field keeps, once `d` and `depth` are known.
+    # example a field keeps, once `d` is known.
     fits = join("\n    if $(_jax_axis(name => i, added)) != $(word === :dimension ? "d" : "max_depth"):" *
         "\n        raise ValueError(" * repr(_axis_said(name, i, word)) * ")" for (name, i, word) in _said_sizes(graph, added))
     fits *= join("\n    if $(_jax_axis(h.input => h.axis, added)) not in ($(join((_jax_axis(a, added) for a in allowed), ", ")),):" *
@@ -100,6 +100,8 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
                 max_depth, divergence_threshold$more):$taken
+    if max_depth < $(first(_NUTS_DEPTHS)) or max_depth > $(last(_NUTS_DEPTHS)):
+        raise ValueError("$_NUTS_DEPTH_REFUSAL")
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
     if gradient.shape != position.shape or gradient.dtype != position.dtype:
@@ -110,9 +112,7 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
         raise ValueError("inverse mass shape differs from the emitted metric")
     zero = jnp.zeros((), dtype=position.dtype)
     counter = jnp.asarray(0)
-    flag = jnp.asarray(False)
-    # JAX traces the read in the leaf loop even when no doubling is allowed.
-    depth = max(1, max_depth)$fits
+    flag = jnp.asarray(False)$fits
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
@@ -123,9 +123,6 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
                 or doubling_draws.ndim != 1 or directions.size < max_depth
                 or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
             raise ValueError("injected momentum or draw tape has the wrong shape")
-        if max_depth == 0:
-            # Empty tapes are valid here. Supply exemplars to the traced loop body.
-            key = (momentum, jnp.zeros((1,), dtype=bool), zero[None], zero[None])
         leaf_key = (key[2], jnp.ones_like(counter))
         doubling_key = zero
     else:

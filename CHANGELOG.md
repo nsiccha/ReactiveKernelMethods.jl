@@ -92,6 +92,12 @@ In the warm-up:
   layer or a step-size rule of the caller's that notes a value which no round
   reads. The emitted JAX module and a chain's state in it grow with the list.
 
+In NUTS:
+
+- **A depth limit of 0 is refused** by every entry that builds a tree.
+- **Low-rank `metric_directions` that are not orthonormal are refused.** A
+  column that is not used is zero, as before.
+
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
@@ -2746,6 +2752,45 @@ the write, and `var` is gone without a word. The same for a spread, as in
   `index` of `stan_windows`, and both are numbers. No free update outside the
   tests assigns a name that is an input of a state which calls it. In the tests
   of 0.1.96 nine states have such an input, and none of them is a named tuple.
+
+### NUTS refuses a depth limit of 0
+
+- **Breaking: `max_depth = 0` is refused** by `reactive_nuts_prototypes`,
+  `nuts_segment_prototypes`, the C++ entries of a transition and of a segment
+  (status 1), `pack_inputs` of an emitted JAX module and `bind_nuts` of
+  `rkm_nuts`. All of these took it up to 0.1.96. The transition then took no
+  step: it stayed where it was and returned `NaN` as its acceptance rate,
+  which a segment that adapts gave on to its step size. The warm-ups and the
+  entry of one leaf refused it already, and DynamicHMC does.
+  - The refusal names the range, `max_depth must be in 1:62`, also for a limit
+    that is too large. `bind_nuts` and the emitted entry of one leaf had no
+    upper limit of their own.
+  - What to change: a depth limit of at least 1. A chain that is not to move
+    needs no transition.
+  - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
+    step-size search, which has no tree.
+
+### Low-rank directions have to be orthonormal
+
+- **Breaking: `metric_directions` that are not orthonormal are refused** by
+  `nuts_segment_prototypes`, `nuts_advance_prototypes` and
+  `nuts_step_size_search_prototypes`, and so by everything that builds with
+  them. The documentation asked for orthonormal columns and nothing checked
+  it. With other columns the momentum has not the covariance that the kinetic
+  energy has, so the chain has another distribution than the target, without
+  an error: one column `(1, 1)` is enough.
+  - A column that is not used is zero, as before.
+  - Rounding is allowed for: the variance of the momentum may be 1 % from the
+    metric's along any of the columns. How much an error of the columns matters
+    depends on `metric_variances`, about that error times the larger of `S`
+    and `1 / S`. With the `Q` of a QR in single precision and variances
+    between 1e-4 and 1e4 the variance is 0.2 % off.
+  - The C++ entries of a segment and of a search ask the same of each call and
+    return status 1. The kernels that another method binds
+    (`nuts_segment_kernel`, `nuts_step_size_search_kernel`,
+    `nuts_advance_kernel`) check the shapes alone, as before.
+  - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
+    these directions.
 
 ## 0.1.96
 
