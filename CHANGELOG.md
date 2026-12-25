@@ -35,7 +35,10 @@ each with what to write. No default of a keyword changes.
   centring cells a call without a frame. A caller who passed `to_model` for a
   prototype that adapts is told that the frame takes its place, in this
   answer and in the one for a missing frame: in 0.1.96 the caller who added
-  `centering=k` met "leave `to_model` out" next.
+  `centering=k` met "leave `to_model` out" next. The answer to `centering`
+  for a prototype that does not adapt makes the same difference: one without
+  centring cells is told that the method takes neither `centering` nor
+  `to_model`, where 0.1.96 tells it `to_model=k.map`.
 - **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
   the package's accumulators, and its manual shows an observer that holds it
   as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
