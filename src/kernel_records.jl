@@ -375,12 +375,14 @@ Base.@nospecializeinfer function _check_tuple_under_condition(s, name::Symbol, d
     isempty(left) && (left = String(name))
     update = _kernel_update(s)
     line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
-    # The line to write reads every field of the value that the name holds, so it is not advised where the build knows
-    # that these are others.
+    # The one value takes another name, and the name named tuples alone. That is built wherever the value is given: before
+    # the condition, inside a loop, in an arm, and in an update that is built once for each of its calls. The name itself
+    # cannot take the named tuple first: inside a loop that line would be refused here as well. The line reads every
+    # field of the value, so it is not advised where the build knows that these are others.
     held, fields = _whole_type(s.source, dest), fieldnames(typeof(value))
     advice = if isnothing(held) || issetequal(fieldnames(held), fields)
-        "Where `$name` has its value before the condition or the loop, write `$name = (; " *
-            "$(join(("$k=$name.$k" for k in fields), ", ")))` there first. Or give the new value a name of its own"
+        "Let `$name` hold named tuples alone: give the one value another name, as `$(name)_made`, and write `$name = (; " *
+            "$(join(("$k=$(name)_made.$k" for k in fields), ", ")))`. Or give the new value a name of its own"
     else
         "Give the new value a name of its own"
     end
