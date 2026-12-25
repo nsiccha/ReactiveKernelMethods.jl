@@ -971,15 +971,17 @@ end
         scale = right - left
     end
     # The names on the left have their shape from lines below, which the build reads after it has asked for the
-    # shape of the named result.
+    # shape of the named result: from `kept`, whose own shape the build has in its second pass alone. The last two
+    # lines read the names in arithmetic. A plain copy, `low = left`, gives `left` the shape of `low` in the first
+    # pass, and the by-place line is then never asked, as in `widen_started!`.
     widen_shaped_below!() = begin
         left, right = widened((; low=low, high=high), scale)
         scale = right - left
         kept = widened((; low=low, high=high), scale)
         left = kept.low
         right = kept.high
-        low = left
-        high = right
+        low = left + 0
+        high = right + 0
     end
     # `left` has a shape and `right` has none.
     widen_one_started!() = begin
@@ -5208,6 +5210,7 @@ end
 @testset "a named tuple written in the argument of a call" begin
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
+    asked_again = Dict{Symbol,Int}()
     @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
             (:gap_plain!, (; scale=5.0), (;)), (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
             # The numbers of `widened` are -1.0 and 5.5. Under one name, each is read by its name. By place, where the
@@ -5215,10 +5218,18 @@ end
             (:widen_under_a_name!, (; scale=6.5), (;)), (:widen_started!, (; scale=6.5), (;)),
             (:widen_shaped_below!, (; scale=6.5, low=-5.5, high=10.0), (;)),
             (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
+        before = ReactiveKernelMethods._LAYOUTS_ASKED_AGAIN[]
         s = build(name, keys(expected); kw...)
+        asked_again[name] = ReactiveKernelMethods._LAYOUTS_ASKED_AGAIN[] - before
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)
     end
+    # Which way each of the two by-place builds takes, by the equations that it asks a second time for the shape of
+    # their result. `widen_started!` asks none: both names have their shape in the first pass, so nothing is asked
+    # of the named result. `widen_shaped_below!` asks two: the by-place line, whose answer under names is kept aside
+    # and passed by, and the line of `kept`, which then gives the names their shape.
+    @test asked_again[:widen_started!] == 0
+    @test asked_again[:widen_shaped_below!] == 2
     # By place, a name on the left without a shape stops the build. The stop names those that have none, as the text
     # has them, and the way out that writes no field of the state.
     way_out = "has its values under the names low, high, and names on the left with a comma between them take values by " *

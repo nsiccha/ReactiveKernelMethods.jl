@@ -2212,7 +2212,7 @@ end
     end
 
     # The builds of this set down to the two leaf steps know every shape in the first pass over their equations,
-    # so no equation is asked again (`_LAYOUTS_ASKED_AGAIN`). The two chains below hold `dual_averaging`. Its
+    # so no equation is asked again (`_LAYOUTS_ASKED_AGAIN`). The three chains below hold `dual_averaging`. Its
     # functions return their numbers under names, and such a result has its shape in the second pass alone. So
     # each of these equations is asked once more there, and no other one. The fixed-metric chain holds also
     # `welford`. Its equation for a sum of outer products has no shape in the first pass and would have one in the
