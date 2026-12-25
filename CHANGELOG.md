@@ -9,6 +9,56 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### A `begin ... end` among the statements of a body
+
+- **Breaking: a `begin ... end` among the statements of a body is read as
+  its statements**, as in Julia, where a block opens no scope. It holds for
+  the body of a definition under `@kernel`, of a method and of a free update,
+  for an arm of an `if` and for the body of a loop, at any depth. A body that
+  is filled with a quoted block arrives so: for Julia's parser
+  `name(x) = $BLOCK` has the block inside the block of the body. Up to
+  0.1.96 three things were looked for among the statements of a body alone.
+  - **The methods of a state.** In `@eval @kernel name(n, x) = $BLOCK`, with
+    a quoted block of methods, the macro found no method. It took the text
+    for a kernel without methods and handed it to `ReactiveKernels.@kernel`
+    as it was, with no word that a state was meant. The round of 0.1.96 met
+    this in a test, as a syntax error about a header, which named neither
+    the block nor this package. The text is a state now, the same one as
+    with its methods in the body. Whether ReactiveKernels built any text of
+    this form as a kernel is not known; one that it did build is a state
+    now, and is written with `ReactiveKernels.@kernel` to stay a kernel.
+  - **A method beside the methods of the body.** Where one method stood in
+    the body and another in a block, the one in the block was read as an
+    equation, and the definition stopped with "expected a quantity name or
+    tuple, got" and its header. It is a method of the state now. Equations
+    in a block were read as equations before, where the body had a method.
+  - **The value of a method. This is what changes for a text that was
+    built.** A method whose body ended in a block had no result, also where
+    the block's last expression is a value, as `a - k * b` in
+    `gap(k) = $BLOCK`. It now returns the block's last expression where a
+    body without the block returns its last expression. **What to change:**
+    a method that is to return nothing ends in an assignment, or in
+    `return`.
+  - A method without `!` whose last `if` has an arm that ends in a block was
+    refused with "returns a value on some paths only". It is read as the
+    text without the block.
+  - `if c; return a; end` at the end of a block, with statements after the
+    block, was read with a mark that the `return` sets. It is read as the
+    text without the block is, with those statements as the other arm.
+  - No text of this package or of PreWarmupHMC writes a `begin ... end` as
+    a statement. One test text of this package gets blocks there by
+    interpolation, the free update `by_update!` in `test/random_draws.jl`;
+    the macro gives the same code for it as in 0.1.96, and for each of the
+    1003 texts in `src`, `ext` and `test` that hold no interpolation.
+  - **Not looked for, as before:** a method under an `if`, in a `let`, in a
+    loop or behind a macro. A docstring is such a macro: a string in the
+    line before a method makes the two one statement. Where it is the only
+    method of the body, the text is still handed to `ReactiveKernels.@kernel`
+    without a word; beside another method the definition stops, and its
+    words do not say that a method stands in the body.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

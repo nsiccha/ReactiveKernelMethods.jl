@@ -2764,6 +2764,12 @@ A state is no kernel object of ReactiveKernels. Write a kernel object whose
 inner methods are its endpoints with `ReactiveKernels.@kernel`. Where a state
 is called as a function, or given to `PureKernel`, `invoke_kernel` or
 `bindings`, the error says so.
+
+A `begin ... end` among the statements of a body is read as its statements,
+as in Julia, where a block opens no scope. A method or an equation in one
+stands in the body, and a method whose body ends in one has the value of the
+block's last expression. A body that is filled with a quoted block of
+methods, as in `@eval @kernel name(x) = \$BLOCK`, defines a state.
 """
 macro kernel(given)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
@@ -2797,7 +2803,8 @@ macro kernel(given)
         said(x) = x isa ArgumentError ? x.msg : x isa Exception ? sprint(showerror,x) : x
         return esc(Expr(:(=), name, _kr_call(:_kernel_readings,said(plain),said(layered))))
     end
-    parts = Meta.isexpr(body,:block) ? body.args : Any[body]
+    # A method or an equation in a `begin ... end` of the body stands in the body (`_statements`).
+    parts = _statements(body)
     # `state.routine(...) = ...` replaces that routine of the method the state is
     # given to as a layer (kernel_extensions.jl).
     replaces = Pair{Symbol,Symbol}[]

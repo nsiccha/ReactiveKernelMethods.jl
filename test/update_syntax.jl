@@ -5060,6 +5060,127 @@ end
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end
 
+# ---- a `begin ... end` among the statements of a body ----------------------------------------------------------
+# A block opens no scope in Julia, so a text means the same with a `begin ... end` around some of its statements and
+# without it. A body that is filled with a quoted block arrives with the block inside the block of the body: that is
+# what Julia's parser gives for `name(n, x) = $BLOCK`. Up to 0.1.96 the macro looked for a state's methods among the
+# statements of the body alone. In `= $BLOCK` it found none, took the text for a kernel without methods and handed it
+# to `ReactiveKernels.@kernel` as it was. The round of 0.1.96 stopped so on `argument_order`, with an error of Julia's
+# about a header. The two states below are defined here and not in the module above, each by itself: a text that the
+# macro does not take then costs this set its tests and not the file its load.
+defined_alone(text) = try
+    Core.eval(UpdateSyntax, text)
+catch err
+    err isa LoadError ? err.error : err
+end
+# The methods of `argument_order`, as one block that is the body.
+ORDER_BLOCK_STATE = defined_alone(:(@kernel argument_order_in_a_block(n, x) = $(UpdateSyntax.ORDER)))
+# A method whose body is one block has the value of the block's last expression, with `!` and without.
+GAP_BLOCK = quote
+    a - k * b
+end
+GROW_BLOCK = quote
+    a += d
+    2a
+end
+VALUE_BLOCKS_STATE = defined_alone(:(@kernel values_in_blocks(a, b) = begin
+    gap(k) = $GAP_BLOCK
+    grow!(d) = $GROW_BLOCK
+    value!() = begin
+        a = gap(2.0)
+    end
+    grown!() = begin
+        b = grow!(1.0)
+    end
+end))
+
+@testset "a `begin ... end` among the statements of a body is read as its statements" begin
+    S = UpdateSyntax
+    at = LineNumberNode(1, :text)
+    # The macro's code for a state with this body, without the numbers of the names that the macro makes. The two
+    # texts of a pair are put together from the same statements, so they have the same lines.
+    code(body) = replace(string(Base.remove_linenums!(macroexpand(S, Expr(:macrocall, Symbol("@kernel"), at,
+        Expr(:(=), :(in_blocks(n, x)), body)); recursive=false))), r"#\d+" => "")
+    # What Julia's parser gives for `name(...) = $BLOCK`: the block inside the block of the body.
+    filled(block) = Expr(:block, at, block)
+    # The statements of the blocks one after the other, with no block around them.
+    plainly(blocks...) = Expr(:block, (a for b in blocks for a in b.args)...)
+    # A state with one method.
+    method(signature, body) = Expr(:block, at, Expr(:(=), signature, body))
+    two_methods = quote
+        tick!() = begin
+            n += 1
+            return 2n
+        end
+        weigh!(a; k) = begin
+            x = a + 10k
+        end
+    end
+    equations = quote
+        twice = 2n
+        half = n / 2
+    end
+    replacing = quote
+        other.turn!() = begin
+            n += 2
+        end
+    end
+    counted = quote
+        n += 1
+        2n
+    end
+    leave = quote
+        if n > 3
+            return 0.0
+        end
+    end
+    after = quote
+        n += 1
+        return 1.0 * n
+    end
+    value = quote
+        t = 2n
+        t + 1
+    end
+    last_if(arm) = Expr(:block, at, Expr(:if, :(n > 1), arm, Expr(:block, at, 0.0)))
+    # The fourth pair gave the same code up to 0.1.96 too: equations were read through a block already, where the
+    # body had a method. Every other pair differed, or its text with the block was refused.
+    @testset "$place" for (place, with, without) in (
+            ("the body is one block of methods, as `= \$BLOCK` gives it", filled(two_methods), plainly(two_methods)),
+            ("equations in the body, the methods in a block",
+                Expr(:block, equations.args..., two_methods), plainly(equations, two_methods)),
+            ("a method in the body, another in a block",
+                Expr(:block, two_methods.args[1:2]..., Expr(:block, two_methods.args[3:4]...)), plainly(two_methods)),
+            ("the methods in the body, the equations in a block",
+                Expr(:block, equations, two_methods.args...), plainly(equations, two_methods)),
+            ("a block in a block",
+                filled(Expr(:block, equations, Expr(:block, two_methods))), plainly(equations, two_methods)),
+            ("a routine in place of another state's, in a block",
+                Expr(:block, two_methods.args..., replacing), plainly(two_methods, replacing)),
+            ("the body of a method is one block, whose last expression is the method's value",
+                method(:(tick!()), filled(counted)), method(:(tick!()), counted)),
+            ("a `return` under an `if` ends a block, and statements follow the block",
+                method(:(go!()), Expr(:block, at, leave, after.args...)), method(:(go!()), plainly(leave, after))),
+            ("a block ends an arm of the last `if`",
+                method(:(pick()), last_if(filled(value))), method(:(pick()), last_if(value))))
+        @test code(with) == code(without)
+    end
+    # Built and run. `argument_order_in_a_block` has the methods of `argument_order`, and `update!` gives what Julia
+    # gives (`julia_order`). `gap` and `grow!` return the last expression of their block: `a - k * b`, and `2a`
+    # after `a += d`.
+    @test ORDER_BLOCK_STATE isa ReactiveKernelMethods._KernelState
+    @test VALUE_BLOCKS_STATE isa ReactiveKernelMethods._KernelState
+    @test keys(ORDER_BLOCK_STATE.methods) == keys(S.argument_order.methods)
+    @testset "$update" for (state, update, inputs, outputs, expected) in (
+            (ORDER_BLOCK_STATE, :update!, (; n=0.0, x=0.0), (:x, :n), S.julia_order(:update!, 0.0, 0.0)),
+            (VALUE_BLOCKS_STATE, :value!, (; a=1.0, b=0.25), (:a,), (0.5,)),
+            (VALUE_BLOCKS_STATE, :grown!, (; a=1.0, b=0.25), (:a, :b), (2.0, 4.0)))
+        s = compile_state_transition(state, update, inputs; outputs)
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+end
+
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
     # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.

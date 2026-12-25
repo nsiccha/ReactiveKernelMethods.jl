@@ -53,7 +53,19 @@ const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
 _strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
     _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
-_statements(x) = Meta.isexpr(x, :block) ? copy(x.args) : Any[x]
+# The statements of a body, of an arm or of a loop. A `begin ... end` that stands among them is read as its own
+# statements in its place, at any depth: a block opens no scope in Julia, so the text means the same with it and
+# without it. A body that is filled with a quoted block, as in `@eval @kernel name(x) = $BLOCK`, arrives with the
+# block inside the block of the body. Whoever looks for something among the statements of a body asks here: the
+# methods and the equations of a state (`@kernel`), the last expression that is a method's value (`_implicit_return`),
+# and what follows a `return` under an `if` (`_lower_statements!`). A block without a statement stays as it is.
+_statements(x) = Meta.isexpr(x, :block) ? _open_blocks!(Any[], x.args) : Any[x]
+function _open_blocks!(out, xs)
+    for x in xs
+        Meta.isexpr(x, :block) && any(a -> !(a isa LineNumberNode), x.args) ? _open_blocks!(out, x.args) : push!(out, x)
+    end
+    out
+end
 _block(xs) = Expr(:block, xs...)
 
 const _COPIES = (:copy!, :copy!!, :copyto!)
