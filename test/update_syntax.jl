@@ -5388,6 +5388,154 @@ end
         out = peeks_part()
     end
 end
+# Updates that copy onto the whole of an argument, and methods without `!` that write one. The build does not know what
+# `made` holds where they are called. It can ask `moments_of`. The functions of `bindings` it cannot ask: `opaque`
+# returns a named tuple, `shifted` an array and `counted` a number.
+@kernel copies_onto(stats, v, x, y, out) = begin
+    onto!(r, other) = begin
+        copy!(r, other)
+        out = r.mu
+    end
+    onto_default!(other; r=made) = begin
+        copy!(r, other)
+        out = r.mu
+    end
+    pass_on!(a, b) = begin
+        onto!(a, b)
+        out += a.mu
+    end
+    onto_array!(r, other) = begin
+        copy!(r, other)
+        out = sum(r)
+    end
+    refresh!(other; r=made) = begin
+        copy!(r, other)
+    end
+    keeps_told!(a, b) = begin
+        refresh!(b)
+        out = a.mu
+    end
+    peeks_refresh(b) = begin
+        refresh!(b)
+        return made.mu
+    end
+    doubled!(r) = begin
+        r = 2 * r
+        out = r
+    end
+    peeks_default(; r=made) = begin
+        r.mu = 0.0
+        return r.mu
+    end
+    peeks_given(r) = begin
+        r.mu = 0.0
+        return r.mu
+    end
+    copies_default(other; r=made) = begin
+        copy!(r, other)
+        return r.mu
+    end
+    given!() = begin
+        made = moments_of(x)
+        spare = moments_of(y)
+        onto!(made, spare)
+        out += made.mu
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        spare = moments_of(y)
+        onto_default!(spare)
+        out += made.mu
+    end
+    passed!() = begin
+        made = moments_of(x)
+        spare = moments_of(y)
+        pass_on!(made, spare)
+        out += made.mu
+    end
+    kept!() = begin
+        made = moments_of(x)
+        spare = moments_of(y)
+        keeps_told!(made, spare)
+    end
+    peek_refresh!() = begin
+        made = moments_of(x)
+        spare = moments_of(y)
+        out = peeks_refresh(spare)
+    end
+    literal!() = begin
+        made = moments_of(x)
+        onto!(made, (; mu=5.0, n=6.0))
+        out += made.mu
+    end
+    from_made!() = begin
+        made = moments_of(x)
+        copy!(stats, made)
+        out = stats.mu + stats.n
+    end
+    opaque_given!() = begin
+        made = opaque(x)
+        spare = moments_of(y)
+        onto!(made, spare)
+        out += made.mu
+    end
+    opaque_left_out!() = begin
+        made = opaque(x)
+        spare = moments_of(y)
+        onto_default!(spare)
+        out += made.mu
+    end
+    opaque_literal!() = begin
+        made = opaque(x)
+        onto!(made, (; mu=4.0, n=2.0))
+        out += made.mu
+    end
+    opaque_both!() = begin
+        made = opaque(x)
+        spare = opaque(y)
+        onto!(made, spare)
+        out += made.mu
+    end
+    call_made!() = begin
+        spare = moments_of(y)
+        onto!(opaque(x), spare)
+    end
+    arrays!() = begin
+        made = v .+ x
+        spare = v .* x
+        onto_array!(made, spare)
+        out += sum(made)
+    end
+    arrays_later!() = begin
+        made = shifted(v, x)
+        onto_array!(made, v)
+        out += sum(made)
+    end
+    arrays_unshaped!() = begin
+        made = shifted(v, x)
+        spare = shifted(v, y)
+        onto_array!(made, spare)
+        out += sum(made)
+    end
+    number!() = begin
+        size_made = counted(x)
+        doubled!(size_made)
+        out += size_made
+    end
+    peek_default!() = begin
+        made = moments_of(x)
+        out = peeks_default()
+    end
+    peek_given!() = begin
+        made = moments_of(x)
+        out = peeks_given(made)
+    end
+    copy_default!() = begin
+        made = moments_of(x)
+        spare = moments_of(y)
+        out = copies_default(spare)
+    end
+end
 # A value that has the name of an input, which is a named tuple with fewer fields: the build calls what `summed` and
 # `opened` return `result`. The build can ask `spread_of` for its fields. `opaque` is a function of `bindings`, which it
 # cannot ask. The two free updates give the name of the input to a value of their own.
@@ -6127,6 +6275,32 @@ end
     s.stats.mu += 1.0
     after = s.centre
     return before, after
+end
+# A free update that the build enters copies a written named tuple onto a value of unknown fields, in an update that it
+# calls. `opaque` is a function of `bindings`.
+@kernel onto_point!(s, r, other) = begin
+    copy!(r, other)
+    s.stats.mu = r.mu
+end
+@kernel onto_point_by_field!(s, r, other) = begin
+    r.mu = other.mu
+    r.n = other.n
+    s.stats.mu = r.mu
+end
+@kernel refill_point!(s, v) = begin
+    made = moments_of(v)
+    onto_point!(s, made, (; mu=5.0, n=6.0))
+    s.stats.n = made.n
+end
+@kernel refill_opaque!(s, v) = begin
+    made = opaque(v)
+    onto_point!(s, made, (; mu=5.0, n=6.0))
+    s.stats.n = made.n
+end
+@kernel refill_by_field!(s, v) = begin
+    made = opaque(v)
+    onto_point_by_field!(s, made, (; mu=5.0, n=6.0))
+    s.stats.n = made.n
 end
 # The write two dots deep is asked as the write one dot deep is: `centring` of `centre` is fixed by its
 # equation where `prior` is `nothing`.
@@ -7997,6 +8171,86 @@ end))
     @testset "a method without `!` writes no part by an update that it calls" for kw in ((;), nest)
         @test_throws "the method `peeks_part` writes `nest" nesting(:peeked_part!; kw...)
     end
+    # `copy!(r, other)` gives a named tuple the fields of another one, and the caller's is written, whether the build
+    # knows its fields by `hints` or by asking `moments_of`. `made` is `(; mu=2.0, n=1.0)` before the call, and takes the
+    # `mu` of `spare`, which is 4.0, or the 5.0 of the call. Plain Julia has no `copy!` for a named tuple. By reading its
+    # source, 0.1.96 wrote a copy in the first three without `hints`, and `made.mu` was 2.0 after the call.
+    copying(update; kw...) = compile_state_transition(S.copies_onto, update,
+        (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, y=2.0, out=0.0); outputs=(:out,), bindings=(;
+            opaque=u -> (; mu=2 * u, n=u), shifted=(a, u) -> a .+ u, counted=u -> 3 * u), kw...)
+    both = (; hints=(; made=(; mu=0.0, n=0.0), spare=(; mu=0.0, n=0.0)))
+    @testset "`copy!` onto an argument writes the caller's named tuple: $update" for (update, expected, hinted) in (
+            (:given!, 8.0, both), (:left_out!, 8.0, both), (:passed!, 12.0, both), (:literal!, 10.0, known),
+            (:from_made!, 3.0, known),
+            # `refresh!` writes `made`, and `a` is what the update was told of it before.
+            (:kept!, 2.0, both)), kw in ((;), hinted)
+        s = copying(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # What a function of `bindings` returns the build cannot ask. The end of the build knows by `spare` that `made` is a
+    # named tuple, and refuses the copy that the update would have written. `hints` builds the text.
+    @testset "`copy!` onto a named tuple that the build cannot ask is refused, and built with `hints`: $update" for update in
+            (:opaque_given!, :opaque_left_out!)
+        name = update === :opaque_given! ? "onto!" : "onto_default!"
+        @test_throws "`$name` copies another value onto its argument `r`, which was told `made`. The build finds only at its " *
+            "end that this is a named tuple, with the fields (:mu, :n), so `r` would be a copy, and the caller's value " *
+            "would stay as it is. Say which fields `made` has with `hints`, as in `hints=(; made=(; field=0.0))`" copying(update)
+        s = copying(update; known...)
+        @test values(run!(s)) == (8.0,)
+        @test values(transition!(prepare_julia(s))) == (8.0,)
+    end
+    @testset "`copy!` of a written named tuple onto such a value is refused, and built with `hints`" begin
+        @test_throws "`copy!(r, other)` in `onto!` copies between a named tuple with the fields (:mu, :n) and one value, of " *
+            "which the build knows no fields. Say which fields `made` has with `hints`, as in `hints=(; made=(; " *
+            "field=0.0))`, or assign the fields one by one, as in `r.mu = other.mu`" copying(:opaque_literal!)
+        s = copying(:opaque_literal!; known...)
+        @test values(run!(s)) == (8.0,)
+        @test values(transition!(prepare_julia(s))) == (8.0,)
+    end
+    # The same where the build enters by a free update, and the two forms that the words advise.
+    refilling(update; kw...) = compile_state_transition(S.mean_point, update, (; stats=(; mu=1.0, n=3.0), v=1.0);
+        outputs=(:stats,), bindings=(; opaque=u -> (; mu=2 * u, n=u)), kw...)
+    @testset "`copy!` onto a value of unknown fields in a free update: $update" for (update, kw) in (
+            (S.refill_point!, (;)), (S.refill_opaque!, known), (S.refill_by_field!, (;)))
+        s = refilling(update; kw...)
+        @test isapprox_values(values(run!(s)), ((; mu=5.0, n=6.0),))
+        @test isapprox_values(values(transition!(prepare_julia(s))), ((; mu=5.0, n=6.0),))
+    end
+    @test_throws "copies between a named tuple with the fields (:mu, :n) and one value, of which the build knows no " *
+        "fields" refilling(S.refill_opaque!)
+    # Without a shape for either value the end of the build refuses the text in its older words.
+    @testset "`copy!` between two values without a shape: $update" for update in (:opaque_both!, :arrays_unshaped!)
+        @test_throws "cannot infer sampler layout" copying(update)
+        hints = update === :opaque_both! ? both.hints : (; made=[0.0, 0.0], spare=[0.0, 0.0])
+        s = copying(update; hints)
+        expected = update === :opaque_both! ? 8.0 : 12.0
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # Nobody else holds what the call itself made.
+    @testset "`copy!` onto what the call made" begin
+        s = copying(:call_made!)
+        @test values(run!(s)) == (4.0,)
+        @test values(transition!(prepare_julia(s))) == (4.0,)
+    end
+    # An update has a copy of an array or a number that it is told, with `hints` and without: `made` stays `[2.0, 3.0]`,
+    # and `size_made` stays 3.0. Plain Julia's `copy!` writes the caller's array, and `r = 2 * r` no caller's number.
+    @testset "an update writes its copy of an array and of a number: $update" for (update, hints, expected) in (
+            (:arrays!, (; made=[0.0, 0.0]), 8.0), (:arrays_later!, (; made=[0.0, 0.0]), 8.0), (:number!, (; size_made=0.0), 9.0)),
+            kw in ((;), (; hints))
+        s = copying(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # A method without `!` changes nothing that it is given, and nothing that the default of an argument names.
+    @testset "a method without `!` writes no named tuple by its argument: $name" for (update, name, hinted) in (
+            (:peek_default!, "peeks_default", known), (:peek_given!, "peeks_given", known),
+            (:copy_default!, "copies_default", both), (:peek_refresh!, "peeks_refresh", both)), kw in ((;), hinted)
+        @test_throws "the method `$name` writes " copying(update; kw...)
+    end
+    @test_throws "the method `peeks_default` writes `made`, which its argument `r` names by default. A method without `!` " *
+        "assigns names of its own" copying(:peek_default!)
     # A number that a default names stays as it was: the update has a copy. `out` is 2 * 3 + 3.
     @testset "a number given to such an argument changes the update's copy" begin
         s = compile_state_transition(S.resets_left_out, :twice!, (; x=1.0, out=0.0); outputs=(:out,))
