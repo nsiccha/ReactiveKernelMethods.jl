@@ -2299,6 +2299,12 @@ this file. An entry that breaks something a dependant relies on says
   method as it was written before the change. They are written again, and
   `test/orchestration_stored.jl` now compares them with what the package
   writes.
+- The join of NUTS by DynamicHMC's and by Stan's rule names the result of its
+  turn tests `turned`, where 0.1.94 named it `uturn` (commit `0f55b05`, which
+  is in 0.1.95; its entry does not say so). Neither name is an input or an
+  output of the stored leaf step `nuts_advance`: it is a value that the method
+  computes on its way. Code meets the change only where it reads that value by
+  its name.
 
 ## 0.1.95
 
