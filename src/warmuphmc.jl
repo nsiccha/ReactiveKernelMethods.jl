@@ -1122,7 +1122,7 @@ Base.@nospecializeinfer function _warmup_target(@nospecialize(target), ::Type{T}
     declared == types && return target
     for name in names
         P = declared isa NamedTuple && haskey(declared, name) ? declared[name] :
-            spec isa ReactiveKernels.KernelSpec && haskey(getfield(spec, :ports), name) ? _port_type(getfield(spec, :ports)[name]) : Any
+            spec isa ReactiveKernels.KernelSpec && haskey(spec.ports, name) ? _port_type(spec.ports[name]) : Any
         V <: P || throw(ArgumentError("a kernel given as `value_and_gradient` declares its input `$name` as $P, " *
             "and a chain of this prototype gives it a $V"))
     end

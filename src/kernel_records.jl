@@ -487,7 +487,7 @@ end
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
     ctx = s.source
-    have = getfield(spec, :have_names)
+    have = spec.have_names
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
     actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))
