@@ -151,8 +151,7 @@ def lane_inputs(shared=None):
 
 # A round's loops (its evaluations and NUTS's subtree merges) run as CUDA graphs
 # with conditional nodes instead of host-driven loops: without them the host
-# waits on the device at every loop test, and the GPU idled about 60% of a round
-# of the pretest model (80 lanes, 1,205 coordinates).
+# waits on the device at every loop test.
 COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
                    "xla_gpu_graph_min_graph_size": 1}
 
@@ -360,8 +359,7 @@ class LaneExecutables:
         return states
 
 
-# Lanes whose between-rounds step runs together: one compilation, and a group
-# costs about what one lane does on a GPU.
+# Lanes whose between-rounds step runs together, in one compiled call.
 BETWEEN = 8
 
 # A checkpoint copies every lane's state to the host and writes it. After a

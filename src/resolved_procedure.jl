@@ -22,9 +22,10 @@ end
 # The name each name of a program has in its procedure. A plain identifier is
 # kept. Any other name (`#turns_70_result`) is spelled `v_` and its word
 # characters, and numbered while that is a name already. So a spelled name is
-# never a name of the program, and no two names share one.
-function _procedure_names(names)
-    spelled = Dict{Symbol,Symbol}(n => n for n in names if _plain_name(n))
+# never a name of the program, and no two names share one. The names `reserved`
+# are the caller's own, and are spelled so too.
+function _procedure_names(names; reserved=())
+    spelled = Dict{Symbol,Symbol}(n => n for n in names if _plain_name(n) && n ∉ reserved)
     taken = Set{Symbol}(values(spelled))
     for n in names
         haskey(spelled, n) && continue
@@ -675,7 +676,9 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     prototypes = merge(implicit, prototypes)
     named = Symbol[q.name for q in graph.quantities]
     append!(named, _julia_names(output_names))
-    names, taken = _procedure_names(unique!(named))
+    # The one result of a kernel is `result`, so no port of it is. A field of that result can have the name.
+    reserved = entry === :resolved_kernel && :result in program.inputs ? (:result,) : ()
+    names, taken = _procedure_names(unique!(named); reserved)
     b = _ProcedureBuilder(entry, graph, prototypes, bindings, open, hints, names, taken,
         Dict{Any,Procedures.Callee}(), Dict{Any,Procedures.Callee}(), Dict{Symbol,Procedures.External}(),
         Dict{Int,Procedures.Callee}(), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Type}())
@@ -688,7 +691,8 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     head = _procedure_conditions(b, program)
     body = prepend!(_procedure_steps(b, program.body), head)
     procedure = Procedures.Procedure(name; inputs, outputs=_procedure_name(b, outputs),
-        output_names=_procedure_name(b, output_names), body, types=_procedure_types!(b, program, body))
+        output_names=Symbol[n in reserved ? n : names[n] for n in _julia_names(output_names)], body,
+        types=_procedure_types!(b, program, body))
     (; procedure, names)
 end
 

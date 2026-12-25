@@ -103,11 +103,16 @@ function _entry_index(program::ResolvedMethod, name::Symbol)
 end
 
 # Compiler-owned Boolean slots never become authored graph quantities or public
-# inputs. Only the resolved storage/emission views include them.
+# inputs. Only the resolved storage/emission views include them. The view keeps
+# the lengths that the method's graph keeps (`_KeptLength`) and not its second
+# producers (`seconds`). An instruction attached to the view is asked what one
+# attached to the method's graph is, with one difference: a `Supply` of a name
+# on the way of a length, which the method's graph takes, is refused over the
+# view. Nothing makes a `MethodSpec` over the view.
 function _resolved_storage_graph(program::ResolvedMethod)
     isempty(program.cache_flags) && return program.graph
     MethodGraph([program.graph.quantities; Quantity.(collect(program.cache_flags))];
-        implicit=program.graph.implicit)
+        implicit=program.graph.implicit, lengths=program.graph.lengths)
 end
 
 # The call an instruction makes. A `ResolvedCompute` calls its quantity's
@@ -285,8 +290,10 @@ In a method of a state, the author's word that `statements` change no result
 of the method when `condition` is false: skipping them only saves work.
 
 - Compiled Julia (`prepare_julia`) tests the condition and skips the statements.
-- Emitted JAX does not test it and runs the statements always. A branch there
-  costs more than these statements, above all with many chains.
+- Emitted JAX does not test it and runs the statements always. Under
+  `jax.vmap` a branch computes both of its sides where every chain has its own
+  condition, so a test would save nothing there. The emitted text is the same
+  for one chain and for many.
 - C, C++ and WebAssembly run the statements always as well.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
   rule the model), or that write what its value depends on, are the

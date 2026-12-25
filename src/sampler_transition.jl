@@ -104,9 +104,9 @@ cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes;
 
 _sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
-    outputs = Tuple(spec.want_names)
+    outputs = Tuple(getfield(spec, :want_names))
     want = length(outputs) == 1 ? only(outputs) : outputs
-    PureKernel(spec; have=Tuple(spec.have_names), want)
+    PureKernel(spec; have=Tuple(getfield(spec, :have_names)), want)
 end
 function _sampler_binding(name, f)
     f isa _KernelState && _state_as_kernel(f, "`bindings` gives `$name` a state, and takes a function or a kernel there")

@@ -39,7 +39,7 @@ Use physical input values as shape and type exemplars. Supply an exemplar in
 """
 function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Quantity[], groups=(;))
     s = MethodSource((;); quantities,groups)
-    s.layouts = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[])
+    s.layouts = _SourceLayouts()
     for (n,value) in pairs(inputs)
         push!(s.entries, _source_slot(s,n))
         _record_layout!(s,n,value)
@@ -52,12 +52,13 @@ end
 # `bodies` are the instructions of the methods built from `s`. They say which
 # sizes that decided a branch are sizes of the entries (`_entry_conditions`),
 # and whether a bank's length is a number that every run has as the example has
-# it (`_check_bank_lengths`).
+# it (`_check_bank_lengths`). The graph keeps what that check found, for an instruction that is attached to it
+# later (`_check_kept_lengths`).
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
-    _check_bank_lengths(s, bodies)
+    lengths = _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
-        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
+        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths, unassigned=s.build.unassigned)
 end
 
 function _source_slot(s, n::Symbol)
@@ -121,11 +122,11 @@ Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::Pure
     any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,), whole), (deps..., outputs...)) || out in deps, outputs) &&
         return nothing
     spec, types = getfield(kernel, :spec), getfield(kernel, :types)
-    given = Dict(_field_id(spec, spec.ports[h]) => i for (i, h) in enumerate(have))
+    given = Dict(_field_id(spec, getfield(spec, :ports)[h]) => i for (i, h) in enumerate(have))
     parts = MethodInstruction[]
     for (out, w) in zip(outputs, want)
-        id = _field_id(spec, spec.ports[w])
-        producers = [r for r in spec.graph.recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
+        id = _field_id(spec, getfield(spec, :ports)[w])
+        producers = [r for r in getfield(spec, :graph).recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
         length(producers) == 1 && !haskey(given, id) || return nothing
         recipe = only(producers)
         reads = sort!(unique!([get(given, _field_id(spec, v), 0) for v in recipe.inputs]))
@@ -197,7 +198,7 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
     if !isnothing(s.layouts)
         for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))
-            _layout_rule!(only,s,(input,),(out,))
+            _layout_rule!(_layout_back,s,(input,),(out,))
         end
     else
         # A source of types alone, as the first pass over a free update has: the copy of a named tuple has its type, so
@@ -452,7 +453,7 @@ end
 end
 
 function _source_literal(s,n,value)
-    isnothing(s.layouts) || _record_layout!(s,n,value)
+    isnothing(s.layouts) || _hand_example!(s,n,Returns(value))
     SetValue(_source_slot(s,n),value)
 end
 function _source_index(s,n,count)
@@ -472,6 +473,6 @@ function _source_predicate(s, guard=false)
     n=Symbol(guard ? "#only_saves_work" : "#condition",count(k -> _is_guard(k) == guard,keys(s.predicates))+1)
     s.predicates[n]=false
     s.types[n]=Bool
-    isnothing(s.layouts) || _record_layout!(s,n,false)
+    isnothing(s.layouts) || _hand_example!(s,n,Returns(false))
     n
 end

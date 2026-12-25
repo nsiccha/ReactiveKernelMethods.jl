@@ -89,6 +89,8 @@ struct MethodSpec
     body::MethodInstruction
     function MethodSpec(graph, body)
         _validate(graph, body)
+        # Over the graph of a built method, `body` writes a length only as the build saw it written.
+        graph isa MethodGraph && _check_kept_lengths(graph, body, :spec)
         new(graph, body)
     end
 end
