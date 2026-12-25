@@ -152,7 +152,7 @@ const RK_PRIVATE = Dict(
     :_KernelSourceOp => 1, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_constructor_closure => 1, :_jax_identifier => 4,
     :_jax_param_name => 1, :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
-    :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
+    :_recipe_source_names => 4, :_source_captures => 2, :_source_record => 2, :_stable_generated_name => 1,
     :kernel_sourceop_form => 4,
 )
 
@@ -184,8 +184,8 @@ const RK_FIELD_READS = Dict(
     "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
     # `_kernel_equations`, which asks a kernel that an equation calls for its
     # equations: KernelSpec, PreparedKernel (plan) and _KernelSignatureCallable
-    # (target). `_asked_module` reads the module of _KernelSourceOp (mod).
-    "src/kernel_static.jl" => [:graph => 1, :have_names => 1, :mod => 1, :plan => 1, :ports => 1, :target => 1,
+    # (target). `_asked_module` and `_without_macros` read the module of _KernelSourceOp (mod).
+    "src/kernel_static.jl" => [:graph => 1, :have_names => 1, :mod => 2, :plan => 1, :ports => 1, :target => 1,
         :want_names => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call

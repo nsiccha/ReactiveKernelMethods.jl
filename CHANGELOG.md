@@ -334,18 +334,27 @@ this file. An entry that breaks something a dependant relies on says
     where the call stands in an arm, in a function or in another kernel. The
     refusal names the kernel that the method calls. The build has no example
     of a cell of a `plate` in such a kernel, so a comparison there is refused.
-  - `a .=== b` and `map(===, a, b)` compare entries, and are built where both
-    have numbers for entries. `(v,) .=== (w,)` with arrays is refused.
+    A name that the block around the text binds, as `same` in
+    `let same = k; @kernel ...; end` or an argument of the function that holds
+    the text, goes before one of the module, as in Julia.
+  - `a .=== b` compares entries, and so does `map(===, a, b)` in a kernel
+    without methods. They are built where both have numbers for entries.
+    `(v,) .=== (w,)` with arrays is refused.
   - Where a text hands `===` or a kernel that compares on by its name, as in
     `mapreduce(k, +, (v,), (w,))`, `Base.Fix2(===, w)` or `f = k`, the build
     does not know what it is given there, and refuses the text for numbers
-    too. Write the comparison with its two sides, or the call of `k` with its
+    too. So it does for a kernel that compares and is taken out of an array, a
+    dictionary, a `Ref` or a tuple by its place, as in `kernels[1](v, w)`.
+    Write the comparison with its two sides, or call `k` by its name, with its
     arguments. `map` and the other functions named above are asked with the
     entries that they hand on.
+  - What a macro stands for in a kernel without methods is asked like the text
+    around it.
   - The check does not reach into a Julia function, of which the build has no
-    text. The arrays that it is given are the method's copies, so where it
-    asks whether two of them are one object, its answer can be another than
-    in Julia.
+    text, nor into a kernel that a Julia function returns, as in
+    `pick(1)(v, w)`. The arrays that it is given are the method's copies, so
+    where it asks whether two of them are one object, its answer can be
+    another than in Julia.
   - The check needs an example of both sides. The first of the two builds of
     an update that is defined outside a state has types alone and is silent:
     it only finds the fields that the update reads and is never run, and the

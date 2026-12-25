@@ -183,11 +183,11 @@ _with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
     x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
-        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), place)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
-        _called_identities!(s,expressions,ports,names,author)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author),
+        _called_identities!(s,expressions,ports,names,place)
+        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place.author),
             s,_source_names(s,dest),names)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
@@ -251,16 +251,29 @@ function _src_globals!(used, x)
     x.head === :generator && union!(used, _generator_names(x))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
-        while Meta.isexpr(f, :.)
-            f = first(f.args)
-        end
-        f isa Symbol && push!(used, f)
+        _src_head_names!(used, f)
         if f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3
             op = x.args[2]
             op isa Symbol && push!(used, op)
         end
     end
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
+end
+
+# The names in the head of a call: `f`, the `M` of `M.f(a)` and the `kernels` of `kernels[1](a)`.
+_src_head_names!(used, @nospecialize(f)) = f isa Symbol ? push!(used, f) :
+    f isa Expr && !_src_splice(f) && f.head !== :quote ? foreach(a -> _src_head_names!(used, a), f.args) : nothing
+
+# The code that tells the build where the text `x` stands (`_TextPlace`): its module `author`, and of each name that a
+# call in `x` calls what the block around the text gives it. `Expr(:islocal, f)` is Julia's own answer whether a block
+# binds `f`, and is known where the code is lowered.
+function _src_place(x, author)
+    used = Set{Symbol}()
+    _src_globals!(used, x)
+    names = sort!(unique!(Symbol[_kr_undotted(f) for f in used]))
+    held = (Expr(:if, Expr(:islocal,f), Expr(:if, Expr(:isdefined,f), f, _src_ref(:_unknown_layout)), _src_ref(:_not_built))
+        for f in names)
+    _src_call(:_text_place, author, QuoteNode(Tuple(names)), Expr(:tuple, held...))
 end
 
 function _src_port!(used, expression, fallback, prefix)
@@ -351,7 +364,8 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
+        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])),
+        _src_place(rhs, Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line)))
 end
 
 # An index selecting a whole row/column has a storage lowering on both
