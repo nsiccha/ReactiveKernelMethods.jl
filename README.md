@@ -1652,7 +1652,10 @@ Changing the batch width can change floating-point rounding during calibration,
 so a seeded fit can produce different trajectories and admission outcomes.
 Each replica's local HMC transitions use
 its frozen metric, step size and centring controls. Exchanges move positions in
-the model frame. The runner streams one
+the model frame. An exchange can put a chain where its gradient is not finite,
+since the prior goes there and the exchange asks the log likelihood alone. The
+chain then sits out its local steps, each counted as a divergence, until an
+exchange takes the position away. The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,

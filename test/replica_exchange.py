@@ -230,6 +230,71 @@ def check_failure(gaussian, methods, output):
                     segment_draws=bundle.segment_length, lanes=9, resume=True) == ledger
 
 
+def check_unusable_points(gaussian, methods, output):
+    """A chain that an exchange puts where HMC cannot start sits out its steps, and the ladder goes on.
+
+    The log likelihood is 0 beyond q[0] = 1 with a gradient of NaN there, as
+    the side of `jnp.where` that is not taken gives it. The prior goes there,
+    so the chain at temperature 0 does, and only an exchange brings the others.
+    A quarter of the posterior lies there: the cold draws must have it.
+    """
+    fixture = output / "unusable-points"
+    fixture.mkdir(parents=True)
+    for name in ("export.json", "method.py"):
+        shutil.copyfile(gaussian / name, fixture / name)
+    told = """    v = q[0] * separation
+    return jnp.logaddexp(v, -v) - jnp.log(2.)
+"""
+    assert MODEL.count(told) == 1
+    (fixture / "model.py").write_text(MODEL.replace(told, """    below = 1 - q[0]
+    value = -separation * jnp.where(below > 0, below * jnp.sqrt(below), 0.)
+    return jnp.where(q[0] < -50, jnp.nan, value)
+"""))
+    bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .4, 1],
+        chains=3, min_completed=2, init="start", steps=2, draws=1200)
+    dtype = bundle.dtype
+    data = bundle.prepare({"separation": .5})
+    value, gradient = jax.value_and_grad(lambda q: bundle.model.log_likelihood(q, **data))(jnp.full(2, 1.5, dtype))
+    assert value == 0 and jnp.isnan(gradient[0])
+
+    # One step: a chain beyond the edge moves at temperature 0 alone, and one at NaN stays too.
+    metric, control = jnp.ones(2, dtype), jnp.zeros(0, dtype)
+    local = bundle.checks.compiled(lambda q, beta, key: rkm_replica._local(
+        bundle, data, q, control, metric, dtype.type(.1), beta, key))
+    for start, beta, stays in ((1.5, 0, False), (1.5, .4, True), (1.5, 1, True), (-60., .4, True), (-1., 1, False)):
+        q = jnp.array([start, .25], dtype)
+        position, divergent = local(q, dtype.type(beta), jax.random.key(5))
+        assert bool(divergent) == stays and np.array_equal(position, q) == stays, (start, beta, position, divergent)
+
+    # One segment, with the middle chain at NaN: an exchange takes it to temperature 0, and no chain is left there.
+    width = bundle.segment_length
+    size = lambda x: jnp.broadcast_to(x, (1, *x.shape))
+    q = jnp.array([[0., 0.], [-60., 0.], [1.5, 0.]], dtype)
+    (moved, _, _), events = _sample_segments(bundle)(
+        jax.tree.map(size, data), size(q), size(jnp.zeros((3, 0), dtype)), size(jnp.ones((3, 2), dtype)),
+        size(jnp.full(3, .4, dtype)), jax.random.split(jax.random.key(6), 1), size(jnp.arange(3)),
+        tuple(rkm_replica._empty_blocks(bundle, 1, 2, dtype).values()), 0, width)
+    assert np.all(np.abs(moved[0, 1:, 0]) < 10) and np.all(np.isfinite(events[1]))
+
+    jobs = [FitJob("edge", {"separation": .5}, seed=125), FitJob("other", {"separation": .25}, seed=126)]
+    ledger = run_fits(bundle, jobs, output / "unusable-points-run", batch_size=2,
+                      segment_draws=bundle.segment_length, lanes=9)
+    for job in jobs:
+        attempt = ledger["attempts"][job.fit_id]
+        assert attempt["status"] == "complete", attempt
+        fit = json.loads((output / "unusable-points-run" / attempt["group"] / "manifest.json").read_text())
+        for chain in fit["fits"][job.fit_id]["outcomes"]:
+            prior, *others = chain["replica_exchange"]["sampling_divergences"]
+            assert prior == 0 and min(others) > 0, (job.fit_id, prior, others)
+        x = np.linspace(-9, 9, 180_001)
+        below = np.maximum(1 - x, 0)
+        weight = np.exp(-x**2 / 2 - job.inputs["separation"] * below * np.sqrt(below))
+        draws = admitted_draws(output / "unusable-points-run", job.fit_id)["draws"]
+        found, expected = (draws[:, 0] > 1).mean(), weight[x > 1].sum() / weight.sum()
+        assert abs(found - expected) < .1, (job.fit_id, found, expected)
+        print(f"{job.fit_id}: {found:.3f} of the cold draws lie where the gradient is NaN, {expected:.3f} expected")
+
+
 class Stop(Exception):
     """Stands in for a stop (`kill`, a compute-token deadline) between two commits."""
 
@@ -457,6 +522,7 @@ if __name__ == "__main__":
         paths = tuple(map(Path, sys.argv[1:]))
         check(*paths)
         check_failure(*paths)
+        check_unusable_points(*paths)
         check_resume(*paths)
         check_stop_before_checkpoint(*paths)
         check_shared_inputs(*paths)

@@ -2989,14 +2989,27 @@ the write, and `var` is gone without a word. The same for a spread, as in
     and a chain never leaves such a start; give another `position`". Without
     one the start is refused where the method runs: "the gradient at `position`
     is not finite, ...". In C++ that is the status 1, as above.
+  - An exchange can put a chain at such a point: it asks the log likelihood and
+    not its gradient, and the chain at temperature 0 goes where the prior does.
+    `ReplicaExchangeBundle` goes on there: the chain sits out its local step,
+    which counts as a divergence, as it did, until an exchange takes the point
+    away. No draw of a run whose gradients are all finite is touched. An
+    exchange that refused such a point would keep the colder chains out of a
+    region that has probability. With `replica_exchange_pair` in a loop of your
+    own, do the same.
   - **Met:** by reading, no start that this package, its examples or its
     benchmarks give, and PreWarmupHMC uses neither of the two.
   - What to change: give a start at which the gradient is finite too.
+- **`ReplicaExchangeBundle` reads a log likelihood of NaN or `Inf` as `-Inf` in
+  an exchange.** An exchange gives no chain such a point, but a centring map
+  can round the point that it gave across the edge of the likelihood's support.
+  The refusal of `replica_exchange_pair` would then end the batch. Now the
+  chain hands the point on towards temperature 0 with the next exchange.
 - Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
   and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
   same table on JAX in `test/standard_mh_hmc.py`, "a start with a gradient that
-  is not finite is refused", `test/standard_rmhmc.jl`,
-  "the example's step and
+  is not finite is refused", `test/standard_rmhmc.jl`, `check_unusable_points`
+  in `test/replica_exchange.py`, "the example's step and
   the package's treat a start alike, also one that a chain cannot leave" in
   `test/random_draws.jl`, whose example has the shared rule now, and
   `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of

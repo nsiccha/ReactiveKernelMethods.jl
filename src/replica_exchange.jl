@@ -35,6 +35,13 @@ An exchange that would give a chain a position with a log likelihood of NaN or
 `Inf` is refused. At `beta_left = 0` the left chain samples the prior and can
 stand on such a position. Any other chain never leaves it, so the call refuses
 it with an `ArgumentError`.
+
+The exchange asks the log likelihood and not its gradient. So it can give a
+chain a position with a finite log likelihood and a gradient that is not
+finite, which the chain at `beta_left = 0` reaches by itself. A local step that
+refuses such a start, as `hamiltonian_monte_carlo` does, would end the run: let
+the chain sit out its step there until an exchange takes the position away, as
+`ReplicaExchangeBundle` does.
 """
 function replica_exchange_pair(likelihood, to_model, from_model; left, right,
         left_control=similar(left, 0), right_control=similar(right, 0), beta_left, beta_right, uniform)
