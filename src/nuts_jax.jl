@@ -43,13 +43,20 @@ function _jax_start(x::_Zeros)
 end
 
 """
-    jax_nuts_source(method; runtime_checks = :raise)
+    jax_nuts_source(method; runtime_checks = :raise, outputs = nuts_outputs(method))
 
 Emit a cached NUTS transition and a Python `pack_inputs` function for it.
 Call `rkm_nuts.bind_nuts(module, value_and_gradient=..., max_depth=...)`
 to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
 `runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
+
+`outputs` names what the step returns: the method's own outputs, or those and
+fields of its observers, as in `outputs = (nuts_outputs(method)..., :worst)`.
+An input that an extension added (`inputs=` of the method's builder) is a
+further argument of `pack_inputs`, behind its own. `pack_inputs` takes a value
+of the kind of the builder's example for it, a real number, an integer or a
+flag, in an array of as many dimensions, and refuses another.
 """
 function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts_outputs(method))
     graph = method.graph

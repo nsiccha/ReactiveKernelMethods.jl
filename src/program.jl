@@ -13,10 +13,12 @@ struct Transition <: MethodInstruction
     outputs::Tuple{Vararg{Symbol}}
     kernel::_MethodKernel
     inputs::Tuple{Vararg{Symbol}}
-    Transition(@nospecialize(outputs::Tuple), @nospecialize(kernel), @nospecialize(inputs::Tuple)) =
+    # One constructor for every kernel and every count of names (the rule at the head of bindings.jl).
+    Base.@nospecializeinfer Transition(@nospecialize(outputs::Tuple), @nospecialize(kernel), @nospecialize(inputs::Tuple)) =
         new(outputs, kernel, inputs)
 end
-Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel, inputs)
+Base.@nospecializeinfer Transition(output::Symbol, @nospecialize(kernel), @nospecialize(inputs::Tuple)) =
+    Transition((output,), kernel, inputs)
 
 struct Sequence <: MethodInstruction
     instructions::Vector{MethodInstruction}
