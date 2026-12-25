@@ -1090,6 +1090,104 @@ end
     left_out!() = weigh_nowhere!()
     given!() = weigh_nowhere!(; k=7.0)
 end
+# A name beside a later step is read where Julia reads it, also at the three places that keep a name as a name:
+# the call of an update, a named tuple and a `return` of several values. The methods stand once, for the state and
+# for Julia. They are a state of their own, so that a text which is refused costs its own tests.
+const BESIDE = quote
+    # Adds one to `n` and returns ten times the new value.
+    tick!() = begin
+        n += 1
+        return 10n
+    end
+    take!(a, b) = begin
+        x = a
+        y = b
+    end
+    take_named!(; a, k) = begin
+        x = a
+        y = k
+    end
+    take_after!(a; k) = begin
+        x = a
+        y = k
+    end
+    name_and_step!() = begin
+        return n, tick!()
+    end
+    twice_and_step!() = begin
+        return 2n, tick!()
+    end
+    # The call of an update: a name before a later argument with a step.
+    step_after_name!() = take!(n, tick!())
+    # After the `;`: a name before a later keyword with a step.
+    step_after_keyword!() = take_named!(; a=n, k=tick!())
+    # Before the `;` of a call with a keyword, a name that stands alone is read when the call is made.
+    step_by_call!() = take_after!(n; k=tick!())
+    # A named tuple.
+    step_in_tuple!() = begin
+        r = (; a=n, b=tick!())
+        x = r.a
+        y = r.b
+    end
+    # A `return` of several values, with a name and with a computed value before the step.
+    step_returned!() = begin
+        x, y = name_and_step!()
+    end
+    step_returned_computed!() = begin
+        x, y = twice_and_step!()
+    end
+end
+@eval @kernel beside_a_step(n, x, y) = begin
+    $(BESIDE.args...)
+end
+@eval function julia_beside(method, n, x, y)
+    $(BESIDE.args...)
+    getfield((; step_after_name!, step_after_keyword!, step_by_call!, step_in_tuple!, step_returned!,
+        step_returned_computed!), method)()
+    (x, y, n)
+end
+# The same call with a field one dot deep before the `;`. On the Julia side the record is an object with that field.
+mutable struct BesideRecord
+    n::Float64
+end
+const BESIDE_FIELD = quote
+    tick!() = begin
+        m.n += 1
+        return 10 * m.n
+    end
+    take_after!(a; k) = begin
+        x = a
+        y = k
+    end
+    step_by_call!() = take_after!(m.n; k=tick!())
+end
+@eval @kernel beside_a_field(m, x, y) = begin
+    $(BESIDE_FIELD.args...)
+end
+@eval function julia_beside_field(m, x, y)
+    $(BESIDE_FIELD.args...)
+    step_by_call!()
+    (x, y, m.n)
+end
+# An array that a later step writes in place. Julia hands the function the array itself, so it sees the new entry.
+@traceable total_with(v, c) = sum(v) + c
+const IN_PLACE = quote
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    in_place!() = begin
+        x = total_with(w, poke!())
+    end
+end
+@eval @kernel beside_in_place(w, x) = begin
+    $(IN_PLACE.args...)
+end
+@eval function julia_in_place(w, x)
+    $(IN_PLACE.args...)
+    in_place!()
+    (x,)
+end
 
 # ---- what the build decides -----------------------------------------------
 # A branch whose condition is known when the method is built has only its
@@ -4223,6 +4321,78 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         s = owned(S.default_scope, method, (; n=3.0, x=0.0), (:x, :n))
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    # A name beside a later step, at the three places that keep a name as a name. `tick!` adds one to `n` and returns
+    # ten times the new value. The values are those of the same text in plain Julia, 1.10.12 to 1.14.0-beta2. Up to
+    # 0.1.96 the name was read after the step: the first value was 2 in `step_after_name!`, `step_after_keyword!`,
+    # `step_in_tuple!` and `step_returned!`, and 4 in `step_returned_computed!`. `step_by_call!` is the control: Julia
+    # reads that name when it makes the call, after the step, and so did 0.1.96.
+    @testset "beside_$(chop(string(method)))" for (method, first_value) in ((:step_after_name!, 1.0),
+            (:step_after_keyword!, 1.0), (:step_by_call!, 2.0), (:step_in_tuple!, 1.0), (:step_returned!, 1.0),
+            (:step_returned_computed!, 2.0))
+        expected = S.julia_beside(method, 1.0, 0.0, 0.0)
+        @test expected == (first_value, 20.0, 2.0)
+        s = owned(S.beside_a_step, method, (; n=1.0, x=0.0, y=0.0), (:x, :y, :n))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    @testset "a field one dot deep before the `;` is read when the call is made" begin
+        # Julia 1.10 to 1.13 read `m.n` when they make the call, after the keyword's step: 2. Julia 1.14.0-beta2
+        # reads it before the step and gives 1, so the next line fails there. The build follows the released
+        # versions (`_is_read_by_call`), and this line is where a run on 1.14 shows it.
+        @test S.julia_beside_field(S.BesideRecord(1.0), 0.0, 0.0) == (2.0, 20.0, 2.0)
+        s = owned(S.beside_a_field, :step_by_call!, (; m=(; n=1.0), x=0.0, y=0.0), (:x, :y))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.y) == (2.0, 20.0)
+        end
+    end
+    @testset "an array that a later step writes in place" begin
+        # Julia hands `total_with` the array itself, which has the new entry: 5 + 2 + 1. By reading, the build holds a
+        # copy from before the step and gives 1 + 2 + 1, as 0.1.96 does. Not run when this was written: the tree
+        # root decides with the first run whether this form gets a row of its own (ruling of 25 December 2026 on
+        # the order of evaluation beside a step).
+        @test S.julia_in_place([1.0, 2.0], 0.0) == (8.0,)
+        s = owned(S.beside_in_place, :in_place!, (; w=[1.0, 2.0], x=0.0), (:x,))
+        @test only(values(run!(s))) == 8.0
+        @test only(values(transition!(prepare_julia(s)))) == 8.0
+    end
+    @testset "a step in a chained comparison is refused" begin
+        # Julia gives the operands of a chained comparison no order, and runs a later one only where the comparison
+        # before it holds. Up to 0.1.96 the step ran always, in front of the statement.
+        chained(test) = :(@kernel chained(n, x) = begin
+            tick!() = begin
+                n += 1
+                return 10n
+            end
+            go!() = begin
+                if $test
+                    x = 1.0
+                end
+            end
+        end)
+        @test_throws r"in the chained comparison `n < tick!\(\) < 100\.0`; write the comparisons with `&&`" macroexpand(S,
+            chained(:(n < tick!() < 100.0)))
+        # The control: the same text with `&&`, and a chain without a step, are taken.
+        @test macroexpand(S, chained(:(n < tick!() && n < 100.0))) isa Expr
+        @test macroexpand(S, chained(:(0.0 < n < 100.0))) isa Expr
+    end
+    @testset "no text of the package holds a name at a place that keeps names" begin
+        # `_HELD_BESIDE` has every update in whose text the syntax pass holds a value before a later step: the module
+        # of the text, the update, the names held, and those among them that the call of an update, a named tuple or
+        # a `return` of several values asked for. The texts of the package ask for none of the latter, so they are
+        # lowered to the statements of 0.1.96, and `test/sampler_programs.jl` holds the stored programs to that.
+        held = ReactiveKernelMethods._HELD_BESIDE
+        own = [h for h in held if h.mod === ReactiveKernelMethods]
+        @test [(h.update, h.kept) for h in own if h.kept > 0] == Tuple{Symbol,Int}[]
+        println("update_syntax: names held before a later step in the texts of the package: ",
+            sum(h -> h.held, own; init=0), " in ", length(own), " updates")
+        # The control: the texts above are in the list, each with the one name that its place asked for. A computed
+        # value before a step is held without a question to the build, and a name that the call reads is not held.
+        for (update, kept) in ((:step_after_name!, 1), (:step_after_keyword!, 1), (:step_in_tuple!, 1),
+                (:name_and_step!, 1), (:twice_and_step!, 0))
+            @test (update, [(h.held, h.kept) for h in held if h.mod === S && h.update === update]) == (update, [(1, kept)])
+        end
+        @test [h.kept for h in held if h.mod === S && h.update === :step_by_call!] == Int[]
     end
     # A state that another state holds, in the texts of the repairs after 0.1.95. Each is built by itself, so
     # that a text which is refused costs its own test and not the list above.
