@@ -285,9 +285,10 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
             :position, :logdensity, :gradient),
         share, (:average_step, :inverse_mass, :n_draws, :model_position, :model_density, :model_gradient))
     admission = rk(_fixed_admission, (:result, :admitted, :active); summaries=M, verdicts=M, settle=Bool, thresholds=V)
+    prototypes = method_prototypes(ctx)
     QuorumMethod(round, admission; summary=:summary, verdict=:verdict, phases=CENTERING_PHASES,
-        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready,
-        data=holds_data ? (:data,) : (), inputs=added)
+        statuses=CENTERING_STATUSES, prototypes, synchronize=sync, synchronize_when=:ready,
+        data=holds_data ? (:data,) : (), inputs=added, extension_fields=_extension_fields(ctx, prototypes))
 end
 
 """

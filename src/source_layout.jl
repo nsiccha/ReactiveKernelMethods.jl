@@ -296,7 +296,14 @@ _equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), ou
 # of those functions, and a builder of a sampler that takes observers has none.
 # - The names are shown as the text has them, and a value without a name in the text by its words (`_said_bare`).
 # - The ways out are written for one of the names, with what the author can type (`_ways_out`).
+# - The name of a type is no name to start from a value, and has words of its own (`_type_read`).
 function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
+    typed = _type_read(s, rules, absent)
+    isnothing(typed) || throw(ArgumentError("`$(first(typed))` is the name of a type, and $(last(typed)) reads it as a value. " *
+        "An equation reads every name in it as a value of the run, beside those of the functions that it calls, and nothing " *
+        "gives a value to the name of a type. Write the number itself, as `0.0` for `zero(Float64)`, make it from a value " *
+        "that has the type, as `zero(x)` does for a number `x`, or call a function of your own that names the type, as " *
+        "`whole(x) = round(Int, x)` does"))
     name, shown = first(absent), "any of these names"
     length(absent) == 1 && (shown = "this name")
     for (i, rule) in enumerate(rules)
@@ -310,6 +317,25 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
     # Two calls of one update keep an argument each, and the words for both are the same: they are said once.
     listed = join(unique!(map(n -> _said_bare(s, n), absent)), ", ")
     throw(ArgumentError("cannot infer sampler layout for $listed: the build knows no shape for $shown. $(_ways_out(s, name))"))
+end
+# The first of the `absent` names that is a type in the module of an equation which reads it, and that equation as its
+# text has it; or nothing. The front end makes a quantity of every name in an equation beside those of the functions that
+# it calls (`_src_operands`), so `zero(Float64)` waits for a value of `Float64`. A name that another line gives, or that
+# another text of the state assigns, is a value of the text, whatever its module has under the name.
+function _type_read(s, rules, absent::Vector{Symbol})
+    for rule in rules
+        math = rule.infer
+        math isa _MathLayout || continue
+        for n in rule.inputs
+            n in absent && !any(other -> n in other.outputs, rules) || continue
+            name = _text_name(s, n)
+            name in s.build.assigned && continue
+            isdefined(math.author, name) && getglobal(math.author, name) isa Type || continue
+            text = _equation_text(math, rule.inputs, map(out -> _text_name(s, out), rule.outputs))
+            return name, isnothing(text) ? "an equation" : "`$text`"
+        end
+    end
+    nothing
 end
 # The ways out of that refusal for the quantity `name`. Each is written with a name that the author can type at the
 # place that the words say.
@@ -1128,8 +1154,14 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
     # Over an empty range the sum is `init` itself.
     start === nothing || typeof(from) === T || throw(ArgumentError(
         "the sum over a generator starts from an `init` of type $(typeof(from)) and has the type $T where its range is not empty; " *
-        "give `init` that type, as in `init=zero($T)`"))
+        "give `init` that type, as $(_typed_starts(T)) for a number `x` of that type"))
     zero(T)
+end
+# The forms of an `init` of the type `T` that are built, for the words above. `zero(Float64)` is none: an equation reads
+# `Float64` as a value of the run (`_type_read`).
+function _typed_starts(@nospecialize(T))
+    written = T === Float64 ? "0.0" : T === Float32 ? "0.0f0" : T === Int64 ? "0" : nothing
+    isnothing(written) ? "`init=zero(x)` does" : "`init=$written` does, and `init=zero(x)`"
 end
 
 # In the second pass the names of an equation hold this one too, which no text

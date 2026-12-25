@@ -1,5 +1,6 @@
 module ReactiveKernelMethods
 
+import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels

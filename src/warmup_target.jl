@@ -55,10 +55,8 @@ Base.@nospecializeinfer function _known_result(@nospecialize(kernel::PureKernel)
     end
     value isa Union{Tuple,NamedTuple} && return :pair
     value isa Number && return number
-    value isa AbstractArray{<:Number} || return :unknown
-    # An array of one entry, as the gradient of a chain of one coordinate is. `transpose(q) * q` is no such array: its
-    # layout is a number, as its value is.
-    length(value) == 1 ? "one value: the other part is missing" : array
+    # An array of any length, as the gradient of a chain of one coordinate is one of one entry.
+    value isa AbstractArray{<:Number} ? array : :unknown
 end
 
 # The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`, or
@@ -134,6 +132,11 @@ Base.@nospecializeinfer function _check_target_given(builder, @nospecialize(valu
         (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
     isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
         "name the backend that differentiates `logdensity`, $_BACKEND_LOADED (a DifferentiationInterface backend)"))
+    # ReactiveKernels takes the backend where it builds a derivative, and its method takes no other value. Asked
+    # here, a name or a module is refused by what it is, whichever target reads the backend.
+    isnothing(ad_backend) || ad_backend isa DifferentiationInterface.AbstractADType || throw(ArgumentError(
+        "`ad_backend` is a DifferentiationInterface backend, $_BACKEND_LOADED; this call gives " *
+        "`$(repr(ad_backend))`, a `$(typeof(ad_backend))`"))
 end
 # The target as a chain of `prototype` calls it, from either keyword. `to_model` is the map of a centring frame.
 Base.@nospecializeinfer function _chain_target(@nospecialize(value_and_gradient), @nospecialize(logdensity),
@@ -216,8 +219,8 @@ end
 function _model_boundary(@nospecialize(model), ::Type{T}, @nospecialize(D)) where {T}
     pure = model isa PureKernel
     spec = pure ? getfield(model, :spec) : model
-    have = pure ? getfield(model, :have) : Tuple(spec.have_names)
-    given = pure ? getfield(model, :want) : Tuple(spec.want_names)
+    have = pure ? getfield(model, :have) : Tuple(getfield(spec, :have_names))
+    given = pure ? getfield(model, :want) : Tuple(getfield(spec, :want_names))
     names, results = _symbol_names(have), _symbol_names(_name_tuple(given))
     chain = isnothing(D) ? (Vector{T},) : (Vector{T}, D)
     spec isa ReactiveKernels.KernelSpec && !isnothing(names) && !isnothing(results) &&
@@ -238,12 +241,13 @@ end
 # another type reads the value through a kernel that passes it on.
 function _join_part!(parts, types, @nospecialize(spec), inputs::Pair, results::Pair)
     rename, k = ReactiveKernels.rename, length(parts) + 1
-    names = Dict{Symbol,Symbol}(port => Symbol(:_joined, k, :_, port) for port in spec.port_order)
+    ports = getfield(spec, :ports)
+    names = Dict{Symbol,Symbol}(port => Symbol(:_joined, k, :_, port) for port in getfield(spec, :port_order))
     joined = (first(inputs)..., first(results)...)
     allunique(joined) || throw(ArgumentError(
         "a kernel of the chain's density has one value as two of its inputs and results, which are $joined"))
     for (port, name) in zip(inputs...)
-        S = _port_type(spec.ports[port])
+        S = _port_type(ports[port])
         if get!(types, name, S) == S
             names[port] = name
         else
@@ -251,7 +255,7 @@ function _join_part!(parts, types, @nospecialize(spec), inputs::Pair, results::P
         end
     end
     for (port, name) in zip(results...)
-        types[name] = _port_type(spec.ports[port])
+        types[name] = _port_type(ports[port])
         names[port] = name
     end
     push!(parts, rename(spec, names...))

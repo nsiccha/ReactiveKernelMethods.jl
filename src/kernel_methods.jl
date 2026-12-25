@@ -180,9 +180,12 @@ struct _GivenMethod{S,F}
     routine::F
 end
 # An update among a state's inputs that was given nothing and is `nothing` by
-# default: a call of it does nothing.
+# default: a call of it does nothing. `held` says where it was left out: where
+# another state holds the state, or where the state itself is compiled. A state
+# that hands on what it was given itself hands this on as it is.
 struct _NoUpdate
     name::Symbol
+    held::Bool
 end
 # A name that ends in `!`, as a state's equations give it to a phase point or to
 # another state, with what the module of the text has under it. The input that
@@ -290,6 +293,7 @@ mutable struct _BuildFacts
     rebound::Set{Symbol}             # the quantities of names that held `nothing` and then took a value
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
+    extension_fields::Vector{Symbol} # the quantities that hold what the texts of the builder's caller keep (`_extension_fields!`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
     lengths::Vector{_BankLength}     # the banks declared by a name (`_check_bank_lengths`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
@@ -307,7 +311,7 @@ mutable struct _BuildFacts
     said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
-_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
+_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
     Any[], (), nothing, Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Pair{String,Symbol}[])
@@ -853,8 +857,9 @@ end
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
 _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 _kernel_routine(@nospecialize(f::_GivenMethod)) = f.routine
-_kernel_routine(f::_NoUpdate) = throw(ArgumentError(
-    "the state was given no update `$(f.name)` here, so the call returns no value; give it one where the state is held"))
+_kernel_routine(f::_NoUpdate) = throw(ArgumentError("the state was given no update `$(f.name)` here, so the call returns " *
+    "no value; " * (f.held ? "give it one where the state is held" :
+    "bind one where the state is compiled, as in `bindings=(; $(f.name) = ...)`")))
 
 # What a refusal says for the quantity of the name `name` of the routine `update`, whose names from the lowering
 # are `made` (`_KernelRoutine.made`, `_said_name`).
@@ -1503,7 +1508,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
             _names_update(n) && !isdefined(members, n) && !isdefined(bindings, n) || continue
             isdefined(spec.defaults, n) || throw(ArgumentError(
                 "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`"))
-            members = merge(members, NamedTuple{(n,)}((_NoUpdate(n),)))
+            members = merge(members, NamedTuple{(n,)}((_NoUpdate(n, false),)))
         end
     end
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
@@ -1577,6 +1582,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     _store_outside!(ctx, bodies, stored_outside)
     bodies, rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename
+    _extension_fields!(ctx, env, pieces)
     bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
 end
 function _member_outputs!(outputs, ctx, s)
@@ -2505,12 +2511,16 @@ _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.f
 # author wrote no such assignment: `said` is then `Expr(:kr_arm, built, written, arm)`, with the author's statement
 # and the arm of it that is built, and a refusal names those two.
 #
-# That holds for the choices that `_kr_chosen` takes apart: a condition that is a name, `!` of one, a comparison of
-# names, integers and quoted names, and `&&` or `||` with one of these on a side. A choice on `isnothing(x)`,
-# `x isa T` or a size compared with an integer, and on `!`, `&&` and `||` of these alone, is taken apart before, by
-# the syntax pass (`_lower_choices!`), which hands the build an `if` with an assignment in each arm and nothing of
-# the author's statement. There `said` is the arm's assignment, `lhs = arm`, and where the choice stood inside a
-# larger right side its left side is the name that the syntax pass gave the choice.
+# That holds for the choices that `_kr_chosen` takes apart, which are all of those among the equations of a state. In
+# an update the syntax pass comes first. It takes two kinds apart itself and hands the build an `if` with an
+# assignment in each arm and nothing of the author's statement, so there `said` is the arm's assignment:
+# - `lhs = arm`, for a condition made of `isnothing(x)`, `x isa T`, a size compared with an integer or a size, and
+#   `!`, `&&` and `||` of these alone (`_lower_choices!`). For a choice inside a larger right side it is
+#   `choice = arm`, with the name that the pass gave the choice.
+# - `value = arm`, for a choice that holds a step, whatever its condition (`_lift!`), and `holds = right` for the
+#   right side of an `&&` or `||` that holds one.
+# Left to `_kr_chosen` in an update are a name, a comparison with a name in it, as `length(x) > n`, `!` of these, `&&`
+# and `||` with one of these or a computed side, and a choice inside an arm of such a one, whatever its condition.
 _kr_said(built::Expr, of) = isnothing(of) ? built : Expr(:kr_arm,built,(of::Expr).args...)
 _said_built(@nospecialize(said)) = Meta.isexpr(said,:kr_arm,3) ? first(said.args) : said
 # A condition has a name of the build's making, which is none of the text.
@@ -2650,11 +2660,11 @@ end
 # `isa`, a size, a comparison of such, `&&` or `||` with one of them), each arm is built as an assignment of its own
 # when the text is read. A call that is such an arm, or that ReactiveKernels takes out of it, is refused there,
 # whichever arm the method takes. With a computed condition, as `sum(x) > 0`, the statement is built whole and a call
-# in its arms is left. `&&` and `||` are never split.
+# in its arms is left, and so is one on the right of `&&` and `||`. A choice, `&&` or `||` that holds a step of an
+# update is the exception: the syntax pass writes it out as an `if` of statements (`_lift!`), and each is asked.
 #
-# Two places take such a choice apart, and the words differ with them (`_kr_said`): `_kr_chosen` for a condition that
-# is a name or a comparison of names, where the words name the author's statement and the arm; and the syntax pass
-# before it for `isnothing`, `isa` and a size, where they name the arm's assignment.
+# The words name the author's statement and the arm, or the arm's assignment, by the pass that took the choice apart
+# (`_kr_said` has the two lists).
 
 # The kernel that the callee `f` names where the text is read: `f` in the module, or `M.f` for a module `M` of it.
 function _kr_kernel_called(f, caller::Module)
@@ -3089,10 +3099,21 @@ function _kr_instance(lhs, rhs, env, line, caller)
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
-            # Julia reads `observe!=see!` as a comparison.
-            Meta.isexpr(kw,:call,3) && first(kw.args) === :!= && kw.args[2] isa Symbol && throw(ArgumentError(
-                "`$(kw.args[2])!=$(kw.args[3])` reads as `$(kw.args[2]) != $(kw.args[3])`; to give the update " *
-                "`$(kw.args[2])!`, write `$(kw.args[2])! = $(kw.args[3])` with spaces"))
+            # Julia reads `observe!=see!` as a comparison, and its parser gives the same expression for both. What
+            # stands on the right tells them apart: an update is a name that ends in `!`, and `nothing` is how a
+            # state's header says that it needs none. Any other comparison is an expression, as `n != 0` is, and
+            # is refused in the words for one (`_kr_member`): after the `;` it would be taken for a keyword.
+            if Meta.isexpr(kw,:call,3) && first(kw.args) === :!= && kw.args[2] isa Symbol
+                left, right = kw.args[2], kw.args[3]
+                # `$(left)!`, since `$left!` would be the value of a name `left!`.
+                right isa Symbol && _names_update(right) && throw(ArgumentError(
+                    "`$(left)!=$right` reads as `$left != $right`; to give the update `$(left)!`, write " *
+                    "`$(left)! = $right` with spaces"))
+                right === :nothing && throw(ArgumentError(
+                    "`$(left)!=nothing` reads as `$left != nothing`; a state is given no update `$(left)!` by " *
+                    "leaving the input out"))
+                throw(ArgumentError("expected a reactive field or method argument, got $kw"))
+            end
             if Meta.isexpr(kw,:kw) || Meta.isexpr(a,:parameters)
                 k,v = kw isa Symbol ? (kw,kw) : kw.args
                 push!(kws,Expr(:kw,k,value(v)))
@@ -3125,9 +3146,12 @@ const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
 # knows `c`, `x = nothing` gives the name a value of the build, and
 # `values[family.scale]` reads the field that the name `family.scale` is fixed
 # to. `plainly` builds an assignment as it is written, which is what any other
-# statement becomes. At most three such places of one statement are looked at.
+# statement becomes. Where the method leaves such a place to the run, the search
+# goes on behind it: `tried` holds the places that are left so. Behind a third
+# one of a statement nothing is looked at, and what stands there is built as it
+# is written.
 #
-# The three are built where the text is read, so what the build of an assignment
+# The arms are built where the text is read, so what the build of an assignment
 # refuses there is refused for each arm, whichever the method takes. An arm is
 # an assignment that the author did not write: `of` is `Expr(:kr_arm, written,
 # arm)`, the author's statement and the arm of it that `x` takes, and `plainly`
@@ -3157,7 +3181,12 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)
     node, flag = found
-    with(value, as) = _kr_chosen(plainly,Expr(x.head,lhs,_replace_node(rhs,node,value)),env,derived,tried,as)
+    function with(value, as)
+        # The right side is made anew, and the places in `tried` with it.
+        made = IdDict{Any,Any}()
+        right = _kr_replaced!(made,rhs,node,value)
+        _kr_chosen(plainly,Expr(x.head,lhs,right),env,derived,map(t -> made[t],tried),as)
+    end
     written = _kr_chosen(plainly,x,env,derived,(tried...,node),of)
     # A name fixed at build names a field.
     node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...),of),written)
@@ -3166,6 +3195,15 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     arm(value) = with(value,Expr(:kr_arm,isnothing(of) ? x : first((of::Expr).args),value))
     _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
         thunk(arm(_strip_block(node.args[2]))),thunk(arm(_strip_block(node.args[3]))),thunk(written))
+end
+
+# `x` with `value` in the place of `node`. `made` gets what each expression of `x`
+# has become, and an expression that stands in `x` twice becomes one again.
+function _kr_replaced!(made::IdDict{Any,Any}, x, node, value)
+    x === node && return value
+    x isa Expr || return x
+    haskey(made,x) && return made[x]
+    made[x] = Expr(x.head,Any[_kr_replaced!(made,a,node,value) for a in x.args]...)
 end
 
 # The first place in `x` that the build may decide, with the code of what it
@@ -3508,12 +3546,16 @@ function _kr_plain_signature(def)
         "write `$name(...) = ...` without it: a result has the type that the method's equations give it " *
         "for the example it is built from")
 end
+# The places on the left of an assignment, each alone: `a`, `b` and `c` of `a, (b, c)`, and `a` and `b` of `(; a, b)`,
+# which the pass over the syntax writes as `a, b` later on. An entry `x[i]` and a field `z.x` stand as written. Whoever
+# collects what a text assigns asks here, in the author's text and in the lowered one: a name that is missed is taken
+# for one of whoever holds or calls the text, and written there.
+_left_places(lhs) = Meta.isexpr(lhs,(:tuple,:parameters)) ? Any[p for t in lhs.args for p in _left_places(t)] : Any[lhs]
 function _kernel_locals!(names, x)
     x isa Expr && x.head !== :generator || return
     if x.head === :(=) || haskey(_kr_updates,x.head)
-        lhs = first(x.args)
-        for field in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
-            field isa Symbol && field !== :_ && push!(names,field)
+        for place in _left_places(first(x.args))
+            place isa Symbol && place !== :_ && push!(names,place)
         end
     elseif x.head === :kr_call
         append!(names,(t for t in first(x.args) if t isa Symbol))
@@ -3529,8 +3571,7 @@ function _kr_written_arguments!(names, x, arguments)
     note(t) = (root = _kr_root(t); root isa Symbol && root in arguments && root ∉ names && push!(names,root))
     part(t) = t isa Expr && note(t)
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-        lhs = first(x.args)
-        foreach(x.head === :.= ? note : part, Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
+        foreach(x.head === :.= ? note : part, _left_places(first(x.args)))
     elseif x.head === :kr_call
         foreach(part, first(x.args))
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES
@@ -3568,16 +3609,18 @@ function _kr_reads!(reads::Set{Symbol}, x, names)
     foreach(a -> _kr_reads!(reads,a,names),x.head in (:kw,:(=)) ? x.args[2:end] : x.args)
     reads
 end
-# Whether `x` calls an update or draws.
-_kr_calls_update(x) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
-    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS)) || any(_kr_calls_update,x.args))
+# Whether `x` calls an update or draws. In a routine that stands in place of another (`layered`) a call of `next` is one
+# of an update, since the routine it replaces may be. In every other text `next` is a name as any other.
+_kr_calls_update(x, layered::Bool) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
+    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS || layered && first(x.args) === :next)) ||
+    any(a -> _kr_calls_update(a,layered),x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
 # or, for a write into an entry and a copy, `:part`, with the name, the statement
 # and its line: the last one in the text comes first. `loop` holds what is read
 # where the loop around `x` ends and where its next round begins.
-function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, loop=nothing)
-    before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,loop)
+function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, layered::Bool, loop=nothing)
+    before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,layered,loop)
     x isa Expr || return _kr_reads!(copy(live),x,names)
     if x.head === :block
         at, lines = line, Any[]
@@ -3600,7 +3643,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         again = live
         while true
             trial = Any[]
-            pass(y, after) = _kr_live!(trial,y,after,names,caller,line,(; leave=live,again))
+            pass(y, after) = _kr_live!(trial,y,after,names,caller,line,layered,(; leave=live,again))
             entered = union(pass(body,again),live)
             x.head === :while && (entered = pass(head,entered))
             if issubset(entered,again)
@@ -3620,7 +3663,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
     elseif x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
         lhs, rhs = x.args
         assigned, entered, after = Set{Symbol}(), Set{Symbol}(), copy(live)
-        for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,)), name in (Meta.isexpr(t,:parameters) ? t.args : (t,))
+        for name in _left_places(lhs)
             if name isa Symbol
                 name in names && push!(assigned,name)
             elseif Meta.isexpr(name,:ref) && first(name.args) in names
@@ -3636,7 +3679,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         setdiff!(after,assigned)
         # The value of a name that nothing reads: what it is computed from is not read for that name's own sake.
         # An update that computes it may keep what it is told, so there each read counts.
-        own = (lhs isa Symbol || Meta.isexpr(lhs,:ref)) && !_kr_calls_update(rhs) ? union(unread,lost) : Set{Symbol}()
+        own = (lhs isa Symbol || Meta.isexpr(lhs,:ref)) && !_kr_calls_update(rhs,layered) ? union(unread,lost) : Set{Symbol}()
         haskey(_kr_updates,x.head) && union!(after,setdiff(assigned,own))
         # `a = b = x` gives `a` what `b` holds.
         Meta.isexpr(rhs,:(=)) && _kr_reads!(after,first(rhs.args),names)
@@ -3646,15 +3689,19 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         after = _kr_reads!(copy(live),from,names)
         name in live && return after
         push!(found,(:part,name,x,line))
-        return _kr_calls_update(from) ? after : setdiff(after,(name,))
+        return _kr_calls_update(from,layered) ? after : setdiff(after,(name,))
     end
     _kr_reads!(copy(live),x,names)
 end
 # What an update assigns and nothing reads: the first assignment to the name of an argument, or nothing, and for each
-# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line.
-function _kr_unread(name::Symbol, arguments, body, caller::Module, line)
+# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. `layered`
+# says that the text is read as a routine in place of another. Such a routine is asked like an update, whatever its name:
+# one of a layer owns no name that it assigns (`_kr_owns`). What the method's call gives it is not its to assign, and
+# `_check_layer` refuses that (kernel_extensions.jl), so what is left for this are the arguments that its own signature
+# adds with a default.
+function _kr_unread(name::Symbol, arguments, body, caller::Module, line, layered::Bool=false)
     found = Any[]
-    endswith(String(name),'!') && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
+    (layered || endswith(String(name),'!')) && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line,layered)
     of(kind) = Any[f[2:4] for f in Iterators.reverse(found) if first(f) === kind]
     names = of(:name)
     isempty(names) ? nothing : first(names), unique(first,of(:part))
@@ -3673,9 +3720,9 @@ end
 function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     said() = "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
         "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
-        "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
-        "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
-        "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."
+        "what it was told, and not the caller's value. " * something(_replacing_ways(s,name,statement), "Return the value and let the " *
+        "caller take it, as in `$name = $update(...)`; assign a field of the state's own, under another name than the " *
+        "argument's; or have the update handed the state that holds the value, and write through a dot, as in `s.$name = ...`.")
     if _kernel_told_record(s,name,private)
         # A named tuple that the call itself made has no caller to whom a write would arrive. With the fields that it
         # has, the line writes it as before. Where the line gives the name other fields, or a named tuple that differs
@@ -3694,9 +3741,24 @@ function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecial
     instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
     throw(ArgumentError("`$update` writes into `$name`, an argument that is a plain value in this call, in " *
         "`$(_statement_said(statement))`, and nothing else in it reads `$name` after that$(_place_said(line))\n" *
-        "Such a write changes the update's copy of what it was told, and not the caller's value. Return the value and " *
-        "let the caller take it, as in `$name = $update(...)`; or have the update handed the state that holds the value, " *
-        "and write through a dot, as in `$instead`."))
+        "Such a write changes the update's copy of what it was told, and not the caller's value. " *
+        something(_replacing_ways(s,name,statement), "Return the value and let the caller take it, as in `$name = $update(...)`; or have " *
+        "the update handed the state that holds the value, and write through a dot, as in `$instead`.")))
+end
+# What to write in a routine that stands in place of another, for the words of the two refusals above, or `nothing` in
+# any other. Its caller is the method's text, which its author does not write. The words say to leave the assignment out
+# where nothing else goes with it: a call of an update stays, and they do not say it of a line that gives several names
+# their values, nor of one whose right side is more than such a call.
+function _replacing_ways(s, name::Symbol, @nospecialize(statement))
+    isnothing(_kernel_next(s)) && return nothing
+    copied, from = Meta.isexpr(statement,:call), last(statement.args)
+    what = copied ? "the copy" : "the assignment"
+    called = Meta.isexpr(from,:call) && first(from.args) isa Symbol && (first(from.args) === :next || _names_update(first(from.args)))
+    out = !copied && Meta.isexpr(first(statement.args),:tuple) ? "" :
+        called ? ", or leave $what out and keep the call `$(_statement_said(from))`" :
+        _kr_calls_update(from,true) ? "" : ", or leave $what out"
+    "The method takes the result of a routine that stands in place of another, and no argument back. Read `$name` after " *
+        "that line, in the call of `next` or in what the routine returns$out."
 end
 
 # Arguments with a default are a name and the assignment that gives it. The
@@ -3741,9 +3803,7 @@ function _written_records!(names, x, candidates)
     x isa Expr || return names
     note(a) = (while Meta.isexpr(a,:.,2); a = first(a.args); end; a isa Symbol && a in candidates && push!(names,a))
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-        for t in (Meta.isexpr(first(x.args),:tuple) ? first(x.args).args : (first(x.args),))
-            Meta.isexpr(t,:.,2) && note(t)
-        end
+        foreach(t -> Meta.isexpr(t,:.,2) && note(t),_left_places(first(x.args)))
     elseif x.head === :kr_call
         foreach(t -> Meta.isexpr(t,:.,2) && note(t),first(x.args))
     elseif x.head === :call && length(x.args) >= 2 && (first(x.args) in values(_DRAW_METHODS) || first(x.args) in _DRAW_FUNCTIONS)
@@ -3766,10 +3826,9 @@ function _state_fields(equations, defs, inputs, layered=())
     function assigned!(names, x)
         x isa Expr && x.head ∉ (:->,:generator) || return names
         if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-            lhs = first(x.args)
-            for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
-                Meta.isexpr(t,:ref) && (t = first(t.args))
-                t isa Symbol && t !== :_ && push!(names,t)
+            for name in _left_places(first(x.args))
+                Meta.isexpr(name,:ref) && (name = first(name.args))
+                name isa Symbol && name !== :_ && push!(names,name)
             end
         end
         foreach(a -> assigned!(names,a),x.args)
@@ -4059,7 +4118,7 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
 end
 
 function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}(),
-        carried=Dict{Symbol,String}())
+        carried=Dict{Symbol,String}(), layered=false)
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -4069,7 +4128,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
     body, returns, added, early, texts, made = _lower_method(caller,name,[pos;kw],body; methods,pure)
-    unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
+    unread, lost = _kr_unread(name,[pos;kw],authored,caller,line,layered)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -4238,7 +4297,7 @@ function _kr_kernel(given, def, __source__, __module__)
         # macro has returned. They are expanded here, so that a refusal of that macro is one of its reading too.
         plain, layered = map((Set{Symbol}(), Set{Symbol}((:next,)))) do methods
             try
-                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods))
+                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods, layered=:next in methods))
             catch err
                 err isa InterruptException && rethrow()
                 # Julia wraps what a macro throws while it is expanded.
@@ -4289,7 +4348,8 @@ function _kr_kernel(given, def, __source__, __module__)
     carried = Dict{Symbol,String}(n => "an input of the state" for n in inputs)
     foreach(n -> carried[n] = "given by an equation of the state",_state_fields(equations,(),inputs))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered))) for x in defs)...))
+        _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered),
+            layered=first(first(x.args).args) in layered)) for x in defs)...))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records([last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
     fields = _state_fields(equations,defs,inputs,layered)
@@ -4323,10 +4383,11 @@ function _kr_written!(table, given, def)
     table
 end
 # `x` as its author wrote it, where the definition that is being read has it. A statement that the build put together
-# of two parts of the text is asked part by part.
+# of two parts of the text is asked part by part, and so is what a refusal says of an arm (`_kr_said`).
 function _kr_written(x)
     table = get(task_local_storage(),_AS_WRITTEN,nothing)
     isnothing(table) && return x
+    Meta.isexpr(x,:kr_arm) && return Expr(:kr_arm,(_kr_written(a) for a in x.args)...)
     haskey(table,x) && return table[x]
     Meta.isexpr(x,:(=),2) ? Expr(:(=),get(table,x.args[1],x.args[1]),get(table,x.args[2],x.args[2])) : x
 end

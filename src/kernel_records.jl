@@ -1139,7 +1139,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
     stem = _kernel_named(s, name)
     stem isa Symbol && _check_read_above(s, name, stem, false, inline, Symbol[])
-    have = spec.have_names
+    have = getfield(spec, :have_names)
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
     actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))
@@ -1254,9 +1254,16 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     methods = getfield(state, :methods)
     for n in filter(_names_update, inputs)
         update = if haskey(actual, n)
-            _given_update(s, pop!(actual, n))
+            given = pop!(actual, n)
+            # `observe! = nothing` where the state is held: the holder repeats the default of the state's header,
+            # or names `nothing` where an update is required. `nothing` comes here as a plain name.
+            given === :nothing && throw(ArgumentError(isdefined(state.defaults, n) ?
+                "the input $n of $name is an update, and `nothing` is none: $name is given no update by leaving " *
+                "`$n` out" :
+                "$name has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
+            _given_update(s, given)
         elseif isdefined(state.defaults, n)
-            _NoUpdate(n)
+            _NoUpdate(n, true)
         else
             throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
         end

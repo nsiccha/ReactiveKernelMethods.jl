@@ -24,6 +24,21 @@ function counted_quorum(; common=())
 end
 counted_chain(method; clock=0, steps=3) =
     MethodState(method.method.graph; clock, steps, verdict=[0.0, NaN, NaN, NaN])
+# A step that shortens the round. As the step between rounds, or as the synchronization, it makes the method write
+# its own count.
+@kernel counted_fewer(steps) = begin
+    fewer_steps = steps - 1
+end
+# The same method with a flag `late`, for a step between rounds or a synchronization that runs where it holds.
+function shortened_quorum(; options...)
+    summary = PureKernel(counted_summary; have=(:clock,), want=:summary, types=(clock=Int,))
+    tick = PureKernel(counted_tick; have=(:clock,), want=:next_clock, types=(clock=Int,))
+    graph = MethodGraph([Quantity(:clock), Quantity(:steps), Quantity(:late), Quantity(:summary, (:clock,), summary),
+        Quantity(:verdict)])
+    QuorumMethod(MethodSpec(graph, Repeat(:steps, Transition(:clock, tick, (:clock,)))),
+        ReactiveKernelMethods._centering_admission(Float64); summary=:summary, verdict=:verdict,
+        phases=CENTERING_PHASES, statuses=CENTERING_STATUSES, options...)
+end
 
 @testset "a quorum method's common quantities" begin
     counted, plain = counted_quorum(; common=(:steps,)), counted_quorum()
@@ -37,6 +52,45 @@ counted_chain(method; clock=0, steps=3) =
         @test_throws "the common quantity summary must be a source quantity" counted_quorum(; common=(:summary,))
         @test_throws "the verdict is each chain's own, not common" counted_quorum(; common=(:verdict,))
         @test_throws "a common quantity is named once" counted_quorum(; common=(:steps, :steps))
+    end
+
+    @testset "a quantity that the method writes is not common" begin
+        # The chains are asked once, where a quorum begins, whether they agree. Where a text of the method writes
+        # the quantity after that, the native round runs each chain on a value of its own, and the emitted round
+        # gives every chain the first chain's. So the method is refused where it is made, by the text that writes.
+        said(text, name) = "$text writes $name, and a common quantity is one that no text of the method writes"
+        @test_throws said("the round", :clock) counted_quorum(; common=(:clock,))
+        fewer = Transition(:steps, PureKernel(counted_fewer; have=(:steps,), want=:fewer_steps, types=(steps=Int,)),
+            (:steps,))
+        @test_throws said("the step between rounds", :steps) shortened_quorum(; common=(:steps,), between=fewer,
+            between_when=:late)
+        @test_throws said("the synchronization", :steps) shortened_quorum(; common=(:steps,), synchronize=fewer,
+            synchronize_when=:late)
+        # The round's text comes first where two of them write the name.
+        @test_throws said("the round", :clock) shortened_quorum(; common=(:clock,),
+            between=Transition(:clock, PureKernel(counted_tick; have=(:clock,), want=:next_clock, types=(clock=Int,)),
+                (:clock,)), between_when=:late)
+        # The same steps are no fault where each chain has its own count, and a count that is read alone is common.
+        @test isempty(shortened_quorum(; between=fewer, between_when=:late).common)
+        @test isempty(shortened_quorum(; synchronize=fewer, synchronize_when=:late).common)
+        @test shortened_quorum(; common=(:steps,)).common == [:steps]
+        # A data quantity is asked the same, in the same words.
+        @test_throws "the step between rounds writes steps, and data stays the same for a whole run" shortened_quorum(;
+            data=(:steps,), between=fewer, between_when=:late)
+    end
+
+    @testset "the warm-up's own count" begin
+        # No text of the warm-up writes the count that its method names, so the method is made as before and a
+        # batch of one prototype begins. `test/stored_with_extensions.jl` holds the same beside an observer and an
+        # added input, and `test/warmuphmc_later_rules.jl` builds the method that has a step between rounds.
+        prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+            segment_evaluations=8, segment_length=8)
+        target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)))
+        method = warmuphmc_method(; value_and_gradient=target, prototype)
+        @test method.common == [:segment_evaluations]
+        chains = [warmuphmc_state(method, prototype; key=UInt64(k), position=[0.3, -0.2], inverse_mass=ones(2))
+            for k in (11, 12)]
+        @test !isnothing(quorum_state(chains, method))
     end
 
     @testset "the native quorum" begin
