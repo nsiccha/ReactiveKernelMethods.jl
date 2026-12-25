@@ -3402,6 +3402,24 @@ end
         out = mean_of(kept_a)
     end
 end
+# The same with a dot: `lent` is given the first state's value as `kept.a`, which is the quantity `kept_a`.
+@kernel holds_shrunk_dotted(kept_a, out) = begin
+    kept = shrinks_mean()
+    lent = shrinks_mean(kept.a)
+    fewer!() = begin
+        shrink!(lent)
+        out = mean_of(kept_a)
+    end
+end
+# The two lines the other way round: `kept` is no state yet where `kept.a` is read.
+@kernel holds_shrunk_dotted_above(kept_a, out) = begin
+    lent = shrinks_mean(kept.a)
+    kept = shrinks_mean()
+    fewer!() = begin
+        shrink!(lent)
+        out = mean_of(kept_a)
+    end
+end
 # A state that gives the name of its input the fields that it has, with another value in `n`. The test fixes `n` of the
 # holder's `stats` with `constants`.
 @kernel recounts_given(a) = begin
@@ -4582,6 +4600,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws "`a = ...` in `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input that the state was " *
         "given as a named tuple with the fields (:mu, :n). The value that it was given would stay as it is" owned(
             S.holds_shrunk_twice, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    # The same where the second is given the first's value with a dot, `shrinks_mean(kept.a)`. The dot reads the
+    # quantity that the name `kept_a` names, so the text is asked in the same words.
+    @test_throws "`a = ...` in `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input that the state was " *
+        "given as a named tuple with the fields (:mu, :n). The value that it was given would stay as it is" owned(
+            S.holds_shrunk_dotted, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    # With the dot above the line that makes `kept` a state, `kept` is no state where `kept.a` is read. By the name the
+    # order of the two lines does not matter. With the dot the text is refused, in words that say both ways out. A
+    # wrong build would read a field of a value `kept` that nothing has, and `lent` would be given that.
+    @test_throws "`kept.a` is read above the line `kept = ...` that makes `kept` a state held here. There `kept` is no " *
+        "state yet, so the dot would read a field of a value `kept` that nothing has. Write `kept = ...` above the first " *
+        "line that reads a field of it, or name the value itself, as in `kept_a`" owned(
+            S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     # The same for a named tuple that an equation of the holder makes, where `hints` says its fields. Without `hints`
     # the build does not know that the value there is a named tuple, and the name would stand for one of the state's
     # own whatever its fields are, so the same fields are refused there too: `whole!` of `holds_computed`, which is
