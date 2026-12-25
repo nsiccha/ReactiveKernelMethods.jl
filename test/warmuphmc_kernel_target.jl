@@ -219,6 +219,21 @@ end
         @test occursin(words, text) && occursin(both, text)
     end
 end
+# The gradient of a chain of one coordinate is an array of one entry. A target that returns it alone is told what it
+# returned, in the words for a chain of three: one array, and the log density is missing.
+@testset "a chain of one coordinate, and a target with one result: $label" for (label, method, prototype) in (
+        ("diagonal", warmuphmc_method, warmuphmc_prototype(Float64, 1; n_draws=8, n_evaluations=48, recording_target=8,
+            max_tree_depth=3, segment_evaluations=24, segment_length=8, key=0)),
+        ("dense", fixed_dense_method, fixed_dense_prototype(Float64, 1; warmup=40, n_draws=8, segment_evaluations=40,
+            max_tree_depth=3, key=0)))
+    build(target) = method(; value_and_gradient=target, prototype, randomness=warmuphmc_randomness(:stream))
+    for (target, words) in ((only_gradient, "returns one array: the log density is missing"),
+            (only_density, "returns one number: the gradient is missing"))
+        text = refusal(() -> build(target))
+        @test occursin("returns the log density and its gradient, each in this order", text)
+        @test occursin(words, text)
+    end
+end
 # The build does not know what a function returns. An array has a first and a second entry, as a pair has, and a chain
 # would go on with them.
 @traceable unit_gradient(position) = -position
