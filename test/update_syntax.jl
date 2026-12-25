@@ -5844,6 +5844,14 @@ end
                 end
             end))
     end
+    # Nor one that is given to something other than one name.
+    refused("among a state's equations a named tuple of names is given to one name, as in `ends = (; low, high)`, " *
+        "and not to `ends.both`", :(@kernel holder(low, high) = begin
+            ends.both = (; low, high)
+            go!() = begin
+                low = high
+            end
+        end))
     refused("only a name takes `nothing` among the equations of a state, as in `part = nothing`", :(@kernel holder(r) = begin
             r.weight = nothing
             go!() = begin
