@@ -234,7 +234,6 @@ const VALUE_NAMES = (:sd1, :L1, :s2a, :sd3, :mu, :sigma)
 const TOY = hosted("toy", toy_values, toy_station, toy_global; names=VALUE_NAMES)
 const FLAT = hosted("flat", toy_values, no_station, toy_global; names=VALUE_NAMES)
 const LAW = hosted("law", law_values, law_station, law_global; names=(:mu, :sigma))
-const STATION_CALLS = (:station_logdensity_slope, :model_values, :model_values_slope)
 
 # ---- What is generated -------------------------------------------------------
 #
@@ -341,9 +340,14 @@ interpreted(s; inputs...) = run!(s; inputs...)
 const PREPARED = IdDict{Any,Any}()      # one native preparation per compiled method
 native(s; inputs...) = transition!(get!(() -> prepare_julia(s), PREPARED, s); inputs...)
 
-# One compiled method as generated JAX. `data` are its tables. `calls` names
-# what it calls of the model of `host`: the host's part, bound as a consumer
-# binds a target.
+# One compiled method as generated JAX. `data` are its tables. Of the model of
+# `host` the module is given what the method's program calls, bound as a
+# consumer binds a target. `bind` refuses a name that the module does not take,
+# and the methods differ in what they call: a bucket without centering reads
+# no values of the model, and the frozen global term calls nothing. The names
+# are read off the program (`host_calls`), and `taken` gives what the module
+# itself says that its `bind` takes, for the tests that state the names.
+host_calls(s) = unique!([site.kernel for site in resolved_kernel_sites(s.program)])
 python_value(x::AbstractArray) = pyimport("numpy").asarray(x)
 python_value(x::NamedTuple) = pydict(Dict(String(k) => python_value(v) for (k, v) in pairs(x)))
 python_value(x::Tuple) = pytuple(map(python_value, x))
@@ -351,28 +355,31 @@ python_value(x::Symbol) = String(x)
 python_value(x) = x
 julia_value(x) = (a = pyconvert(Any, pyimport("numpy").asarray(x)); a isa AbstractArray && ndims(a) == 0 ? a[] : a)
 const RUNNERS = IdDict{Any,Any}()       # one loaded and compiled module per compiled method
-function device(s, dir, name; data, host=nothing, calls=(), inputs...)
+function device(s, dir, name; data, host=nothing, inputs...)
     runner = get!(RUNNERS, s) do
         py = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)._jax_runtime()
         side = py.modules.load_module(joinpath(@__DIR__, "svi_station_terms.py"))
         path = joinpath(dir, string(name, "_", length(RUNNERS), ".py"))
         write(path, jax_source(s; data=keys(data)))
         generated = py.modules.load_module(path)
+        takes = Tuple(Symbol(pyconvert(String, n)) for n in generated.BINDINGS)
+        calls = host_calls(s)
         if !isempty(calls)
             model_path = joinpath(dir, host.label * "_model.py")
             write(model_path, host.source)
             supplied = side.host(py.modules.load_module(model_path))
             generated = generated.bind(; (call => supplied[String(call)] for call in calls)...)
         end
-        (; outputs=Tuple(Symbol(pyconvert(String, n)) for n in generated.OUTPUTS),
+        (; takes, outputs=Tuple(Symbol(pyconvert(String, n)) for n in generated.OUTPUTS),
            call=side.runner(generated, python_value(data)))
     end
     result = runner.call(python_value(NamedTuple(inputs)))
     NamedTuple{runner.outputs}(Tuple(julia_value(r) for r in result))
 end
 # The methods of one bucket on JAX, as a function with the shape of `interpreted`.
-on_device(built, dir, name; calls=STATION_CALLS) =
-    (s; inputs...) -> device(s, dir, name; data=built.tables, built.host, calls, inputs...)
+on_device(built, dir, name) = (s; inputs...) -> device(s, dir, name; data=built.tables, built.host, inputs...)
+# The names that `bind` of a method's module takes, sorted as the module holds them. The method has run on JAX by then.
+taken(s) = RUNNERS[s].takes
 
 # The term of one station at one point on a target, with its three slopes.
 function term_at(run, built; globals, point, station, logits)
@@ -574,6 +581,10 @@ end
                 at.logits[finite]) atol=1e-6
         end
     end
+    # What `bind` of the term's module takes: with centering the model's values and their slope beside the
+    # station's density, and without centering the station's density alone.
+    @test taken(built.method(:term)) == (isnothing(plan) ? (:station_logdensity_slope,) :
+        (:model_values, :model_values_slope, :station_logdensity_slope))
 end
 
 @testset "one station at the points of a design, and its baseline" begin
@@ -610,18 +621,21 @@ end
     pull = BRM._svi_factor_precision(FROZEN.scale, FROZEN.V, FROZEN.lower, deviation)
     frozen_value, frozen_slope = BRM._svi_streaming_global(deviation, pull, FROZEN.logdet_cov)
     mktempdir() do dir
-        for run in (interpreted, native, on_device(built, dir, "global"; calls=(:global_logdensity_slope,)))
+        for run in (interpreted, native, on_device(built, dir, "global"))
             # The toy model's density of the globals is -|g|^2 / 2.
             term = run(built.method(:global_term); globals=GLOBALS)
             @test term.value ≈ -sum(abs2, GLOBALS) / 2 rtol=ROUNDING
             @test term.slope ≈ -GLOBALS rtol=ROUNDING
         end
-        for run in (interpreted, native, on_device(built, dir, "frozen"; calls=()))
+        for run in (interpreted, native, on_device(built, dir, "frozen"))
             term = run(built.method(:frozen_global_term); globals=GLOBALS, frozen=FROZEN)
             @test term.value ≈ frozen_value rtol=ROUNDING
             @test term.slope ≈ frozen_slope rtol=ROUNDING
         end
     end
+    # The model's global term calls the model's density of the globals, and the frozen one calls nothing.
+    @test taken(built.method(:global_term)) == (:global_logdensity_slope,)
+    @test taken(built.method(:frozen_global_term)) == ()
     @test frozen_slope ≈ central(g -> interpreted(built.method(:frozen_global_term); globals=g, frozen=FROZEN).value,
         GLOBALS) atol=1e-6
 end
@@ -707,7 +721,7 @@ end
             end
             baselines = stack(on_jax(built.method(:station_baseline); globals=GLOBALS, point=DENSE.mean[:, station],
                 station, logits=FINITE_LOGITS[:, station]).baseline for station in 1:N)
-            frozen = on_device(built, dir, "frozen"; calls=())(built.method(:frozen_global_term); globals=GLOBALS,
+            frozen = on_device(built, dir, "frozen")(built.method(:frozen_global_term); globals=GLOBALS,
                 frozen=FROZEN)
             toy = (; python_layout()...,
                 terms_centered_carried=term_cases(PLAN, DENSE, "term_centered_carried"),

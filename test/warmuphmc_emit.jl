@@ -4,6 +4,10 @@
 using ReactiveKernelMethods, JSON, Random
 import ReactiveKernelMethods as RKM
 import LogDensityProblems as LDP
+# A warm-up that adapts its centring is built with the backend that
+# differentiates its frame's maps.
+import DifferentiationInterface as DI
+import Enzyme
 
 include(joinpath(@__DIR__, "warmuphmc_targets.jl"))
 
@@ -27,7 +31,7 @@ function emit_case(directory; seed, scales=Float64[], chains=3, n_draws=60, segm
         k = one_cell_kernels(T)
         proto = warmuphmc_prototype(T, d; common..., n_cells=1, control=T[c0], centering=:adapt, indices=[1])
         method = warmuphmc_method(; value_and_gradient=one_cell_target(OneCellFunnel(y, sigma)), prototype=proto,
-            centering=k, randomness=warmuphmc_randomness(:replay))
+            centering=k, ad_backend=DI.AutoEnzyme(), randomness=warmuphmc_randomness(:replay))
     else
         proto = warmuphmc_prototype(T, d; common...)
         method = warmuphmc_method(; value_and_gradient=gaussian_target(ScaledGaussian(scales)), prototype=proto,

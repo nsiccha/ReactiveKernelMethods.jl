@@ -27,7 +27,38 @@ end
 # The Julia forms of the values that a portable entry makes (`_nuts_starts`).
 # `key` is the entry's example key, for the type of an acceptance uniform.
 # `d` is the entry's name for the dimension (`_entry_own`).
-_entry_axis(n, d) = n === :tape ? :(1 << max_depth) : n === :dimension ? d : n
+_entry_axis(n, d) = n === :tape ? :(1 << max_depth) : n === :dimension ? d :
+    n isa _ArgumentAxis ? :(size($(first(first(n.of))), $(last(first(n.of))))) : n
+# The checks of an entry that takes several axes for one size (`_entry_compares`), and of the axes that the
+# builder was told to follow the position or the depth (`_said_sizes`), and of those whose size at the builder's
+# example a field keeps (`_entry_held`).
+function _entry_agree(graph, names, read, d)
+    checks = Expr[]
+    for of in _entry_compares(graph, names, read), (name, i) in of[2:end]
+        (first_name, first_axis) = first(of)
+        push!(checks, quote
+            if size($name, $i) != size($first_name, $first_axis)
+                throw(DimensionMismatch($(_one_size_said(graph, of))))
+            end
+        end)
+    end
+    for (name, i, word) in _said_sizes(graph, read)
+        push!(checks, quote
+            if size($name, $i) != $(_entry_axis(word, d))
+                throw(DimensionMismatch($(_axis_said(name, i, word))))
+            end
+        end)
+    end
+    for (h, allowed) in _entry_held(graph, names, read)
+        others = [:(size($(h.input), $(h.axis)) != $(_entry_axis(a, d))) for a in allowed]
+        push!(checks, quote
+            if $(foldr((a, b) -> :($a && $b), others))
+                throw(DimensionMismatch($(_held_said(graph, h))))
+            end
+        end)
+    end
+    checks
+end
 _entry_start(name::Symbol, key, d) = name
 _entry_start(x::Number, key, d) = x
 _entry_start(x::Tuple, key, d) = Expr(:tuple, map(v -> _entry_start(v, key, d), x)...)
@@ -71,6 +102,7 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
                 length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
             throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))
         end
+        $(_entry_agree(graph, inputs, _nuts_added(graph, inputs), d)...)
     end)
     _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
 end
@@ -104,19 +136,18 @@ _cached_entry(names, cached) = filter(n -> cached || n ∉ (:logdensity, :gradie
 # the resolved `kernel` called with every program input, the entry's own by
 # name and the others from `defaults` (workspaces built inside the call).
 function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks; wrap=identity)
-    arguments = merge(defaults, Dict{Symbol,Any}(n => n for n in entry))
+    # The record of the entry's results is `result` on every target. An input
+    # that an extension added under that name is an argument `v_result`, as it
+    # is in a kernel of the method (`resolved_kernel`).
+    names, _ = _procedure_names(entry; reserved=(:result,))
+    argument(n) = n === :result ? names[n] : n
+    arguments = merge(defaults, Dict{Symbol,Any}(n => argument(n) for n in entry))
     unset = filter(n -> !haskey(arguments, n), collect(inputs))
     isempty(unset) || throw(ArgumentError("the portable entry $name has no value for $unset"))
-    # The entry's record of results has this name on every target, so an
-    # argument cannot have it. No builder makes a method with such an input
-    # today: the lowering names a routine's value `result` and refuses the
-    # input by its layout first.
-    :result in entry && throw(ArgumentError("the portable entry $name cannot take an input named `result`: " *
-        "the record of its results has that name on every target. Give the input of the extension another name"))
     scope = Module(:RKMPortableEntry)
     resolved = _entry_own(:resolved, entry)
     Core.eval(scope, :(const $resolved = $(QuoteNode(kernel))))
-    args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
+    args = map(n -> Expr(:(::), argument(n), typeof(values[n])), entry)
     call = Expr(:call, resolved, (arguments[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),
         Expr(:block, Expr(:(=), :result, Expr(:block, checks, wrap(call)))))
