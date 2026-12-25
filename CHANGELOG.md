@@ -40,15 +40,22 @@ this file. An entry that breaks something a dependant relies on says
   `warmuphmc_randomness(:replay)` need a row for every search:
   `warmuphmc_replay_tapes` takes the number of transitions plus the number of
   restarts.
+- **The step sizes that the judgment of collapsed step sizes compares** are
+  those of the chain's last two window ends, as before. The step size of a
+  window end with a restart is the one of the search after it, as WarmupHMC
+  publishes it, so at these limits the two move up when that search has run.
+  In the judgment between the round of the restart and the round of the search
+  the chain shows the two of before. A chain that is left out there does not
+  search and stays at `phase` 2.
 - Differences from WarmupHMC: its restart searches before the window's end is
-  reported, and here the search waits for the next round. The judgment of
-  the chains between the two rounds reads the step size of the window that
-  ended. WarmupHMC also divides the step size of such a search by two for each
-  halving that its health gates recorded, and this package has no such
-  halvings.
+  reported, and here the search waits for the next round. WarmupHMC also
+  divides the step size of such a search by two for each halving that its
+  health gates recorded, and this package has no such halvings.
 - `test/warmuphmc_inputs.jl` holds, for both limits and for a search that
   doubles and one that halves, that the step size after each of three
-  restarts passes the test of one leapfrog step and that twice it fails.
+  restarts passes the test of one leapfrog step and that twice it fails, and
+  what the chain shows of its last two window ends before and after each
+  search.
 
 ## 0.1.96
 

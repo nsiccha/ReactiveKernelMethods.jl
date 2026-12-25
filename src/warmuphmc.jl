@@ -340,8 +340,10 @@ end
         restart!(da, search_step)
         # The search after a restart gives the step size at the window end
         # before it, which is what WarmupHMC publishes there: its restart
-        # searches before the boundary is reported. A new chain has no window
-        # end yet.
+        # searches before the boundary is reported. So the step sizes of the
+        # chain's last two window ends move up here and not at that window's
+        # end (`finish_window!`). A new chain has no window end yet.
+        previous_window_step = ifelse(restarts > 0, window_step, previous_window_step)
         window_step = ifelse(restarts > 0, step_size, window_step)
         phase = ifelse(crossed, 1, 5)
     end
@@ -607,8 +609,15 @@ end
         # The step size at the chain's last two window ends, after any restart:
         # what WarmupHMC publishes at a window boundary (`_report_boundary!`
         # with `window=true`), and what the quorum's early stop compares.
-        previous_window_step = window_step
-        window_step = step_size
+        # A chain that is to search (`phase == 2`) has the step size of this
+        # end only when its search has run, at the start of its next round,
+        # and the two move up there (`search_stepsize!`). Until then they are
+        # those of the two window ends before. Moved up here, both would be
+        # the step size before the restart once the chain has restarted
+        # twice, and the judgment between the two rounds would leave the
+        # chain out on one step size.
+        previous_window_step = ifelse(phase == 2, previous_window_step, window_step)
+        window_step = ifelse(phase == 2, window_step, step_size)
     end
 
     # The round's draws join the chain's blocks once, here, and not where each
@@ -905,11 +914,16 @@ that window's metric. What this means for a caller:
 
 - The search runs at the start of the chain's next round. Until then the chain
   evaluates nothing and its `phase` is 2 (`"initializing"`), which up to 0.1.96
-  only a new chain had.
+  only a new chain had. A chain that is left out before its search does not
+  search and keeps that phase.
 - A search that does not cross the threshold within `max_search_iterations`
   trials ends the chain as `"exhausted"`, as that of a new chain does.
-- `initial_step` is the step size that the latest search gave, and the step
-  size at the latest window end is that one too once the search has run.
+- `initial_step` is the step size that the latest search gave.
+- The step sizes of the chain's last two window ends, which the judgment of
+  collapsed step sizes compares, move up when that search has run: to its step
+  size and the one of the window end before, as WarmupHMC publishes them.
+  Between the round of the restart and the round of the search the chain shows
+  the two of before.
 - The trials of a search are no evaluations of the chain's count, after a
   restart as for a new chain.
 - Each search draws one momentum under a number of its own. At these limits a
