@@ -904,8 +904,9 @@ end
 # loop it would be one for every round. So
 # there, and for any other quantity, pull just the prefix through the reading
 # instruction into both arms, or set the first round of a loop apart: without
-# a run-time flag only a copy can tell the paths apart, and the program has no
-# such flag. Replay is purely symbolic: no binding has been called.
+# a run-time flag only a copy can tell the paths apart, and a flag at each
+# read was tried and gave more call sites than the copies (commit a66a747e).
+# Replay is purely symbolic: no binding has been called.
 #
 # The read can name a quantity that did not differ at the join: a copy of
 # fields gives its destination the fact of its source. Computing the
