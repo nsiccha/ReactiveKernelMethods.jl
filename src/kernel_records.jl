@@ -593,10 +593,11 @@ Base.@nospecializeinfer function _fields_apart(ctx, @nospecialize(held), @nospec
     end
     nothing
 end
-# Whether the build knows nothing of what the quantity `x` holds: no type that says it, and no example.
+# Whether the build knows nothing of what the quantity `x` holds: no type that says it, and no example that the equations
+# give. The example of an input that has only the name in common with the value says nothing of it (`_layout_found`).
 function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
-    !_declared(ctx, x) || isnothing(_layout_found(ctx, x))
+    !_declared(ctx, x) || isnothing(_layout_found(ctx, x; spare=false))
 end
 # Whether `name = ...` gives the record `value` to an argument for which the call itself made the value, as the literal
 # in `f!((; a=1.0))`, the copy in `f!(copy(x))` or the result in `f!(g(x))`, where the name cannot take it in the fields

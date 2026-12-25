@@ -567,7 +567,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1317 texts in `src`, `ext` and `test`
+    without it, and for each of the 1325 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1621,11 +1621,12 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1402 texts under `@kernel` in this repository, with
-1761 methods of states and 231 free updates. Outside the tests these are
+Julia's parser finds 1410 texts under `@kernel` in this repository, with
+1774 methods of states and 233 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
-a Julia block of a `.md` file, also one that a test quotes, and none under
+a Julia block of a `.md` file, also one that a test quotes or that names
+the package first, as `RKM.@kernel` in a test, and none under
 `ReactiveKernels.@kernel` or in this changelog, whose blocks show the texts
 that it speaks of. A method of a state is a definition in the body of such
 a text, and a free update is a text without one whose name ends in `!`,

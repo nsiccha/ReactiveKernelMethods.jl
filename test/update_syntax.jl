@@ -5219,6 +5219,50 @@ end
         reset_told_if!(__self__, moved_mean(stats))
     end
 end
+# The same where an input of the state has nothing to do with the value but its name: `stats` of `hand_on!` is what a
+# function returned, and so is `result`, which is what the build calls the value that `summed` returns.
+@kernel reset_whole!(t, r) = begin
+    r = (; mu=0.0, n=1.0)
+    t.out = r.mu
+end
+@kernel hand_on!(t, v) = begin
+    stats = moments_of(v)
+    reset_whole!(t, stats)
+end
+@kernel hands_on_stats(stats, x, out) = begin
+    free!() = begin
+        hand_on!(__self__, x)
+    end
+end
+@kernel hands_on_result(result, x, out) = begin
+    summed(u) = begin
+        return moments_of(u)
+    end
+    reset!(r) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    go!() = begin
+        made = summed(x)
+        reset!(made)
+    end
+end
+@kernel hands_on_other(other, x, out) = begin
+    summed(u) = begin
+        return moments_of(u)
+    end
+    reset!(r) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    free!() = begin
+        hand_on!(__self__, x)
+    end
+    go!() = begin
+        made = summed(x)
+        reset!(made)
+    end
+end
 # A state that assigns the name of its input a named tuple with other fields. Three states hold it and give it their
 # `stats`: an input that the build holds as one value, the same as a record, since `nudged!` writes a field of it, and a
 # named tuple that an equation makes, of which the build knows no fields unless `hints` says them.
@@ -7354,6 +7398,22 @@ end))
         "caller's value would stay as it is. Say which fields `stats` has with `hints`, as in " *
         "`hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the fields that change, as in " *
         "`r.field = value`; or give the new value a name of its own" told_computed(:free!)
+    # The example of an input does not say what the caller's value is where the two have only the name in common.
+    @testset "an input `$(first(keys(input)))` says nothing of the caller's value: $update, $(repr(only(input)))" for
+            (state, update, input, whose) in (
+            (S.hands_on_stats, :free!, (; stats=2.0), "`r = ...` in `reset_whole!` gives a named tuple with the fields " *
+                "(:mu, :n) to `r`, an argument that the call gave"),
+            (S.hands_on_stats, :free!, (; stats=[2.0, 3.0]), "`r = ...` in `reset_whole!` gives a named tuple with the " *
+                "fields (:mu, :n) to `r`, an argument that the call gave"),
+            (S.hands_on_other, :free!, (; other=2.0), "`r = ...` in `reset_whole!` gives a named tuple with the fields " *
+                "(:mu, :n) to `r`, an argument that the call gave"),
+            (S.hands_on_result, :go!, (; result=2.0), "`r = ...` in `reset!` gives a named tuple with the fields " *
+                "(:mu, :n) to `r`, an argument that was told `made`"),
+            (S.hands_on_other, :go!, (; other=2.0), "`r = ...` in `reset!` gives a named tuple with the fields " *
+                "(:mu, :n) to `r`, an argument that was told `made`"))
+        @test_throws "$whose. The build does not know that the value there is a named tuple with these fields" compile_state_transition(
+            state, update, (; input..., x=1.0, out=0.0); outputs=(:out,))
+    end
     # With `hints` the update of the state writes the caller's value. The free update is then refused in the words that
     # it has for a named tuple, which advise the same.
     @testset "with `hints` an update of a state writes the caller's named tuple" begin
