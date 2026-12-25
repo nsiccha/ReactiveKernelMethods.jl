@@ -390,7 +390,9 @@ end
 Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
     kernel isa PureKernel || return nothing
     want = getfield(kernel, :want)
-    name = want isa Symbol ? (want,)[i] : want isa Tuple ? getfield(want, i) : want[i]
+    # One result that several quantities take by position, as in `half, rest = divrem(k, 2)`, is no literal.
+    want isa Symbol && i > 1 && return nothing
+    name = want isa Symbol ? want : want isa Tuple ? getfield(want, i) : want[i]
     spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
     id = _field_id(spec, getfield(spec, :ports)[name])
     for recipe in getfield(spec, :graph).recipes
