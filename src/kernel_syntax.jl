@@ -1116,6 +1116,88 @@ function _continues(x)
     x.head === :continue || (x.head ∉ (:for, :while, :->) && any(_continues, x.args))
 end
 
+# ---- An assignment inside an expression ----------------------------------
+#
+# In Julia `x = flag ? (n += 1.0; 2.0) : 3.0` gives `n` a value too. Here such a right side is one equation, which gives
+# a value to its result alone, so `n` would keep the one that it had. The text is refused. The question is asked of the
+# lowered text: what Julia runs as a statement is one there, as `b = 1.0` of `a = b = 1.0` and the arms of a choice that
+# the build decides.
+
+# `=`, `+=`, `.=` and every other operator with `=`, except the short form of a function, `f(a) = ...`.
+_is_assignment(x) = x isa Expr && endswith(String(x.head), "=") && !Meta.isexpr(first(x.args), (:call, :where))
+# The first that is found in one of the parts `xs`, or `nothing`.
+function _first_found(find, xs)
+    for x in xs
+        found = find(x)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# The first assignment that stands inside an expression of the statement `x`, or `nothing`.
+function _assignment_within(x)
+    x isa Expr || return nothing
+    if x.head in (:block, :kr_while, :local, :global, :const)
+        return _first_found(_assignment_within, x.args)
+    elseif x.head === :macrocall
+        return _assignment_within(last(x.args))
+    elseif x.head in (:if, :elseif, :while)
+        found = _assignment_in(first(x.args))
+        return isnothing(found) ? _first_found(_assignment_within, x.args[2:end]) : found
+    elseif x.head === :for
+        found = _first_found(range -> _assignment_in(last(range.args)), _loop_ranges(x))
+        return isnothing(found) ? _assignment_within(last(x.args)) : found
+    elseif x.head === :kr_call
+        return _first_found(_assignment_in, Any[first(x.args)..., x.args[2]])
+    end
+    _is_assignment(x) ? _first_found(_assignment_in, x.args) : _assignment_in(x)
+end
+_loop_ranges(x) = filter(a -> Meta.isexpr(a, :(=), 2), Meta.isexpr(first(x.args), :block) ? first(x.args).args : x.args[1:1])
+# The same for the expression `x`. `own` are the names that a function, a generator, a loop or a `let` around it binds:
+# an assignment to one of them is no write to a name of the method.
+function _assignment_in(x, own=Symbol[])
+    x isa Expr && x.head !== :quote || return nothing
+    within(part, names=own) = _assignment_in(part, names)
+    if x.head === :->
+        return within(x.args[2], _bound_names!(copy(own), first(x.args)))
+    elseif x.head === :generator
+        term, condition, _, ranges = _generator_parts(x)
+        found = _first_found(within, ranges)
+        names = [own; _generator_names(x)]
+        return isnothing(found) ? _first_found(part -> within(part, names), (term, condition)) : found
+    elseif x.head === :for
+        ranges = _loop_ranges(x)
+        found = _first_found(range -> within(last(range.args)), ranges)
+        names = foldl((names, range) -> _bound_names!(names, first(range.args)), ranges; init=copy(own))
+        return isnothing(found) ? within(last(x.args), names) : found
+    elseif x.head === :let
+        names, body = copy(own), x.args[2]
+        for line in _let_lines(x)
+            bound = Meta.isexpr(line, :(=), 2)
+            found = bound ? within(last(line.args), names) : nothing
+            isnothing(found) || return found
+            names = _bound_names!(copy(names), bound ? first(line.args) : line)
+        end
+        foreach(a -> Meta.isexpr(a, :local) && _bound_names!(names, a), _statements(body))
+        return within(body, names)
+    elseif x.head === :tuple
+        # `(a=1, b=2)` is a named tuple.
+        return _first_found(a -> within(Meta.isexpr(a, :(=), 2) ? last(a.args) : a), x.args)
+    elseif x.head === :kr_record
+        return _first_found(field -> within(last(field)), x.args)
+    elseif endswith(String(x.head), "=") && !_is_assignment(x)
+        return nothing
+    end
+    _is_assignment(x) && !_assigns_own(first(x.args), own) && return x
+    _first_found(within, x.args)
+end
+function _assigns_own(target, own)
+    target isa Symbol && return target in own
+    target isa Expr || return false
+    target.head in (:tuple, :parameters) && return all(a -> _assigns_own(a, own), target.args)
+    target.head in (:., :ref, :(::), :...) && _assigns_own(first(target.args), own)
+end
+const _ASSIGN_BEFORE = "write it before the line that uses the value"
+
 # ---- Whole methods -------------------------------------------------------
 
 # Drop the assignments of compiler flags that nothing reads.
@@ -1208,6 +1290,9 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
+    inner = _assignment_within(lowered)
+    isnothing(inner) || _refuse("the assignment `$(_text_said(_as_written(s.written, inner)))` inside an expression",
+        "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`")
     lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(s.kept),
         identity ? collect(Pair{Symbol,Any}, s.written) : Pair{Symbol,Any}[]
 end

@@ -6252,6 +6252,96 @@ end
     end
 end
 
+# An assignment inside an expression. Julia gives the name its value, and an equation gives one to its result alone: up
+# to 0.1.96 the name kept what it had, without a word. Each text stands beside its value in plain Julia, `x`, `n` and `w`
+# after the update, and is refused where it is defined. The words have the assignment as it is written.
+const ASSIGNED_WITHIN = (
+    ("in an arm of a choice of the run", "n += 1.0", (2.0, 4.0, [1.0, 2.0]), (:(go!() = (x = flag ? (n += 1.0; 2.0) : 3.0)),)),
+    ("as an operand", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(go!() = (x = 1.0 + (n = 5.0))),)),
+    ("in a block", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(go!() = (x = (n = 5.0; n + 1.0))),)),
+    ("in the condition of an `if`", "n = 5.0", (1.0, 5.0, [1.0, 2.0]), (:(go!() = begin
+        if (n = 5.0) > u
+            x = 1.0
+        end
+    end),)),
+    ("in the condition of a `while`", "n -= 1.0", (2.0, 0.0, [1.0, 2.0]), (:(go!() = begin
+        while (n -= 1.0) > 0
+            x += 1.0
+        end
+    end),)),
+    ("in the argument of a function", "n = 7.0", (3.0, 7.0, [1.0, 2.0]), (:(go!() = (x = max(n, (n = 7.0; 1.0)))),)),
+    ("in the argument of an update", "n = 7.0", (8.0, 7.0, [1.0, 2.0]),
+        (:(add!(a) = (x = a + n)), :(go!() = add!(flag ? (n = 7.0; 1.0) : 1.0)))),
+    ("in a value of a `return`", "n = 7.0", (4.0, 7.0, [1.0, 2.0]), (:(ends!() = begin
+        return n, (n = 7.0; 1.0)
+    end), :(go!() = begin
+        a, b = ends!()
+        x = a + b
+    end))),
+    ("in the default of an argument", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(go!(a = (n = 5.0) + 1.0) = (x = a)),)),
+    ("in an anonymous function", "n += a", (6.0, 6.0, [1.0, 2.0]), (:(go!() = (x = sum(a -> (n += a; 2a), w))),)),
+    ("of the value of a step", "n = tick!()", (9.0, 8.0, [1.0, 2.0]), (:(go!() = (x = (n = tick!(); n + 1.0))),)),
+    ("into an entry", "w[1] = 4.0", (6.0, 3.0, [4.0, 2.0]), (:(go!() = (x = (w[1] = 4.0; sum(w)))),)),
+    ("into a whole array", "w .= 2.0", (4.0, 3.0, [2.0, 2.0]), (:(go!() = (x = sum(w .= 2.0))),)),
+    # Nothing is lost where only the expression names `t`. The build stopped at such a text for want of a shape of `t`.
+    ("of a name that only the expression has", "t = 2u", (3.0, 3.0, [1.0, 2.0]), (:(go!() = (x = (t = 2u; t + 1.0))),)),
+    ("in an equation of the state", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(total = (n = 5.0) + u), :(go!() = (x = total)))),
+)
+# The same places without a write that is lost: Julia runs the assignment as a statement, or the build decides the choice.
+const ASSIGNED_BESIDE = (
+    ("in an arm of a choice that the build decides", (2.0, 4.0), :(go!() = (x = isnothing(part) ? (n += 1.0; 2.0) : 3.0))),
+    ("after `&&`", (8.0, 4.0), :(go!() = begin
+        u > 0 && (n += 1.0)
+        x = 2n
+    end)),
+    ("of one value to two names", (2.0, 2.0), :(go!() = (x = n = 2u))),
+)
+# Here `n` is a name of the `let`, of the function, of the generator or of the named tuple, and the method's `n` stays.
+const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
+    :(x = sum((n = 2n; n) for n in w)), :(x = sum((n=u, m=2u))))
+@testset "an assignment inside an expression is refused where the text is defined" begin
+    julia(parts) = Base.invokelatest(Core.eval(UpdateSyntax, :(function (n, u, w, flag, part, x)
+        tick!() = begin
+            n += 1
+            return 2n
+        end
+        $(parts...)
+        go!()
+        (x, n, w)
+    end)), 3.0, 1.0, [1.0, 2.0], true, nothing, 0.0)
+    kernel(parts) = :(@kernel assigned_within(n, u, w, flag, part, x) = begin
+        $(filter(p -> !(Meta.isexpr(first(p.args), :call)), collect(parts))...)
+        tick!() = begin
+            n += 1
+            return 2n
+        end
+        $(filter(p -> Meta.isexpr(first(p.args), :call), collect(parts))...)
+    end)
+    @testset "$name" for (name, said, expected, parts) in ASSIGNED_WITHIN
+        @test julia(parts) == expected
+        @test_throws "cannot use the assignment `$said` inside an expression; write it before the line that uses the value" macroexpand(
+            UpdateSyntax, kernel(parts))
+    end
+    @testset "$name" for (name, expected, part) in ASSIGNED_BESIDE
+        @test first(julia((part,)), 2) == expected
+        state = Core.eval(UpdateSyntax, kernel((part,)))
+        s = Base.invokelatest(compile_state_transition, state, :go!, (; n=3.0, u=1.0, w=[1.0, 2.0], flag=true, part=nothing, x=0.0);
+            outputs=(:x, :n))
+        @test values(Base.invokelatest(run!, s)) == expected
+        @test values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))) == expected
+    end
+    @testset "$statement" for statement in ASSIGNED_ELSEWHERE
+        @test julia((:(go!() = $statement),))[2] == 3.0
+        @test macroexpand(UpdateSyntax, kernel((:(go!() = $statement),))) isa Expr
+    end
+    @testset "in a free update" begin
+        @test_throws "a kernel update cannot use the assignment `z.n += 1.0` inside an expression" macroexpand(UpdateSyntax,
+            :(@kernel assigned_within!(z) = begin
+                z.x = z.flag ? (z.n += 1.0; 2.0) : 3.0
+            end))
+    end
+end
+
 # The form that the refusal advises, for two of the refused texts: each has the value that Julia gives for the text
 # as it was refused. And the texts beside the refused ones, which are built as before: a keyword written with a comma
 # in a call without a dot, and one in a dotted call that stands inside a dotted call with something after its `;`,

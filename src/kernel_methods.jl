@@ -2989,6 +2989,9 @@ macro kernel(given)
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(defs,first.(replaces))
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
+    inner = _assignment_within(Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...))
+    isnothing(inner) || throw(ArgumentError("an equation of a state cannot use the assignment `$(_text_said(inner))` " *
+        "inside an expression; $_ASSIGN_BEFORE, as an equation of its own"))
     env = gensym(:scope)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
     # The fields that one assignment of one method gives their value.
