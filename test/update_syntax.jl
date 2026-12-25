@@ -1570,6 +1570,15 @@ end
         name_another!(__self__, p, q)
     end
 end
+# The same free update, told a copy of `p`. No method of this state hands `p` to an update by its name, writes a field
+# of it or assigns it a named tuple, so the build holds `p` and its copy `best` as one value.
+@kernel told_copy(p, q, out) = begin
+    names_another!() = begin
+        best = p
+        name_another!(__self__, best, q)
+        out = best.first
+    end
+end
 # A free update that draws from a stream of its own, beside a number that the call holds for it.
 @kernel draws_ahead!(state, rng, shift) = begin
     mine = (; rng..., counter=rng.counter + shift)
@@ -5297,8 +5306,17 @@ end
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
-    # A free update has names of its own, and says so.
-    @test_throws "`to = ...` in name_another! would name another record" build(:names_another!)
+    # A free update has every name that it assigns to itself, so the same line would leave the caller's as it is. It is
+    # refused in the same words where the build holds what the update was told as a record (`told_records`) and where it
+    # holds it as one value (`told_copy`).
+    @testset "a free update does not assign the name of an argument that was told a named tuple, held as $held" for (held, refused) in
+            (("a record", () -> build(:names_another!)),
+                ("one value", () -> compile_state_transition(UpdateSyntax.told_copy, :names_another!, (; p, q, out=0.0);
+                    outputs=(:out, :p))))
+        @test_throws "`to = ...` in `name_another!` gives another value to `to`, an argument that was told a named tuple or " *
+            "a stream. A free update has every name that it assigns to itself, so the caller's value would stay as it is. " *
+            "Assign the fields that change, as in `to.field = value`, or give the new value a name of its own" refused()
+    end
 end
 
 @testset "a method without `!` does not assign the name of an argument that holds a stream, and does not write into it" begin
