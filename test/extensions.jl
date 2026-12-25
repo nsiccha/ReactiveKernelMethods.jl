@@ -4805,7 +4805,7 @@ end
 end
 # The same moments with their start behind a flag, at the first state of a transition.
 @kernel run_moments(eye) = begin
-    moments = welford(run_n, run_centre, run_scatter; eye)
+    flagged = welford(run_n, run_centre, run_scatter; eye)
     observe_initial!(; z) = begin
         if !begun
             begun = true
@@ -4815,7 +4815,7 @@ end
         end
     end
     observe_leaf!(; z) = begin
-        fit!(moments, z.position)
+        fit!(flagged, z.position)
     end
 end
 # The same leaves as plain sums, and the number of trees that were begun. The sum of the outer products
