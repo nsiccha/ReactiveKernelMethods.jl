@@ -1073,7 +1073,10 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
         throw(ArgumentError("warmuphmc_method has no keyword `$name`"))
     end
     if warmuphmc_centering(prototype) !== :adapt
-        isnothing(centering) || throw(ArgumentError(
+        # A prototype without centring cells takes no map either: the method refuses `to_model` for it.
+        isnothing(centering) || throw(ArgumentError(isempty(prototype.control) ?
+            "the prototype has no centring cells, so the method takes neither `centering` nor `to_model`: " *
+            "`warmuphmc_method(; value_and_gradient, prototype)`" :
             "the prototype's centring is fixed: pass the frame's map as `to_model=k.map`, and no `centering`"))
         return (; to_model, from_model=nothing, geometry=nothing, score=nothing, level=nothing)
     end
