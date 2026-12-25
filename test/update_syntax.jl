@@ -4820,12 +4820,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(transition!(prepare_julia(s))), (7.0, (; mu=1.0, n=3)))
     end
     # The same for a named tuple that the call itself made and of which the build knows the fields: one that is written
-    # in the call, `widen!((; mu=5.0, n=3.0))`, and a copy, `widen!(copy(stats))`. The name of the argument comes to stand
-    # for a named tuple of the update's own, as plain Julia has it, and `stats` stays as it is: `out` is 5 + 1 + 1 for
-    # the literal and 1 + 1 + 1 for the copy. By reading its source, 0.1.96 refuses the literal in the words of an
-    # argument that was told a caller's named tuple, and the copy where the build knows its fields. A literal is a
-    # record in both states. The copy is one in `clears_mean`, and one value in `clears_copy`. The literal is
-    # written without an integer: these tests are not about a field that is fixed when the method is built.
+    # in the call, `widen!((; mu=5.0, n=3.0))`, and a copy, `widen!(copy(stats))`. The name of the argument comes to
+    # stand for a named tuple of the update's own, as plain Julia has it, and `stats` stays as it is: `out` is
+    # 5 + 1 + 1 for the literal and 1 + 1 + 1 for the copy. A literal is a record in both states. The copy is one in
+    # `clears_mean`, and one value in `clears_copy`. The literal is written without an integer: these tests are not
+    # about a field that is fixed when the method is built. By reading its source, and with no run of it on record for
+    # these texts, 0.1.96 builds neither: told a record, it stops where `widen!` reads the new field ("no reactive
+    # field extra declared by the state kernel"), and told one value, it refuses in the words of an argument that was
+    # told a named tuple.
     made_copy(update) = owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     @testset "an update takes other fields for a named tuple that the call made: $update, $held" for (held, build) in
             (("as a record", clears), ("where a copy is one value", made_copy)),
@@ -4889,8 +4891,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     # The same for the free update `widen_told!`, which gives the name other fields: `out` is 2 + 4 + 1 + 1. And for a
     # named tuple that is written in the call, of which the build knows the fields: `out` is 5 + 1 + 1. By reading its
-    # source, 0.1.96 refuses that one in the words of an argument that was told a named tuple, which say that the
-    # caller's value would stay as it is; no caller has this one.
+    # source, 0.1.96 refuses that one in the words "would name another record and leave the caller's as it is"; no
+    # caller has this one.
     @testset "a free update takes a named tuple that the call made: $update" for (update, out) in
             ((:free_made!, 8.0), (:free_literal!, 7.0))
         s = told_computed(update)
