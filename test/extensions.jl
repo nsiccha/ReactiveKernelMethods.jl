@@ -4291,6 +4291,15 @@ end
         by_transition[1] = z.energy
     end
 end
+# An entry for each direction of a low-rank metric, whose variances are an input of the segment.
+@kernel notes_directions(metric_variances) = begin
+    observe_initial!() = begin
+        by_direction = zero(metric_variances)
+    end
+    observe_leaf!() = begin
+        by_direction = by_direction .+ metric_variances
+    end
+end
 # A field of the squared dimension, and one of as many entries as a given number says.
 @kernel keeps_products() = begin
     observe_leaf!(; z) = begin
@@ -5453,6 +5462,17 @@ json_rows(x) = x
     counted = NamedTuple{wanted}(run_resolved(resolve_method(noted; valid=listed, outputs=wanted),
         map(name -> starts[name], listed)...))
     @test size(counted.by_transition) == (transitions,)
+    # And one with an entry for each direction of a low-rank metric: 1 and 3 here, where the example has 2.
+    noted = nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(notes_directions,))
+    wanted = (nuts_segment_outputs(noted)..., :by_direction)
+    listed = nuts_segment_inputs(noted; outputs=wanted)
+    program = resolve_method(noted; valid=listed, outputs=wanted)
+    for metric_variances in ([1.6], [1.6, 0.7, 1.2])
+        k = length(metric_variances)
+        starts = nuts_segment_prototypes(noted; a..., metric_directions=[Float64(i == j) for i in 1:3, j in 1:k], metric_variances)
+        counted = NamedTuple{wanted}(run_resolved(program, map(name -> starts[name], listed)...))
+        @test counted.by_direction ≈ counted.gradient_counts[end] .* metric_variances
+    end
     source = nuts_segment_cpp_source(method; outputs, a..., inputs=own)
     header = nuts_segment_cpp_header(method; outputs, a..., inputs=own)
     lines = output_lines(compile_and_run(source, header, one_call(:nuts_segment, portable.have, given, expected)))
