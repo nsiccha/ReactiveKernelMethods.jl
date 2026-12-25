@@ -730,8 +730,9 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
         mine = held
         union!(own, member.own)
     end
-    # A member that was handed on is not among the caller's: then it is what its record holds. A state
-    # that the caller holds and that has nothing of its own (no field, no state in it, every input given)
+    # A member that was handed on is not among the caller's: then it is what its record holds, and what its
+    # update writes of its holder's is noted where it is held, as for a call by its name there (`_check_handed`).
+    # A state that the caller holds and that has nothing of its own (no field, no state in it, every input given)
     # has nothing to write but what its holder lends it, below: its record names only what it was given.
     # Where what it was given is a value of the method, the check of the text around the call refuses the
     # write before this one is reached: that of an update, of a point, of a replaced routine. A call with
@@ -744,7 +745,12 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # this check is the only one that refuses it (`rule_clears_anothers`, test/extensions.jl). The same
     # for the states of an observer, where the check at the point passes the write (`_check_listener`).
     # A state cannot be bound past the builders from outside: `bindings` takes no state (`_sampler_binding`).
-    isnothing(mine) ? _kernel_write!(own, f.scope.groups) : _check_shared(s, reader, mine, writes, own)
+    if isnothing(mine)
+        _kernel_write!(own, f.scope.groups)
+        _check_handed(s, reader, f.scope, writes)
+    else
+        _check_shared(Any[s.groups], reader, mine, writes, own)
+    end
     # The text that calls the update is an extension's own: what that extension lends is the state's to
     # write, which is the extension's own less what another state that it holds keeps as its own.
     holder = s.reader
@@ -795,7 +801,9 @@ end
 # the update is called. There the holder's reader notes, for each such slot,
 # the state that wrote it, under the name by which the holder's text holds it
 # (`mine`), and an update of another state that writes the same slot is
-# refused. Two states that are given the same slot and of which at most one
+# refused. The update can be called in another text than the holder's, on a
+# state that was handed there: it is noted in the same way (`_check_handed`).
+# Two states that are given the same slot and of which at most one
 # writes it are not met: an input that both read, as `eye` or `target`, and a
 # value that one keeps and the other reads. `own` are the slots that the state
 # holds under a name of its own, which no two states share
@@ -813,7 +821,11 @@ end
 # (`_kernel_expand`). An update that does not read or return the name
 # afterwards is refused for that, in any text (`_kernel_unread`; `tells_two`,
 # test/extensions.jl). A rule and an observer are the same in this.
-function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
+#
+# `records` are those of the holder's text, for the words: the record of the
+# text that makes the call where it holds the state, and else what
+# `_check_handed` found.
+function _check_shared(records::Vector{Any}, reader::_KernelReader, mine::Symbol, writes, own)
     holder = reader.holder
     isnothing(holder) && return
     for slot in sort!(collect(setdiff(intersect(writes, reader.keeps), own)))
@@ -821,13 +833,44 @@ function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
         other === mine && continue
         # The name that the holder's text has for the slot, where its record gives it one.
         said = slot
-        for n in fieldnames(typeof(s.groups))
-            getfield(s.groups, n) === slot && (said = n)
+        for record in records, n in fieldnames(typeof(record))
+            getfield(record, n) === slot && (said = n)
         end
         throw(ArgumentError("$(_reader_said(holder)) gives `$said` to two states that it holds, `$other` and `$mine`, " *
             "and an update of each writes it. One state keeps a value: hold one state and call its update twice, or " *
             "give each state a value of its own to keep. Two states may both read a value that both are given"))
     end
+end
+
+# The same for an update that runs on a state in a text which does not hold
+# it. A call hands a held state on as itself (`_kernel_handing`), so the update
+# of another state can call its update: `add!(p, x)` in
+# `add_to!(p, x) = begin add!(p, x) end`, with `add_to!(third, again, x)` in the
+# text that holds both. The state writes there what it writes where that text
+# calls the update by the state's name. So the write is noted with the same
+# reader and under the same name, and a second state that keeps its values
+# where another one does is refused in the same words, wherever the two
+# updates are called. Else the text of a third state would be a way round the
+# check: every value would be taken twice, and the build would say nothing
+# (`counts_twice`, test/extensions.jl).
+#
+# `mine` is the name under which the build keeps the state, which is the one
+# that its holder's text has for it (`_kernel_instance!`). The records for the
+# words are those of the holder: of each state that is read with the holder's
+# reader, since a builder's binding is one reader wherever its state is held
+# (`_held_reader`). An extension's own text has none. It is built in the scope
+# of the method, and the method has no other name for a field that an
+# extension assigns (`_check_assigned`).
+function _check_handed(s, reader::_KernelReader, scope, writes)
+    holder = reader.holder
+    isnothing(holder) && return
+    held = s.source.build.held_states
+    at = findfirst(h -> last(h).scope === scope, held)
+    isnothing(at) && error("an update of the state `$(reader.owner.name)` runs on a state that the build did not " *
+        "note where it is held (`_kernel_instance!`)")
+    mine, member = held[at]
+    records = Any[other.scope.groups for (_, other) in held if other.scope.reader === holder]
+    _check_shared(records, reader, mine, writes, member.own)
 end
 
 # The state that the text of `holder` holds besides `mine` and that keeps

@@ -369,16 +369,19 @@ each with what to write. No default of a keyword changes.
   hold, those of the method and of its extensions alike:
   - a state held there whose record no other state has is found in 0.1.96
     too, and nothing changes for it;
-  - where a second state that is held there has the same record, as one
-    that an extension holds itself, and one of the two has the update,
-    0.1.96 refuses the call, "the build cannot tell which of these it is",
-    and now the state that was handed runs its update;
+  - where a second state that the method holds anywhere has the same
+    record, at the top, as one that an extension holds itself, or inside
+    another state, and one of the two has the update, 0.1.96 refuses the
+    call, "the build cannot tell which of these it is", and now the state
+    that was handed runs its update;
   - a state that is named with a dot where it is passed,
-    `after_walk!(; walker=keeper.inner)`, is none of those. 0.1.96 takes the
-    update for a routine of the extension's module that has the name, with
-    the values of the state as its argument, and refuses the text where
-    there is none. Now the state's own update runs. This is the breaking
-    form there: a routine of the module with the name of the state's update.
+    `after_walk!(; walker=keeper.inner)`, is none of those. Where one of
+    them has the same record, 0.1.96 finds that one, and the case before
+    this one holds. Where none has, 0.1.96 takes the update for a routine of
+    the extension's module that has the name, with the values of the state
+    as its argument, and refuses the text where there is none. Now the
+    state's own update runs. This is the breaking form there: a routine of
+    the module with the name of the state's update.
 
   What an extension may write is as before: at a point its own fields, and
   in a routine that it replaces also what that routine writes. An update of
@@ -386,11 +389,49 @@ each with what to write. No default of a keyword changes.
   before, "writes `...`, which is not its own". No text has this form
   either. Outside the tests of this section Julia's parser finds 15 calls
   under the name of a point or of an open routine, and none of them passes a
-  held state: they pass the phase point, numbers and arrays. It finds 170
-  routines that are read as an extension's, 148 listeners, 18 routines of
-  layers and 4 free routines that call `next`, all but 3 of them in the
-  tests, and none of them calls an update of a state on an argument.
-  PreWarmupHMC has no listener and no layer.
+  held state: they pass the phase point, numbers and arrays. It finds 172
+  routines that are read as an extension's, all but 3 of them in the tests,
+  and none of them calls an update of a state on an argument: 150 listeners,
+  which are the routines in a state's text under the name of a point
+  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 18 routines of
+  layers and 4 free routines that call `next`. PreWarmupHMC has no listener
+  and no layer.
+- **Refused wherever the two updates are called: two states of an extension
+  that were given one field and both write it.** The text of an extension
+  does not give two states that it holds the same field to write: where an
+  update of each writes it, the call of the second is refused, "gives `...`
+  to two states that it holds", with the names of the two. The same for the
+  text of a state that is held in place of another, and of a state that one
+  of these holds. A state that is handed on writes in the text that took it
+  what it writes where it is held, so the refusal is the same there:
+
+  ```julia
+  @kernel hands_on() = begin
+      add_to!(p, x) = begin
+          add!(p, x)          # `add!` of the state that `p` was handed
+      end
+  end
+  @kernel counts_twice() = begin
+      counts = sign_counts(above, below)
+      again = sign_counts(above, below)
+      third = hands_on()
+      observe_initial!(; z) = begin
+          above = zero(z.position)
+          below = zero(z.position)
+      end
+      observe_leaf!(; z) = begin
+          add!(counts, z.position)
+          add_to!(third, again, z.position)
+      end
+  end
+  ```
+
+  This is refused as `add!(again, z.position)` in the observer's own text
+  is, in the same words, and the refusal names `counts` and `again`: every
+  leaf would be counted twice. What to change is what the refusal says: hold
+  one state and call its update twice, or give each state a value of its own
+  to keep. One state whose update is called by its name and again where the
+  state was handed on is built: it is one state, and its update runs twice.
 - **Still refused, in the words of 0.1.96: values of a held state that reach
   a call with no name of a state.** A state that is given another state as an
   input where it is held, and hands that input on:
