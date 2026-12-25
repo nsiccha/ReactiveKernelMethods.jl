@@ -585,6 +585,36 @@ compact(code) = R._julia_compact(code)
         (u, v) = _julia_results!((u_buffer, v_buffer), ws.kernels.two(n), data_leaves)
         (s, t) = (_julia_store!(s_buffer, v), _julia_keep!(t_buffer, r, input_leaves, ()))
     end), true)
+    # A store without a slot keeps nothing and does not ask; it gives its value as it is, so its name
+    # holds what the value held (`same`, and `v` of several results). Several results ask where one
+    # of them has a slot. The emitter puts the value `nothing` into the code where a quantity has no
+    # storage (`_julia_store_expr`, and the `_julia_results!` of `_julia_publish`); the code above is
+    # written out and has the name `nothing`. Here the slot is put in as the emitter puts it.
+    none = nothing
+    @test asked_less(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        total = _julia_keep!($none, sum(held), input_leaves, ())
+        (count, flag) = _julia_results!(($none, $none), ws.kernels.two(held), input_leaves, ())
+        (p, q) = _julia_results!((p_buffer, $none), ws.kernels.two(held), input_leaves, ())
+        same = _julia_store!($none, held)
+        (u, v) = _julia_results!((u_buffer, $none), ws.kernels.two(held))
+        c = _julia_keep!(c_buffer, same, input_leaves, ())
+        d = _julia_keep!(d_buffer, v, input_leaves, ())
+        e = _julia_keep!(e_buffer, u, input_leaves, ())
+    end, :rows) == (compact(quote
+        held = _julia_keep!(held_buffer, ws.kernels.hold(rows), input_leaves, ())
+        total = _julia_store!($none, sum(held))
+        (count, flag) = _julia_results!(($none, $none), ws.kernels.two(held))
+        (p, q) = _julia_results!((p_buffer, $none), ws.kernels.two(held), input_leaves, ())
+        same = _julia_store!($none, held)
+        (u, v) = _julia_results!((u_buffer, $none), ws.kernels.two(held))
+        c = _julia_keep!(c_buffer, same, input_leaves, ())
+        d = _julia_keep!(d_buffer, v, input_leaves, ())
+        e = _julia_store!(e_buffer, u)
+    end), true)
+    # Where no other store asks, the driver asks nowhere.
+    @test asked_less(:(total = _julia_keep!($none, sum(rows), input_leaves, ())), :rows) ==
+        (compact(:(total = _julia_store!($none, sum(rows)))), false)
     # A branch gives the union of its arms. A loop gives the union over its passes: `c` holds an
     # input from the second pass on, and `d` where the loop is left.
     @test asked_less(quote
