@@ -11114,8 +11114,11 @@ end
     end
     @testset "$update" for (update, go, expected) in ((:beside_copy!, beside_copy, ((14, 51), (17, 121))),
             (:in_loop!, in_loop, ((7, 1101), (7, 1101111))))
+        inputs, outputs = (; k=11, r=(; half=0, rest=0), seen=0), (:k, :seen)
         @test two_plain_calls(go, 11, 0) == expected
-        @test two_calls(UpdateSyntax.splits_on_paths, update, (; k=11, r=(; half=0, rest=0), seen=0), (:k, :seen)) == expected
+        @test two_calls(UpdateSyntax.splits_on_paths, update, inputs, outputs) == expected
+        program = compile_state_transition(UpdateSyntax.splits_on_paths, update, inputs; outputs)
+        @test check_program(program) === program
     end
 end
 
