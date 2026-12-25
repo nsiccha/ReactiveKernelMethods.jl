@@ -5910,8 +5910,9 @@ end
     @test all(exported, (:NUTSRule, :DynamicHMCRule, :StanRule, :BlackJAXRule, :nuts_pieces))
     warm = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
-    unknown(name, builder; kwargs...) = occursin("unsupported keyword argument \"$name\"",
-        refused(() -> builder(; value_and_gradient=unit, kwargs...)))
+    # The warm-up collects the keywords that it does not know and refuses them in words of its own.
+    unknown(name, builder; kwargs...) = (text = refused(() -> builder(; value_and_gradient=unit, kwargs...));
+        occursin("unsupported keyword argument \"$name\"", text) || occursin("has no keyword `$name`", text))
     for (builder, more) in ((reactive_nuts_method, (;)), (nuts_segment_method, (;)), (nuts_advance_method, (;)),
             (warmuphmc_method, (; prototype=warm)), (fixed_dense_method, (; prototype)))
         @test unknown("hints", builder; more..., hints=(;))
