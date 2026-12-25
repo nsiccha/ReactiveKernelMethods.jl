@@ -47,10 +47,10 @@ this file. An entry that breaks something a dependant relies on says
   the docstring of `check_only_saves_work` and in the README: which targets
   run the guarded statements always, the exception around a call of the
   model, and the fixed form. Nothing changes in what a method does.
-- **The package pins Treebars at `94ba7416` (0.1.18).** It pinned `36a24268`
-  (0.1.14), while its tests on our own hosts ran with a later commit. The
-  tests' environment now names the pinned commit, so every host builds with
-  what the recipe installs.
+- **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
+  It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
+  later commit. The tests' environment now names the pinned commit, so every
+  host builds with what the recipe installs.
 - The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
   ReactiveKernelsPPL 0.2.153 (`d5119c56`).
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of

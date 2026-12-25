@@ -26,7 +26,7 @@ ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", re
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
 SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "dogfood"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "94ba74162f54d1fbe55d26ff72bfb14479179f1c"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "1c5de062c7fbbe54ac507232f84341b674a79bc9"}
 
 [compat]
 BayesianRegressionModels = "0.3.151"

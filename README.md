@@ -20,7 +20,7 @@ Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
     PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="026bc4289d6aafd2a729dc14201fe921a3dfe05d"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
-    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="94ba74162f54d1fbe55d26ff72bfb14479179f1c"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="1c5de062c7fbbe54ac507232f84341b674a79bc9"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
 Pkg.add(url="https://github.com/nsiccha/ReactiveKernelMethods.jl.git")
