@@ -1127,6 +1127,15 @@ end
         mean = count.sum / count.n
     end
 end
+# A holder gives the walk it holds a free update: one that no state defines, written before the holder. It is the
+# second form that the refusal of a name without an update advises (`unknown_observer`, below).
+@kernel free_observer(x, n; step) = begin
+    choosy = choosy_walk(x, n; step, keep! = add_position!)
+    run!() = begin
+        advance!(choosy)
+        advance!(choosy)
+    end
+end
 @kernel unobserved(x, n; step) = begin
     path = choosy_walk(x, n; step)
     run!() = begin
@@ -1363,6 +1372,15 @@ double_it!(q) = 2q
     third_point = measured_point(triple_it!, x)
     look!() = begin
         seen = first_point.value + second_point.value + third_point.value
+    end
+end
+# A record of names with a dotted entry, the form that the refusal of an entry which is no name shows: the field of
+# a phase point under a name of the record's own, beside a quantity under its name.
+@kernel measured_leaf(x) = begin
+    point = measured_point(double_it!, x)
+    leaf = (; doubled = point.value, x)
+    look!() = begin
+        seen = leaf.doubled + leaf.x
     end
 end
 @kernel measures_by_update(x) = begin
@@ -4688,6 +4706,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
             (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
             bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
+        # The update is a free one. It adds each position to the tally that the walk hands it, which starts at
+        # 0.5, and answers whether the position is above 1: 1.5 and 3.0 both are.
+        "member_observer_free" => (owned(S.free_observer, :run!,
+            (; x=0.0, n=0, step=1.5, choosy_kept_n=0.0, choosy_kept_total=0.5), (:x, :n, :choosy_kept_total)),
+            (3.0, 2, 5.0), 0),
         "member_record_made" => (owned(S.spanned, :run!, span, (:path_left, :path_right, :width, :path_grown)),
             ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
         "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
@@ -5174,8 +5197,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         S.observed_by_value, :run!, walking, (:x,))
     @test_throws "the input x of path is a value, and an update was given for it" owned(
         S.update_for_value, :run!, walking, (:x,))
-    @test_throws "no update `nowhere!` is defined here to give to a state" owned(
-        S.unknown_observer, :run!, walking, (:x,))
+    # The words advise an update of the holder, as `watched` gives its walks, or a free one that is defined before
+    # the holder, as `free_observer` gives (the case "member_observer_free").
+    @test_throws "no update `nowhere!` is defined here to give to a state; define it as an update of this state, " *
+        "or with `@kernel nowhere!(...) = begin ... end` before it" owned(S.unknown_observer, :run!, walking, (:x,))
     @test_throws r"advance!.*calls itself" owned(S.observer_recurses, :run!, walking, (:x,))
     @test_throws "the state has no update for its input `keep!`; bind one, as in `bindings=(; keep! = ...)`" owned(
         S.choosy_walk, :advance!, (; walking..., kept_n=0.0, kept_total=0.0), (:x,))
@@ -5837,6 +5862,11 @@ end
     for state in (UpdateSyntax.named_ends, UpdateSyntax.named_ends_plain)
         s = compile_state_transition(state, :go!, (; low=1.0, high=3.5); outputs=(:low,))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 3.5
+    end
+    # An entry with a dot is a name too, as the refusal below shows it: `leaf.doubled` is the phase point's `value`,
+    # twice 1.5, and `leaf.x` is `x`.
+    let s = compile_state_transition(UpdateSyntax.measured_leaf, :look!, (; x=1.5); outputs=(:seen,))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 4.5
     end
     # What is no equation of a state: a named tuple with an entry that is no name.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
