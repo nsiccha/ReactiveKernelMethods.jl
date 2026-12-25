@@ -228,6 +228,8 @@ run!(state::MethodState, q::QuorumMethod; kwargs...) = (run!([state], q; min_com
 Construct with [`quorum_state`](@ref), then call [`advance!`](@ref). A budget
 boundary does not judge or settle the chains. Treat `states` as owned by this
 carry until it finishes; modifying them externally invalidates its decision.
+After a round that throws, the carry and its chains hold the last complete round;
+after a call of [`advance_streaming!`](@ref) that throws, what they held before the call.
 """
 mutable struct QuorumState
     states::Vector{MethodState}
@@ -273,7 +275,8 @@ end
 Each chain needs a distinct `MethodState`. Separate chains may use identical
 inputs and keys. The chains must agree in the method's `common` quantities and
 in its `data`, which are of the kind that the method was built with. Chains that
-hold the same arrays agree without a comparison of their entries.
+hold the same arrays agree without a comparison of their entries. If the judging
+throws, the chains are as they were given.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states),
@@ -311,26 +314,41 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction,
         max_admitted_log_mass_gap, log_mass_gap_standard_errors, warmup_stepsize_margin, running_reference)
     carry = QuorumState(collect(states), q, min_completed, thresholds, 0, true, false, 0)
-    _settle!(_judge!(carry, false))
+    # The judging writes a verdict to every chain. If it throws, the chains are as the caller gave them.
+    _or_as_it_was(() -> _settle!(_judge!(carry, false)), carry)
 end
 
 """Advance by at most `max_rounds` complete rounds (default: run to completion).
 
 Zero is a no-op. Only reaching the quorum or exhausting all chains settles
 verdicts; reaching the budget leaves the carry resumable without re-judging.
+
+A round that throws, by an error of a kernel or by an interrupt, leaves the
+carry and every chain as the last complete round left them, and the rounds
+before it stand. `advance!` can be called again and starts with that round.
 """
 function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     max_rounds >= 0 || throw(ArgumentError("max_rounds must be nonnegative"))
     conditions = carry.method.method.graph.conditions
     for _ in 1:max_rounds
         carry.finished && break
-        # A branch that the build decided by a size or a type: what each chain
-        # holds at the start of a round decides it the same way, as `run!` tests it.
-        isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
-        foreach(s -> _run!(s, carry.method.method.body), carry.states)
-        foreach(s -> _between!(s, carry.method), carry.states)
-        _finish_round!(carry)
+        _or_as_it_was(carry) do
+            # A branch that the build decided by a size or a type: what each chain
+            # holds at the start of a round decides it the same way, as `run!` tests it.
+            isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
+            foreach(s -> _run!(s, carry.method.method.body), carry.states)
+            foreach(s -> _between!(s, carry.method), carry.states)
+            _finish_round!(carry)
+        end
     end
+    carry
+end
+
+# The carry and its chains as they are now (`_saved` of a state, state.jl).
+_saved(carry::QuorumState) = (map(_saved, carry.states), carry.admitted, carry.active, carry.finished, carry.rounds)
+function _restore!(carry::QuorumState, saved)
+    states, carry.admitted, carry.active, carry.finished, carry.rounds = saved
+    foreach(_restore!, carry.states, states)
     carry
 end
 

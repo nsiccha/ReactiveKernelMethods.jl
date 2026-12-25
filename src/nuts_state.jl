@@ -1089,12 +1089,20 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     _all_values(method, values, inputs, nuts_outputs(method))
 end
 
-"""Initialize the interpreter. Supplying logdensity and gradient reuses both."""
+"""
+Initialize the interpreter. Supplying logdensity and gradient reuses both. The
+state keeps its own copy of the gradient, which may be an array that the target
+fills again at its next call.
+"""
 function reactive_nuts_state(method::MethodSpec; logdensity=nothing, gradient=nothing, kwargs...)
     # The interpreter's state holds a value for every source, so it asks for
     # every input that an extension added, also for one that only an equation
     # reads, which the prototypes do not ask for.
     inputs = _nuts_sources(method, logdensity !== nothing)
+    # A known gradient may be the target's own array. The state keeps its own copy of what the target returns
+    # to it (`_kept`, state.jl), and so of what a caller hands it in place of that. The copy is made here and
+    # not in `reactive_nuts_prototypes`, whose values a compiled entry copies for itself.
+    gradient = _mapped_own(gradient)
     values = _with_added(reactive_nuts_prototypes(method; logdensity, gradient, kwargs...), inputs)
     MethodState(method.graph; (n => getproperty(values, n) for n in inputs)...)
 end
