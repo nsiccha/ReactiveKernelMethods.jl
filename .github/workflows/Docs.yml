@@ -6,16 +6,19 @@
 #   it builds the manual and puts nothing online.
 # - Nothing runs on a push to another branch, on a pull request or on a tag.
 #
-# The job has three parts.
+# The job has four parts.
 #
 # 1. The manual's environment (docs/environment.jl): Julia 1.10 reads no
 #    [sources] table, so that script hands Pkg the commits which the tables of
 #    docs/Project.toml, of Project.toml and of the pinned packages name. No
 #    address is written in this file.
 # 2. docs/make.jl builds the pages and stops on a stale program or a warning.
-#    At a push to `master` it then writes the pages to the branch `gh-pages`,
-#    under `dev/`, with a page at the root that leads there.
-# 3. The last three steps put `gh-pages` online from this job.
+#    It installs the site's npm packages and runs them, and it has no token.
+# 3. docs/deploy.jl writes the built pages to the branch `gh-pages`, under
+#    `dev/`, with a page at the root that leads there. It is the one step
+#    with the token that can write the repository, and it runs that call
+#    alone.
+# 4. The last three steps put `gh-pages` online from this job.
 #
 # The built environment is cached. The cache's form is the one of
 # .github/workflows/test.yml as commit 8249fdb7 has it: one processor level
@@ -32,10 +35,10 @@
 #   `master` that does not compile fails here. For the first two,
 #   `julia --startup-file=no docs/environment.jl --pins` shows the pins and
 #   any CONFLICT without building.
-# - "Build the manual": a page's program is stale, a page gives a warning, the
-#   download of the site's npm packages failed, or the write to `gh-pages` was
-#   refused. The first two are faults of the manual or of the package and
-#   show in a local build too.
+# - "Build the manual": a page's program is stale, a page gives a warning, or
+#   the download of the site's npm packages failed. The first two are faults
+#   of the manual or of the package and show in a local build too.
+# - "Write the pages to gh-pages": the write was refused.
 # - A step after that: GitHub did not take the site. The pages are on
 #   `gh-pages` already; a second run puts them online.
 #
@@ -130,10 +133,19 @@ jobs:
             ~/.cache/rkm-docs
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+      # Without a token: this step installs the site's npm packages and runs
+      # them. docs/make.jl builds for the address under `dev/` where the
+      # next step will deploy.
       - name: Build the manual
+        run: julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" docs/make.jl
+
+      # The one step with the token that can write the repository. It runs
+      # the deploying call on the built pages and nothing else.
+      - name: Write the pages to gh-pages
+        if: github.ref == 'refs/heads/master'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" docs/make.jl
+        run: julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" docs/deploy.jl
 
       # Put the site online from this job. GitHub's own deployment of
       # `gh-pages` would be a second run, which waits for a machine again.

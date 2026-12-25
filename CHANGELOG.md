@@ -97,9 +97,13 @@ this file. An entry that breaks something a dependant relies on says
   `test/Project.toml`; `julia --project=<directory> docs/make.jl` then builds
   the manual. `docs/environment.jl --pins` prints each pin and the table it
   comes from and builds nothing. The recipe in the README stands as it was.
-- `docs/make.jl` ends with the call that writes the pages to the branch
-  `gh-pages`. In a local build that call says that it found nothing to deploy
-  and writes nothing.
+- **New: `docs/deploy.jl` writes the built pages to the branch `gh-pages`.**
+  The workflow runs it in a step of its own, the one step with the token that
+  can write the repository. The build before it, which installs the site's
+  npm packages and runs them, has no token. In a local build `docs/deploy.jl`
+  says that it found nothing to deploy and writes nothing. `docs/make.jl`
+  still builds and writes nothing outside `docs/build`; on GitHub's runner,
+  for `master`, it builds the pages for the address under `dev/`.
 - `test/environment.jl` reads the tables for both: `collect_pins` takes the
   nearest tables as an argument, and the file's command line is read only
   where the file is the script that Julia was started with. For the tests,
@@ -110,10 +114,10 @@ this file. An entry that breaks something a dependant relies on says
   included: that step compiles every package, so a push to `master` that does
   not compile fails there. For the first two, `docs/environment.jl --pins`
   shows the pins and any conflict. "Build the manual": a page's program is
-  stale or a page gives a warning, which a local build shows too, the
-  download of the site's npm packages failed, or the write to `gh-pages` was
-  refused. A later step: GitHub did not take the site; the pages are on
-  `gh-pages`, and a second run puts them online.
+  stale or a page gives a warning, which a local build shows too, or the
+  download of the site's npm packages failed. "Write the pages to gh-pages":
+  the write was refused. A later step: GitHub did not take the site; the
+  pages are on `gh-pages`, and a second run puts them online.
 
 ## 0.1.96
 
