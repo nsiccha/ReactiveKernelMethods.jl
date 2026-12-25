@@ -5093,6 +5093,26 @@ VALUE_BLOCKS_STATE = defined_alone(:(@kernel values_in_blocks(a, b) = begin
         b = grow!(1.0)
     end
 end))
+# A method without `!` whose body ends in the call of an update that returns no value. The call is the method's
+# value, with the block and without it, and an update without a result has none to give.
+BUMP_BLOCK = quote
+    bump!()
+end
+ENDS_IN_AN_UPDATE_STATE = defined_alone(:(@kernel ends_in_an_update(a) = begin
+    bump!() = begin
+        a += 1
+    end
+    moved() = $BUMP_BLOCK
+    moved_plainly() = begin
+        bump!()
+    end
+    go!() = begin
+        moved()
+    end
+    go_plainly!() = begin
+        moved_plainly()
+    end
+end))
 
 @testset "a `begin ... end` among the statements of a body is read as its statements" begin
     S = UpdateSyntax
@@ -5143,6 +5163,11 @@ end))
         t + 1
     end
     last_if(arm) = Expr(:block, at, Expr(:if, :(n > 1), arm, Expr(:block, at, 0.0)))
+    ends_in_a_call = quote
+        tick!()
+    end
+    # The first method of `two_methods`, and a method without `!` with this body.
+    beside_tick(body) = Expr(:block, two_methods.args[1:2]..., Expr(:(=), :(ticked()), body))
     # The fourth pair gave the same code up to 0.1.96 too: equations were read through a block already, where the
     # body had a method. Every other pair differed, or its text with the block was refused.
     @testset "$place" for (place, with, without) in (
@@ -5162,7 +5187,9 @@ end))
             ("a `return` under an `if` ends a block, and statements follow the block",
                 method(:(go!()), Expr(:block, at, leave, after.args...)), method(:(go!()), plainly(leave, after))),
             ("a block ends an arm of the last `if`",
-                method(:(pick()), last_if(filled(value))), method(:(pick()), last_if(value))))
+                method(:(pick()), last_if(filled(value))), method(:(pick()), last_if(value))),
+            ("the block of a method without `!` ends in the call of an update",
+                beside_tick(filled(ends_in_a_call)), beside_tick(ends_in_a_call)))
         @test code(with) == code(without)
     end
     # Built and run. `argument_order_in_a_block` has the methods of `argument_order`, and `update!` gives what Julia
@@ -5178,6 +5205,15 @@ end))
         s = compile_state_transition(state, update, inputs; outputs)
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    # Where the block ends in the call of an update without a result, the method's value is one that the update
+    # does not have. Up to 0.1.96 the call in the block was a statement and the text was built. It is refused now
+    # where the method is built, in the words that the text without the block meets. They name the update that is
+    # called; what to change is the end of the method that calls it, an assignment or a `return`.
+    @test ENDS_IN_AN_UPDATE_STATE isa ReactiveKernelMethods._KernelState
+    @testset "$update: the call of an update without a result is no value" for update in (:go!, :go_plainly!)
+        @test_throws "bump! returns no value; end it with `return value`" compile_state_transition(
+            ENDS_IN_AN_UPDATE_STATE, update, (; a=1.0); outputs=(:a,))
     end
 end
 
