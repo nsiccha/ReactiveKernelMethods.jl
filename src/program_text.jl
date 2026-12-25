@@ -585,7 +585,8 @@ one, and so does every instruction in its regions. `holds at entry` gives
 what decided a branch when the method was built: a comparison of sizes, or
 `isnothing` or `isa` of an input. It also gives the range of a number that the
 method takes in no other, as the depth limit of NUTS. The program is right for
-the inputs that satisfy it, and every way of running it refuses the others.
+the inputs that satisfy it, and every way of running it refuses the others,
+except that JAX asks a number only where it knows it while it traces.
 `call sites` lists every kernel the program calls with the number of places
 that call it, in the order of the first call of each: a kernel with a name of
 its own as `name()`, and any other kernel under the quantities its call

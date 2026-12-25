@@ -1323,10 +1323,11 @@ function _entry_python_check(io, indent, condition, read)
     println(io, indent, "if not _entry_holds:")
     println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
 end
-# A number that is not known while JAX traces is not asked: no text says at the head what it will be.
+# A number that is not known while JAX traces is not asked: no text says at the head what it will be. A `jnp` array that
+# a traced function holds is known, but a comparison of it is traced, so the check asks its `int`.
 function _entry_python_check(io, indent, condition::_EntryRange, read)
     x, low, high = _entry_python(condition.value, read), first(condition.range), last(condition.range)
-    println(io, indent, "if not isinstance($x, jax.core.Tracer) and not $low <= $x <= $high:")
+    println(io, indent, "if not isinstance($x, jax.core.Tracer) and not $low <= int($x) <= $high:")
     println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
 end
 

@@ -2896,7 +2896,12 @@ the write, and `var` is gone without a word. The same for a spread, as in
     it with the same words before the first step. `program_text` prints
     `holds at entry: max_depth in 1:62`. A resolve of such a method needs an
     entry value of `max_depth`, also for outputs that do not depend on it.
-  - JAX asks a limit that is known while it traces. A traced one is not asked.
+  - JAX asks a limit that it knows while it traces, also a `jnp` array that the
+    traced function holds. The transition took such an array before, and
+    `pack_inputs`, which stopped with a `TracerBoolConversionError`, takes it
+    now too. A limit among the arguments of `jax.jit(module.transition)` is not
+    asked, and 0 gives `NaN` there as before. `pack_inputs` takes no such
+    limit, as before: the sizes of its arrays follow it.
   - Not asked: a `max_depth` that `assign!` puts into the state of one of the
     two warm-ups. Their constructors ask it.
   - **Met at a call:** one text, a test of this package that ran a transition

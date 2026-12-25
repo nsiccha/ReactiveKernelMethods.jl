@@ -253,7 +253,7 @@ end
         end
         # JAX asks a number that it knows while it traces, and the words are the same.
         source = jax_source(program; prototypes=values)
-        @test occursin("if not isinstance(max_depth, jax.core.Tracer) and not 1 <= max_depth <= 62:\n", source)
+        @test occursin("if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:\n", source)
         @test occursin("raise ValueError(\"max_depth must be in 1:62\")", source)
     end
 end

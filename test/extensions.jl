@@ -73,7 +73,8 @@ end
 # and what an observer's arrays hold. `inputs` are the inputs that an extension
 # added: `pack_inputs` takes them behind its own arguments, and so does the
 # step of the package's helper `rkm_nuts.bind_nuts`, which is run beside it.
-function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.position)
+# With `held` it is run with a depth limit that a traced function holds too.
+function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.position, held=false)
     more = join(", $name=$value" for (name, value) in pairs(inputs))
     mktempdir() do directory
         write(joinpath(directory, "extended.py"), source)
@@ -130,6 +131,28 @@ function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.positi
                     except ValueError as error:
                         refused += "max_depth must be in 1:62" in str(error)
                 print("depth_refused", refused)
+                if $(held ? "True" : "False"):
+                    # The limit as an array that a traced function holds: its value is known, and a comparison of it is
+                    # traced. `pack_inputs` and the transition take it so, and refuse 0.
+                    at = compiled.INPUTS.index("max_depth")
+
+                    def holding(workspace, limit):
+                        def run(q):
+                            given = extended.pack_inputs(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
+                                jnp.ones_like(q), (), workspace, 1000.0$more)
+                            return compiled.transition(*given[:at], limit, *given[at + 1:])
+                        return dict(zip(compiled.OUTPUTS, jax.jit(run)(q)))
+
+                    deep, none = jnp.asarray($(EXT_ARGS.max_depth)), jnp.asarray(0)
+                    same = holding(deep, deep)
+                    print("held_same", int(all(bool(jnp.array_equal(same[k], out[k], equal_nan=True)) for k in out)))
+                    refused = 0
+                    for limits in ((none, deep), (deep, none)):
+                        try:
+                            holding(*limits)
+                        except ValueError as error:
+                            refused += "max_depth must be in 1:62" in str(error)
+                    print("held_refused", refused)
             """)
         printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
         Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
@@ -831,14 +854,15 @@ end
     @test occursin("        rk_added[1],  # counter\n", jax)
     # The module takes them through one function, which a module without such an input does not have.
     @test occursin("\ndef _rk_added(name, value, kind, ndim, position):\n", jax)
-    @test occursin("max_depth, divergence_threshold):\n    if position.ndim", jax_nuts_source(seen; outputs))
+    # Nothing of an added input stands before the first check of a module without one.
+    @test occursin("max_depth, divergence_threshold):\n    # The integer itself:", jax_nuts_source(seen; outputs))
     @test !occursin("_rk_added", jax_nuts_source(seen; outputs))
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
     else
         values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total, :kept, :shares);
-            inputs=(; limit=1e-3, counter=7, result=3, value=[1.5, 0.25]))
+            inputs=(; limit=1e-3, counter=7, result=3, value=[1.5, 0.25]), held=true)
         @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
         @test 4 <= values["depth"] < EXT_ARGS.max_depth
         @test values["visited"] == values["n_states"]
@@ -847,6 +871,7 @@ end
         @test 0 < values["exceeded"] == values["tape_exceeded"]
         @test values["bound_same"] == 1
         @test values["depth_refused"] == 2
+        @test values["held_same"] == 1 && values["held_refused"] == 2
     end
 end
 

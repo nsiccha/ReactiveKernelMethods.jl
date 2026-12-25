@@ -71,7 +71,7 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
 
     out = IOBuffer()
     write(out, jax_source(program; float_type=T, runtime_checks))
-    println(out, "\nimport jax.numpy as jnp")
+    println(out, "\nfrom operator import index as _rk_index\nimport jax.numpy as jnp")
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
     println(out, "METRIC_NDIM = ", metric_type <: AbstractVector ? 1 : 2)
@@ -100,7 +100,9 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
                 max_depth, divergence_threshold$more):$taken
-    if max_depth < $(first(_NUTS_DEPTHS)) or max_depth > $(last(_NUTS_DEPTHS)):
+    # The integer itself: a comparison of a `jnp` array is traced in a function that JAX traces, though its value is known.
+    max_depth = _rk_index(max_depth)
+    if not $(first(_NUTS_DEPTHS)) <= max_depth <= $(last(_NUTS_DEPTHS)):
         raise ValueError("$_NUTS_DEPTH_REFUSAL")
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")

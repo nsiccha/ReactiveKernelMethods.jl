@@ -287,7 +287,9 @@ way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
 method for each case, or test a number the method is given as an input. A
 method of NUTS asks the range of its depth limit in the same places
-(`holds at entry: max_depth in 1:62`).
+(`holds at entry: max_depth in 1:62`). JAX asks a number only where it knows it
+while it traces: a limit among the arguments of `jax.jit(module.transition)` is
+not asked.
 
 Every other `if` is a branch on every target, and under `jax.vmap` a branch
 runs both arms for every chain. Where statements change no result when a

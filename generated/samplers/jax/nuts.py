@@ -15,7 +15,7 @@ def bind(**bindings):
         key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
         pending_first, pending_sum, half_weight, half_accept, logdensity, gradient,
     ):
-        if not isinstance(max_depth, jax.core.Tracer) and not 1 <= max_depth <= 62:
+        if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:
             raise ValueError("max_depth must be in 1:62")
         (momentum0, tree_key) = _outputs(callbacks.momentum_and_tree(key, position, inverse_mass), 2)
         momentum = momentum0
@@ -604,6 +604,7 @@ transition = _default.transition
 INPUTS = _default.INPUTS
 OUTPUTS = _default.OUTPUTS
 
+from operator import index as _rk_index
 import jax.numpy as jnp
 TARGET_BINDING = "eval"
 POSITION_DTYPE = jnp.float64
@@ -611,7 +612,9 @@ METRIC_NDIM = 1
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
                 max_depth, divergence_threshold):
-    if max_depth < 1 or max_depth > 62:
+    # The integer itself: a comparison of a `jnp` array is traced in a function that JAX traces, though its value is known.
+    max_depth = _rk_index(max_depth)
+    if not 1 <= max_depth <= 62:
         raise ValueError("max_depth must be in 1:62")
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
