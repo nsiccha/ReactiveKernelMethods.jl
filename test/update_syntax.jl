@@ -3254,6 +3254,11 @@ end
         out = 1.0 + F.info
     end
 end
+# A free update that gives the name of its argument a named tuple with other fields and reads it after.
+@kernel widen_told!(s, r) = begin
+    r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+    s.out = r.mu + r.extra
+end
 # An update that gives the name of an argument a named tuple with other fields than the one it was told. No method of
 # this state hands `stats` to an update by its name, writes a field of it or assigns it a named tuple, so the build
 # holds `stats`, and the copy `best`, as one value.
@@ -3265,6 +3270,13 @@ end
         r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
         out = r.mu + r.extra
     end
+    # The same assignment under a condition that the run decides.
+    widen_if!(r) = begin
+        if out > 0.0
+            r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+        end
+        out = r.mu
+    end
     fewer!() = begin
         best = stats
         clear!(best)
@@ -3273,6 +3285,24 @@ end
     more!() = begin
         best = stats
         widen!(best)
+    end
+    # Told a named tuple that the call itself made: one that is written in the call, and a copy. Nobody else holds it.
+    more_of_literal!() = begin
+        widen!((; mu=5.0, n=3))
+    end
+    more_of_copy!() = begin
+        widen!(copy(stats))
+    end
+    # The same literal under a name of the text is the caller's.
+    more_of_named!() = begin
+        named = (; mu=5.0, n=3)
+        widen!(named)
+    end
+    fewer_of_copy!() = begin
+        clear!(copy(stats))
+    end
+    more_if_of_copy!() = begin
+        widen_if!(copy(stats))
     end
 end
 # The same two updates in a state that holds `stats` as a record: `settled!` hands it to an update by its name.
@@ -3331,6 +3361,30 @@ end
     more_of_result!() = begin
         widen!(moved_mean(stats))
     end
+    # Told a named tuple that the call itself made and of which the build knows the fields: one that is written in the
+    # call, and a copy. `more_of_named!` has the same literal under a name of the text, which makes it the caller's.
+    more_of_literal!() = begin
+        widen!((; mu=5.0, n=3))
+    end
+    more_of_copy!() = begin
+        widen!(copy(stats))
+    end
+    more_of_named!() = begin
+        named = (; mu=5.0, n=3)
+        widen!(named)
+    end
+    fewer_of_literal!() = begin
+        clear!((; mu=5.0, n=3))
+    end
+    widen_if!(r) = begin
+        if out > 0.0
+            r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+        end
+        out = r.mu
+    end
+    more_if_of_literal!() = begin
+        widen_if!((; mu=5.0, n=3))
+    end
     same!() = begin
         best = stats
         set_mean!(best)
@@ -3360,7 +3414,9 @@ end
 end
 # An update that is told a named tuple of which the build knows no fields, and assigns the name of its argument. An
 # equation of the state makes `stats`, as in `holds_computed`. `reset!` and the free update `reset_told!` read the name
-# after the assignment, and `forget!` does not. `made!` tells `reset!` what a function returned in the call itself.
+# after the assignment, and `forget!` does not. `made!` tells `reset!` what a function returned in the call itself,
+# and `free_made!` tells it to the free update `widen_told!`. `free_literal!` tells that one a named tuple that is
+# written in the call, of which the build knows the fields.
 @kernel reset_told!(s, r) = begin
     r = (; mu=0.0, n=r.n)
     s.out = r.mu
@@ -3386,6 +3442,12 @@ end
     end
     made!() = begin
         reset!(moved_mean(stats))
+    end
+    free_made!() = begin
+        widen_told!(__self__, moved_mean(stats))
+    end
+    free_literal!() = begin
+        widen_told!(__self__, (; mu=5.0, n=3.0))
     end
 end
 # A state that assigns the name of its input a named tuple with other fields. Three states hold it and give it their
@@ -4757,6 +4819,41 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(run!(s)), (7.0, (; mu=1.0, n=3)))
         @test isapprox_values(values(transition!(prepare_julia(s))), (7.0, (; mu=1.0, n=3)))
     end
+    # The same for a named tuple that the call itself made and of which the build knows the fields: one that is written
+    # in the call, `widen!((; mu=5.0, n=3))`, and a copy, `widen!(copy(stats))`. The name of the argument comes to stand
+    # for a named tuple of the update's own, as plain Julia has it, and `stats` stays as it is: `out` is 5 + 1 + 1 for
+    # the literal and 1 + 1 + 1 for the copy. By reading its source, 0.1.96 refuses the literal in the words of an
+    # argument that was told a caller's named tuple, and the copy where the build knows its fields. A literal is a
+    # record in both states. The copy is one in `clears_mean`, and one value in `clears_copy`.
+    made_copy(update) = owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
+    @testset "an update takes other fields for a named tuple that the call made: $update, $held" for (held, build) in
+            (("as a record", clears), ("where a copy is one value", made_copy)),
+            (update, out) in ((:more_of_literal!, 7.0), (:more_of_copy!, 3.0))
+        s = build(update)
+        @test isapprox_values(values(run!(s)), (out, (; mu=1.0, n=3)))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (out, (; mu=1.0, n=3)))
+    end
+    # The same literal under a name of the text is the caller's, and stays refused in both forms.
+    @testset "a named tuple under a name of the text is the caller's: $held" for (held, build) in
+            (("as a record", clears), ("as one value", made_copy))
+        @test_throws "`r = ...` in `widen!` gives a named tuple with the fields (:mu, :n, :extra) to `r`, an argument that " *
+            "was told a named tuple with the fields (:mu, :n)" build(:more_of_named!)
+    end
+    # Where nothing reads the name after the assignment, the rule for such an argument speaks, as it does for what a
+    # function returned in the call.
+    @testset "an assignment that nothing reads, to a named tuple that the call made: $update" for (build, update) in
+            ((clears, :fewer_of_literal!), (made_copy, :fewer_of_copy!))
+        @test_throws "`clear!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0)`, and nothing else in " *
+            "it reads `r` after that" build(update)
+    end
+    # Which named tuple the name stands for is decided when the method is built, so the line is refused under a
+    # condition that the run decides.
+    @testset "other fields under a condition of the run, for a named tuple that the call made: $update" for (build, update) in
+            ((clears, :more_if_of_literal!), (made_copy, :more_if_of_copy!))
+        @test_throws "`r = ...` in `widen_if!` gives `r` a named tuple with other fields under a condition or in a loop " *
+            "that the run decides, and which fields `r` has is decided when the method is built; assign it before the " *
+            "condition or the loop, or give the new value a name of its own" build(update)
+    end
     # An update that is told a named tuple of which the build knows no fields: an equation of the state makes `stats`.
     # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
     # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
@@ -4788,6 +4885,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         s = told_computed(:made!)
         @test isapprox_values(values(run!(s)), (0.0, (; mu=2.0, n=1.0)))
         @test isapprox_values(values(transition!(prepare_julia(s))), (0.0, (; mu=2.0, n=1.0)))
+    end
+    # The same for the free update `widen_told!`, which gives the name other fields: `out` is 2 + 4 + 1 + 1. And for a
+    # named tuple that is written in the call, of which the build knows the fields: `out` is 5 + 1 + 1. By reading its
+    # source, 0.1.96 refuses that one in the words of an argument that was told a named tuple, which say that the
+    # caller's value would stay as it is; no caller has this one.
+    @testset "a free update takes a named tuple that the call made: $update" for (update, out) in
+            ((:free_made!, 8.0), (:free_literal!, 7.0))
+        s = told_computed(update)
+        @test isapprox_values(values(run!(s)), (out, (; mu=2.0, n=1.0)))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (out, (; mu=2.0, n=1.0)))
     end
     # Where nothing reads the name after the assignment, the older refusal speaks, and its words are true here.
     @test_throws "`forget!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, n = r.n)`, and nothing " *
