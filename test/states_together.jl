@@ -180,6 +180,17 @@ defined_below(x) = 3x
         end
     end
 end
+# One choice that the run decides, and behind it three that the build decides, side by side and inside an arm of the
+# first. The arms that the build cuts call a function that nothing defines, so a method is built only where the build
+# has decided all three.
+@kernel armed_behind(x, up) = begin
+    beside!() = begin
+        y = (up ? x : -x) + (near ? 1.0 : never_bound(x)) + (mid ? 2.0 : never_bound(x)) + (far ? 4.0 : never_bound(x))
+    end
+    within!() = begin
+        y = up ? x + (near ? 1.0 : never_bound(x)) + (mid ? 2.0 : never_bound(x)) + (far ? 4.0 : never_bound(x)) : x
+    end
+end
 # A free update that assigns a name and calls the function of `bindings` with that name.
 @kernel doubles_as!(state) = begin
     double = double(state.x)
@@ -365,6 +376,19 @@ end
         text = something(refused(() -> compile_state_transition(armed, :go!, (; x=1.0); constants=(; plain=false),
             outputs=(:y,))), "")
         @test startswith(text, "ArgumentError: `go!` calls `never_bound` in `y = never_bound(x) + 1`")
+    end
+    @testset "a call in an arm that the build cuts, behind a choice that the run decides" begin
+        chosen(update, up; far=true) = compile_state_transition(armed_behind, update, (; x=1.5, up);
+            constants=(; near=true, mid=true, far), outputs=(:y,))
+        for (up, beside, within) in ((true, 8.5, 8.5), (false, 5.5, 1.5))
+            @test both(chosen(:beside!, up)) == ((beside,), (beside,))
+            @test both(chosen(:within!, up)) == ((within,), (within,))
+        end
+        # The last choice is decided too where the build takes its other arm.
+        for (update, statement) in (:beside! => "y = (up ? x : -x) + (near ? ", :within! => "y = up ? x + (near ? ")
+            text = something(refused(() -> chosen(update, true; far=false)), "")
+            @test startswith(text, "ArgumentError: `$update` calls `never_bound` in the arm `never_bound(x)` of `$statement")
+        end
     end
     @testset "a function of `bindings` under a name that the update assigns" begin
         run = compile_state_transition(gives_double, :go!, (; x=1.5, y=0.0); bindings=(; double=v -> 2v),

@@ -2716,9 +2716,12 @@ const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
 # knows `c`, `x = nothing` gives the name a value of the build, and
 # `values[family.scale]` reads the field that the name `family.scale` is fixed
 # to. `plainly` builds an assignment as it is written, which is what any other
-# statement becomes. At most three such places of one statement are looked at.
+# statement becomes. Where the method leaves such a place to the run, the search
+# goes on behind it: `tried` holds the places that are left so. Behind a third
+# one of a statement nothing is looked at, and what stands there is built as it
+# is written.
 #
-# The three are built where the text is read, so what the build of an assignment
+# The arms are built where the text is read, so what the build of an assignment
 # refuses there is refused for each arm, whichever the method takes. An arm is
 # an assignment that the author did not write: `of` is `Expr(:kr_arm, written,
 # arm)`, the author's statement and the arm of it that `x` takes, and `plainly`
@@ -2748,7 +2751,12 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)
     node, flag = found
-    with(value, as) = _kr_chosen(plainly,Expr(x.head,lhs,_replace_node(rhs,node,value)),env,derived,tried,as)
+    function with(value, as)
+        # The right side is made anew, and the places in `tried` with it.
+        made = IdDict{Any,Any}()
+        right = _kr_replaced!(made,rhs,node,value)
+        _kr_chosen(plainly,Expr(x.head,lhs,right),env,derived,map(t -> made[t],tried),as)
+    end
     written = _kr_chosen(plainly,x,env,derived,(tried...,node),of)
     # A name fixed at build names a field.
     node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...),of),written)
@@ -2757,6 +2765,15 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
     arm(value) = with(value,Expr(:kr_arm,isnothing(of) ? x : first((of::Expr).args),value))
     _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
         thunk(arm(_strip_block(node.args[2]))),thunk(arm(_strip_block(node.args[3]))),thunk(written))
+end
+
+# `x` with `value` in the place of `node`. `made` gets what each expression of `x`
+# has become, and an expression that stands in `x` twice becomes one again.
+function _kr_replaced!(made::IdDict{Any,Any}, x, node, value)
+    x === node && return value
+    x isa Expr || return x
+    haskey(made,x) && return made[x]
+    made[x] = Expr(x.head,Any[_kr_replaced!(made,a,node,value) for a in x.args]...)
 end
 
 # The first place in `x` that the build may decide, with the code of what it

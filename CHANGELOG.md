@@ -868,6 +868,13 @@ each with what to write. No default of a keyword changes.
   `hints` gave its shape. The build asks for them only where a value would be
   left without one, as for the three forms of 0.1.96. `map` over several
   transposed vectors of one kind is a transposed vector, as in Julia.
+- **Fixed: a choice that the build knows is decided wherever it stands
+  behind one that the run decides.** In `y = (up ? x : -x) + (a ? 1.0 :
+  f(x)) + (b ? 2.0 : g(x)) + (c ? 4.0 : h(x))`, with `up` an input and `a`,
+  `b` and `c` in `constants`, the last choice was built with both its arms,
+  so the text was refused where nothing defines `h`. With `up ? x : -x`
+  written last, the same sum was built. Behind three choices of a statement
+  that the run decides, a further one is still built with both its arms.
 - **Held by tests: a kernel of the module takes an expression for an
   argument,** as in `y = mine(2 .* x)`, alone and inside an expression.
   0.1.96 builds this, and no test held it. The pinned ReactiveKernels gives
