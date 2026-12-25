@@ -72,11 +72,45 @@ this file. An entry that breaks something a dependant relies on says
     the macro gives the same code for it as in 0.1.96, and for each of the
     1003 texts in `src`, `ext` and `test` that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
-    loop or behind a macro. A docstring is such a macro: a string in the
-    line before a method makes the two one statement. Where it is the only
-    method of the body, the text is still handed to `ReactiveKernels.@kernel`
-    without a word; beside another method the definition stops, and its
-    words do not say that a method stands in the body.
+    loop or behind a macro. The next entry says what such a text meets.
+
+### A method that does not stand among the statements of the body
+
+- **Breaking: a body of one statement that defines a function which nothing
+  in the statement reads is refused.** Without a method among its
+  statements such a text was handed to `ReactiveKernels.@kernel` without a
+  word, as a kernel whose value is that statement. This is how a method
+  that was meant for a state went by:
+  `@kernel counter(n, flag) = begin if flag; tick!() = ...; end end`. The
+  refusal names the function and the place, and both ways out: the method
+  among the statements of the body, for a method of a state; a call of the
+  function in the statement, for a helper.
+  - A statement that reads the name of its function stays a kernel of
+    ReactiveKernels, as a helper that an arm of an `if` or a `let` defines
+    and calls, also where the helper's name ends in `!`.
+  - **What to change:** nothing in a text that was met. By Julia's parser no
+    statement of a body under `@kernel` holds a method under an `if`, in a
+    `let`, in a loop or behind a macro: 0 of 1084 texts of this package, 0
+    of 61 of PreWarmupHMC, 0 of 7044 of ReactiveKernels with its tests and
+    documents.
+- **Words: a method under an `if`, in a `let`, in a loop or behind a macro
+  is refused with the method and the place,** in a state and in a body of
+  several statements, and the refusal says to write it among the statements
+  of the body. These texts were refused before, in words that named no
+  method: "expected a quantity name or tuple", "unsupported reactive method
+  statement", "a `for` loop stands among the equations of a state", and, by
+  reading its source, ReactiveKernels' "unsupported @kernel statement".
+- **A docstring before a method is allowed.** A string in the line before a
+  method makes the two one statement for Julia's parser. The method is now
+  read without it, and its text is dropped: a method of a state is no name
+  of a module, and nothing would show the text. Beside another method such
+  a definition was refused. As the one statement of a body it was handed to
+  `ReactiveKernels.@kernel` without a word, and is a state now.
+- **Not looked for, as before:** a function on the right side of an
+  equation, which is that equation's own; one in a cell of ReactiveKernels'
+  `@plate`, `@scan`, `@recipe` or `@node`, which ReactiveKernels reads; one
+  behind `&&` or `||`, or in a `try`; and one in a free update, a
+  definition whose name ends in `!`, which is refused in older words.
 
 ## 0.1.96
 
