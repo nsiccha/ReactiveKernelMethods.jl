@@ -2296,10 +2296,21 @@ function _kr_instance(lhs, rhs, env, line, caller)
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
-            # Julia reads `observe!=see!` as a comparison.
-            Meta.isexpr(kw,:call,3) && first(kw.args) === :!= && kw.args[2] isa Symbol && throw(ArgumentError(
-                "`$(kw.args[2])!=$(kw.args[3])` reads as `$(kw.args[2]) != $(kw.args[3])`; to give the update " *
-                "`$(kw.args[2])!`, write `$(kw.args[2])! = $(kw.args[3])` with spaces"))
+            # Julia reads `observe!=see!` as a comparison, and its parser gives the same expression for both. What
+            # stands on the right tells them apart: an update is a name that ends in `!`, and `nothing` is how a
+            # state's header says that it needs none. Any other comparison is an expression, as `n != 0` is, and
+            # is refused in the words for one (`_kr_member`): after the `;` it would be taken for a keyword.
+            if Meta.isexpr(kw,:call,3) && first(kw.args) === :!= && kw.args[2] isa Symbol
+                left, right = kw.args[2], kw.args[3]
+                # `$(left)!`, since `$left!` would be the value of a name `left!`.
+                right isa Symbol && _names_update(right) && throw(ArgumentError(
+                    "`$(left)!=$right` reads as `$left != $right`; to give the update `$(left)!`, write " *
+                    "`$(left)! = $right` with spaces"))
+                right === :nothing && throw(ArgumentError(
+                    "`$(left)!=nothing` reads as `$left != nothing`; a state is given no update `$(left)!` by " *
+                    "leaving the input out"))
+                throw(ArgumentError("expected a reactive field or method argument, got $kw"))
+            end
             if Meta.isexpr(kw,:kw) || Meta.isexpr(a,:parameters)
                 k,v = kw isa Symbol ? (kw,kw) : kw.args
                 push!(kws,Expr(:kw,k,value(v)))

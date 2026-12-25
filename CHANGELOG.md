@@ -424,7 +424,9 @@ each with what to write. No default of a keyword changes.
   another state holds"). The
   holder gives one of its own updates, an update it was given itself, or a
   free update. With `observe! = nothing` in the state's inputs a state that is
-  given none calls nothing; without that default the update is required.
+  given none calls nothing; without that default the update is required. A
+  holder gives none by leaving the input out: `observe! = nothing` where the
+  state is held is refused, and the refusal says so.
   Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
   comparison, and that spelling is refused with the way to write it. A state
   that is compiled alone takes the update from `bindings`. The samplers of

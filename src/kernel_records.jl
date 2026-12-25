@@ -607,7 +607,14 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     methods = getfield(state, :methods)
     for n in filter(_names_update, inputs)
         update = if haskey(actual, n)
-            _given_update(s, pop!(actual, n))
+            given = pop!(actual, n)
+            # `observe! = nothing` where the state is held: the holder repeats the default of the state's header,
+            # or names `nothing` where an update is required. `nothing` comes here as a plain name.
+            given === :nothing && throw(ArgumentError(isdefined(state.defaults, n) ?
+                "the input $n of $name is an update, and `nothing` is none: $name is given no update by leaving " *
+                "`$n` out" :
+                "$name has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
+            _given_update(s, given)
         elseif isdefined(state.defaults, n)
             _NoUpdate(n)
         else
