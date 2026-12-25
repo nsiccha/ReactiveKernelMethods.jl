@@ -385,6 +385,8 @@ end
 function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol)
     held = get(layouts.values, slot, nothing)
     held isa NamedTuple || return
+    own = get(layouts.owned, slot, nothing)
+    isnothing(own) || throw(ArgumentError(_own_argument_said(own.method, own.name)))
     whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"
     throw(ArgumentError("`$update` copies another value onto its argument `$name`, $whose. The build finds only at its end " *
         "that this is a named tuple, with the fields $(fieldnames(typeof(held))), so `$name` would be a copy, and the " *
@@ -958,6 +960,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
+        dest isa Symbol && (target isa _Name ? _own_given!(s, dest) : _check_owned_write(s.source, dest))
         if value isa _Built
             # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
             target isa _Name || throw(ArgumentError("a field cannot take $(_built_text(value)) here; " *

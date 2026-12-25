@@ -488,9 +488,14 @@ Base.@nospecializeinfer function _kernel_decide(s, @nospecialize(flag), derived,
     end
     cond = test()
     facts.depth += 1
-    choice = inverted ? Choose(cond, no(), yes()) : Choose(cond, yes(), no())
+    one = inverted ? no() : yes()
+    given = _own_left!(s)
+    other = inverted ? yes() : no()
+    intersect!(given, _own_left!(s))
     facts.depth -= 1
-    choice
+    # A name that both arms give a value of the method's own has one after them.
+    foreach(slot -> _own_given!(s, slot), given)
+    Choose(cond, one, other)
 end
 
 # `x = c ? a : b`: with a `c` that the build knows, `x = a` or `x = b`; with
@@ -510,7 +515,7 @@ end
 
 # The body of a loop of the run.
 _kernel_enter(s) = (s.source.build.depth += 1; nothing)
-Base.@nospecializeinfer _kernel_looped(s, ::Nothing, @nospecialize(body)) = (s.source.build.depth -= 1; body)
+Base.@nospecializeinfer _kernel_looped(s, ::Nothing, @nospecialize(body)) = (_own_left!(s); s.source.build.depth -= 1; body)
 
 # ---- Names that hold a value of the build ------------------------------------
 
@@ -659,6 +664,7 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         return base
     end
     base isa Symbol || return base
+    _check_owned_write(s.source, base)
     if base === :self
         _kernel_unfixed(s, field, _kernel_own(s, field))
     else
@@ -803,6 +809,7 @@ function _kernel_target(s, name::Symbol)
     facts = s.source.build
     frame = facts.frame
     push!(frame.set, name)
+    held isa Symbol && _own_given!(s, held)
     held isa _Built || return _kernel_slots(_kernel_unfixed(s, name, held))
     isnothing(held.value) || throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *

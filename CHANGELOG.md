@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1352 texts in `src`, `ext` and `test`
+    without it, and for each of the 1353 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1437 texts under `@kernel` in this repository, with
-1975 methods of states and 254 free updates. Outside the tests these are
+Julia's parser finds 1438 texts under `@kernel` in this repository, with
+2011 methods of states and 254 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2078,9 +2078,10 @@ text had two results, by whether `hints` named the caller's quantity.
     another value to the name of an argument that holds a named tuple or a
     stream". Such a method has the name to itself and starts it with a copy.
     By reading its source, 0.1.96 moved that copy where a line before the draw
-    had found that `made` is a stream. What to change: give the new value a
-    name of its own, as in `mine = (; r..., field=value)`. No text has the
-    form: outside the tests Julia's parser finds no method of a state that
+    had found that `made` is a stream. A draw after a line as `r = other` is
+    from the method's own stream, and is built. What to change: give the new
+    value a name of its own, as in `mine = (; r..., field=value)`. No text has
+    the form: outside the tests Julia's parser finds no method of a state that
     assigns the name of an argument.
   - An arm that the build leaves out can draw from an argument that holds a
     number. The update has a copy of the number, as before.
@@ -2140,6 +2141,38 @@ text had two results, by whether `hints` named the caller's quantity.
     point whose fields the build knows. It finds no method without `!` that
     writes a field of an argument with a default, and no text outside the tests
     of this point with the line that is refused after a copy.
+- **Breaking: a method without `!` that writes a field of an argument and
+  assigns its name later is refused, also where the build does not know the
+  fields at the call.** With
+
+  ```julia
+  halved(r) = begin
+      r.mu = 0.0
+      low = r.mu
+      r = (; mu=1.0, n=1.0)
+      return low + r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `halved(made)` is refused as it is with `hints`
+  for `made`: "`r = ...` in `halved` gives another value to the name of an
+  argument that holds a named tuple or a stream". Such a method has the name to
+  itself and starts it with a copy. By reading its source, 0.1.96 wrote the
+  copy, and `made.mu` stayed as it was without a word.
+  - The same for `copy!(r, other)` and `r .= other`, for an update that writes
+    a field of what it is told and that the method hands `r` to, and where the
+    call leaves `r` out and its default names `made`. Whether the whole of `r`
+    is a named tuple can come out at the end of the build alone, and then the
+    text is refused there.
+  - A write after a line that gives the name another value is to the method's
+    own, and is built as before: `r = moments_of(r.n)` and then `r.mu = 0.0`.
+    After an `if` that the run decides both arms have to give it one, and after
+    a loop the name counts as the copy again.
+  - An array that such a method is told is a copy of its own, as before:
+    `r[1] = 0.0` writes the copy, and so does `copy!(r, other)`.
+  - What to change: give the new value a name of its own, as in
+    `mine = (; r..., mu=0.0)`. No text has the form, as in the point above on
+    the draw.
 - **Breaking: the same line in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's

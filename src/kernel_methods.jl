@@ -1105,11 +1105,56 @@ Base.@nospecializeinfer function _keep_unsure!(s, @nospecialize(f), name::Symbol
     layouts = s.source.layouts
     isnothing(layouts) && return
     if name in something(f.own, ())
-        layouts.owned[held] = (f.name, name)
+        layouts.owned[held] = _OwnedCopy(f.name, name, typemax(Int))
     else
         layouts.unsure[held] = get(layouts.unsure, slot, slot)
     end
     nothing
+end
+# A line gives the name in the quantity `slot` a value of the method's own from here on: to the end of the branch or loop of
+# the run that the line stands in.
+function _own_given!(s, slot::Symbol)
+    layouts, depth = s.source.layouts, s.source.build.depth
+    own = isnothing(layouts) ? nothing : get(layouts.owned, slot, nothing)
+    isnothing(own) || own.since <= depth || (layouts.owned[slot] = _OwnedCopy(own.method, own.name, depth))
+    nothing
+end
+# The names that were given one in the branch or loop that ends here, which may not have run.
+function _own_left!(s)
+    layouts, depth, left = s.source.layouts, s.source.build.depth, Symbol[]
+    isnothing(layouts) && return left
+    for (slot, own) in layouts.owned
+        depth <= own.since < typemax(Int) && push!(left, slot)
+    end
+    for slot in left
+        own = layouts.owned[slot]
+        layouts.owned[slot] = _OwnedCopy(own.method, own.name, typemax(Int))
+    end
+    left
+end
+# A line writes a field of the value in `slot`, or a part of that field. Where `slot` is the copy that a method without `!`
+# has under the name of an argument that it assigns, or a part of it, the caller's value would stay as it is without a word.
+# With `hints` the build refuses the line that assigns the name (`_check_own_argument`), so the write is refused in the same
+# words, also where an update makes it that the method hands the name to.
+function _check_owned_write(ctx, slot::Symbol)
+    isnothing(ctx.layouts) && return
+    for (held, own) in ctx.layouts.owned
+        own.since == typemax(Int) && _is_part_of(ctx, slot, held) &&
+            throw(ArgumentError(_own_argument_said(own.method, own.name)))
+    end
+end
+# `copy!(r, other)` and `r .= other` write the whole of `dest`. For an array that is the method's own copy, and for a named
+# tuple it is a write of its fields. Where the build does not know which of the two it is, its end does (`_check_copied_onto`).
+Base.@nospecializeinfer function _kernel_onto!(s, @nospecialize(dest))
+    ctx = s.source
+    dest isa Symbol && !isnothing(ctx.layouts) || return dest
+    own = get(ctx.layouts.owned, dest, nothing)
+    if isnothing(own) || !isnothing(_whole_type(ctx, dest))
+        _check_owned_write(ctx, dest)
+    elseif own.since == typemax(Int)
+        push!(ctx.layouts.copied, (dest, own.method, own.name))
+    end
+    dest
 end
 # The quantities in `x`, what a default names, of which the build knows nothing: `x` itself, or the record `x` with these
 # in their places and `()` in all others. `nothing` where there is none. A state that another state holds has none, since
@@ -3113,7 +3158,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
         isnothing(writes) || return _kr_call(:_kernel_copied!,writes,env,_kr_member(x.args[2],env))
         # The call and its two sides as the text has them, for the words of a refusal.
         return _kr_call(name === :copy!! ? :_kernel_copy : :_kernel_copy_record,env,
-            _kr_member(x.args[2],env),_kr_member(x.args[3],env),
+            _kr_call(:_kernel_onto!,env,_kr_member(x.args[2],env)),_kr_member(x.args[3],env),
             Expr(:tuple,string(name),string(x.args[2]),string(x.args[3])))
     end
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
@@ -3376,7 +3421,7 @@ function _kr_block(x, env, line, caller, derived)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
-        return _kr_chosen(x,env,derived) do x, of
+        code = _kr_chosen(x,env,derived) do x, of
             if derived
                 eqs = Any[]
                 rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
@@ -3401,6 +3446,9 @@ function _kr_block(x, env, line, caller, derived)
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
         end
+        # `r .= other` writes into what the name holds, as `copy!` does.
+        onto = !derived && x.head === :.= && first(x.args) isa Symbol
+        return onto ? Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code) : code
     elseif x.head === :kr_static
         # A literal `true` or `false` that the syntax pass named for a call (`_kr_mark_known`).
         name, assignment = x.args

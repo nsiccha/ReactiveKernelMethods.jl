@@ -161,21 +161,15 @@ end
 Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospecialize(generator))
     ctx = s.source
     generator isa Symbol && !isnothing(ctx.layouts) || return
-    _check_owned_draw(ctx, generator)
+    # A draw writes the stream, so it is asked as every write into the copy of a method without `!` is.
+    _check_owned_write(ctx, generator)
     for (held, caller) in ctx.layouts.unsure
         _is_part_of(ctx, generator, held) || continue
         # An update that such a method hands the name to has a copy of its copy.
-        _check_owned_draw(ctx, caller)
+        _check_owned_write(ctx, caller)
         update = _kernel_update(s)
         throw(ArgumentError("`$name`$(isnothing(update) ? "" : " in `$(update.name)`") draws from an argument that " *
             "$(_unsure_said(caller)), so the caller's stream would stay where it is. $(_hints_said(caller))"))
-    end
-end
-# The copy that a method without `!` has under the name of an argument that it assigns. With `hints` the build refuses that
-# line (`_check_own_argument`), so a draw from the copy is refused in the same words.
-function _check_owned_draw(ctx, drawn::Symbol)
-    for (held, (method, name)) in ctx.layouts.owned
-        _is_part_of(ctx, drawn, held) && throw(ArgumentError(_own_argument_said(method, name)))
     end
 end
 Base.@nospecializeinfer function _draw_routine(s, name::Symbol, @nospecialize(generator), @nospecialize(like))
