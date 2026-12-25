@@ -1501,6 +1501,8 @@ end
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
     said = Expr(:(=),lhs,rhs)      # the statement as a refusal says it (`_kernel_undefined`)
+    # `a, = f(x)` as an equation. In an update the lowering has asked (`_lower_assignment!`).
+    derived && _takes_first_entry(lhs,rhs) && _refuse_first_entry(lhs)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -1518,10 +1520,6 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
             end
         end
     end
-    # An equation with a call on the right has taken each name's entry by its index, just above: `a, = f(x)` gave `a`
-    # the first, as in Julia. Any other right side would give `a` all of it. In an update the lowering has asked
-    # (`_lower_assignment!`).
-    derived && _takes_first_entry(lhs,rhs) && _refuse_first_entry(lhs)
     fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said)
     eqs,callees = Pair{Symbol,Any}[],Symbol[]
     result = _kr_lift_calls!(eqs,callees,rhs;top=true)

@@ -763,15 +763,17 @@ _is_statement_call(s, x) = first(x.args) isa Symbol &&
         (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
 # `a, = value`, or `(a,) = value`: in Julia `a` is the first entry of the value. One name beside one value is taken as
-# a plain assignment here (`_kr_names_assignment`, `_src_math`), which would give `a` the value whole, so the form is
-# refused where the definition is read. `(a,) = (x,)` is the one entry of a tuple that the text writes, and `(; a) = r`
-# is a field by its name: both mean what they mean in Julia.
+# a plain assignment here (`_kr_names_assignment`, `_src_math`), which would give `a` the value whole. An equation of
+# a state with a call on the right takes each name's entry by its index, and gives the call's result the layout of
+# the names on the left alone (`_kr_assign`), so one name beside a call with two results is not known to build. The
+# form is refused where the definition is read, in an update and in an equation. `(a,) = (x,)` is the one entry of a
+# tuple that the text writes, and `(; a) = r` is a field by its name: both mean what they mean in Julia.
 _takes_first_entry(lhs, rhs) = Meta.isexpr(lhs, :tuple, 1) && !Meta.isexpr(only(lhs.args), :parameters) &&
     !(Meta.isexpr(rhs, :tuple, 1) && !Meta.isexpr(only(rhs.args), (:parameters, :(=), :kw)))
 _refuse_first_entry(lhs) = (name = only(lhs.args); throw(ArgumentError(
-    "in Julia `$name, = ...` gives `$name` the first entry of what stands on the right. Here the name would take all of " *
-    "it, so the form is not built. Write `$name, _ = ...` where the right side has two entries. Or keep it under a name " *
-    "and read the entry, as in `r = ...` and `$name = r[1]`. `$name = ...` without the comma takes all of it")))
+    "`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the right. Keep the right " *
+    "side under a name and read the entry, as in `r = ...` and `$name = r[1]`. In an update `$name, _ = ...` does it " *
+    "too, where the right side has two entries. For all of it, write `$name = ...` without the comma")))
 
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])

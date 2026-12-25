@@ -14,17 +14,18 @@ this file. An entry that breaks something a dependant relies on says
 ### One name and a comma on the left of an assignment
 
 - **Breaking, and refused where the definition is read:** `a, = f(x)` and
-  `(a,) = f(x)` in an update, in a method of a state, and in an equation of a
-  state whose right side is no call. In Julia `a` is the first entry of what
-  stands on the right. Up to 0.1.96 such a line was read as `a = f(x)`, and
-  `a` took all of it. No text of this package or of PreWarmupHMC has the
-  form.
-  - **What to write:** `a, _ = f(x)` where the right side has two entries.
-    Or keep it under a name and read the entry, `r = f(x)` and `a = r[1]`.
-    `a = f(x)` without the comma takes all of it, as the line did before.
-  - **Built, with Julia's meaning:** `a, = f(x)` as an equation of a state,
-    where the right side is a call. Each name on the left takes its entry by
-    its index there, so `a` is the first result.
+  `(a,) = f(x)`, in an update, in a method of a state and in an equation of
+  a state. In Julia `a` is the first entry of what stands on the right. Up
+  to 0.1.96 an update read such a line as `a = f(x)`, and `a` took all of it.
+  No text of this package or of PreWarmupHMC has the form.
+  - **What to write:** keep the right side under a name and read the entry,
+    `r = f(x)` and `a = r[1]`. In an update `a, _ = f(x)` does it too, where
+    the right side has two entries. `a = f(x)` without the comma takes all
+    of it, as the line did before.
+  - **An equation of a state with a call on the right** took each name's
+    entry by its index, so `a` was the first. It gives the call's result the
+    shape of the names on the left alone, and one name beside a call with
+    two results is not known to build. It is refused with the others.
   - `(a,) = (x,)`, the one entry of a tuple that the line writes, and
     `(; a) = r`, a field by its name, are as they were.
 

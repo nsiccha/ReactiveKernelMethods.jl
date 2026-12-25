@@ -2174,15 +2174,6 @@ end
         y = slope
     end
 end
-# One name and a comma on the left: the first result, as in Julia. An equation with a call takes each name's entry by
-# its index. Every other place refuses the form where the definition is read.
-@kernel first_result(x, rate, y) = begin
-    value, = curve(x, rate)
-    take!() = begin
-        y = value
-    end
-end
-
 # ---- refused where the method is built ------------------------------------
 # The cell of a comprehension.
 @kernel cells(X, w) = begin
@@ -4004,9 +3995,6 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # `_` on the left drops that result: the value exp(rate x), then the slope rate exp(rate x).
         "dropped_second" => (traced(:second!; state=S.dropped), (exp(0.75),), 0),
         "dropped_first" => (traced(:first!; state=S.dropped), (1.5 * exp(0.75),), 0),
-        # `value, = curve(x, rate)` among the equations of a state: `value` is the first result, exp(rate x), and not
-        # the two of them.
-        "first_result_of_an_equation" => (traced(:take!; state=S.first_result), (exp(0.75),), 0),
         "build_longer" => (longer, (5.0,), 0),
         "build_sliced" => (sliced, (6.0,), 0),
         "build_written" => (written, (3.0,), 0),
@@ -4896,33 +4884,41 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end)),
         # In Julia `a, = f(x)` gives `a` the first entry. Up to 0.1.96 an update gave `a` all of what `f` returns, and
         # so did an equation whose right side is no call.
-        "one name and a comma on the left, in a method" => ("in Julia `value, = ...` gives `value` the first entry of what " *
-            "stands on the right. Here the name would take all of it, so the form is not built. Write `value, _ = ...` " *
-            "where the right side has two entries. Or keep it under a name and read the entry, as in `r = ...` and " *
-            "`value = r[1]`. `value = ...` without the comma takes all of it",
+        "one name and a comma on the left, in a method" => ("`value, = ...` is not built. In Julia it gives `value` the " *
+            "first entry of what stands on the right. Keep the right side under a name and read the entry, as in " *
+            "`r = ...` and `value = r[1]`. In an update `value, _ = ...` does it too, where the right side has two " *
+            "entries. For all of it, write `value = ...` without the comma",
             :(@kernel first_in_a_method(x, rate, y) = begin
                 go!() = begin
                     value, = curve(x, rate)
                     y = value
                 end
             end)),
-        "one name in parentheses with a comma" => ("in Julia `value, = ...` gives `value` the first entry",
+        "one name in parentheses with a comma" => ("`value, = ...` is not built. In Julia it gives `value` the first entry",
             :(@kernel first_in_parentheses(x, rate, y) = begin
                 go!() = begin
                     (value,) = curve(x, rate)
                     y = value
                 end
             end)),
-        "one name and a comma on the left, in a free update" => ("in Julia `q, = ...` gives `q` the first entry",
+        "one name and a comma on the left, in a free update" => ("`q, = ...` is not built. In Julia it gives `q` the first entry",
             :(@kernel first_in_an_update!(t) = begin
                 q, = divrem(t.k, 2)
                 t.k = q
             end)),
-        "one name and a comma on the left of an equation without a call" => ("in Julia `low, = ...` gives `low` the first entry",
+        "one name and a comma on the left of an equation" => ("`low, = ...` is not built. In Julia it gives `low` the first entry",
             :(@kernel first_of_a_name(x, both) = begin
                 low, = both
                 raise!() = begin
                     x = x + low
+                end
+            end)),
+        "one name and a comma on the left of an equation with a call" => ("`value, = ...` is not built. In Julia it gives " *
+            "`value` the first entry",
+            :(@kernel first_of_a_call(x, rate, y) = begin
+                value, = curve(x, rate)
+                take!() = begin
+                    y = value
                 end
             end)),
     )
