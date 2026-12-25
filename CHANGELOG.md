@@ -372,7 +372,10 @@ refusal of this version meets a text of PreWarmupHMC.
   field of a record under a name of the method (`r_low`); a name that this
   package made inside the right side of a line that a stop shows; and the
   two ways out of the stop of a name without a shape, which are written with
-  `name` for a value of a called method.
+  `name` for a value of a called method. Two kinds of value keep the
+  build's name, `#name_<number>`, which has no method in it: an argument
+  that was `nothing` when the method was built and is assigned, and a name
+  that takes a record with other fields.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.
