@@ -1543,13 +1543,14 @@ Base.@nospecializeinfer function _kernel_keeps(s, @nospecialize(value))
     value isa Symbol || return _holds_record(value) || value isa Union{_Built,_KernelWhole}
     value === :self || !_declared(s.source, value) || !isnothing(_whole_type(s.source, value)) || _has_fields(s.source, value)
 end
-# Whether the quantity `x` holds a value with fields that is no named tuple, number, array or tuple. It is known by an
-# example alone: `false` where the equations written so far give none.
+# Whether the quantity `x` holds a value with fields that is no number, array or tuple. It is known by an example alone:
+# `false` where the equations written so far give none. The second pass is asked where the first has no answer, as for
+# the numbers under names that a function returns.
 function _has_fields(ctx, x::Symbol)
-    found = _layout_found(ctx, x)
+    found = _layout_found(ctx, x; again=true)
     isnothing(found) && return false
     T = typeof(something(found))
-    isstructtype(T) && fieldcount(T) > 0 && !(T <: Union{NamedTuple,Number,AbstractArray,Tuple})
+    isstructtype(T) && fieldcount(T) > 0 && !(T <: Union{Number,AbstractArray,Tuple})
 end
 
 """
@@ -1568,7 +1569,7 @@ that the step can write. The rest is what the syntax pass found (`_asked_beside`
 What counts can be a write into the value, which Julia's call sees, or a new value, which it does not. A held copy
 (`held`) has neither. That is right for a number, and for an array or a record that is only computed anew by an
 equation. A record that the call has as itself is right where the step leaves one of its fields alone and no equation
-computes another anew from what the step writes, and a state always. Anything else is refused.
+computes another anew from what the step writes outside the record, and a state always. Anything else is refused.
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String)
@@ -1577,9 +1578,11 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
     value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
     value isa Symbol && _constant_value(s, value) !== _not_built && return nothing
-    of_run = value isa Symbol && !_kernel_keeps(s, value)       # a number or an array of the run, which a hold copies
+    # A number or an array of the run, which a hold copies. That can ask an equation for its shape again, so it is asked
+    # only where it matters.
+    is_of_run() = value isa Symbol && !_kernel_keeps(s, value)
     words = "`$name` is read before the later step `$step` of the same statement, which "
-    assigned && !(of_run && held !== :no) && throw(ArgumentError(words * "gives the name another value, and `$name` " *
+    assigned && (held === :no || !is_of_run()) && throw(ArgumentError(words * "gives the name another value, and `$name` " *
         "holds a named tuple, a stream or a state here; " * _say_which(name)))
     # A state, this one or one that it holds, is given no other value: what a step writes, the call sees through it.
     held !== :copy && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
@@ -1587,16 +1590,19 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
     counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
     isempty(counts) && return nothing
+    of_run = is_of_run()
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
     copied = held === :copy || held === :name && of_run
     partly = _partly_written(whole, counts)
     assigned_anew(slot) = any(in(counts), _slot_and_holders(whole, slot))
     written(slot) = slot in partly || assigned_anew(slot)
     # An equation computes the name anew from what the step writes: in Julia that is another value, and the call has the
-    # old one, as a copy does. `through`: an equation can hand another value on as it is, so a write into that one is a
-    # write into this one.
+    # old one, as a copy does. A field of the name itself is no such value: where the step writes one, the call sees it and
+    # what follows from it. `through`: an equation can hand another value on as it is, so a write into that one is a write
+    # into this one.
+    beyond = setdiff(counts, slots)
     computed = (!copied || through) &&
-        any(slot -> !written(slot) && _kernel_affected(s.source, slot, counts, whole), slots)
+        any(slot -> !written(slot) && _kernel_affected(s.source, slot, beyond, whole), slots)
     computed || any(written, slots) || return nothing
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.

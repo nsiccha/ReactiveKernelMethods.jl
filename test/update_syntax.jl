@@ -1744,6 +1744,9 @@ beside_handed(text, step) = quote
         $(with_step(text, step))
     end
 end
+# `oftype(v, w)` hands on `w` itself where `w` has the type of `v`. Before a step that gives `w` another array that is the
+# old one.
+const BESIDE_CONVERTED = :(x = total_with(oftype(v, w), STEP))
 with_step(x, step) = x === :STEP ? step : x isa Expr ? Expr(x.head, (with_step(a, step) for a in x.args)...) : x
 for (name, text) in pairs(BESIDE_HANDED), (ending, step) in (:in_place => :(poke!()), :anew => :(renew!()))
     @eval @kernel $(Symbol(name, :_, ending))(w, v, x, flag) = begin
@@ -1754,6 +1757,14 @@ for (name, text) in pairs(BESIDE_HANDED), (ending, step) in (:in_place => :(poke
         go!()
         x
     end
+end
+@eval @kernel converted_anew(w, v, x, flag) = begin
+    $(beside_handed(BESIDE_CONVERTED, :(renew!())).args...)
+end
+@eval function julia_converted_anew(w, v, x, flag)
+    $(beside_handed(BESIDE_CONVERTED, :(renew!())).args...)
+    go!()
+    x
 end
 # A step that is an update handed in as an argument. The text of `call_it!` is read with the update that the call gives
 # it. In `with_step!` the step is the method's own argument, which only the build knows.
@@ -1887,6 +1898,11 @@ end
     own!() = take_two!(m, reset!(m), renew_m!())
     given_array!() = begin
         x = total_with(m.w, poke_given!(m))
+    end
+    # The argument has the name of a function of Julia.
+    poke_it!(last) = poke_given!(last)
+    named_as_function!() = begin
+        x = total_with(m.w, poke_it!(m))
     end
 end
 # A record before a later step, handed to an update that reads it and then writes it. Julia hands on the object itself:
@@ -4658,6 +4674,10 @@ end
     end
     step_changes_it!() = read_mean!(stats, move!())
     step_leaves_it!() = read_mean!(stats, look!())
+    scale_mean!(p, k) = begin
+        p.mu = k * p.mu
+    end
+    scaled!() = scale_mean!(stats, look!())
 end
 # A state with a field that only an update gives a value, `seen`. A copy that is built above the first `note!` of its
 # source finds no value for the field and leaves it out.
@@ -4924,6 +4944,19 @@ end
         probe!()
         out += 10 * here.height
     end
+end
+# The step, which the call is handed, gives a field of the phase point another value. The call has the phase point itself.
+@kernel spot_beside_a_step(x, out) = begin
+    here = spot(x)
+    raise!() = begin
+        here.at = here.at + 1.0
+        return 1.0
+    end
+    read_spot!(z, c) = begin
+        out = z.at + 10 * z.height + 100 * c
+    end
+    with_step!(z; f!) = read_spot!(z, f!())
+    go!() = with_step!(here; f! = raise!)
 end
 # `r` is the named tuple of the results of a kernel, which an equation computes, and `spare` another one.
 @traceable height_of(r) = r.value + r.slope
@@ -6168,8 +6201,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         kernel, julia = Symbol(name, :_, ending), Symbol(:julia_, name, :_, ending)
         @test getfield(S, julia)(copy(old), [3.0, 4.0], 0.0, true) == x
         # The build holds the value of before the step and knows no shape for these four calls of an array.
-        ending === :anew && name in (:itself, :first_given, :slice, :without_axis) && continue
+        if ending === :anew && name in (:itself, :first_given, :slice, :without_axis)
+            @test_throws "the build knows no shape for" owned(getfield(S, kernel), :go!,
+                (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,))
+            continue
+        end
         built((x,), owned(getfield(S, kernel), :go!, (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,)))
+    end
+    # Julia hands on `w` itself where its type is that of `v`, and otherwise a new array.
+    @testset "what `oftype` was given, before a later step" begin
+        @test S.julia_converted_anew(copy(old), [3.0, 4.0], 0.0, true) == 4.0
+        built((4.0,), owned(S.converted_anew, :go!, (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,)))
+        text = :(@kernel converted_in_place(w, v, x, flag) = begin
+            $(S.beside_handed(S.BESIDE_CONVERTED, :(poke!())).args...)
+        end)
+        @test_throws "a kernel update cannot use `oftype(v, w)` before a later step of `total_with(oftype(v, w), poke!())` " *
+            "that writes into `w`; write `oftype(v, w)` and the step in two statements, in the order that you mean" macroexpand(S, text)
     end
     called(update) = owned(S.beside_called, update, (; w=old, n=3.0, x=0.0), (:x, :w))
     @testset "beside_called_$(chop(string(update)))" for (update, expected) in ((:in_place!, (8.0, poked)), (:anew!, (4.0, zeroed)),
@@ -6184,6 +6231,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test handed(x) == [:w]
         end
         @test handed(:(ifelse(flag, w, v))) == handed(:(something(w, v))) == handed(:(flag ? w : v)) == [:w, :v]
+        # Whether `oftype` hands on what it was given is not known here, so it is found by itself.
+        @test isempty(handed(:(oftype(v, w))))
+        @test ReactiveKernelMethods._conversions(S, :(flag ? (oftype(v, w), 1.0) : v)) == [:(oftype(v, w))]
         # What copies, and a function of the module.
         @test all(x -> isempty(handed(x)), (:(Diagonal(w)), :(copy(w)), :(w .+ 1), :(total_with(w, 1.0)), :(vec(w...))))
         # What stands beside the array is held where a step can change it. `end` belongs to the array.
@@ -6208,7 +6258,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "beside_refused_$(chop(string(update)))" for (update, words) in (
             (:anew_if_and_put!, beside("m", "renew_m_if!", "gives the name another value, and `m` holds a named tuple, a stream or a state here")),
             (:own!, beside("m", "reset!", "gives the name another value, and `m` holds a named tuple, a stream or a state here")),
-            (:given_array!, beside("m.w", "poke_given!", "can write into it or give the name another value")))
+            (:given_array!, beside("m.w", "poke_given!", "can write into it or give the name another value")),
+            (:named_as_function!, beside("m.w", "poke_it!", "can write into it or give the name another value")))
         @test_throws words owned(S.beside_refused, update, (; m=fields, q=fields, x=0.0, flag=true), (:x, :m))
     end
     # The step is an argument of the method, so what it does to `w` is known where the method is built, and there not
@@ -6533,6 +6584,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("carried_computed", () -> computed_mean(:by_field!), (3.0, (; mu=3.0, n=1.0))),
             ("carried_computed_whole", () -> computed_mean(:whole!), (4.0, (; mu=4.0, n=1.0))),
             ("computed_beside_a_step", () -> computed_mean(:step_leaves_it!; state=S.hands_computed), (3.0, (; mu=2.0, n=1.0))),
+            # The same without an example of `stats`. The build has one from what `moments_of` returns, so the write of the
+            # update is the state's: 3 times 6.
+            ("computed_and_written_beside_a_step", () -> owned(S.hands_computed, :scaled!, (; x=3.0, out=0.0), (:stats,)),
+                ((; mu=18.0, n=3.0),)),
             # A field that a copy leaves out, and that the method does not read as it was left. `b.total` is copied.
             ("left_out_not_read", () -> left_out(:returned!), (7.0,)),
             ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
@@ -6549,6 +6604,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
             # The phase point moves with it. In 0.1.95 a copy of it did, and `out` was 35.0.
             ("default_names_phase_point", () -> owned(S.holds_spot, :go!, (; x=1.5, out=0.0), (:out,)), (55.0,)),
+            # `at` is 2.5 after the step, `height` follows from it, and the step returns 1.
+            ("phase_point_beside_a_step", () -> owned(S.spot_beside_a_step, :go!, (; x=1.5, out=0.0), (:out,)), (152.5,)),
             # The named tuple of a kernel's results takes a whole value, and no result is read by itself after that.
             ("results_given_whole", () -> results(:whole!), (12.0,)),
             ("results_given_whole_in_an_arm", () -> results(:in_an_arm!), (12.0,)),

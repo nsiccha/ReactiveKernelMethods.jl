@@ -200,9 +200,13 @@ this file. An entry that breaks something a dependant relies on says
     `view(w, 1:2)`, `selectdim(w, 1, 2)`, `dropdims(w; dims=1)`,
     `identity(w)`, and the matrix in `Symmetric`, `Hermitian` and the four
     triangular types. What is computed from the array, as `sum(w)`, `w[1]` or
-    `w .+ 1`, is computed where it stands. Every other function is taken to
-    compute a value: one of your own that returns its argument, `eachrow`,
-    and `Diagonal`. So is an update, which returns a copy.
+    `w .+ 1`, is computed where it stands. An update returns a copy.
+  - `oftype(v, w)` hands on `w` itself where `w` has the type of `v`, and a
+    new array otherwise. Before a step that writes into `w` it is refused.
+  - The build holds the result of any other function in a name of its own.
+    It stops there where it knows no shape for the result, as for
+    `Diagonal(w)`, `eachrow(w)` and a function of your own that returns the
+    array that it was given.
   - Two names of one value are followed: `__self__.w` is `w`, and with the
     equation `near = m` a step that writes `m.w[1]` writes into `near.w`.
   - A step that the state has no text of, such as an update defined outside

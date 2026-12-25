@@ -525,6 +525,17 @@ function _handed_on(caller, x)
     _each_handed(n -> (push!(names, n); n), identity, caller, x)
     unique(names)
 end
+# The calls `oftype(w, v)` among these parts. Where `v` has the type of `w`, Julia hands on `v` itself, and otherwise a new
+# value. The pass cannot tell which.
+function _conversions(caller, x)
+    found = Any[]
+    function other(y)
+        Meta.isexpr(y, :call, 3) && _is_sharing(caller, y.args[1], (:oftype,)) && push!(found, y)
+        y
+    end
+    _each_handed(identity, other, caller, x)
+    found
+end
 # The same for a choice with statements in its arms, whose value is the last of each arm.
 _chosen(caller, x) = !Meta.isexpr(x, (:if, :elseif), 3) ? _handed_on(caller, x) :
     unique(reduce(vcat, Any[_chosen(caller, last(_statements(arm))) for arm in x.args[2:3]]))
@@ -748,7 +759,8 @@ function _handed_over(s, q::_Asked, x, r::_Reading)
             isnothing(parts) && return
             parts === :unread && return done = _then(done, _UNREAD)
             length(parts) == 1 && haskey(s.state.methods, only(parts)) && return done = _then(done, _UNREAD)
-            _is_function_name(s, a) && return
+            # An argument of that text can have the name of a function, as `last`.
+            !haskey(r.given, a) && _is_function_name(s, a) && return
             _apart!(q, parts) && return
             # What holds the name: whether the update writes into the value or assigns the field anew, its text says.
             length(q.name) > length(parts) && return done = _then(done, _UNREAD)
@@ -885,13 +897,16 @@ function _choice_beside!(s, a::Symbol, later, x)
     choice = get(s.written, a, nothing)
     Meta.isexpr(choice, (:if, :elseif), 3) || return a
     for n in _chosen(s.caller, choice)
-        n in s.fresh || !_reads_quantity(s, n) && continue
-        found = _beside(s, n, later, x)
-        found.plain === :itself && _refuse("`$(_text_said(choice))` before a later step of `$(_text_said(x))` that writes into `$n`",
-            "write the choice as an `if` around the statement, or write the step in a statement before it")
-        _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
+        _copy_beside!(s, n, choice, later, x, "write the choice as an `if` around the statement, or write the step in a statement before it")
     end
     a
+end
+# The name `n`, which the value `v` can hand on, where the pass holds `v` in a copy: a later step must not write into it.
+function _copy_beside!(s, n, v, later, x, instead::String)
+    (n in s.fresh || !_reads_quantity(s, n)) && return nothing
+    found = _beside(s, n, later, x)
+    found.plain === :itself && _refuse("`$(_text_said(v))` before a later step of `$(_text_said(x))` that writes into `$n`", instead)
+    _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
 end
 _note_beside!(s, a, found, held::Symbol, assigned::Bool) =
     (found.asks || assigned) && push!(s.beside, (; name=a, held, assigned))
@@ -905,6 +920,9 @@ _is_names(a) = Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name
 function _value_beside!(s, out, v, later, x, tip::Bool, keep::Bool=false, writes::Bool=false)
     handed = _handed_on(s.caller, v)
     foreach(n -> n in s.fresh && _choice_beside!(s, n, later, x), handed)
+    for c in _conversions(s.caller, v), n in _handed_on(s.caller, last(c.args))
+        _copy_beside!(s, n, c, later, x, "write `$(_text_said(c))` and the step in two statements, in the order that you mean")
+    end
     names = filter(n -> n ∉ s.fresh && _reads_quantity(s, n), handed)
     isempty(names) && return nothing
     found = [_beside(s, n, later, x) for n in names]
