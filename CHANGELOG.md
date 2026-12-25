@@ -16,9 +16,10 @@ this file. An entry that breaks something a dependant relies on says
 - The docstrings of `mclmc_tuning_method`, of `nuts_segment_method`
   (`keep_velocities`) and of `warmuphmc_prototype`
   (`stepsize_adaptation_limit`) gave counts and factors that no test and no
-  receipt of this repository holds. They now say which way a difference goes,
-  or name the test and the bound that it holds. What the methods do has not
-  changed.
+  receipt of this repository holds. The first now names the test and the bound
+  that it holds, the second says on which target the form is faster, and the
+  third names the commit of WarmupHMC that changed what WarmupHMC does there.
+  What the methods do has not changed.
 
 ## 0.1.96
 
