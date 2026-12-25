@@ -65,8 +65,10 @@
 # - The first case's posterior has a correlation of -0.78 between its two
 #   coefficients, so the entries of the dense metric off its diagonal have
 #   work, and a fault in how they are used can move the draws. A metric
-#   that only loses them still draws from the posterior, more slowly: that
-#   shows as a smaller ESS in the log and fails only below the floor.
+#   with other entries than the posterior asks for, used the same way in
+#   the momenta and in the energy, still draws from the posterior, more
+#   slowly: the log shows more rounds, and perhaps a smaller ESS, and the
+#   case fails only below the floor.
 # - That the cells of the second case adapted is held chain by chain: each
 #   has a control away from its start. Where the controls end is not held:
 #   each chain's controls after the warm-up and its count of centring

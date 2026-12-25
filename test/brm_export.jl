@@ -295,9 +295,10 @@ end
 end
 
 @testset "BRM fixed-dense export emits a model without centring cells" begin
-    # The model of the set above, emitted. The method is built without the
-    # cells, and the emission takes the method, the model and its bound data,
-    # so the bundle is the three files of a dense export: no centring module.
+    # The statement of the set above with another predictor, emitted. The
+    # method is built without the cells, and the emission takes the method,
+    # the model and its bound data, so the bundle is the three files of a
+    # dense export: no centring module.
     # `export.json` carries the native checkpoint, and the emitted model gives
     # that checkpoint's density and gradient when Python loads the bundle as a
     # fit does (test/brm_export.py, which states the tolerances).
@@ -328,7 +329,10 @@ end
     # ten, a mean off by 0.05 posterior standard deviations, a variance 10 %
     # too small or 10.5 % too large, and a correlation of 0.07 between the two
     # whitened coordinates. The numbers of the correlated posterior are set
-    # from the first run that has it.
+    # from the first run that has it. There the second whitened coordinate is
+    # the slope given the intercept, so a mean off by some part of a standard
+    # deviation is counted in the slope's standard deviation given the
+    # intercept, which is 0.63 of its own.
     data = (; y=[1.0, 1.2, 2.0, 2.2], x=[0.0, 0.5, 1.5, 2.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
