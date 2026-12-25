@@ -99,8 +99,9 @@ brm = ["brm_centering.jl"]
 # PythonCall alone) are in test/runtests.jl behind RKM_PYTHON_TESTS; the other
 # two stand outside it. brm_export.jl also fits two of its exports with
 # 4 chains of 4000 draws each and holds the draws in distribution
-# (test/brm_draws.jl). No seconds of the two fits yet: the commit that added
-# them ran neither.
+# (test/brm_draws.jl). On a hosted runner (25 December 2026, 0.1.96) the
+# process of the first fit took 8 s and that of the second 36 s, of 1,131 s
+# for the file and 1,194 s for the group, then without gpu_diagnostics.jl.
 brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel_export.jl"]
 
 # The SVI iteration against its JAX program, on the CPU: 1,580 s in a process
