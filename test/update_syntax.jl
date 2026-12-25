@@ -2879,7 +2879,49 @@ end
         end
         out = t.mu
     end
-    # What the refusal advises first: a named tuple for the name before the condition.
+    # What the refusal advises first: `t` takes named tuples alone, and the one value has another name.
+    made_first!() = begin
+        t_made = moments_of(x)
+        t = (; mu=t_made.mu, n=t_made.n)
+        if x > 0
+            t = (; mu=0.0, n=t.n)
+        end
+        out += t.mu + t.n
+    end
+    # The same in an update that a method calls twice, inside a loop, in the arm that gives the one value, and before a
+    # loop.
+    made_twice!() = begin
+        made_first!()
+        made_first!()
+    end
+    made_in_loop!() = begin
+        for _ in 1:3
+            t_made = moments_of(x)
+            t = (; mu=t_made.mu, n=t_made.n)
+            if x > 0
+                t = (; mu=0.0, n=t.n)
+            end
+            out += t.mu + t.n
+        end
+    end
+    made_in_arm!() = begin
+        if x > 0
+            t_made = moments_of(x)
+            t = (; mu=t_made.mu, n=t_made.n)
+        else
+            t = (; mu=0.0, n=1.0)
+        end
+        out += t.mu + t.n
+    end
+    made_before_loop!() = begin
+        t_made = moments_of(x)
+        t = (; mu=t_made.mu, n=t_made.n)
+        for _ in 1:3
+            t = (; mu=0.0, n=t.n + 1.0)
+            out += t.n
+        end
+    end
+    # The name itself takes the named tuple before the condition. That is built in an update that runs once.
     tuple_first!() = begin
         t = moments_of(x)
         t = (; mu=t.mu, n=t.n)
@@ -2914,7 +2956,6 @@ end
             out = t.n
         end
     end
-    # What the refusal advises first, for the loop.
     tuple_before_loop!() = begin
         t = moments_of(x)
         t = (; mu=t.mu, n=t.n)
@@ -5197,19 +5238,31 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:again_if!, :in_other_arm!, :in_loop!, :inside_alone!)
         @test_throws "`t = ...` in `$update` gives `t` a named tuple under a condition or in a loop that the run " *
             "decides, where `t` holds one value. `t` would stand for the named tuple from that line on, whichever way " *
-            "the run goes: which of the two a name stands for is decided when the method is built. Where `t` has its " *
-            "value before the condition or the loop, write `t = (; mu=t.mu, n=t.n)` there first. Or give the new value " *
-            "a name of its own" renamed_under(update, 1.0)
+            "the run goes: which of the two a name stands for is decided when the method is built. Let `t` hold named " *
+            "tuples alone: give the one value another name, as `t_made`, and write `t = (; mu=t_made.mu, n=t_made.n)`. " *
+            "Or give the new value a name of its own" renamed_under(update, 1.0)
     end
     # Where the build knows that the value has other fields, that line would read a field that is not there, and the
     # words do not advise it.
     @test_throws "which of the two a name stands for is decided when the method is built. Give the new value a name of " *
         "its own" compile_state_transition(S.renames_known_under, :other_if!, (; x=1.0, out=5.0); outputs=(:out,),
             hints=(; stats=(; mu=0.0, n=0.0)))
-    # What the words advise, each with both ways of the run. `moments_of(x)` is `(; mu=2x, n=x)`. With a named tuple
-    # for the name before the condition, `out` is 0 where the run takes the line and `2x` where it does not. A name of
-    # its own for the new value is a first value under a condition, which the refusal does not meet: `out` is 0 + x
-    # where the run takes the line.
+    # What the words advise first, with both ways of the run. `out` starts at 5, and `moments_of(x)` is `(; mu=2x, n=x)`.
+    # Each round and each call adds `0 + x` where the run takes the line and `3x` where it does not. In `made_in_arm!`
+    # the arm that is taken for `x > 0` adds `3x` and the other one 1. Before the loop, `n` starts at `x` and the three
+    # rounds add `x + 1`, `x + 2` and `x + 3`.
+    @testset "the one value has another name, and the name takes named tuples alone: $update" for (update, up, down) in
+            ((:made_first!, 6.0, 2.0), (:made_twice!, 7.0, -1.0), (:made_in_loop!, 8.0, -4.0), (:made_in_arm!, 8.0, 6.0),
+                (:made_before_loop!, 14.0, 8.0))
+        for (x, expected) in ((1.0, up), (-1.0, down))
+            s = renamed_under(update, x)
+            @test values(run!(s)) == (expected,)
+            @test values(transition!(prepare_julia(s))) == (expected,)
+        end
+    end
+    # Two more texts that are built, each with both ways of the run. With a named tuple for the name itself before the
+    # condition, `out` is 0 where the run takes the line and `2x` where it does not. A name of its own for the new value,
+    # which the words advise second, is a first value under a condition: `out` is 0 + x where the run takes the line.
     @testset "a named tuple before the condition, and a first value under it: $update" for (update, taken) in
             ((:tuple_first!, 0.0), (:own_name!, 1.0))
         for (x, expected) in ((1.0, taken), (-1.0, -2.0))
