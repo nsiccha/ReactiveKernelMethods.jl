@@ -313,7 +313,7 @@ each with what to write. No default of a keyword changes.
   maps, as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface,
   Enzyme`. To change: add the keyword where `centering=k` is passed. The
   backend's package must be loaded when the method is built, also where only
-  JAX is emitted. A prototype with fixed controls does not read the keyword.
+  JAX is emitted. With fixed controls only `logdensity` reads `ad_backend`.
   What is given for it is a backend wherever it is given: a name or a module,
   as `ad_backend=:enzyme` or `ad_backend=Enzyme`, is refused by
   `warmuphmc_method` and by `fixed_dense_method` with what was given.
