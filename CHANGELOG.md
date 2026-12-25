@@ -165,11 +165,17 @@ this file. An entry that breaks something a dependant relies on says
     a branch that is never run. 0.1.96 built the other methods of such a
     state.
   - A dotted call that has something after its `;` is built, with all that
-    stands in it: ReactiveKernels leaves it to Julia. One exception is
-    refused where the method is built: `f.(g(f.(x, a=1)); a=2)` with `g` a
-    function of `bindings`, whose call is an equation of its own.
+    stands in it: ReactiveKernels leaves it to Julia. A part that this package
+    takes out of such a call is an equation of its own, and is refused like
+    any other. That happens to a value before a later step, as `sum(f.(x,
+    a=1))` in `f.(sum(f.(x, a=1)) + step!(); a=2)`. It happens to every call
+    in a statement that calls a function of `bindings`, as `f.(g(f.(x, a=1));
+    a=2)` with `g` given there, and that text is refused where the method is
+    built.
   - A kernel without methods is handed to ReactiveKernels as it is written,
-    so nothing is refused there.
+    so nothing is refused where it is defined. An equation of it that calls a
+    callable field given in `bindings` is written again when a method on it is
+    built, and is refused there.
   - No text of the package or of PreWarmupHMC has the form, by Julia's
     parser.
 - **What the name before the step is.** A number or an array is copied before
