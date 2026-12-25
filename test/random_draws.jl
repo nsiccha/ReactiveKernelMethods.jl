@@ -673,13 +673,14 @@ draw_updates(step) = sort!(unique!([String(m[1]) for name in keys(step.method.gr
 # in, whether they are the stream's numbers in that type for every key, and
 # the updates that the build took.
 function computed_draws(update, x)
+    n = length(x)
     step = compile_state_transition(like32, update, (; x, rng=random_stream(0)); outputs=(:uniforms, :normals, :rng))
     prepared = prepare_julia(step)
     T = eltype(run!(step; rng=random_stream(first(VECTOR_KEYS))).normals)
     same = all(VECTOR_KEYS) do key
-        exact = random_uniforms(key, 0, D)
+        exact = random_uniforms(key, 0, n)
         expected = (; uniforms=T === Float32 ? Float32.(exact, RoundToZero) : exact,
-            normals=T.(random_normals(key, D, D)), rng=random_stream(key, 2D))
+            normals=T.(random_normals(key, n, n)), rng=random_stream(key, 2n))
         all((run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))) do out
             out.uniforms isa Vector{T} && out.normals isa Vector{T} && out == expected
         end
@@ -710,6 +711,28 @@ const COMPUTED = (("Float32 vector", computed32!, ones(Float32, D)), ("Float64 v
     # that converts when the method runs, which gives these vectors the same numbers.
     @test built && ("counter_uniforms32!" in answer.updates) == (T === Float32)
     @test built && "counter_uniforms_like!" ∉ answer.updates
+end
+
+# As long as a `Float32` matrix, given to the method or computed in it: a
+# vector of 64-bit numbers, as for a `Float64` matrix. The `Float32` numbers
+# are for a draw as long as a `Float32` vector, which alone can stand where
+# the vector of draws stands. With a matrix for `x`, `2f0 .* s.x` is a matrix.
+const MATRICES = (("one row", ones(Float32, 1, D)), ("several rows", ones(Float32, 2, D)))
+@testset "a vector of draws as long as a Float32 matrix of $rows, $place" for (rows, x) in MATRICES,
+        (place, update) in (("given", vectors32!), ("computed", computed32!))
+    answer = try
+        computed_draws(update, x)
+    catch error
+        sprint(showerror, error)
+    end
+    println("A vector of draws as long as a Float32 matrix of $rows, $place: ", answer)
+    built = answer isa NamedTuple
+    @test built
+    # As many 64-bit numbers as the matrix has entries, in a vector.
+    @test built && answer.same
+    @test built && answer.T === Float64
+    # The build took the update of the 64-bit numbers, and no update that converts.
+    @test built && "counter_uniforms32!" ∉ answer.updates && "counter_uniforms_like!" ∉ answer.updates
 end
 
 # The draw of the place where the build has no type for the vector as it

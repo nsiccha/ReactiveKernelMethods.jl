@@ -133,7 +133,9 @@ const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normal
 #     integers.
 #   * Without `vec`, a matrix would be set against a vector of as many
 #     numbers, and the two do not broadcast to that vector. With it a
-#     `Float32` array of any shape gets `Float32` numbers here.
+#     `Float32` array of any shape gets `Float32` numbers here. That differs
+#     from the place with a type, where a `Float32` matrix gets the 64-bit
+#     numbers: the rank is not known here, and no text chooses by it.
 #   * A number of the element's type, `zero(eltype(like)) / 1`, would do for
 #     Julia, and the build has no layout for it: `eltype(like)` is no number
 #     (`_layout_start`, source_layout.jl). It has one for `vec` and for a
@@ -180,9 +182,10 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
 end
 # The updates of a vector of draws as long as `like`, where the build builds the draw: those of the type that the
 # build has for `like`. With a type, they are the `Float32` ones for a `Float32` vector and the 64-bit ones for any
-# other. The source has the type of an input, of a hint and of a copy of either from their examples. For a vector
-# that the method computes it has no type yet, and the lines before the draw are asked for the vector's layout
-# (`_layout_so_far`), which records nothing.
+# other. A `Float32` matrix is such another: the `Float32` updates set `like` against a vector of as many numbers,
+# which only a vector broadcasts with, and only a vector can stand where the draws stand. The source has the type of
+# an input, of a hint and of a copy of either from their examples. For a vector that the method computes it has no
+# type yet, and the lines before the draw are asked for the vector's layout (`_layout_so_far`), which records nothing.
 #
 # Where neither gives a type, the draw takes the updates that convert when the method runs, so that no vector gets
 # numbers of another float type than its own without a word. No method that could be written for a test reaches this
@@ -196,7 +199,7 @@ function _vector_draws(source, like::Symbol)
         isnothing(example) && return _COUNTER_DRAWS_LIKE
         T = typeof(example)
     end
-    T <: AbstractArray{Float32} ? _COUNTER_DRAWS32 : _COUNTER_DRAWS
+    T <: AbstractVector{Float32} ? _COUNTER_DRAWS32 : _COUNTER_DRAWS
 end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
 # has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here
