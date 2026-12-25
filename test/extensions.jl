@@ -1452,6 +1452,16 @@ end
         inner = energy(r, y)
     end
 end
+# The function reaches its call under the name of an argument of an update.
+@kernel hands_function_on(x, y) = begin
+    turn_with!(given) = begin
+        r = given(x)
+        inner = r * y
+    end
+    go!() = begin
+        turn_with!(turned)
+    end
+end
 
 @testset "an equation is refused where a transposed vector with a name has another shape than its matrix" begin
     x, y = [1.0, 2.0, 3.0], [0.5, 1.0, 2.0]
@@ -1483,6 +1493,8 @@ end
     @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=transpose(x))) == said("r", "inner = r * y")
     # An input whose example is one. The method keeps a matrix with its entries, from which the run starts.
     @test refused(takes_row, (:inner,); inputs=(; r=transpose(x), y)) == said("r", "inner = r * y")
+    # The transpose of a view is one as well, though it is no transpose of a `Vector`.
+    @test refused(takes_row, (:inner,); inputs=(; r=transpose(view(x, 1:3)), y)) == said("r", "inner = r * y")
     scales = compile_state_transition(scales_row, :go!, (; r=transpose(x)); outputs=(:doubled,))
     @test scales.inputs.r isa Matrix{Float64} && scales.inputs.r == [1.0 2.0 3.0]
     @test only(values(run!(scales))) == [2.0 4.0 6.0]
@@ -1502,11 +1514,38 @@ end
     handed(energy, example) = refused(hands_row_on, (:inner,); bindings=(; energy), hints=(; energy=example))
     in_function = "Give `energy` the vector itself, and transpose it in that function"
     @test handed((r, y) -> vec(r) .+ y, zeros(3)) == unknown("inner = energy(r, y)", in_function)
-    @test startswith(handed((r, y) -> r * y, 0.0), "`r` is given a transposed vector.") &&
-        endswith(handed((r, y) -> r * y, 0.0), "would disagree. " * in_function)
+    # Where the type of the function's result says no size for the matrix, the build knows one of the two shapes alone,
+    # and says that and not that Julia gives them another: a number beside a vector, a transposed vector beside a matrix.
+    for (energy, example) in (((r, y) -> r * y, 0.0), ((r, y) -> 2 * r, flat))
+        @test handed(energy, example) == unknown("inner = energy(r, y)", in_function)
+    end
     @test handed((r, y) -> sum(abs2, r) + sum(y), 0.0) == "a method was built"
     # A function that returns a transposed vector, where the example is a matrix.
     @test refused(calls_for_row, (:inner,); bindings=(; turned=transpose), hints=(; turned=flat)) == said("r", "inner = r * y")
+    # So is one that returns the transpose of a view or of a range.
+    for turned in (v -> transpose(view(v, 1:3)), v -> transpose(1.0:length(v)))
+        @test refused(calls_for_row, (:inner,); bindings=(; turned), hints=(; turned=flat)) == said("r", "inner = r * y")
+    end
+    # A function that returns its transposed vector among other values, by the rules alone: `r = turned(x, y)` with an
+    # example of `r`, and one equation that reads `r`. The result is the example of `out`, or what the build says.
+    function by_rules(turned, example, text)
+        source = R.MethodSource(; inputs=(; x, y), hints=(; r=example))
+        R._layout_rule!(R._CallLayout(:turned, BlackBoxKernel(:turned; native=NativeBinding(turned))), source, (:r,), (:x, :y))
+        R._layout_rule!(R._MathLayout([:r, :y], Any[text], @__MODULE__), source, (:out,), (:r, :y))
+        foreach(n -> R._source_slot(source, n), (:r, :out))
+        try
+            R._resolve_layouts!(source)
+            source.layouts.values[:out]
+        catch err
+            err isa Union{ArgumentError,DimensionMismatch} ? err.msg : rethrow()
+        end
+    end
+    # In a named tuple the transposed vector is seen as in a tuple.
+    @test by_rules((x, y) -> (; a=transpose(x), b=2 .* y), (; a=flat, b=zeros(3)), :(r.a * y)) == said("r", "out = r.a * y")
+    # The vector beside it keeps the size of its example, so what reads the vector alone is built.
+    pair(x, y) = (transpose(x), 2 .* y)
+    @test drawn_shape(by_rules(pair, (flat, zeros(3)), :(r[2] .* 2))) == (Float64, (3,))
+    @test by_rules(pair, (flat, zeros(3)), :(r[1] * y)) == said("r", "out = r[1] * y")
     # Where Julia does not know the type of what the function returns, the build takes the example, and the first call
     # stops in both Julia forms. A matrix passes, and so does a transposed vector whose example is one.
     @noinline unknown_type(f) = x -> Base.inferencebarrier(f)(x)
@@ -1519,6 +1558,10 @@ end
     for form in both_forms(calls(unknown_type(transpose), flat))
         @test_throws stops form()
     end
+    # Under the name of an argument the function is still `turned` in the words, as `bindings` and `hints` have it.
+    for form in both_forms(calls(unknown_type(transpose), flat; state=hands_function_on))
+        @test_throws stops form()
+    end
     for form in both_forms(calls(unknown_type(x -> reshape(x, 1, :)), flat))
         @test only(values(form())) == [8.5]
     end
@@ -1526,6 +1569,11 @@ end
             form in both_forms(calls(turned, example; state=doubles_result, outputs=(:doubled,)))
         @test only(values(form())) == [2.0 4.0 6.0]
     end
+    # The transpose of a matrix is a matrix, also where it has one row: its product with a vector is a vector of one
+    # entry. A low-rank factor with one column is such a matrix, and the size of the transpose does not tell the two apart.
+    column = Dict{Symbol,Any}(:U => zeros(3, 1), :z => zeros(3), :q => zeros(3))
+    @test drawn_shape(R._layout_expr(:(transpose(U) * z), column, @__MODULE__)) == (Float64, (1,))
+    @test R._layout_expr(:(-transpose(q) * q / 2), column, @__MODULE__) === 0.0
     # What has one shape for both is built, and so is `dot`.
     built = compile_state_transition(uses_named_row, :go!, (; x, y, A); outputs=(:scaled, :through, :total, :inner))
     scaled, through, total, inner = values(run!(built))

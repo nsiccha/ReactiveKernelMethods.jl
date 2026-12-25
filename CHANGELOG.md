@@ -54,6 +54,9 @@ this file. An entry that breaks something a dependant relies on says
     such a product that starts as an array of one entry, as in
     `e = zeros(1)`, or has one for its example in `hints`. Give it a number
     there, as `zero(c)` is.
+  - A kernel that is given to a warm-up as its target can write its log
+    density so, as in `-transpose(q) * q / 2`. The build refused it beside
+    the number that a chain has for its log density.
 - **Breaking: `r * y` is refused where the name `r` was given a transposed
   vector**, as `r = transpose(x)` gives it one, and so is every other equation
   for which Julia's transposed vector and a matrix of one row differ in
@@ -84,13 +87,17 @@ this file. An entry that breaks something a dependant relies on says
     function `x`, and transpose it there.
   - An example in `hints` for a function of Julia that returns a transposed
     vector can be one, or a matrix of one row: both are read as the
-    transposed vector that the function returns. Where Julia does not know
+    transposed vector that the function returns. The same where the function
+    returns it beside other values, in a tuple or under a name, and where it
+    is the transpose of a view or of a range. Where Julia does not know
     the type of the result before the call, the example has to be right: a
     transposed vector for a matrix stops the first call, in the interpreter
     and in compiled Julia, with the name of the function.
-- **An input that is a transposed vector is a matrix of one row on every
-  target**, with its entries, as a name in the text is. JAX gave it a third
-  axis, so `r .* 2` had the size `(1, 1, n)`, and C++ was refused.
+- **Breaking: an input that is a transposed vector is a matrix of one row on
+  every target**, with its entries, as a name in the text is. The interpreter
+  kept the transposed vector, and the method had it in `inputs`; both have
+  the matrix now. JAX gave the input a third axis, so `r .* 2` had the size
+  `(1, 1, n)`, and C++ was refused.
 - **New: `x'` and a product of more than two factors have a shape**, as in
   `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
   `cannot infer sampler layout for`, unless another equation or an example in

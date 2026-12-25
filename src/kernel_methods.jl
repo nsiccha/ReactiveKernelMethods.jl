@@ -1354,7 +1354,9 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         for (i,n) in enumerate(outputs)
             _hand_example!(s.source,n,dest isa Symbol ? x -> _given_example(x,actual) : x -> Tuple(_given_example(x,actual))[i])
         end
-        called = _checked_result(name,kernel,examples)
+        # The check names the function as `hints` does. The text can call it by another name, as by that of an
+        # argument that was given it.
+        called = _checked_result(actual,kernel,examples)
     end
     _bound_layout!(s.source,name,dest,args,kernel)
     _source_recipe(s.source,derived,dest,called,args)
