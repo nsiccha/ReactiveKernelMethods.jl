@@ -336,7 +336,11 @@ each with what to write. No default of a keyword changes.
   so the branch selects an index and an entry. The array must hold at least
   one entry. A branch in which a path writes the array twice, reads it after
   the write, writes it in a loop or assigns it as a whole is refused, with
-  the write named. Without the keyword no method changes.
+  the write named. So is a write whose index is no `Int`, or whose entry has
+  another type or size than the one it replaces: a store in its branch
+  converts what it is given, and the store after the branch takes the index
+  and the entry as the branch noted them. Without the keyword no method
+  changes.
 - The text of `warmuphmc_method` writes a row of the halo where a leaf is
   kept and a draw where a transition retains one, and names the ring and the
   draws in `stored_outside`. Before, it kept a pending row and a pending draw
