@@ -1,16 +1,10 @@
+# The kernels of this file are opaque and it has no `@kernel`, so that it runs in the stand-in too
+# (`test/standin/run.jl`). What the checker says of a pure kernel's results is in `test/resolved_procedure.jl`.
 using Test
 using Random: Xoshiro
 using ReactiveKernelMethods
-import ReactiveKernels
 
 include("program_form_fixture.jl")
-
-# Two results, and one that is a tuple of the two.
-ReactiveKernels.@kernel low_and_high(x) = begin
-    low = x / 2
-    high = x + low
-    ends = (low, high)
-end
 
 @testset "checker of scheduled programs" begin
     R = ReactiveKernelMethods
@@ -141,21 +135,7 @@ end
         @test :malformed in rules(program_form_fixture(no=R.ResolvedSequence(uneven)))
     end
 
-    # Up to 0.1.96, by reading, the first four were called malformed, although the interpreter runs them.
-    @testset "a call with another number of results than quantities" begin
-        found(want, places) = rules(program_form_fixture(no=R.ResolvedSequence(
-            R.ResolvedCall(places, PureKernel(low_and_high; have=(:x,), want), (:x,)))))
-        # Several quantities take the parts of one result, and one quantity has several results as a tuple.
-        @test isempty(found(:ends, (:x, :spare)))
-        @test isempty(found((:ends,), (:x, :spare)))
-        @test isempty(found((:low, :high), (:spare,)))
-        @test isempty(found((:low, :high, :ends), (:spare,)))
-        @test isempty(found((:low, :high), (:x, :spare)))
-        # Two results have no parts for three quantities.
-        @test :malformed in found((:low, :high), (:x, :spare, :total))
-        # Results under names are one named tuple, and a slice is an array: one quantity takes them, and two do not.
-        @test isempty(found((; low=:low, high=:high), (:spare,)))
-        @test :malformed in found((; low=:low, high=:high), (:x, :spare))
+    @testset "a slice is one array: one quantity takes it, and two do not" begin
         slice(places) = R.ResolvedSequence(R.ResolvedCall(places, R._ReadSlice{1}(1), (:x, :n)))
         @test isempty(rules(program_form_fixture(no=slice((:spare,)))))
         @test :malformed in rules(program_form_fixture(no=slice((:x, :spare))))
