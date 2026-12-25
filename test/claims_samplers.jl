@@ -212,7 +212,9 @@ const GUARDED = Dict{String,Int}(
 # 74+1+1, 88+1+27 and 145+4+54 places and asked 10, 122, 49, 87 and 5852 times
 # in a warm call. The numbers below are those of the same five texts with a
 # question only where a value may be a lent array; by the counts of that day
-# they ask 0, 12, 21, 21 and 214 times.
+# they ask 0, 12, 21, 21 and 214 times. A store of a quantity that has no
+# storage does not ask and is not among them: no array is in what such a
+# quantity holds.
 const ASKING = Dict{String,@NamedTuple{keep::Int,results::Int,own::Int}}(
     "hmc step, diagonal metric, d=20" => (keep=0, results=0, own=0),
     "nuts transition, dynamichmc, diagonal metric, d=20" => (keep=9, results=1, own=0),
