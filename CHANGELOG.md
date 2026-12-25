@@ -761,7 +761,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1406 texts in `src`, `ext` and `test`
+    without it, and for each of the 1408 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1878,8 +1878,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1491 texts under `@kernel` in this repository, with
-1955 methods of states and 252 free updates. Outside the tests these are
+Julia's parser finds 1493 texts under `@kernel` in this repository, with
+1957 methods of states and 252 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -4257,6 +4257,35 @@ the write, and `var` is gone without a word. The same for a spread, as in
 - An argument of the update is no such name. A call of it calls what the
   update was given.
 - Tested in `test/update_syntax.jl`.
+
+### Several names take what one call of a function of Julia returns, in every method
+
+- **Fixed: `half, rest = divrem(k, 2)` in an update stopped the build** with a
+  `BoundsError` that named no line of the text, where the same method also
+  copies a named tuple or a state, as in `r = (; half, rest)`, or has a loop
+  that can end early, as one with a `break`. There the build follows the paths
+  through the method, and it asked the call for a second result, where the
+  call has one that both names share.
+  - Met is a function that is no kernel, as `divrem`, `sincos` or one of the
+    author's own that returns a tuple, and a function of `bindings` with one
+    result that is a tuple, as `PureKernel(spec; have=(:k,), want=(:value,))`.
+    A kernel with a result for each name is not met.
+  - It was an error in the build and never a wrong value.
+- **Fixed: `check_program` refused a right program,** in which one call gives
+  several names the parts of its result, or one name all its results as a
+  tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
+  kernel of 1 arguments and 1 results", in any method. The two numbers may
+  differ now where one of them is 1. Two results for three names are still
+  refused.
+  - The scheduler asks the same check whether a field that it computes a
+    second time is needed there. Beside such a call it had no answer, so a
+    computation that no path needs could stay, and `program_notes` gave an
+    empty list. The values were right.
+- 0.1.96 has both, read in its source; no build and no check of such a line
+  has run.
+- **Tested,** and not run yet: both forms of the line, two calls against plain
+  Julia, on the interpreter and as compiled Julia; a scheduled call with one
+  result for two quantities and with two for one; and the checker on each.
 
 ### The arguments of a call are computed in Julia's order
 
