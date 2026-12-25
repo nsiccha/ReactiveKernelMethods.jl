@@ -153,7 +153,9 @@ each with what to write. No default of a keyword changes.
   after `using DifferentiationInterface, Enzyme`". Write
   `warmuphmc_method(; value_and_gradient, prototype, centering=k,
   ad_backend=AutoEnzyme())`. A prototype with fixed controls builds as
-  before.
+  before. The two answers of `warmuphmc_method` that advise `centering=k`,
+  for a keyword that the frame replaced and for a missing frame, name
+  `ad_backend` too: in 0.1.96 they show a call that this version refuses.
 - **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
   the package's accumulators, and its manual shows an observer that holds it
   as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
