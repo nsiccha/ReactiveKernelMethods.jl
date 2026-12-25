@@ -885,6 +885,10 @@ function _refuse_first_entry(part, lhs)
         "of `$part`. Where it holds several values, the build does not take it apart: $side_by_side"))
 end
 
+# The left side with a name of its own for each `_`, also in a tuple inside a tuple.
+_name_dropped!(s, t) = t === :_ ? _fresh!(s, :dropped) :
+    Meta.isexpr(t, :tuple) ? Expr(:tuple, Any[_name_dropped!(s, a) for a in t.args]...) : t
+
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
@@ -895,10 +899,10 @@ function _lower_assignment!(s, out, x)
     isnothing(part) || _refuse_first_entry(part, lhs)
     # `a, _ = f(x)` drops that result: each `_` is a name of its own that
     # nothing reads. A line that keeps no result computes nothing of the method.
-    if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, lhs.args))
+    if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, _left_places(lhs)))
         _refuse("`$lhs = ...`, which keeps none of the results", "name the result that the line is for, as in `a, _ = f(x)`")
-    elseif Meta.isexpr(lhs, :tuple) && any(t -> t === :_, lhs.args)
-        lhs = Expr(:tuple, (t === :_ ? _fresh!(s, :dropped) : t for t in lhs.args)...)
+    elseif Meta.isexpr(lhs, :tuple)
+        lhs = _name_dropped!(s, lhs)
     end
     _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)

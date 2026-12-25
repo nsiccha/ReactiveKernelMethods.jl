@@ -6636,7 +6636,8 @@ end
     a, (b, c) = p, (q, r)
     s.total = s.total + a * b * c
 end
-# The variable of a loop over records.
+# The variable of a loop over records. No method is built from it: the build knows no shape for an entry of a vector of
+# named tuples. The names that the loop gives its entries' fields are the state's all the same.
 @kernel adds_all(total) = begin
     add!(given) = begin
         for (; a, b) in given
@@ -6644,10 +6645,185 @@ end
         end
     end
 end
-@kernel holds_all(a, given, total) = begin
-    sums = adds_all(total)
+# Equations that take a value apart by the names of its fields: an input, what a kernel gives, what a function gives and
+# another state. `takes_each_field` has an equation for each name.
+@kernel takes_fields(pair, x, seen) = begin
+    (; low, high) = pair
+    (; hi, width) = span(low, x)
+    (; mu, n) = moments_of(high)
+    (; wide) = keeps_span(low, x)
+    look!() = begin
+        seen = seen + low + 10 * hi + 100 * width + 1000 * mu + 10000 * n + 100000 * wide
+        x = x + 1
+    end
+end
+@kernel takes_each_field(pair, x, seen) = begin
+    low = pair.low
+    high = pair.high
+    reach = span(low, x)
+    hi = reach.hi
+    width = reach.width
+    stats = moments_of(high)
+    mu = stats.mu
+    n = stats.n
+    kept = keeps_span(low, x)
+    wide = kept.wide
+    look!() = begin
+        seen = seen + low + 10 * hi + 100 * width + 1000 * mu + 10000 * n + 100000 * wide
+        x = x + 1
+    end
+end
+# A state that holds it, with values of its own under two of the names.
+@kernel holds_takes_fields(pair, x, seen, low, mu) = begin
+    held = takes_fields(pair, x, seen)
     go!() = begin
-        add!(sums, given)
+        look!(held)
+        low = low + 1
+        mu = mu + low
+    end
+end
+# Two states of that text in one method, and a holder that has three of its lines for values of its own.
+@kernel holds_two_takers(pair, other, x, seen) = begin
+    one = takes_fields(pair, x, seen)
+    two = takes_fields(other, x, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+    end
+end
+@kernel holds_and_takes(pair, other, x, seen, total) = begin
+    (; low, high) = other
+    (; mu, n) = moments_of(low)
+    held = takes_fields(pair, x, seen)
+    (; wide) = keeps_span(x, high)
+    go!() = begin
+        look!(held)
+        total = total + low + 10 * high + 100 * mu + 1000 * n + 10000 * wide
+    end
+end
+# The same with an equation that takes a tuple apart.
+@kernel splits_count(k, seen) = begin
+    half, rest = divrem(k, 2)
+    look!() = begin
+        seen = seen + 10 * half + rest
+    end
+end
+@kernel holds_two_splits(k, n, seen) = begin
+    one = splits_count(k, seen)
+    two = splits_count(n, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+        k = k + 1
+        n = n + 3
+    end
+end
+@kernel holds_and_splits(k, n, seen, total) = begin
+    half, rest = divrem(n, 2)
+    held = splits_count(k, seen)
+    go!() = begin
+        look!(held)
+        total = total + 100 * half + rest
+        k = k + 1
+        n = n + 3
+    end
+end
+@traceable three_of(u) = (u, 2 * u, 3 * u)
+@traceable turned_of(u, v) = (; y=10 * u, x=10 * v)
+# The same two values as the named results of a kernel.
+ReactiveKernels.@kernel ends_of(u, v) = begin
+    y = 10 * u
+    x = 10 * v
+    return y, x
+end
+# Lines that take a tuple or a named tuple apart with a named tuple among the values. The fields of `s` stand in another
+# order than those of `r`, which the state holds as a record.
+@kernel takes_apart(r, u, v, low, high, rest) = begin
+    line_by_line!() = begin
+        s = (; y=10 * u, x=10 * v)
+        r = s
+        rest = v
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    inside!() = begin
+        s = (; y=10 * u, x=10 * v)
+        lead, (r, rest) = u, (s, v)
+        low = r.x + lead
+        high = r.y
+        u = u + 1
+    end
+    of_one!() = begin
+        s = (; y=10 * u, x=10 * v)
+        pair = (; s, last=v)
+        r, rest = pair
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    of_one_inside!() = begin
+        s = (; y=10 * u, x=10 * v)
+        pair = (; s, last=v)
+        lead, (r, rest) = u, pair
+        low = r.x + lead
+        high = r.y
+        u = u + 1
+    end
+    # Every value is read before a name takes one.
+    swaps!() = begin
+        q = (; y=10 * u, x=10 * v)
+        r.x = u
+        r.y = v
+        (r, q), rest = (q, r), u
+        low = r.x - q.x
+        high = r.y - q.y
+        u = u + 1
+    end
+    # Each `_` takes a value of its own, here a named tuple, a number and another number.
+    drops!() = begin
+        s = (; y=10 * u, x=10 * v)
+        low, (_, rest) = u, (s, v)
+        _, (high, _) = u, (v, u)
+        u = u + 1
+    end
+    more_values!() = begin
+        three = (; a=u, b=v, c=u)
+        r, rest = three
+        low = r.x
+    end
+    one_value!() = begin
+        r, rest = u
+        low = r.x
+    end
+    # What a function gives that names no results is one value, as an expression is, and `r` takes no part of it.
+    of_call!() = begin
+        r, rest = three_of(u)
+        low = r.x
+    end
+    whole_call!() = begin
+        r = turned_of(u, v)
+        low = r.x
+    end
+    beside_expression!() = begin
+        s = (; y=10 * u, x=10 * v)
+        low, r = u + 1, s
+    end
+    # A kernel with several results names them, so each goes to the field of its name.
+    by_results!() = begin
+        r = ends_of(u, v)
+        rest = v
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    written_out!() = begin
+        r_made = turned_of(u, v)
+        r = (; x=r_made.x, y=r_made.y)
+        rest = v
+        low = r.x + u
+        high = r.y
+        u = u + 1
     end
 end
 end
@@ -10732,6 +10908,18 @@ end
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
+# Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
+function two_calls(state, update, inputs, outputs)
+    s = compile_state_transition(state, update, inputs; outputs)
+    named(x) = NamedTuple{outputs}(Tuple(values(x)))
+    one = named(run!(s))
+    two = named(run!(s; one...))
+    p = prepare_julia(s)
+    first_call = named(transition!(p))
+    @test (first_call, named(transition!(p; first_call...))) == (one, two)
+    (Tuple(one), Tuple(two))
+end
+two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
 @testset "a held state that takes a value apart by names writes its own fields" begin
     S = UpdateSyntax
     fields(state) = getfield(state, :fields)
@@ -10739,49 +10927,30 @@ end
     @test fields(S.adds_nested) == (:a, :b, :c)
     @test fields(S.adds_all) == (:a, :b)
     @test issubset((:a, :b, :c), getfield(S.adds_nested_free!, :locals))
-    # Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
-    function twice(state, update, inputs, outputs; compiled=true)
-        s = compile_state_transition(state, update, inputs; outputs)
-        named(x) = NamedTuple{outputs}(Tuple(values(x)))
-        one = named(run!(s))
-        two = named(run!(s; one...))
-        if compiled
-            p = prepare_julia(s)
-            first_call = named(transition!(p))
-            @test (first_call, named(transition!(p; first_call...))) == (one, two)
-        end
-        (Tuple(one), Tuple(two))
-    end
-    julia(go, start...) = (one = go(start...); (one, go(one...)))
     # The smallest text: one field of the record has the name of a value of the holder.
     add(total, (; a, b)) = total + a * b
     go(a, total) = (a, add(total, (; a=2 * a, b=1.0)))
-    @test julia(go, 3.0, 0.0) == ((3.0, 6.0), (3.0, 12.0))
+    @test two_plain_calls(go, 3.0, 0.0) == ((3.0, 6.0), (3.0, 12.0))
     @testset "$(getfield(state, :name))" for state in (S.holds_product, S.holds_each)
-        @test twice(state, :go!, (; a=3.0, total=0.0), (:a, :total)) == julia(go, 3.0, 0.0)
+        @test two_calls(state, :go!, (; a=3.0, total=0.0), (:a, :total)) == two_plain_calls(go, 3.0, 0.0)
     end
     # Two held states of one text: each adds the `a` of its own pair once more at the end.
     both(total, pair) = add(total, pair) + pair.a
     go_two(a, b, one, two) = (a, b, both(one, (; a=2 * a, b=b + 1)), both(two, (; a=a + 10, b=b)))
-    @test first(julia(go_two, 3.0, 5.0, 0.0, 0.0)) == (3.0, 5.0, 42.0, 78.0)
+    @test first(two_plain_calls(go_two, 3.0, 5.0, 0.0, 0.0)) == (3.0, 5.0, 42.0, 78.0)
     @testset "$(getfield(state, :name))" for state in (S.holds_two_products, S.holds_two_each)
-        @test twice(state, :go!, (; a=3.0, b=5.0, one=0.0, two=0.0), (:a, :b, :one, :two)) ==
-            julia(go_two, 3.0, 5.0, 0.0, 0.0)
+        @test two_calls(state, :go!, (; a=3.0, b=5.0, one=0.0, two=0.0), (:a, :b, :one, :two)) ==
+            two_plain_calls(go_two, 3.0, 5.0, 0.0, 0.0)
     end
     # A tuple inside a tuple. The `b` of the holder, and of the state that a free update is given, stays as it is.
     add_nested(total, p, q, r) = ((a, (b, c)) = (p, (q, r)); total + a * b * c)
     go_nested(b, total) = (b, add_nested(total, 2.0, 5.0, 2.0))
-    @test julia(go_nested, 3.0, 0.0) == ((3.0, 20.0), (3.0, 40.0))
+    @test two_plain_calls(go_nested, 3.0, 0.0) == ((3.0, 20.0), (3.0, 40.0))
     @testset "$update" for update in (:go!, :go_by_product!)
-        @test twice(S.holds_nested, update, (; b=3.0, u=2.0, v=5.0, total=0.0), (:b, :total)) == julia(go_nested, 3.0, 0.0)
+        @test two_calls(S.holds_nested, update, (; b=3.0, u=2.0, v=5.0, total=0.0), (:b, :total)) == two_plain_calls(go_nested, 3.0, 0.0)
     end
-    @test twice(S.holds_a_b, S.adds_nested_free!, (; b=3.0, total=0.0, p=2.0, q=5.0, r=2.0), (:b, :total)) ==
-        julia(go_nested, 3.0, 0.0)
-    # The variable of a loop.
-    given = [(; a=2.0, b=5.0), (; a=4.0, b=1.0)]
-    go_all(a, total) = (a, foldl(add, given; init=total))
-    @test julia(go_all, 3.0, 0.0) == ((3.0, 14.0), (3.0, 28.0))
-    @test twice(S.holds_all, :go!, (; a=3.0, given, total=0.0), (:a, :total); compiled=false) == julia(go_all, 3.0, 0.0)
+    @test two_calls(S.holds_a_b, S.adds_nested_free!, (; b=3.0, total=0.0, p=2.0, q=5.0, r=2.0), (:b, :total)) ==
+        two_plain_calls(go_nested, 3.0, 0.0)
     # A method without `!` that gives a value of its state another one in a tuple inside a tuple is refused where the
     # state is defined, as with one name on the left.
     @test_throws r"the method `taken` assigns `b`.*, which is an input of the state" macroexpand(S,
@@ -10791,6 +10960,123 @@ end
                 return a * b * c
             end
         end))
+end
+
+@testset "an equation that takes a value apart by the names of its fields" begin
+    S = UpdateSyntax
+    pair = (; high=5.0, low=2.0)
+    function look(x, seen)
+        (; low, high) = pair
+        (x + 1, seen + low + 10 * x + 100 * (x - low) + 1000 * 2 * high + 10000 * high + 100000 * (x - low))
+    end
+    @test first(two_plain_calls(look, 7.0, 0.0)) == (8.0, 560572.0)
+    @testset "$(getfield(state, :name))" for state in (S.takes_each_field, S.takes_fields)
+        @test two_calls(state, :look!, (; pair, x=7.0, seen=0.0), (:x, :seen)) == two_plain_calls(look, 7.0, 0.0)
+    end
+    go(x, seen, low, mu) = (look(x, seen)..., low + 1, mu + low + 1)
+    @test two_calls(S.holds_takes_fields, :go!, (; pair, x=7.0, seen=0.0, low=30.0, mu=40.0), (:x, :seen, :low, :mu)) ==
+        two_plain_calls(go, 7.0, 0.0, 30.0, 40.0)
+    # A method can have one such line more than once: each has the whole value under a name of its own.
+    other = (; high=8.0, low=3.0)
+    look_at((; low, high), x, seen) =
+        (x + 1, seen + low + 10 * x + 100 * (x - low) + 1000 * 2 * high + 10000 * high + 100000 * (x - low))
+    @test look_at(pair, 7.0, 0.0) == look(7.0, 0.0)
+    both(x, seen) = look_at(other, look_at(pair, x, seen)...)
+    @test two_calls(S.holds_two_takers, :go!, (; pair, other, x=7.0, seen=0.0), (:x, :seen)) == two_plain_calls(both, 7.0, 0.0)
+    function beside(x, seen, total)
+        x, seen = look_at(pair, x, seen)
+        (; low, high) = other
+        (x, seen, total + low + 10 * high + 100 * 2 * low + 1000 * low + 10000 * (high - x))
+    end
+    @test two_calls(S.holds_and_takes, :go!, (; pair, other, x=7.0, seen=0.0, total=0.0), (:x, :seen, :total)) ==
+        two_plain_calls(beside, 7.0, 0.0, 0.0)
+    split_count(k, seen) = seen + 10 * div(k, 2) + rem(k, 2)
+    two_splits(k, n, seen) = (k + 1, n + 3, split_count(n, split_count(k, seen)))
+    @test two_calls(S.holds_two_splits, :go!, (; k=7, n=10, seen=0), (:k, :n, :seen)) == two_plain_calls(two_splits, 7, 10, 0) ==
+        ((8, 13, 81), (9, 16, 182))
+    beside_split(k, n, seen, total) = (k + 1, n + 3, split_count(k, seen), total + 100 * div(n, 2) + rem(n, 2))
+    @test two_calls(S.holds_and_splits, :go!, (; k=7, n=10, seen=0, total=0), (:k, :n, :seen, :total)) ==
+        two_plain_calls(beside_split, 7, 10, 0, 0)
+    # The names are fields of the state, and the name that the build makes for the whole value is none.
+    @test getfield(S.takes_fields, :fields) == (:low, :high, :hi, :width, :mu, :n, :wide)
+    @test_throws "`(; low, x[1]) = pair` stands among the equations of a state, where such a line gives names their values: " *
+        "write plain names between the `;` and the `)`, as in `(; low, high) = ends`" macroexpand(S,
+        :(@kernel takes_an_entry(pair, x) = begin
+            (; low, x[1]) = pair
+            go!() = begin
+                x = low
+            end
+        end))
+    @test_throws "the record `(; a = x, b = x + 1)` in a state's equations names quantities, as in " *
+        "`(; position = z.position, error)`; give `x + 1` a name of its own first" macroexpand(S,
+        :(@kernel takes_of_written(choice, x, other) = begin
+            (; a, b) = choice ? (; a=x, b=x + 1) : other
+            go!() = begin
+                x = a + b
+            end
+        end))
+    # A refusal of the value shows the line as it is written.
+    missing_function = Core.eval(S, :(@kernel takes_of_nothing(x) = begin
+        (; low, high) = no_such_function(x)
+        go!() = begin
+            x = low + high
+        end
+    end))
+    @test_throws "(; low, high) = no_such_function(x)" compile_state_transition(missing_function, :go!, (; x=1.0); outputs=(:x,))
+    # So does one of the state on the right. A value that the method carries for it needs a name of the text.
+    lacks_an_input = Core.eval(S, :(@kernel takes_of_lacking(x) = begin
+        (; wide) = keeps_span(x)
+        go!() = begin
+            x = wide
+        end
+    end))
+    @test_throws "(; wide) has no value for its input b; pass it, give it a default, or name the state, as in " *
+        "`part = keeps_span(...)`, and carry it as `part_b`. A carried value that no update writes stays what it was at entry." compile_state_transition(
+        lacks_an_input, :go!, (; x=1.0); outputs=(:x,))
+end
+
+@testset "a line that takes a value apart gives a named tuple by the names of its fields" begin
+    S = UpdateSyntax
+    outputs = (:u, :low, :high, :rest)
+    build(update) = compile_state_transition(S.takes_apart, update,
+        (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0); outputs)
+    calls(update) = two_calls(S.takes_apart, update,
+        (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0), outputs)
+    function inside(u, _...)
+        s = (; y=10 * u, x=10 * 3.0)
+        lead, (r, rest) = u, (s, 3.0)
+        (u + 1, r.x + lead, r.y, rest)
+    end
+    function of_one(u, _...)
+        pair = (; s=(; y=10 * u, x=10 * 3.0), last=3.0)
+        r, rest = pair
+        (u + 1, r.x + u, r.y, rest)
+    end
+    expected = two_plain_calls(inside, 2.0)
+    @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
+    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!)
+        @test calls(update) == expected
+    end
+    function swaps(u, _...)
+        q, r = (; y=10 * u, x=10 * 3.0), (; x=u, y=3.0)
+        (r, q), rest = (q, r), u
+        (u + 1, r.x - q.x, r.y - q.y, rest)
+    end
+    @test two_plain_calls(swaps, 2.0) == ((3.0, 28.0, 17.0, 2.0), (4.0, 27.0, 27.0, 3.0))
+    @test calls(:swaps!) == two_plain_calls(swaps, 2.0)
+    drops(u, _...) = (u + 1, u, 3.0, 3.0)
+    @test calls(:drops!) == two_plain_calls(drops, 2.0) == ((3.0, 2.0, 3.0, 3.0), (4.0, 3.0, 3.0, 3.0))
+    # Three numbers for a name that holds two and one that holds one: up to 0.1.96 the three went there in a row.
+    @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
+    @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
+    # A call that gives three numbers, and one that gives a named tuple with its fields in another order. The words say
+    # what `written_out!` does.
+    @testset "$update" for (update, line) in ((:of_call!, "(r, rest) = three_of(u)"), (:whole_call!, "r = turned_of(u, v)"),
+            (:beside_expression!, "(low, r) = (u + 1, s)"))
+        @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
+            "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
+            "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)
+    end
 end
 
 @testset "a refusal shows a value that the build named as the text has it" begin

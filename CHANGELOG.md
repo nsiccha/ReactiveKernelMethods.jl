@@ -41,6 +41,8 @@ In the text of a kernel or of a state:
 - **A held state that takes a value apart by names writes its own values,**
   and not those that its holder has under these names. An update owns the
   names of a tuple inside a tuple.
+- **`r, c = pair` gives `r` a named tuple by the names of its fields,** and
+  not by their order. The same for `a, (r, c) = p, (s, q)`.
 - **`transpose(x) * y` of two vectors is a number.** `r * y` is refused
   where the name `r` was given a transposed vector, and an input that is a
   transposed vector is a matrix of one row.
@@ -426,14 +428,16 @@ What each of the last nine of the same list meets is counted in its section.
   end
   ```
 
-  From `a = 3` and `total = 0`, `go!` gives `a = 3` and `total = 6`. Up to
-  0.1.96 it gave `a = 6`, by reading; no build of the text has run. The fault
-  stood since 0.1.91, the first version in which a state can hold another
-  one.
-  - **Two more lines had it:** `a, (b, c) = p, (q, r)` for `b` and `c`, and
-    the variable of `for (; a, b) in pairs`.
+  From `a = 3` and `total = 0`, `go!` gives `a = 3` and `total = 6`. 0.1.96
+  gives `a = 6`: this text was run there, on the interpreter. By reading, the
+  fault stood since 0.1.91, the first version in which a state can hold
+  another one.
+  - **Two more lines had it:** `a, (b, c) = p, (q, r)` for `b` and `c`, which
+    a run of 0.1.96 shows for `b`, and the variable of `for (; a, b) in pairs`,
+    by reading alone. A loop over a vector of named tuples is refused where
+    the method is built, in 0.1.96 by a run and here by reading.
   - **Two held states of one text shared such a name,** also where their
-    holder has none. Each has its own now.
+    holder has none, and a run of 0.1.96 shows it. Each has its own now.
   - **What to look for:** one of the three lines in an update of a state that
     another one holds, with a name that is no input of the held state. A line
     for each field, `a = pair.a`, was right, and a state that nothing holds
@@ -448,8 +452,9 @@ What each of the last nine of the same list meets is counted in its section.
 - **Breaking, and a result differs from 0.1.96: an update owns the names of a
   tuple inside a tuple.** A free update owns every name that it assigns. In
   `a, (b, c) = p, (q, r)` it owned `a` alone and wrote the `b` and the `c` of
-  the method. A method of a state without `!` owns them too, so it is refused
-  where the state carries one of these names.
+  the method, as a run of 0.1.96 shows for `b`. A method of a state without
+  `!` owns them too, so it is refused where the state carries one of these
+  names.
   - An argument that such a line assigns and nothing reads is refused, as
     with one name on the left, and a field that it writes counts as written.
   - **Met:** no text of this package or of PreWarmupHMC. The five test texts
@@ -461,9 +466,111 @@ What each of the last nine of the same list meets is counted in its section.
   for one, and the words say what to write: `own_energy = record.energy`.
 - **Tested,** and not run yet: two calls, the second from the results of the
   first, against plain Julia, on the interpreter and as compiled Julia, for
-  each of the three lines, for two held states of one text, for a free
-  update and a method without `!`; and by a build each for an observer, a
+  each of the first two lines, for two held states of one text, for a free
+  update and a method without `!`; the loop by the fields of its state alone;
+  and by a build each for an observer, a
   state that it holds, a layer and a rule.
+
+### A line that takes a value apart, with a named tuple among the values
+
+- **Breaking, and a result differs from 0.1.96: `r, c = pair` and
+  `a, (r, c) = p, (s, q)` in an update copy a named tuple by the names of its
+  fields.** They copied it by the order of the fields, without a word:
+
+  ```julia
+  swap_fields!() = begin
+      r.x = 0.0
+      r.y = 0.0
+      s = (; y=1.0, x=2.0)
+      pair = (; s, last=3.0)
+      r, c = pair
+  end
+  ```
+
+  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of such
+  a line has run. The fault stood since 0.1.85, the first version in which an
+  update can hold a named tuple.
+  - **What was right:** `a, r = p, s`, where each name has its value beside
+    it, and every line where the fields stand in the same order on both sides.
+  - **Newly refused:** a line in which a name does not find one value, as
+    `r, c = three` where the name `three` has three numbers. They went into
+    `r.x`, `r.y` and `c` in a row. The words say to write a line for each
+    name. For a call on the right, as in `r, c = f(x)`, see below.
+  - **Met:** no text of this package, tests included, and none of
+    PreWarmupHMC. A line of this kind stands in the tests with numbers and
+    arrays alone, which go by their order as in Julia.
+  - A line without a named tuple among its names and values is built as
+    before. `src`, `ext` and `test` had 1373 texts before this change. The
+    front end by itself takes 1302 of them, and three of these have another
+    lowered text now, each with a tuple inside a tuple. It refuses the other
+    71 in the same words as before; none of them is in a file that the
+    package or an extension loads.
+- **Each `_` in a tuple inside a tuple has a name of its own,** as in
+  `a, _ = f(x)`. In `a, (_, c) = p, (s, q)` the value was kept under the name
+  `_`, one for all such lines of an update.
+- **A call or an expression for a named tuple is refused,** by the rule that
+  such a name takes no one value (see "A name that holds a named tuple takes
+  no one value"): `r, c = f(x)`, `a, r = p + 1, s`, and `r = f(x)` of a
+  function that does not name its results, where the state holds `r` with the
+  fields `x` and `y`. A kernel with the results `x` and `y` still gives them
+  to `r` by their names. What the three lines did in 0.1.96 is read in its
+  source, except for `r = f(x)`, which has a run in that section.
+  - **In a method that copies a named tuple, or has a loop that can end
+    early, the build stopped,** with a `BoundsError` that names no line. The
+    points below are of the other methods.
+  - **`r, c = f(x)` could give wrong values without a word.** Where `f`, a
+    function of Julia, returns three numbers, `r.x`, `r.y` and `c` took them
+    in a row. In Julia `r` is the first number and `c` the second. So did
+    `r = f(x)` where `f` returns two numbers.
+  - `r = f(x)`, where `f` returns a named tuple, stopped in Julia when the
+    update ran, in any order of the fields. Generated C++ took the fields by
+    their order.
+  - `a, r = p + 1, s` stopped too: the line has two values for three places.
+  - What to write: `made = f(x)`, and then `r = (; x=made.x, y=made.y)`, or
+    a line for each field, as `r.x = made.x`.
+  - **Met:** no text outside the tests, and none of the 74 of PreWarmupHMC.
+    In `src`, `ext`, `docs`, `examples` and `benchmark` Julia's parser finds
+    five lines that give a call or an entry to a name which the same text
+    gives a named tuple. By reading, three call a method of the state itself,
+    and two are in a method without `!`, which owns the name. It finds no such
+    line for an input or an argument of which the text reads a field.
+- **Tested,** and not run yet: two calls against plain Julia, on the
+  interpreter and as compiled Julia, for each form, for a swap, for `_`, for
+  a call whose value has a name of its own and for a kernel that names its
+  results; and the refusals.
+
+### An equation that takes a value apart by the names of its fields
+
+- **`(; low, high) = ends` among the equations of a state** gives each name
+  the field of that name, as the line does in an update and in a kernel
+  without methods. The value can be a name, a field, or what a function, a
+  kernel or another state gives, as in `(; hi, width) = span(low, x)`, which
+  is taken once. Up to 0.1.96 the line was refused with "expected a quantity
+  name or tuple" and an expression of the package's own.
+  - It means the same as `low = ends.low` and `high = ends.high`, and is
+    built as these two equations. Each name is a field of the state.
+  - Between the `;` and the `)` stand plain names. An entry, as in
+    `(; low, x[1]) = ends`, and a name with a type are refused, in words that
+    show the line.
+  - Refused as before: a named tuple written on the right, as in
+    `(; a, b) = (; a=x, b=y)`, and `(; a, b)` as a part of a larger left
+    side.
+  - Where the value on the right is a held state that lacks an input, the
+    refusal shows the names on the left, as in `(; wide) has no value for its
+    input b`. To carry a value for that input, name the state in the text.
+- **Two held states of one text can have an equation for two names,**
+  `half, rest = divrem(k, 2)`. The build keeps the two results under a name
+  that it makes, and made it once for each text. So the second of two such
+  states in one method was refused with "duplicate recipe" and that name, in
+  0.1.96 by reading. Each has a name of its own now. The same holds for a
+  field of an entry that an equation reads inside a larger expression,
+  `rows[i].moment` in `2 * rows[i].moment`; no test holds such a state twice.
+- **Tested,** and not run yet: such a state beside the same one with an
+  equation for each name and beside plain Julia, two calls each, on the
+  interpreter and as compiled Julia; the state held once, by a state that has
+  values of its own under two of the names, held twice, and held beside three
+  of the same lines; the equation for two names held twice and beside the
+  same line; and the refusals.
 
 ### Values under names that a line takes by their place
 
@@ -654,7 +761,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1393 texts in `src`, `ext` and `test`
+    without it, and for each of the 1405 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1771,8 +1878,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1478 texts under `@kernel` in this repository, with
-1931 methods of states and 252 free updates. Outside the tests these are
+Julia's parser finds 1490 texts under `@kernel` in this repository, with
+1955 methods of states and 252 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2501,7 +2608,7 @@ owns the name, and the line is refused where it does not.
     two names count once in each text. By reading,
     one of them is between two named tuples, `tree = waiting` in
     `src/nuts.jl`, and the two have the same fields. In the tests it finds
-    84 beside those of this section, with the one in the tests of the next
+    88 beside those of this section, with the one in the tests of the next
     section, and none of them is between a state and a
     value with other fields.
 - **Breaking: a name that holds a named tuple takes another one as in Julia
@@ -4327,10 +4434,13 @@ the write, and `var` is gone without a word. The same for a spread, as in
   - Several numbers that a function of Julia returns together, as in
     `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
     `minmax` and `sincos` are.
-  - A kernel of the module with one result, as in `y = mine(x)`. Its
-    arguments are names, as before: `mine(2 .* x)` is refused where the text
-    is defined. So a layer can hand `next` a value that takes several steps
-    to compute, as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`.
+  - A kernel of the module with one result, as in `y = mine(x)`. An
+    argument of the call may be an expression, as in `y = mine(2 .* x)`,
+    and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`.
+    So a layer can hand `next` a value that takes several steps to compute,
+    as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`. An argument
+    given by keyword, and one that is splatted, is refused where the text
+    is defined.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also

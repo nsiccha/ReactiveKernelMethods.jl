@@ -294,7 +294,7 @@ mutable struct _BuildFacts
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     extension_fields::Vector{Symbol} # the quantities that hold what the texts of the builder's caller keep (`_extension_fields!`)
-    scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
+    scratch::Dict{Symbol,Vector{Symbol}} # a name that the lowering of an equation made => its slots so far, the last one its own now (`_kernel_scratch!`)
     lengths::Vector{_BankLength}     # the banks declared by a name (`_check_bank_lengths`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
     constants::Dict{Symbol,Any}      # the names of `constants` that give one value => the value (`_known_name`)
@@ -312,7 +312,7 @@ mutable struct _BuildFacts
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
-    Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
+    Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
     Any[], (), nothing, Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Pair{String,Symbol}[])
 
@@ -391,7 +391,7 @@ function _kernel_named(s, n::Symbol)
         return record isa _NamedQuantities ? record.fields : record
     end
     haskey(s.members, n) && return _member_record(s.members[n])
-    _record_get(s.groups, n, n === :__self__ ? :self : n)
+    _record_get(s.groups, n, n === :__self__ ? :self : _scratch_slot(s, n))
 end
 # What a holder reads of a state inside it: its inputs and fields, and the
 # records that its equations and its updates have made so far, as in
@@ -1773,6 +1773,34 @@ function _kr_name_entries!(eqs, x; whole=false)
     Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
 end
 
+# How the name begins that such an equation makes for the whole value; the names on the left follow (`_said_holder`).
+const _WHOLE_VALUE = "#record#"
+# `(; a, b) = pair` among a state's equations is an equation for each name, `a = pair.a` and `b = pair.b`. A value that
+# has no name, as in `(; a, b) = f(x)`, is taken once, under a name that the build makes of the names on the left: the
+# same in every session, and one for each such line of a state, since a state gives a name its value in one equation.
+# With these equations comes that name, in a tuple, or none (`_kernel_scratch!`). `nothing` for every other line. A named
+# tuple that stands on the right as it is written has words of its own (`_kr_assign_leaf`).
+function _kr_field_equations(lhs, rhs)
+    Meta.isexpr(lhs,:tuple,1) && Meta.isexpr(only(lhs.args),:parameters) && !_is_record(rhs) || return nothing
+    names = only(lhs.args).args
+    !isempty(names) && all(n -> n isa Symbol,names) || throw(ArgumentError(
+        "`$lhs = $(_kr_written(rhs))` stands among the equations of a state, where such a line gives names their values: " *
+        "write plain names between the `;` and the `)`, as in `(; low, high) = ends`"))
+    whole = _is_dotted_name(rhs) ? rhs : Symbol(_WHOLE_VALUE,join(names,'#'))
+    made = whole === rhs ? () : (whole,)
+    # A refusal of the equation that takes the value shows the author's line (`_kr_written`).
+    table = get(task_local_storage(),_AS_WRITTEN,nothing)
+    isnothing(table) || foreach(n -> table[Expr(:(=),n,rhs)] = Expr(:(=),lhs,_kr_written(rhs)),made)
+    made, Expr(:block,(Expr(:(=),n,rhs) for n in made)...,
+        (Expr(:(=),n,Expr(:.,whole,QuoteNode(n))) for n in names)...)
+end
+
+# How a refusal shows the name `n` of a state or of a phase point: `(; a, b)` where such a line made it.
+function _said_holder(n::Symbol)
+    text = String(n)
+    startswith(text,_WHOLE_VALUE) ? "(; $(replace(chopprefix(text,_WHOLE_VALUE),'#' => ", ")))" : text
+end
+
 # `own` are the names that belong to the anonymous functions and the generators
 # around `x`. With `target`, `x` is the left side of an assignment: the
 # quantities it writes.
@@ -2085,11 +2113,19 @@ end
 # stand under such a name, so they are arguments of no scope, unlike the names
 # of a block (`_kernel_temps`). The build keeps the names: a scope that asks of
 # every name a text reads whose it is can tell them from the names of another text.
+#
+# The text has such a name once, and a method can have the text more than once: two held states of one text, or two
+# texts with one left side `(; a, b) = ...` (`_kr_field_equations`). So the name gets a slot of its own each time its
+# equations are built, and stands for that one until it is made again. Nothing but those equations reads it. The slot
+# is kept also where it becomes no quantity, as the stem of the slots of a held state.
 Base.@nospecializeinfer function _kernel_scratch!(s,@nospecialize(names::Tuple))
-    union!(s.source.build.scratch,_julia_names(names))
-    nothing
+    for n in _julia_names(names)
+        slots = get!(() -> Symbol[],s.source.build.scratch,n)
+        push!(slots,_free_slot(s.source,isempty(slots) ? n : Symbol(n,'#',length(slots)+1)))
+    end
 end
-_kernel_is_scratch(s,name::Symbol) = name in s.source.build.scratch
+_kernel_is_scratch(s,name::Symbol) = haskey(s.source.build.scratch,name)
+_scratch_slot(s,name::Symbol) = _kernel_is_scratch(s,name) ? last(s.source.build.scratch[name]) : name
 
 Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(names::Tuple),@nospecialize(callees::Tuple))
     prefix = Symbol("#call_",length(s.source.index)+1,"_")
@@ -2189,9 +2225,9 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
             equations = _kr_block(Expr(:block,Expr(:(=),t,rhs),
                 (Expr(:(=),a,Expr(:ref,t,i)) for (i,a) in enumerate(lhs.args))...),env,line,caller,true)
             return quote
-                $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
-                    QuoteNode((t,)),_src_name(l)))
                 $(_kr_call(:_kernel_scratch!,env,QuoteNode((t,))))
+                $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
+                    Expr(:tuple,_kr_call(:_kernel_ref,env,QuoteNode(t))),_src_name(l)))
                 $equations
             end
         end
@@ -3025,8 +3061,10 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         fields = map(entries) do e
             k, v = e isa Symbol ? (e,e) : Meta.isexpr(e,:.,2) && e.args[2] isa QuoteNode ? (e.args[2].value,e) :
                 Meta.isexpr(e,(:kw,:(=)),2) && first(e.args) isa Symbol ? (e.args[1],e.args[2]) : (nothing,e)
+            # The value of `(; a, b) = c ? (; a=x, b=y) : z` has a name of the build's making (`_kr_field_equations`).
             k isa Symbol && _is_dotted_name(v) || throw(ArgumentError(
-                "the record `$lhs` in a state's equations names quantities, as in `(; position = z.position, error)`; " *
+                (startswith(String(lhs),'#') ? "the record `$(_kr_written(rhs))`" : "the record `$lhs`") *
+                " in a state's equations names quantities, as in `(; position = z.position, error)`; " *
                 "give `$v` a name of its own first"))
             Expr(:kw,k,_kr_member(v,env))
         end
@@ -3070,6 +3108,42 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     # The two sides of the line as the text has them, for the words of a refusal.
     :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...),"",string(lhs),string(rhs))) : $plain)
+end
+# `r, c = pair` and `a, (r, c) = p, (s, q)`, where the left side has no value for each of its names beside it. What `pair`
+# is, the build knows: where a named tuple is among the names or the values, each name takes the value that Julia gives
+# it, and a named tuple goes by the names of its fields (`_kernel_apart`). Elsewhere the line is `plain`, the assignment
+# of plain values as it is written, which takes all values of both sides in a row and knows no fields.
+function _kr_apart(plain, lhs, rhs, env)
+    items = Any[]
+    several(x) = Meta.isexpr(x,:tuple) && !_is_record(x)
+    function places(t)
+        several(t) || return _is_dotted_name(t) ? only(_kr_targets((t,),env).args) : nothing
+        parts = Any[places(a) for a in t.args]
+        any(isnothing,parts) ? nothing : _kr_call(:_Places,Expr(:tuple,parts...))
+    end
+    function value(v)
+        _is_copy(v) && (v = last(v.args))
+        if several(v)
+            parts = Any[value(a) for a in v.args]
+            return any(isnothing,parts) ? nothing : Expr(:tuple,parts...)
+        end
+        # `x[1]` can be an entry of an array or of a tuple of records.
+        item = Meta.isexpr(v,:ref,2) && last(v.args) isa Int && _is_dotted_name(first(v.args))
+        item && push!(items,v)
+        item || _is_dotted_name(v) ? _kr_member(v,env) : nothing
+    end
+    several(lhs) || return plain
+    left, right = places(lhs), value(rhs)
+    (isnothing(left) || isnothing(right)) && return plain
+    found = gensym(:apart)
+    apart = _kr_call(:_kernel_apart,env,left,right,string(lhs),string(rhs))
+    for v in items
+        apart = :($(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env))) ? $apart : nothing)
+    end
+    store = _kr_call(:_kernel_store!,env,_kr_call(:first,found),_kr_call(:last,found),"",string(lhs),string(rhs))
+    :(let $found = $apart
+        $(_kr_call(:isnothing,found)) ? $plain : $store
+    end)
 end
 Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple))
     _holds_record(values) && return true
@@ -3266,6 +3340,9 @@ function _kr_block(x, env, line, caller, derived)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
+        fields = derived && x.head === :(=) ? _kr_field_equations(x.args...) : nothing
+        isnothing(fields) || return Expr(:block,_kr_call(:_kernel_scratch!,env,QuoteNode(first(fields))),
+            _kr_block(last(fields),env,line,caller,true))
         return _kr_chosen(x,env,derived) do x, of
             if derived
                 eqs = Any[]
@@ -3286,7 +3363,8 @@ function _kr_block(x, env, line, caller, derived)
                 isnothing(whole) || return whole
                 instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
                 isnothing(instance) || return instance
-                _kr_assign(x.args...,env,line,caller,derived,said)
+                assigned = _kr_assign(x.args...,env,line,caller,derived,said)
+                derived ? assigned : _kr_apart(assigned,x.args...,env)
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
@@ -3848,19 +3926,20 @@ end
 # or assigns them a named tuple, directly or through other names.
 function _state_records(bodies, inputs)
     names, links = Set{Symbol}(), Pair{Symbol,Symbol}[]
+    # `a, (b, c) = p, (q, r)` ties `b` to `q` as `b = q` does.
+    function link(t, v)
+        if Meta.isexpr(t,:tuple)
+            values = Meta.isexpr(v,:tuple) && !_is_record(v) ? v.args : Any[v]
+            return length(t.args) == length(values) && foreach(link,t.args,values)
+        end
+        t isa Symbol || return
+        _is_copy(v) && (v = last(v.args))
+        _is_record(v) && push!(names,t)
+        v isa Symbol && push!(links,t => v)
+    end
     function visit(x)
         x isa Expr && x.head !== :generator || return
-        if x.head === :(=)
-            lhs, rhs = x.args
-            targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
-            values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
-            length(targets) == length(values) && for (t,v) in zip(targets,values)
-                t isa Symbol || continue
-                _is_copy(v) && (v = last(v.args))
-                _is_record(v) && push!(names,t)
-                v isa Symbol && push!(links,t => v)
-            end
-        end
+        x.head === :(=) && link(x.args...)
         foreach(visit,x.args)
     end
     foreach(visit,bodies)

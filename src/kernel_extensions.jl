@@ -1126,7 +1126,7 @@ end
 # An extension has no such name: it gives the state what the state keeps.
 # A state that is itself held (`_is_held`) has in its header what its holder gives it and what the method
 # carries for it, and gives the state that it holds one of those names or a field of its own.
-_held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
+_held_lacks(s, name::String, state::_KernelState, n::Symbol) =
     "$name has no value for its input $n; pass it, or give it a default: $(_reader_said(s.reader)) gives a state " *
     "that it holds every value which the state keeps. " * (_is_held(s.reader) ?
     "That is a name of its own header or a field that its own text assigns, as in `$name = $(state.name)(; $n)`" :
