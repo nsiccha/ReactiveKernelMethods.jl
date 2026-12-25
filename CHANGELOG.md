@@ -132,10 +132,10 @@ this file. An entry that breaks something a dependant relies on says
   - A field one dot deep, `a=m.n`, is read as the name is. Julia 1.10 to 1.13
     do so. Julia 1.14.0-beta2 reads the field where it stands, before the
     step.
-  - A call of a Julia function, `f(a=n, step!(); k=1)`, gives `a` 2 as well. No
-    version before gave it a value: Julia refused the text where it is
-    defined. ReactiveKernels takes a call with a keyword on each side of the
-    `;` since 0.2.330.
+  - A call of a Julia function, `f(a=n, step!(); k=1)`, gives `a` 2 as well
+    with ReactiveKernels 0.2.330 or later, which takes a call with a keyword
+    on each side of the `;`. With 0.2.267, which 0.1.95 and 0.1.96 pin, the
+    text is refused where it is defined.
   - Julia's parser finds a call that has a keyword on each side of the `;`
     once outside the tests of this entry, in the package and in PreWarmupHMC:
     in a test of 0.1.96 in which every argument is a draw, whose order is as
@@ -147,9 +147,9 @@ this file. An entry that breaks something a dependant relies on says
   `;`. 0.1.95 refused such a call beside a step where the text is defined.
   - `f.(a=n, step!(); k=1)` gives `a` 2, the value after the step. 0.1.96
     gave 1.
-  - `f.(a=2n, step!(); k=1)` gives `a` 4. 0.1.96 gave 2. A field, `a=m.n`, is
-    read after the step too.
-  - `f.(a=step!(), step!(); k=1)` runs the step of `a` last. It ran first.
+  - `f.(a=2n, step!(); k=1)` gives `a` 4. A field, `a=m.n`, is read after the
+    step too.
+  - `f.(a=step!(), step!(); k=1)` runs the step of `a` last.
   - Unchanged: `f.(1, a=n; k=step!())` gives `a` 1, since a dotted call
     computes its keywords from left to right.
   - No text of the package or of PreWarmupHMC has a dotted call with a keyword
