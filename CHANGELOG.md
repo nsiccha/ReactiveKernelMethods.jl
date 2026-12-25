@@ -1637,6 +1637,27 @@ each with what to write. No default of a keyword changes.
     choice: `value = nowhere(x)` and `choice = nowhere(x)`.
   - **The words have a statement as Julia prints it,** which is not
     always as it is written: `2 * x` is printed `2x`.
+- **New words: the name of a type that an equation reads, as `Float64` in
+  `zero(Float64)`.** An equation reads every name in it as a value of the
+  run, beside those of the functions that it calls, and nothing gives a
+  value to the name of a type. So
+  `total = sum(v[k] * k for k in eachindex(v); init=zero(Float64))` is
+  refused when the method is built, as in 0.1.96. That version took the type
+  for a name without a shape and advised the line `Float64 = zero(x)`. The
+  words now call it the name of a type, show the equation, and say what to
+  write: the number itself, as `0.0`, `zero(x)` for a number `x`, or a
+  function of your own that names the type, as `whole(x) = round(Int, x)`.
+  - **Another refusal advised that very form.** A sum over a generator that
+    starts from an `init` of another type than its own is refused, and was
+    told `init=zero(Float64)`. The words now name two forms that are built:
+    "give `init` that type, as `init=0.0` does, and `init=zero(x)` for a
+    number `x` of that type". For a type other than `Float64`, `Float32` and
+    `Int64` they name the second alone.
+  - **It does not reach** a type that a line hands on, as `T = Float64`
+    does, which is refused in the words of 0.1.96, nor a text of an
+    extension, which is refused before this for a name that it does not
+    take.
+  - The same texts are refused as before.
 
 ### An assignment to the name of someone else's named tuple is refused where that value would stay as it was
 
@@ -1648,7 +1669,7 @@ refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
 Julia's parser finds 1418 texts under `@kernel` in this repository, with
-1783 methods of states and 234 free updates. Outside the tests these are
+1788 methods of states and 234 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
