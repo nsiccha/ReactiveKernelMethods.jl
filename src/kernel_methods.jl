@@ -514,8 +514,7 @@ Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMetho
 # The arguments of a call of a held state's update, as that state's text takes them, and the inputs that a
 # state is given where it is held. `s` is the scope of the text that makes the call or holds the state.
 # The state of that text, handed whole, is `:self` there, and in the held state's scope `:self` would be the
-# held state: up to 0.1.94 `whole.n` in the update was the quantity spelt `n`, and in 0.1.95 it was the held
-# state's own `n`. It is the caller's `n` (`_KernelWhole`).
+# held state, and `whole.n` in the update the held state's own `n`. It is the caller's `n` (`_KernelWhole`).
 # The record is walked by its fields, as everywhere in this file.
 Base.@nospecializeinfer function _kernel_handed(s, @nospecialize(given::Union{Tuple,NamedTuple}))
     whole = false
@@ -981,8 +980,8 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
     # the entry's values.
     has_value(n) = isnothing(supplied) ? _declared(ctx, n) : n in supplied
     # `given` asks the names of `bindings` and does not hold `bindings`: a
-    # closure's type holds the types of what it captures, and at 0.1.93 Julia
-    # compiled `findlast` and `filter` for this one once for every target.
+    # closure's type holds the types of what it captures, and Julia would
+    # compile `findlast` and `filter` for this one once for every target.
     bound = _julia_names(fieldnames(typeof(bindings)))
     given(n) = !isdefined(f.defaults, n) || has_value(n) || n in bound || isdefined(groups, n)
     names = f.positional::Tuple{Vararg{Symbol}}

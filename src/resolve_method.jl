@@ -628,10 +628,9 @@ _each_observer(f, ::MethodInstruction) = nothing
 # each walk is one method for all of them, by the rule at the head of
 # bindings.jl: the instruction is `@nospecialize`, its kind is asked with
 # `isa`, no closure and no tuple takes its type, and names are read by index,
-# because a tuple's type holds its length. Written as a method for each kind
-# with a `zip` of the names, a first resolve of a NUTS method compiled 31
-# methods for the two walks, 29 of them for one type of instruction or one
-# count of names each, and more with every new count.
+# because a tuple's type holds its length. For a method of each kind with a
+# `zip` of the names, Julia would compile one for each type of instruction and
+# each count of names.
 #
 # The instructions that stand directly inside `x`, pushed onto `inner` in the
 # order of the text.
@@ -905,9 +904,8 @@ end
 # loop it would be one for every round. So
 # there, and for any other quantity, pull just the prefix through the reading
 # instruction into both arms, or set the first round of a loop apart: without
-# a run-time flag only a copy can tell the paths apart, and a flag at each
-# read was measured to give more call sites than the copies. Replay is purely
-# symbolic: no binding has been called.
+# a run-time flag only a copy can tell the paths apart, and the program has no
+# such flag. Replay is purely symbolic: no binding has been called.
 #
 # The read can name a quantity that did not differ at the join: a copy of
 # fields gives its destination the fact of its source. Computing the
@@ -1287,7 +1285,8 @@ end
 # goes more rounds over a loop that assigns such a source, and keeps apart
 # paths that differ in one. Its instructions are the same as long as that does
 # not carry it past the limit of path groups, where it would take a copy more.
-# On the 18 NUTS forms of 0.1.95 the two are the same program.
+# `test/resolve_method.jl` holds the two to the same program for five NUTS
+# forms.
 struct _KeptSchedule
     code::Vector{ResolvedInstruction}
     repeated::Set{Symbol}
