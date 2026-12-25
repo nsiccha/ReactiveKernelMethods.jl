@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### Three docstrings lose figures that no test holds
+
+- The docstrings of `mclmc_tuning_method`, of `nuts_segment_method`
+  (`keep_velocities`) and of `warmuphmc_prototype`
+  (`stepsize_adaptation_limit`) gave counts and factors that no test and no
+  receipt of this repository holds. They now say which way a difference goes,
+  or name the test and the bound that it holds. What the methods do has not
+  changed.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
