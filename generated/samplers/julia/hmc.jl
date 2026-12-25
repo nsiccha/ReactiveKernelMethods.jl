@@ -19,7 +19,8 @@
         velocity = (velocity_buffer .= inverse_mass .* momentum)
         energy = dot(momentum, velocity) / 2 - logdensity
         (z0_position, z0_logdensity, z0_gradient) = (_julia_store!(z0_position_buffer, position), logdensity, _julia_store!(z0_gradient_buffer, gradient))
-        energy0 = _from_usable_start(energy, logdensity)
+        finite_gradient = _julia_store!(nothing, ws.kernels.compute_finite_gradient(gradient))
+        energy0 = _from_usable_point(energy, logdensity, finite_gradient)
         let count = _repeat_count(n_steps)
             if iszero(count)
                 energy_error = energy - energy0

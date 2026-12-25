@@ -91,7 +91,7 @@ end
         # `energy` current, so the program computes these three pure fields
         # again after the loop, and its notes say so.
         scheduled = getfield(m, :program)
-        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 26 : 22)
+        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 27 : 23)
         @test length(resolved_kernel_sites(scheduled)) == 2
         @test [(note.rule, note.quantity) for note in program_notes(m)] ==
             (cached ? [] : [(:computed_again, :velocity), (:computed_again, :logdensity), (:computed_again, :energy)])
@@ -236,6 +236,37 @@ end
     guarded = metropolis_hastings(told; position=[0.0], noise=[0.0], uniform=0.5, in_support=(q, c) -> false)
     @test !run!(guarded).accepted
     @test_throws NEVER_LEFT run!(guarded; position=[1.0])
+end
+
+@testset "a start with a gradient that is not finite is refused" begin
+    for (T, mass, cached) in ((Float32, Float32[1, 1], true), (Float32, Float32[1 0.1; 0.1 0.8], false),
+            (Float64, [1.0, 1.0], false), (Float64, [1.0 0.1; 0.1 0.8], true))
+        # The gradient has `bad[]` as its second entry where the first coordinate is 1, and is right elsewhere.
+        bad = Ref(T(NaN))
+        target(x, c) = (-dot(x, x) / 2, x[1] ≈ 1 ? T[-x[1], bad[]] : -x)
+        good, start = T[0, 0.5], T[1, 0.5]
+        step = hamiltonian_monte_carlo(target; position=good, momentum=T[0.5, 0], uniform=T(0), step_size=1, n_steps=1,
+            inverse_mass=mass, cached=cached ? target(good, ()) : nothing)
+        prepared = prepare_julia(step)
+        for value in T[NaN, Inf, -Inf]
+            bad[] = value
+            given = cached ? (; logdensity=target(start, ())[1], gradient=target(start, ())[2]) : (;)
+            words = cached ? "`gradient` is not finite: its entry 2 is $value" : "the gradient at `position`"
+            for run in ((; kw...) -> run!(step; kw...), (; kw...) -> transition!(prepared; kw...))
+                @test_throws ArgumentError run(; position=start, given...)
+                @test_throws NEVER_LEFT run(; position=start, given...)
+                @test_throws words run(; position=start, given...)
+                @test_throws words run(; position=start, given..., n_steps=0)
+                @test isfinite(run().log_acceptance)
+                # No chain gets to such a start by itself: a trajectory that ends there is refused.
+                origin = cached ? (; logdensity=T(0), gradient=T[0, 0]) : (;)
+                there = run(; position=T[0, 0], momentum=mass isa Vector ? T[1, 0] : mass \ T[1, 0], origin...)
+                @test !there.accepted && there.position == T[0, 0] && there.log_acceptance === T(-Inf)
+            end
+            @test_throws "the gradient of `cached` is not finite: its entry 2 is $value" hamiltonian_monte_carlo(target;
+                position=start, step_size=1, n_steps=1, cached=target(start, ()))
+        end
+    end
 end
 
 @testset "emitted MH and HMC programs" begin

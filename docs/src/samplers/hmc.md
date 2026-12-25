@@ -37,7 +37,7 @@ A transition starts from a new momentum ``p\sim N(0,M)`` and ends with a uniform
 The transition keeps a copy `z0` of the initial phase point, applies the leapfrog step a fixed number of times, and compares the two energies. A rejected proposal copies `z0` back. The copy holds the log density and gradient as well as the position and momentum, so a rejection evaluates nothing.
 
 ```@eval kernels
-code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^end$", limit=14)
+code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^end$", limit=15)
 ```
 
 The four samplers with an acceptance test share one rule. A proposal whose log density is NaN or `Inf` is refused, and every other one is taken with probability ``\min(1,e^{r})`` for the log ratio ``r``, here the energy change with the other sign.
@@ -46,7 +46,7 @@ The four samplers with an acceptance test share one rule. A proposal whose log d
 code("src/acceptance.jl"; from=r"^@traceable _proposal_log_acceptance", to=r"^\s*min\(zero")
 ```
 
-A chain never leaves a start whose own log density is NaN or `Inf`, so `_from_usable_start` refuses such a start with an `ArgumentError`. A start at `-Inf` is no fault: the first trajectory that ends at a finite log density is taken.
+A chain never leaves a start whose own log density is NaN or `Inf`, nor one whose gradient is not finite, so `_from_usable_point` refuses such a start with an `ArgumentError`. A start at `-Inf` with a finite gradient is no fault: the first trajectory that ends at a finite log density is taken.
 
 ```@eval kernels
 files("Complete HMC transition and public constructor" => "src/hamiltonian.jl")

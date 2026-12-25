@@ -270,6 +270,25 @@ end
         @test_throws "the log density of `cached` is $bad" riemannian_hmc(flat,unit; position=[0.],step_size=1.,
             n_steps=1,cached=(bad,[0.]))
     end
+    # A start with a gradient that is not finite, under a constant metric and under another.
+    bad = Ref(NaN)
+    broken(x,c) = (-only(x)^2/2, only(x) == 1 ? [bad[]] : -x)
+    for (geometry,cached) in ((unit,false),((x,c) -> (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1)),true))
+        step = riemannian_hmc(broken,geometry; position=[.5],noise=[.1],uniform=0.,step_size=.1,n_steps=1,
+            cached=cached ? broken([.5],()) : nothing)
+        prepared = prepare_julia(step)
+        for value in (NaN,Inf,-Inf), f in ((;kw...)->run!(step;kw...), (;kw...)->transition!(prepared;kw...))
+            bad[] = value
+            given = cached ? (; logdensity=-.5, gradient=[value]) : (;)
+            @test f().forward_converged
+            @test_throws ArgumentError f(;position=[1.],given...)
+            @test_throws "a chain never leaves" f(;position=[1.],given...)
+            @test_throws (cached ? "`gradient` is not finite: its entry 1 is $value" : "the gradient at `position`") f(;
+                position=[1.],given...)
+            @test_throws "the gradient of `cached` is not finite: its entry 1 is $value" riemannian_hmc(broken,geometry;
+                position=[1.],step_size=.1,n_steps=1,cached=broken([1.],()))
+        end
+    end
     # A way back that does not find the start at -Inf is no reason to leave it.
     lost = riemannian_hmc((x,c) -> (only(x) == 3 ? -Inf : -only(x)^2/2, -x),
         (x,c) -> (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1)); position=[3.],noise=[-.4],uniform=0.,

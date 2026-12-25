@@ -129,6 +129,12 @@ def check_ends(folder):
                 np.testing.assert_array_equal(out["log_acceptance"], float(expected))
                 assert bool(out["accepted"]) == accept
                 np.testing.assert_array_equal(out["position"], [float(b if accept else a)])
+    # A start with a finite log density and a gradient that is not finite.
+    for bad in (np.nan, np.inf, -np.inf):
+        bound = flight.bind(value_and_gradient=lambda q, c: (-jnp.vdot(q, q) / 2, jnp.full_like(q, bad)))
+        entry = dict(position=np.array([.5]), control=(), uniform=0., **steps[1][2](.5, 0.))
+        error, _ = checkify.checkify(bound.transition)(*(entry[name] for name in flight.INPUTS))
+        assert "the gradient at `position` is not finite" in (error.get() or ""), error.get()
 
 
 if __name__ == "__main__":

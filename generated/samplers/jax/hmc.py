@@ -24,7 +24,9 @@ def bind(**bindings):
         velocity = inverse_mass_array * momentum_array
         energy = jnp.asarray(jnp.vdot(momentum_array, velocity) / 2 - logdensity, dtype=jnp.float64)
         (z0_position, z0_logdensity, z0_gradient, z0_energy) = (position, logdensity, gradient, energy)
-        energy0 = _kernel_energy0(z0_energy, z0_logdensity)
+        z0_gradient_array = jnp.asarray(z0_gradient)
+        finite_gradient = jnp.asarray(jnp.all(jnp.isfinite(z0_gradient_array)), dtype=jnp.bool_)
+        energy0 = _kernel_energy0(z0_energy, z0_logdensity, finite_gradient)
         count_n_steps = _repeat_count(n_steps)
         def with_n_steps():
             gradient_array = jnp.asarray(gradient)
@@ -161,10 +163,17 @@ def bind(**bindings):
             return value
 
 
-        def kernel(energy: ArrayLike, logdensity: ArrayLike) -> jax.Array:
+        def _from_usable_point(value: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
+            """Compute `_from_usable_point` from its authored source."""
+            usable = _from_usable_start(value, logdensity)
+            _rk_check(finite_gradient, "ArgumentError: the gradient at `position` is not finite, and a chain never leaves such a start; give another `position`")
+            return usable
+
+
+        def kernel(energy: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
             """Compute `energy0` from the inputs."""
-            from_usable_start = _from_usable_start(energy, logdensity)
-            energy0 = from_usable_start
+            from_usable_point = _from_usable_point(energy, logdensity, finite_gradient)
+            energy0 = from_usable_point
             return jnp.asarray(energy0, dtype=jnp.float64)
 
         return kernel

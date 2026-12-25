@@ -23,6 +23,15 @@
         "the log density at `position` is NaN or Inf, and a chain never leaves such a start; give another `position`"))
     value
 end
+# The same for a sampler that moves along the gradient. With an entry of the start's gradient at NaN or infinite, the
+# first half kick makes the momentum so, and it is never finite again: no proposal has a finite kinetic energy, and the
+# implicit equations of the Riemannian step have no solution. That holds for a start at -Inf too.
+@traceable function _from_usable_point(value, logdensity, finite_gradient)
+    usable = _from_usable_start(value, logdensity)
+    finite_gradient || throw(ArgumentError(
+        "the gradient at `position` is not finite, and a chain never leaves such a start; give another `position`"))
+    usable
+end
 # The same for the two chains of an exchange. A chain at temperature 0 samples the prior, so what the likelihood is
 # where it stands is no fault of its start.
 @traceable function _from_usable_pair(log_ratio, left, right, beta_left)
@@ -33,7 +42,19 @@ end
     log_ratio
 end
 
-# `name` says in words where the caller gave the log density.
+# `name` says in words where the caller gave the log density or the gradient.
 _check_start(name::String, logdensity) = logdensity < Inf ? nothing : _refuse_start(name, logdensity)
 @noinline _refuse_start(name, logdensity) = throw(ArgumentError(
     "$name is $logdensity, and a chain never leaves a start whose log density is NaN or Inf; give another `position`"))
+function _check_start_gradient(name::String, gradient)
+    at = findfirst(!isfinite, gradient)
+    isnothing(at) ? nothing : _refuse_start_gradient(name, at, gradient[at])
+end
+@noinline _refuse_start_gradient(name, at, entry) = throw(ArgumentError(
+    "$name is not finite: its entry $at is $entry, and a chain never leaves such a start; give another `position`"))
+# What `_target_cache` made of the keyword `cached`: nothing where the caller gave none.
+function _check_cached(cache::NamedTuple)
+    isempty(cache) && return
+    _check_start("the log density of `cached`", cache.logdensity)
+    _check_start_gradient("the gradient of `cached`", cache.gradient)
+end

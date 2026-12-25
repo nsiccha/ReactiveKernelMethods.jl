@@ -75,7 +75,8 @@ end
     z0 = copy(z)
     accepted, reversible, reverse_converged = false, false, false
     log_acceptance, reverse_error = oftype(step_size, -Inf), oftype(step_size, Inf)
-    forward_converged = !isnan(_from_usable_start(z0.energy, z0.logdensity)) &&
+    finite_gradient = all(isfinite.(z0.gradient))
+    forward_converged = !isnan(_from_usable_point(z0.energy, z0.logdensity, finite_gradient)) &&
         integrate!(z; step_size, n_steps, max_iterations, tolerance)
     if forward_converged
         proposal = copy(z)
@@ -149,11 +150,11 @@ include convergence in both directions, reconstruction error, and the log
 acceptance probability. See Girolami & Calderhead (2011), generalized leapfrog.
 
 A trajectory stops, and its proposal is refused, at the first position whose
-log density is not finite. A start whose log density is NaN or `Inf` is refused
-with an `ArgumentError`, since the chain would never leave it. A start at
-`-Inf` is left with the first trajectory whose positions all have a finite log
-density. There `reverse_converged` is `true`, and `reversible` alone says
-whether the way back was found.
+log density is not finite. A start whose log density is NaN or `Inf`, or whose
+gradient is not finite, is refused with an `ArgumentError`, since the chain
+would never leave it. A start at `-Inf` is left with the first trajectory whose
+positions all have a finite log density. There `reverse_converged` is `true`,
+and `reversible` alone says whether the way back was found.
 
 `bindings=(; generalized_leapfrog! = my_step!)` puts a routine in place of the implicit step (manual:
 "Adding code to a sampler"). The routine takes `(z; step_size, max_iterations, tolerance)` and calls the
@@ -182,7 +183,7 @@ Base.@nospecializeinfer function riemannian_hmc(@nospecialize(value_and_gradient
     _check_solver_tolerance(tol)
     _check_solver_tolerance(revtol)
     cache = _target_cache(q, cached)
-    isnothing(cached) || _check_start("the log density of `cached`", cache.logdensity)
+    _check_cached(cache)
     entry = (; position=q, control, draws..., step_size=h, n_steps=Int(n_steps),
         max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol, cache...)
     v, matrix = isnothing(noise) ? draws.noise : zero(q), zeros(T,d,d)

@@ -58,7 +58,8 @@
         reverse_converged = false
         log_acceptance = oftype(step_size, -Inf)
         reverse_error = oftype(step_size, Inf)
-        holds = !(isnan(_from_usable_start(energy, logdensity)))
+        finite_gradient = _julia_store!(nothing, ws.kernels.compute_finite_gradient(gradient))
+        holds = !(isnan(_from_usable_point(energy, logdensity, finite_gradient)))
         if holds
             returned = false
             index = 0

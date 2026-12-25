@@ -10,7 +10,7 @@ A position-dependent metric couples the position and momentum updates. The gener
 
 Run the implicit integrator backward from the proposal with negated momentum. The maximum absolute error combines the return-position error and the return-momentum error relative to the negated initial momentum. When that error is at most the reverse tolerance, use the change in Hamiltonian to decide whether to accept, by the rule that [Hamiltonian Monte Carlo](hmc.md) has.
 
-A trajectory stops at the first position whose log density is not finite, and its proposal is refused. A start at NaN or `Inf` is refused with an `ArgumentError`. From a start at `-Inf` a trajectory goes on, and the way back ends there again: the reconstruction error alone then says whether the start was found.
+A trajectory stops at the first position whose log density is not finite, and its proposal is refused. A start at NaN or `Inf`, or with a gradient that is not finite, is refused with an `ArgumentError`. From a start at `-Inf` a trajectory goes on, and the way back ends there again: the reconstruction error alone then says whether the start was found.
 
 ```@eval kernels
 comparison("Reverse the trajectory and test acceptance";

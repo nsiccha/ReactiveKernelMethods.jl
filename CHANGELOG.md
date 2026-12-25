@@ -109,7 +109,8 @@ between two chains:
 - **A proposal whose log density is NaN or `Inf` is refused, and every other
   one is taken with probability min(1, exp(log ratio)).** Only a run that met a
   log density of NaN, `Inf` or `-Inf` gives other draws.
-- **A start whose log density is NaN or `Inf` is refused.** A chain never left
+- **A start whose log density is NaN or `Inf` is refused,** and by the two
+  Hamiltonian samplers a start whose gradient is not finite. A chain never left
   such a start.
 
 What each of the first five meets is counted on the tree of this version, by
@@ -2965,11 +2966,25 @@ the write, and `var` is gone without a word. The same for a spread, as in
     starts one of the four at such a point, and PreWarmupHMC uses none of the
     four.
   - What to change: give a start at which the target is finite or `-Inf`.
-- A start with a finite log density and a gradient of NaN is not refused. A
-  chain of `hamiltonian_monte_carlo` still never leaves it.
+- **Breaking: `hamiltonian_monte_carlo` and `riemannian_hmc` refuse a start
+  whose gradient is not finite,** also where its log density is. One entry at
+  NaN or infinite makes the momentum so with the first half kick, and it is
+  never finite again: up to 0.1.96 every proposal was refused without a word,
+  and the chain stood still for ever. Only a run that met such a start is
+  touched. A trajectory that ends at such a point is refused, as before, so no
+  chain gets there by itself.
+  - A given gradient is refused where the sampler is built and at a call, under
+    its name and with the entry: "`gradient` is not finite: its entry 2 is NaN,
+    and a chain never leaves such a start; give another `position`". Without
+    one the start is refused where the method runs: "the gradient at `position`
+    is not finite, ...".
+  - **Met:** no text of this package, of its examples or of its benchmarks, and
+    PreWarmupHMC uses neither of the two.
+  - What to change: give a start at which the gradient is finite too.
 - Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
   and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
-  same table on JAX in `test/standard_mh_hmc.py`, `test/standard_rmhmc.jl`, and
+  same table on JAX in `test/standard_mh_hmc.py`, "a start with a gradient that
+  is not finite is refused", `test/standard_rmhmc.jl`, and
   `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of
   NaN or Inf".
 

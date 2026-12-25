@@ -49,7 +49,9 @@ def bind(**bindings):
         reverse_converged = jnp.asarray(False, dtype=jnp.bool_)
         log_acceptance = jnp.asarray(-jnp.inf, dtype=jnp.float64)
         reverse_error = jnp.asarray(jnp.inf, dtype=jnp.float64)
-        holds = _kernel_holds(z0_energy, z0_logdensity)
+        z0_gradient_array = jnp.asarray(z0_gradient)
+        finite_gradient = jnp.asarray(jnp.all(jnp.isfinite(z0_gradient_array)), dtype=jnp.bool_)
+        holds = _kernel_holds(z0_energy, z0_logdensity, finite_gradient)
         def when_holds():
             returned = _scalar_like(False, None)
             count = n_steps
@@ -1707,10 +1709,17 @@ def bind(**bindings):
             return value
 
 
-        def kernel(energy: ArrayLike, logdensity: ArrayLike) -> jax.Array:
+        def _from_usable_point(value: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
+            """Compute `_from_usable_point` from its authored source."""
+            usable = _from_usable_start(value, logdensity)
+            _rk_check(finite_gradient, "ArgumentError: the gradient at `position` is not finite, and a chain never leaves such a start; give another `position`")
+            return usable
+
+
+        def kernel(energy: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
             """Compute `holds` from the inputs."""
-            from_usable_start = _from_usable_start(energy, logdensity)
-            holds = jnp.logical_not(jnp.isnan(from_usable_start))
+            from_usable_point = _from_usable_point(energy, logdensity, finite_gradient)
+            holds = jnp.logical_not(jnp.isnan(from_usable_point))
             return jnp.asarray(holds, dtype=jnp.bool_)
 
         return kernel
