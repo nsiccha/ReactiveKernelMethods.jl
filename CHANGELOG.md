@@ -23,6 +23,11 @@ this file. An entry that breaks something a dependant relies on says
   target and its gradient, or composed them from the model and the frame's
   map. `value_and_gradient` was a required keyword. Now the method asks for
   one of the two, with an `ArgumentError` for none and for both.
+- **The answers of `warmuphmc_method` on the centring frame show the target
+  that the caller gave:** `logdensity` with its `ad_backend` to a caller who
+  passed a log density, and `value_and_gradient` to the other. The frame is
+  checked before the target, so a call with neither keyword, or with both, is
+  told of that in the same answer.
 - **`warmuphmc_prototype(...; data)` gives a target the model's data,** a named
   tuple. The model is then `logdensity(position, data)`, and a
   `value_and_gradient` of either kind is called with

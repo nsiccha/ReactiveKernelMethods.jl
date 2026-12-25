@@ -432,6 +432,79 @@ end
         Base.structdiff(prototype, (; data)); key=17, position=zeros(3), inverse_mass=ones(3))))
 end
 
+# The centring frame is checked before the target, and its answers show a call. A caller who gave a log density is
+# shown `logdensity` there with its backend, and not `value_and_gradient`, which they do not have. A call with
+# neither keyword, or with both, is told so in the words of the refusal that it would meet next. Every answer
+# comes before a target is read.
+@testset "the answers of the centring frame show the target that the caller gave" begin
+    m, k = OneCellFunnel(1.5, 0.5), one_cell_kernels()
+    data = one_cell_data(m)
+    fixed = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4], data)
+    adapt = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4], centering=:adapt, indices=[1], data)
+    plain = warmuphmc_prototype(Float64, 3; data)
+    answer(prototype; given...) = refusal(() -> warmuphmc_method(; prototype, given...))
+    density, box = (; logdensity=one_cell_density), (; value_and_gradient=one_cell_box())
+    loaded = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
+    backend = "`ad_backend` the backend that differentiates the log density, $loaded"
+    either = ". Give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, "
+    neither, both = either * "and this call has neither", either * "and not as both"
+    one_target(text) = !occursin("its target as", text)
+
+    # A keyword that the frame replaced: each kind of prototype, with each target.
+    old = (; score=nothing)
+    text = answer(adapt; density..., old...)
+    @test occursin("`warmuphmc_method(; logdensity, prototype, centering=k, ad_backend)`", text)
+    @test endswith(text, "the backend that differentiates the log density and the frame's maps, $loaded")
+    @test !occursin("value_and_gradient", text)
+    text = answer(adapt; box..., old...)
+    @test occursin("`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`", text)
+    @test endswith(text, "the backend that differentiates the frame's maps, $loaded")
+    @test !occursin("logdensity", text)
+    text = answer(fixed; density..., to_model=k.map, old...)
+    @test occursin("`warmuphmc_method(; logdensity, ad_backend, prototype, to_model=k.map)`", text)
+    @test endswith(text, "returns, and $backend")
+    @test !occursin("value_and_gradient", text)
+    text = answer(fixed; box..., to_model=k.map, old...)
+    @test occursin("`warmuphmc_method(; value_and_gradient, prototype, to_model=k.map)`", text)
+    @test endswith(text, "returns") && !occursin("logdensity", text) && !occursin("ad_backend", text)
+    text = answer(plain; density..., old...)
+    @test endswith(text, "takes no frame: `warmuphmc_method(; logdensity, ad_backend, prototype)`, with $backend")
+    @test !occursin("value_and_gradient", text)
+    text = answer(plain; box..., old...)
+    @test endswith(text, "takes no frame: `warmuphmc_method(; value_and_gradient, prototype)`")
+    @test !occursin("logdensity", text)
+    # A call without a target is shown the first keyword and told of both. One with both is shown the log density.
+    for prototype in (adapt, fixed, plain)
+        text = answer(prototype; old...)
+        @test occursin("`warmuphmc_method(; value_and_gradient, prototype", text) && endswith(text, neither)
+        text = answer(prototype; density..., box..., old...)
+        @test occursin("`warmuphmc_method(; logdensity, ", text) && endswith(text, both)
+    end
+
+    # A missing frame, for a prototype that adapts: the backend differentiates the log density too.
+    text = answer(adapt; density...)
+    @test endswith(text,
+        "the backend that differentiates the log density and the frame's maps as `ad_backend`, $loaded")
+    @test one_target(text) && !occursin("value_and_gradient", text)
+    text = answer(adapt; box...)
+    @test endswith(text, "returns, and the backend that differentiates the frame's maps as `ad_backend`, $loaded")
+    @test one_target(text) && !occursin("logdensity", text)
+    @test endswith(answer(adapt), neither)
+    @test endswith(answer(adapt; density..., box...), both)
+
+    # A frame given to a prototype without centring cells.
+    text = answer(plain; density..., centering=k)
+    @test endswith(text, "takes neither `centering` nor `to_model`: " *
+        "`warmuphmc_method(; logdensity, ad_backend, prototype)`, with $backend")
+    @test !occursin("value_and_gradient", text)
+    text = answer(plain; box..., centering=k)
+    @test endswith(text,
+        "takes neither `centering` nor `to_model`: `warmuphmc_method(; value_and_gradient, prototype)`")
+    @test !occursin("logdensity", text)
+    @test endswith(answer(plain; centering=k), "`warmuphmc_method(; value_and_gradient, prototype)`" * neither)
+    @test endswith(answer(plain; density..., box..., centering=k), both)
+end
+
 @kernel weighted_tick(clock, weights) = begin
     next_clock = clock + length(weights)
 end
