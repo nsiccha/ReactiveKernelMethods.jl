@@ -124,20 +124,36 @@ const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normal
 
 _draw_kind(name::Symbol) = keys(_DRAW_METHODS)[findfirst(==(name), values(_DRAW_METHODS))]
 
+# Whether a draw can take its number from `generator`, as far as the build knows it.
+Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
+    if generator isa Symbol
+        # A stream that reaches the draw as one value is held as a record from here on, also a copy of one, as `mine` of
+        # `mine = rng`, whose type is known by what it copies.
+        generator = _parts!(s.source, generator)
+    elseif generator isa _Part
+        # While what a call can write is collected, a stream that no quantity holds by itself: its fields are asked for.
+        T = _whole_type(s.source, generator)
+        return !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
+    end
+    generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter)
+end
 """The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
 Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
-    if generator isa Symbol
-        # A stream that reaches the draw as one value is held as a record from here on.
-        T = get(s.source.types, generator, Any)
-        T <: NamedTuple && isconcretetype(T) && (generator = _unpack!(s.source, generator))
-    end
-    generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter) ||
+    _is_stream(s, generator) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
     single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) &&
         get(s.source.types, like, Any) <: AbstractArray{Float32}
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
+end
+# What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
+# has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here
+# writes nothing: `mine` of `mine = (; r..., counter=0)` has no value yet, and `p.rng` can be `nothing` under
+# `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`).
+Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
+    _is_stream(s, getfield(args, 1)) && _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+    nothing
 end
 
 # ---- The built-in samplers ----------------------------------------------
@@ -158,6 +174,31 @@ _stream_key(rng, entry) = (; rng=random_stream(rand(rng, Int64)))
 
 # ---- A Julia generator at the call ---------------------------------------
 
+# The draw of a transition of `draws_from`: one key from the caller's generator for the stream in the entry input
+# `name`. It knows the name it writes, so the entry of a call refuses a generator beside a stream of that name:
+# the key would replace the stream, and the call would run on the generator without a word.
+struct _StreamKey{name} end
+(::_StreamKey{name})(rng, entry) where name = NamedTuple{(name,)}((random_stream(rand(rng, Int64)),))
+@inline function _one_stream(::_StreamKey{name}, updates, rng) where name
+    isnothing(rng) || !haskey(updates, name) || _two_streams(name)
+    rng
+end
+@noinline _two_streams(name) = throw(ArgumentError("a Julia generator and `$name = random_stream(key)` were both " *
+    "given, and the generator's key would replace the stream; give one of the two"))
+
+# The draw of a transition that takes no generator, with the words that say what the method lacks. A call with a
+# generator is refused in these words after its entry is checked, and takes no key; a call without one runs.
+struct _NoGenerator
+    words::String
+end
+(draw::_NoGenerator)(rng, entry) = throw(ArgumentError(draw.words))
+function _refuses_generator(s::SamplerTransition{Names}, words) where Names
+    draw = _NoGenerator(words)
+    exemplars = getfield(s, :exemplars)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing,
+        typeof(s.check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing, s.check)
+end
+
 """
     draws_from(transition, name)
 
@@ -165,13 +206,15 @@ The transition that takes the stream in its entry input `name` from a Julia
 generator: `transition!(prepared, rng)` and `run!(transition, rng)` take one
 key from `rng` for the step and start that stream at draw 0. The entry is
 checked before the key is taken, so an entry error leaves `rng` as it was.
+A call that gives a generator and the stream `name` together is refused: the
+key would replace the stream.
 Use it for a transition made with `compile_state_transition` whose update
 draws; the built-in samplers do this themselves when given a stream.
 """
 function draws_from(s::SamplerTransition{Names}, name::Symbol) where Names
     haskey(s.inputs, name) || throw(ArgumentError("the transition has no entry input $name"))
-    draw = (rng, entry) -> NamedTuple{(name,)}((random_stream(rand(rng, Int64)),))
+    draw = _StreamKey{name}()
     exemplars = getfield(s, :exemplars)
-    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing}(
-        s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing)
+    SamplerTransition{Names,typeof(exemplars),typeof(s.inputs),typeof(s.outputs),typeof(draw),Nothing,
+        typeof(s.check)}(s.method, s.program, exemplars, s.inputs, s.outputs, s.gradient, draw, nothing, s.check)
 end

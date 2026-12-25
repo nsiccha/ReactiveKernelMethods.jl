@@ -1,15 +1,165 @@
-using Test, Distributions, CategoricalArrays
-include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
+using Test, Distributions, CategoricalArrays, JSON, Random
+import TOML
+# `export_brm_method` is a function of the package. Its methods are in an
+# extension that Julia loads once these five packages are loaded.
+using BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme, LogDensityProblems
+using ReactiveKernelMethods
+# The draws of an export held in distribution: references and statistics.
+include(joinpath(@__DIR__, "brm_draws.jl"))
+
+# The extension. `export_brm_method` is the one name of it that a caller
+# writes. The sets below that check a part of the export take the part from
+# this module.
+const BRMExport = Base.get_extension(ReactiveKernelMethods, :ReactiveKernelMethodsBRMExportExt)
+# What the extension defines besides the methods of `export_brm_method`.
+const BRM_EXPORT_PARTS = (:json_rows, :brm_states, :brm_cells, :brm_method_kind, :prepare_brm_method,
+    :brm_restore_phi!, :brm_target, :prepare_brm_warmuphmc, :brm_checkpoint_settings,
+    :BRM_CHECKPOINT_REPORT_STEPS, :brm_directional_checks, :brm_directional_failure,
+    :brm_warmuphmc_checkpoint, :brm_native_checkpoint, :brm_map_check, :export_brm_method_body)
+
+@testset "export_brm_method is the package's function and one extension holds its code" begin
+    @test BRMExport isa Module
+    @test Base.isexported(ReactiveKernelMethods, :export_brm_method)
+    @test parentmodule(export_brm_method) === ReactiveKernelMethods
+    # The docstring stands in the package, so it is there before the five
+    # packages are loaded.
+    @test haskey(Base.Docs.meta(ReactiveKernelMethods),
+        Base.Docs.Binding(ReactiveKernelMethods, :export_brm_method))
+    @test !isempty(methods(export_brm_method))
+    @test all(m -> parentmodule(m) === BRMExport, methods(export_brm_method))
+    # The parts are the extension's own. Neither the package nor the module
+    # that runs this file has them.
+    @test all(name -> isdefined(BRMExport, name), BRM_EXPORT_PARTS)
+    @test !any(name -> isdefined(ReactiveKernelMethods, name), BRM_EXPORT_PARTS)
+    @test !any(name -> isdefined(@__MODULE__, name), BRM_EXPORT_PARTS)
+    # `examples/brm_export.jl` held the code before. A script that includes it
+    # still gets the function, and the packages its `using` lines named: the
+    # file loads them and defines nothing.
+    script = Module(:Script)
+    before = names(script; all=true)
+    Base.include(script, joinpath(pkgdir(ReactiveKernelMethods), "examples", "brm_export.jl"))
+    @test names(script; all=true) == before
+    @test script.export_brm_method === export_brm_method
+    @test all(name -> isdefined(script, name), (:RKBRMI, :coordinate_names, :ReactiveKernels,
+        :warmuphmc_method, :WarmupHMC, :LogDensityProblems, :Xoshiro, :Enzyme, :AutoEnzyme, :JSON,
+        :with_progress, :snapshot_progress))
+end
+
+@testset "a call without the extension says which packages to load" begin
+    rkm = ReactiveKernelMethods
+    # What Julia appends to the `MethodError`, for a session in which `loaded`
+    # says which packages are there and the extension is not.
+    hint(raised; loaded, extension_loaded=Returns(false), packages=rkm._PACKAGE_EXTENSION_PACKAGES) = sprint() do io
+        rkm._package_extension_error_hint(io, raised, (), (); loaded, extension_loaded, packages)
+    end
+    plain = MethodError(export_brm_method, ("dir", nothing))
+    # A call with keywords raises the error in this form on Julia 1.10.
+    keywords = MethodError(Core.kwcall, ((; kind=:warmuphmc), export_brm_method, "dir", nothing))
+    defined = "\n`export_brm_method` is defined once BayesianRegressionModels, ReactiveKernelsPPL, " *
+        "WarmupHMC, Enzyme and LogDensityProblems are loaded. "
+    nothing_loaded = defined * "None of them is loaded here. Add `using BayesianRegressionModels, " *
+        "ReactiveKernelsPPL, WarmupHMC, Enzyme`, which loads LogDensityProblems too."
+    @test hint(plain; loaded=Returns(false)) == hint(keywords; loaded=Returns(false)) == nothing_loaded
+    # A caller who holds a model of BRM has three of the five loaded.
+    @test hint(keywords; loaded=id -> !(id.name in ("WarmupHMC", "Enzyme"))) ==
+        defined * "Not loaded here: WarmupHMC and Enzyme. Add `using WarmupHMC, Enzyme`."
+    @test hint(plain; loaded=id -> id.name != "Enzyme") ==
+        defined * "Not loaded here: Enzyme. Add `using Enzyme`."
+    # The advice leaves LogDensityProblems out only beside a package that
+    # loads it, and each package that is said to load it depends on it.
+    @test hint(plain; loaded=id -> !(id.name in ("Enzyme", "LogDensityProblems"))) ==
+        defined * "Not loaded here: Enzyme and LogDensityProblems. Add `using Enzyme, LogDensityProblems`."
+    loading = Dict("BayesianRegressionModels" => BayesianRegressionModels, "WarmupHMC" => WarmupHMC)
+    for (name, others) in rkm._PACKAGE_EXTENSION_LOADED_BY, other in others
+        depends = TOML.parsefile(joinpath(pkgdir(loading[other]), "Project.toml"))["deps"]
+        @test (other, name, haskey(depends, name)) == (other, name, true)
+    end
+    # All five are loaded and the extension is not: its loading failed.
+    failed = hint(plain; loaded=Returns(true))
+    @test startswith(failed, defined * "All of them are loaded here, and the extension " *
+        "`ReactiveKernelMethodsBRMExportExt` that holds the methods is not.")
+    @test occursin("Base.retry_load_extensions()", failed)
+    # The other function whose methods an extension holds says the same.
+    @test hint(MethodError(brm_centering_kernels, (nothing,)); loaded=Returns(false)) ==
+        "\n`brm_centering_kernels` is defined once BayesianRegressionModels is loaded. " *
+        "It is not loaded here. Add `using BayesianRegressionModels`."
+    # Julia has no public function that says whether a package is loaded.
+    # Where the one the package asks has no answer, for all packages or for
+    # one, the sentence still names what to load and leaves out which is
+    # missing.
+    unknown = defined * "Add `using` for each of them that is not loaded yet; " *
+        "loading the others loads LogDensityProblems too."
+    @test hint(plain; loaded=Returns(nothing)) == unknown
+    @test hint(keywords; loaded=id -> id.name == "Enzyme" ? nothing : true) == unknown
+    @test hint(MethodError(brm_centering_kernels, (nothing,)); loaded=Returns(nothing)) ==
+        "\n`brm_centering_kernels` is defined once BayesianRegressionModels is loaded. " *
+        "Add `using BayesianRegressionModels` if it is not loaded yet."
+    # On the Julia of this run it has an answer: yes for a package that is
+    # loaded, no for one that is not.
+    @test rkm._package_loaded(Base.PkgId(rkm)) === true
+    @test rkm._package_loaded(Base.PkgId(Base.UUID("00000000-0000-0000-0000-000000000000"), "NoSuchPackage")) === false
+    # A package that was compiled without its `Project.toml` beside it has an
+    # empty table. The sentence then names the extension.
+    @test hint(plain; loaded=Returns(false), packages=Dict{Symbol,Vector{Base.PkgId}}()) ==
+        "\n`export_brm_method` is defined once the extension `ReactiveKernelMethodsBRMExportExt` is loaded. " *
+        "Julia loads it when the packages that `Project.toml` of ReactiveKernelMethods names for it are loaded."
+    # The packages are the ones `Project.toml` names for the extension, with
+    # the identifiers it gives them.
+    asked = Base.PkgId[]
+    hint(plain; loaded=id -> (push!(asked, id); false))
+    project = TOML.parsefile(joinpath(pkgdir(rkm), "Project.toml"))
+    @test [id.name for id in asked] == project["extensions"]["ReactiveKernelMethodsBRMExportExt"]
+    @test all(id -> string(id.uuid) == project["weakdeps"][id.name], asked)
+    # Every function in the table has its extension in `Project.toml`, and
+    # the package itself gives it no method.
+    @test all(((f, extension),) -> haskey(project["extensions"], String(extension)) &&
+        !any(m -> parentmodule(m) === rkm, methods(f)), rkm._PACKAGE_EXTENSION_FUNCTIONS)
+    # In this session the extensions are loaded. A call that no method takes
+    # then gets Julia's own words, and so does every other function.
+    silent(raised) = sprint(io -> rkm._package_extension_error_hint(io, raised, (), ()))
+    @test silent(plain) == silent(keywords) == silent(MethodError(brm_centering_kernels, ())) == ""
+    @test hint(MethodError(centering_kernels, ()); loaded=Returns(false)) == ""
+    # `streaming` was a keyword that nothing read. A call that passes it is
+    # refused as a call of this function that no method takes, before anything
+    # is written. The start is given, so no default is computed first.
+    mktempdir() do dir
+        out = joinpath(dir, "export")
+        refused = try
+            export_brm_method(out, nothing; start=[0.0], kind=:fixed_dense, streaming=true)
+        catch raised
+            raised
+        end
+        @test refused isa MethodError
+        @test any(x -> x === export_brm_method, (refused.f, refused.args...))
+        @test !ispath(out)
+    end
+    # A session that has loaded the package alone: the function is there
+    # without a method, and the error of a call carries the sentence. None of
+    # the five is loaded with the package.
+    script = """
+        using ReactiveKernelMethods
+        println("methods: ", length(methods(export_brm_method)))
+        try
+            export_brm_method("dir", nothing; kind = :warmuphmc)
+        catch raised
+            showerror(stdout, raised)
+        end
+        """
+    shown = read(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`, String)
+    @test occursin(r"^methods: 0\nMethodError: no method matching (ReactiveKernelMethods\.)?export_brm_method\(", shown)
+    @test occursin(nothing_loaded, shown)
+end
 
 # A cell-free target with density q[1] and a deliberately reversed derivative.
 struct WrongBRMGradient end
 LogDensityProblems.logdensity(::WrongBRMGradient, q) = only(q)
 LogDensityProblems.logdensity_and_gradient(p::WrongBRMGradient, q) =
     (LogDensityProblems.logdensity(p, q), [-1.0])
-prepare_brm_method(p::WrongBRMGradient; kwargs...) =
+BRMExport.prepare_brm_method(p::WrongBRMGradient; kwargs...) =
     (; kernels=(; indices=Int[]), target=Returns(p), method=nothing, prototype=nothing, rows=nothing)
 
 @testset "BRM export rejects invalid checkpoint settings and wrong gradients" begin
+    (; brm_checkpoint_settings, brm_directional_checks) = BRMExport
     # At zero the true slope of x^3 is zero and the central difference has
     # magnitude step^2. This exercises both the step and the absolute tolerance.
     cubic(q) = only(q)^3
@@ -57,7 +207,7 @@ prepare_brm_method(p::WrongBRMGradient; kwargs...) =
         @test_throws r"kind=:warmuphmc.*centering=:adapt" export_brm_method(
             out, WrongBRMGradient(); start=[0.0], kind=:centering)
         @test !ispath(out)
-        @test_throws r"choose kind" prepare_brm_method(nothing)
+        @test_throws r"choose kind" BRMExport.prepare_brm_method(nothing)
     end
 end
 
@@ -97,7 +247,7 @@ end
     if haskey(ENV, "RKM_BRM_FIT_EXPORT")
         let kind = :fixed_dense
             dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], string(kind))
-            exported = export_brm_method(dir, rk; streaming=true, kind)
+            exported = export_brm_method(dir, rk; kind)
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             @test saved["streaming"] && saved["kind"] == string(kind)
             @test any(x -> x["name"] == "metric_changed", saved["state_spec"])
@@ -107,7 +257,7 @@ end
             # The same model in the consumer's precision, with a named value
             # for predictions; the native checkpoint above stays Float64.
             dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], "$(kind)-Float32")
-            exported = export_brm_method(dir, rk; streaming=true, kind, float_type=Float32, values=(:mu,))
+            exported = export_brm_method(dir, rk; kind, float_type=Float32, values=(:mu,))
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             @test saved["dtype"] == "float32" && saved["values"] == ["mu"]
             @test saved["check"]["value"] == exported.payload.check.value
@@ -161,6 +311,18 @@ end
     # the two targets have no draws in common. The dense transition is held
     # between the interpreter, compiled Julia and JAX in test/warmup_draws.jl,
     # for the same method with its draws as kernels of the package.
+    #
+    # Last, the script of test/brm_draws.py fits the export, and its draws are
+    # held in distribution to the model's posterior, as test/brm_draws.jl says.
+    # That posterior is Gaussian: the model gives both coefficients the prior
+    # Normal(0, 1), which the constant gap to the native target holds. The fit
+    # is 4 chains of 4000 draws from one fixed seed. A fit of 4 chains of 1000
+    # draws of this export had an effective sample size of 3,700 to 3,900 for
+    # the means and of 1,880 to 2,030 for the squares and the product; four
+    # times the draws should give four times that. Then this case catches,
+    # nine times in ten, a mean off by 0.05 posterior standard deviations and
+    # a variance off by 10 %. The two numbers are to be set from the first
+    # run's printed effective sample sizes.
     data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
@@ -181,6 +343,8 @@ end
         # The Python loader asks a dense method for its shared tuning.
         method = read(joinpath(dir, "method.py"), String)
         @test occursin(r"SYNC_WHEN = \d+", method) && occursin("BETWEEN_WHEN = None", method)
+        reference = linear_reference(hcat(ones(4), data.x), data.y, 0.2, zeros(2), ones(2))
+        @test constant_gap(q -> LogDensityProblems.logdensity(exported.problem, q), reference.logdensity, 2) < 1e-9
         python = get(ENV, "RK_JAX_PYTHON", "")
         if isempty(python)
             @test_skip "set RK_JAX_PYTHON to evaluate the emitted model at the native checkpoint"
@@ -190,8 +354,12 @@ end
             passed = success(pipeline(command; stdout, stderr))
             @test passed
             if passed
+                # The script holds what it asked of the round: the count of
+                # evaluations, read from the state, and that a state left the
+                # start. Where one fails it ends with an error, which `passed`
+                # carries. Held here is what the script cannot hold: where the
+                # loader starts, and the native target at each state.
                 stepped = JSON.parsefile(joinpath(dir, "round.json"))
-                @test stepped["evaluations"] > 0 && length(stepped["points"]) == 4
                 @test stepped["start"] == saved["start"]
                 for point in stepped["points"]
                     value, gradient = LogDensityProblems.logdensity_and_gradient(exported.problem,
@@ -203,6 +371,11 @@ end
                         (point["name"], true)
                 end
             end
+            fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224)
+            @test !isnothing(fit)
+            isnothing(fit) ||
+                hold_draws("fixed_dense, no centring cells", fit, whitened_moments(fit_draws(fit), reference),
+                    reference)
         end
     end
 end
@@ -215,10 +388,49 @@ end
         sd(:, g) ~ Exponential(1)
         y .~ Normal.(mu, 0.2)
     end)
+    # The model has centring cells and no walk states. The first export starts
+    # at the default control, zero. The second is given a control of 0.5 for
+    # every cell: with fixed centring the whole fit runs in that frame. Each
+    # export records the control that its method starts at, which is the one
+    # its native checkpoint ran at, and a bundle of the second starts its
+    # chains at that control and at the checkpoint (test/brm_cells.py). The
+    # second export starts away from the prior's median: there the effects are
+    # zero, and a point with zero effects is the same point at every control.
+    #
+    # The first export is also the one whose draws are held in distribution to
+    # the model's posterior (test/brm_draws.jl): it takes the method's own
+    # sizes of a round and 4000 draws a chain, and test/brm_draws.py fits it
+    # with 4 chains from one fixed seed. The posterior is not Gaussian. Its
+    # reference is exact all the same: given the log of the group scale the
+    # other coordinates are Gaussian, and the log of the scale has a density
+    # in one dimension. The draws are compared through that factorisation, so
+    # a mean and a variance below are of the normal score of the log of the
+    # scale, and of the intercept and the effects in their standard deviations
+    # given the scale. No fit of this model has been measured. The comparison
+    # assumes that 4 chains of 4,000 draws give every one of its 16 quantities
+    # an effective sample size of 1,000 at least: below that the case fails by
+    # its floor, with correct draws too, and the answer is more draws. Every
+    # run prints each quantity's effective sample size and the least of them.
+    # At an effective sample size of 2,000, below which the draws are to go
+    # up, this case
+    # catches, nine times in ten, a mean off by 0.14 of those standard
+    # deviations, a variance off by 20 % and a tail of the log of the scale
+    # that holds 5.8 % or 14.2 % of the draws where it should hold 10 %; at
+    # 8,000, 0.07, 10 % and 7.9 % or 12.1 %. The numbers are to be set from the
+    # first run's printed effective sample sizes.
+    #
+    # Kind and cells are confounded between this case and the dense one above.
+    # When only this case fails, the first thing to run by hand is the model
+    # of the dense case, which has no cells, as `kind=:warmuphmc`.
+    cells = 0
+    median = brm_start(rk, (;); base=:prior_median)
     for centering in (:adapt, :fixed)
         mktempdir() do dir
-            export_brm_method(dir, rk; kind=:warmuphmc, checkpoint=(; step=1e-3),
-                warmuphmc=(; centering, n_draws=100, segment_length=32))
+            given = centering === :fixed ? (; n_draws=100, segment_length=32, control=fill(0.5, cells)) :
+                (; n_draws=4000)
+            start = centering === :fixed ? median .+ 0.1 .* eachindex(median) : median
+            exported = export_brm_method(dir, rk; kind=:warmuphmc, start, checkpoint=(; step=1e-3),
+                warmuphmc=(; centering, given...))
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             method = read(joinpath(dir, "method.py"), String)
             @test saved["settings"]["centering"] == String(centering)
@@ -227,6 +439,58 @@ end
             @test !isempty(saved["indices"])
             @test occursin(centering === :adapt ? r"BETWEEN_WHEN = \d+" : r"BETWEEN_WHEN = None", method)
             @test isfile(joinpath(dir, "centering.py"))
+            cells = length(saved["check"]["control"])
+            @test cells == length(saved["indices"]) && !haskey(saved, "n_states")
+            @test get(saved, "initial_control", nothing) == saved["check"]["control"] ==
+                (centering === :fixed ? fill(0.5, cells) : zeros(cells))
+            python = get(ENV, "RK_JAX_PYTHON", "")
+            if centering === :adapt
+                # The reference is written in this order of the coordinates.
+                @test saved["names"] == ["mu_Intercept", "b_mu__g_g.tau.1", "b_mu__g_g.z.1.1", "b_mu__g_g.z.2.1"]
+                reference = group_scale_reference(data.y, Int.(levelcode.(data.g)), 0.2, 1.5, 2.0)
+                native = q -> LogDensityProblems.logdensity(exported.problem, q)
+                @test constant_gap(native, reference.logdensity, 4) < 1e-9
+                @test constant_gap(reference.factored, reference.logdensity, 4) < 1e-9
+                # The part of the map that is summed over a grid, held by a grid five times as coarse:
+                # the two tail points, and the score of the log scale at them and between them.
+                coarse = group_scale_reference(data.y, Int.(levelcode.(data.g)), 0.2, 1.5, 2.0;
+                    grid=range(-40.0, 8.0; step=0.01))
+                @test maximum(abs, collect(coarse.tails) .- collect(reference.tails)) < 1e-3
+                for s in (reference.tails[1], 0.0, reference.tails[2])
+                    q = [1.5, s, 0.0, 0.0]
+                    @test (s, abs(coarse.white(q)[1] - reference.white(q)[1]) < 1e-3) == (s, true)
+                end
+                if isempty(python)
+                    @test_skip "set RK_JAX_PYTHON to hold the draws of the export in distribution"
+                    return
+                end
+                fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224)
+                @test !isnothing(fit)
+                isnothing(fit) && return
+                draws = fit_draws(fit)
+                # Whether the cells adapted is printed and not held yet. The export starts every control
+                # at 0, and no fit of this model has shown where a correct warm-up leaves them: the
+                # assertion that a control left its start comes with the first run's numbers.
+                @test !isempty(fit["outcomes"]) && all(o -> length(get(o, "control", [])) == cells, fit["outcomes"])
+                println("controls after the warm-up, chain by chain (every cell starts at 0): ",
+                    [get(o, "control", nothing) for o in fit["outcomes"]], "; centring updates: ",
+                    [get(o, "centering_updates", nothing) for o in fit["outcomes"]])
+                hold_draws("warmuphmc, adaptive centring", fit,
+                    [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
+                    reference)
+                return
+            end
+            @test saved["check"]["point"] != saved["start"]
+            if isempty(python)
+                @test_skip "set RK_JAX_PYTHON to start a bundle of the export at its control"
+            else
+                script = joinpath(@__DIR__, "brm_cells.py")
+                # rkm_fits imports `treebars`, which ships in Treebars.jl's `python` directory.
+                treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
+                path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
+                command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
+                @test success(pipeline(command; stdout, stderr))
+            end
         end
     end
 end
@@ -355,11 +619,11 @@ end
                 check_chain_scores(out.native_kernels, out.target(control), length(point), control)
                 result = exercise_transport(out)
                 if emit
-                    write(joinpath(folder, "transport.json"), JSON.json(json_rows(result)))
+                    write(joinpath(folder, "transport.json"), JSON.json(BRMExport.json_rows(result)))
                 end
             end
         end
-        @test isempty(prepare_brm_method(rk; kind=:warmuphmc, fields=true,
+        @test isempty(BRMExport.prepare_brm_method(rk; kind=:warmuphmc, fields=true,
             cdar_coordinates=:innovations).rows.chains)
     end
 end

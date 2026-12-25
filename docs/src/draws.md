@@ -39,7 +39,7 @@ A value that a caller may want to supply is an argument of the update, and its d
 code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentum")
 ```
 
-`hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written: the momentum takes the first numbers of the stream and the uniform the next one.
+`hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written, as in Julia: the momentum takes the first numbers of the stream and the uniform the next one.
 
 `transition!(prepared, generator)` with a Julia generator takes one key from it for the step. An error in the other inputs is found first and leaves the generator as it was.
 
@@ -50,6 +50,8 @@ A draw can stand anywhere in the body. This is the HMC step with each draw where
 ```@eval kernels
 code("examples/random_draws.jl"; from=r"^@kernel hmc_in_body!", to=r"^end$", limit=12)
 ```
+
+Two draws in one call come in Julia's order: the arguments from left to right, and those after a `;` last. In `f(randn(rng); scale=randn(rng))` the first number is the positional argument's.
 
 A draw in a loop or a branch moves the stream on only when it runs. The first update below draws until a value lies between `low` and `high`. The second takes an exponential draw only when a coin shows heads.
 
@@ -99,12 +101,14 @@ A draw written with its type, `rand(rng, Float64, length(x))` or `randn(rng, Flo
 
 A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bits. Its coins and indices are Julia's, its uniform numbers are the 64-bit ones rounded toward zero, and its normal numbers agree with Julia's to `Float32` rounding. A transition whose acceptance probability lies within rounding of its uniform number can therefore decide differently in Julia and in JAX.
 
-Such a module holds an integer in 32 bits, so a key beyond 32 bits enters it as one of JAX's typed keys. The key of `random_stream(seed, t, 0)` is such a key: it is `random_fold(seed, t)`, a full 64-bit number. Make the typed key from the key's two 32-bit words, the high word first:
+Such a module holds an integer in 32 bits, so a key beyond 32 bits cannot enter it as an integer. The key of `random_stream(seed, t, 0)` is such a key: it is `random_fold(seed, t)`, a full 64-bit number. **In this version a 32-bit module does not take such a key.** The form meant for it is one of JAX's typed keys, made from the key's two 32-bit words, the high word first:
 
 ```python
 bits = key % 2**64
 typed = jax.random.wrap_key_data(jnp.asarray(np.array([bits >> 32, bits & 0xFFFFFFFF], dtype=np.uint32)), impl="threefry2x32")
 ```
+
+`test/random_draws.jl` gives the `hmc` module two such streams, and JAX refuses the step: "ValueError: Cannot convert_element_type from key<fry> to int32". The test counts the form as broken. What the tests hold in a 32-bit module is a stream whose key fits in 32 bits, given as a 32-bit integer.
 
 ## Limits
 

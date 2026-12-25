@@ -7,7 +7,17 @@
 # prepared method and as a compiled kernel), `dynamichmc` and `advancedhmc` (the reference
 # samplers: a first transition, then a first short warm-up). Each stage prints
 # `STAGE <case> <label> <seconds>`; the seconds are wall time since the previous stage.
+#
+# The `nuts` case hands its target to `transition!` in one of two forms, by the environment
+# variable `RKM_NUTS_TARGET`. `plain` (the default here) is the function compiled into the
+# transition: what `transition!` did with a function up to 0.1.95, and what the receipts of
+# 0.1.91 and the first-use seconds of the changelog are of. After 0.1.95 that form takes
+# `specialize_julia_oracle`. `default` hands the function over as it is, which `transition!`
+# binds after 0.1.95; its stages are `first_transition_default` and
+# `second_transition_default`, so that no earlier number changes its meaning.
 const CASE = ARGS[1]
+const TARGET_FORM = get(ENV, "RKM_NUTS_TARGET", "plain")
+TARGET_FORM in ("plain", "default") || error("RKM_NUTS_TARGET is `plain` or `default`, not $TARGET_FORM")
 const CLOCK = Ref(time_ns())
 function stage(label)
     now = time_ns()
@@ -46,10 +56,12 @@ function nuts_case(RKM)
     stage("prepare_julia")
     args = map(n -> prototypes[n], inputs)
     dest = map(n -> destination(prototypes[n]), outputs)
-    first_result = RKM.transition!(ws, dest, gaussian!; inputs=args)
-    stage("first_transition")
-    RKM.transition!(ws, dest, gaussian!; inputs=args)
-    stage("second_transition")
+    plain = isdefined(RKM, :specialize_julia_oracle) ? RKM.specialize_julia_oracle(gaussian!) : gaussian!
+    target, suffix = TARGET_FORM == "default" ? (gaussian!, "_default") : (plain, "")
+    first_result = RKM.transition!(ws, dest, target; inputs=args)
+    stage("first_transition" * suffix)
+    RKM.transition!(ws, dest, target; inputs=args)
+    stage("second_transition" * suffix)
     println("RESULT nuts leaves=", first_result[4])
 end
 

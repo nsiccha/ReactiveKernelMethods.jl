@@ -4,7 +4,7 @@ module TestRandomDraws
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
-using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
+using ReactiveKernels: @traceable, prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
     random_index, rk_cholesky_lower
 
 include(joinpath(@__DIR__, "..", "examples", "random_draws.jl"))
@@ -136,6 +136,415 @@ float32_draws(key) = (; noise=Float32.(random_normals(key, 0, D)), uniform=Float
             @test same(METROPOLIS_OUTPUTS, actual, expected)
             @test actual.rng == random_stream(key, D + 1)
         end
+    end
+end
+
+# ---- The caller's stream comes back drawn from --------------------------
+
+# A draw moves the stream that the caller carries, wherever in the method it stands. The first way needs
+# no state inside a state: a method that draws from what it is told, and has no `!`, as `randn` has none.
+# No method here draws from `rng` under that name: the text would say then that the stream is written.
+@kernel draws_plainly(x, rng) = begin
+    noise(r) = randn(r)
+    share(r) = rand(r)
+    go!() = begin
+        x += noise(rng)
+    end
+    twice!() = begin
+        x = noise(rng) - 2 * noise(rng)
+    end
+    unread!() = begin
+        noise(rng)
+        unused = noise(rng)
+        x = 0.0
+    end
+    in_order!() = begin
+        first_draw = noise(rng)
+        second_draw = share(rng)
+        third_draw = noise(rng)
+        x = first_draw + 10 * second_draw + 100 * third_draw
+    end
+    count_before!() = begin
+        x = rng.counter + 10 * noise(rng)
+    end
+end
+# A state that another state holds: it draws itself, or the draw is on its field.
+@kernel noisy(rng, x) = begin
+    jitter!() = begin
+        x += randn(rng)
+    end
+end
+@kernel jitter_of!(m) = begin
+    m.x += randn(m.rng)
+end
+@kernel holds_noisy(x, rng) = begin
+    noise = noisy(; rng, x)
+    go!() = begin
+        jitter!(noise)
+    end
+    of_field!() = begin
+        x += randn(noise.rng)
+    end
+    handed!() = begin
+        jitter_of!(noise)
+    end
+end
+# A held state that was given its holder whole.
+@kernel draws_of_holder(owner) = begin
+    jitter!() = begin
+        owner.x += randn(owner.rng)
+    end
+end
+@kernel hands_itself(x, rng) = begin
+    inner = draws_of_holder(__self__)
+    go!() = begin
+        jitter!(inner)
+    end
+end
+# The stream is a part of an input.
+@kernel holds_with_part(x, pack) = begin
+    noise = noisy(; rng=pack.rng, x)
+    go!() = begin
+        jitter!(noise)
+    end
+end
+# The caller carries it under the name that the held state gives it.
+@kernel holds_ungiven(x) = begin
+    noise = noisy(; x)
+    go!() = begin
+        jitter!(noise)
+    end
+end
+# The draw is the default of an argument.
+@kernel kicked(x, rng) = begin
+    kick!(; u=randn(rng)) = begin
+        x += u
+    end
+    go!() = begin
+        kick!()
+    end
+end
+# The stream stands below the whole state, and below a held state that the text also gives a value.
+@kernel jitter_below!(state, by) = begin
+    state.x += by * randn(state.pack.rng)
+end
+@kernel holds_pack(pack, x) = begin
+    level = pack.scale * x
+    lift!() = begin
+        level += 1
+    end
+end
+@kernel draws_below(x, pack) = begin
+    noise = holds_pack(pack, x)
+    spare = holds_pack(pack, x)
+    go!() = begin
+        jitter_below!(__self__, 1.0)
+    end
+    of_held!() = begin
+        moved = x + randn(noise.pack.rng)
+        noise = spare
+        x = moved
+    end
+end
+# The stream is a field of the phase point that a free update takes.
+@kernel point_with_stream(x, rng) = begin
+    doubled = 2 * x
+end
+@kernel jitter_point!(s) = begin
+    s.x += randn(s.rng)
+end
+
+# Two steps in a row, each from what the one before it returned: the n-th step takes the n-th draw.
+@testset "the stream comes back drawn from: $name" for (name, state, update, stream, carried) in (
+        ("a method without `!`", draws_plainly, :go!, :rng, identity),
+        ("a held state", holds_noisy, :go!, :rng, identity),
+        ("the field of a held state", holds_noisy, :of_field!, :rng, identity),
+        ("a free update on a held state", holds_noisy, :handed!, :rng, identity),
+        ("a holder given whole", hands_itself, :go!, :rng, identity),
+        ("a part of an input", holds_with_part, :go!, :pack, rng -> (; rng, scale=2.0)),
+        ("a held state's own name", holds_ungiven, :go!, :noise_rng, identity),
+        ("the default of an argument", kicked, :go!, :rng, identity),
+        ("a part of the whole state", draws_below, :go!, :pack, rng -> (; rng, scale=2.0)),
+        ("a part of a held state that is assigned", draws_below, :of_held!, :pack, rng -> (; rng, scale=2.0)),
+        ("a field of a phase point", point_with_stream, jitter_point!, :rng, identity))
+    entry = (; x=.5, NamedTuple{(stream,)}((carried(random_stream(7)),))...)
+    step = compile_state_transition(state, update, entry; outputs=(:x, stream))
+    prepared = prepare_julia(step)
+    for once in (values -> run!(step; values...), values -> transition!(prepared; values...))
+        given, x = entry, .5
+        for n in 0:2
+            out = once(given)
+            x += random_normal(7, n)
+            @test out.x ≈ x
+            @test out[stream] == carried(random_stream(7, n + 1))
+            # A prepared step returns its own arrays; these values are numbers, which it does not write again.
+            given = NamedTuple{(:x, stream)}((out.x, out[stream]))
+        end
+    end
+end
+
+# A method that draws is no function of its arguments: each of its calls is made, once and in its place.
+@testset "each call that draws is made: $update" for (update, draws, expected) in (
+        (:twice!, 2, () -> random_normal(7, 0) - 2 * random_normal(7, 1)),
+        (:unread!, 2, () -> 0.0),
+        (:in_order!, 3, () -> random_normal(7, 0) + 10 * random_uniform(7, 1) + 100 * random_normal(7, 2)),
+        (:count_before!, 1, () -> 10 * random_normal(7, 0)))
+    step = compile_state_transition(draws_plainly, update, (; x=.5, rng=random_stream(7)); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ expected()
+        @test out.rng == random_stream(7, draws)
+    end
+end
+@kernel draws_in_loop(x, rng, n) = begin
+    noise(r) = randn(r)
+    go!() = begin
+        for i in 1:n
+            x += noise(rng)
+        end
+    end
+end
+@testset "a draw in a loop is made in each of its $n rounds" for n in (0, 3)
+    step = compile_state_transition(draws_in_loop, :go!, (; x=.5, rng=random_stream(7), n); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + sum(i -> random_normal(7, i), 0:n-1; init=0.0)
+        @test out.rng == random_stream(7, n)
+    end
+end
+
+# What an update does with a stream that it is told under a name of its own. Each text is built twice. Built from this
+# state, the stream is a record, since the texts write its fields. Under `holds_restarts` it is one value, since the text
+# that has it as an input writes none of them. The two give the same.
+@kernel restarts(rng, spare, x) = begin
+    noisy(; r=rng) = randn(r)
+    restart!(r) = begin
+        r.counter = 0
+    end
+    take_over!(r, q) = begin
+        copy!(r, q)
+    end
+    skip!(r) = begin
+        r = (; r..., counter=r.counter + 1)
+    end
+    set_to!(r, q) = begin
+        r = q
+    end
+    restarted(r) = begin
+        restart!(r)
+        coin = rand(r)
+        return coin
+    end
+    restarted!(r) = begin
+        restart!(r)
+        coin = rand(r)
+        return coin
+    end
+    by_field!() = begin
+        restart!(rng)
+        x = rand(rng)
+    end
+    by_copy!() = begin
+        take_over!(rng, spare)
+        x = rand(rng)
+    end
+    by_record!() = begin
+        skip!(rng)
+        x = rand(rng)
+    end
+    by_name!() = begin
+        set_to!(rng, spare)
+        x = rand(rng)
+    end
+    in_a_function!() = begin
+        x = restarted(rng)
+    end
+    in_an_update!() = begin
+        x = restarted!(rng)
+    end
+    by_default!() = begin
+        x = noisy()
+    end
+    # The draw is after the assignment.
+    anew!(r) = begin
+        r = (; r..., counter=0)
+        x = rand(r)
+    end
+    by_draw!() = begin
+        anew!(rng)
+    end
+    # A default that names the stream is the stream where the update writes it, and has the value of the call where the
+    # update only reads it.
+    restart_default!(; r=rng) = begin
+        r.counter = 0
+    end
+    by_default_field!() = begin
+        restart_default!()
+        x = rand(rng)
+    end
+    read_default!(q; r=rng) = begin
+        q.counter = 0
+        x = 1.0 * r.counter
+    end
+    by_read_default!() = begin
+        read_default!(rng)
+    end
+end
+# Each update has the name of the one that it calls on the held state.
+@kernel holds_restarts(rng, spare, x) = begin
+    inner = restarts(rng, spare, x)
+    by_field!() = begin
+        by_field!(inner)
+    end
+    by_copy!() = begin
+        by_copy!(inner)
+    end
+    by_record!() = begin
+        by_record!(inner)
+    end
+    by_name!() = begin
+        by_name!(inner)
+    end
+    in_a_function!() = begin
+        in_a_function!(inner)
+    end
+    in_an_update!() = begin
+        in_an_update!(inner)
+    end
+    by_default!() = begin
+        by_default!(inner)
+    end
+    by_draw!() = begin
+        by_draw!(inner)
+    end
+    by_default_field!() = begin
+        by_default_field!(inner)
+    end
+    by_read_default!() = begin
+        by_read_default!(inner)
+    end
+end
+# Here `rng` is a record, since `restart_own!` writes its field, and `spare` is one value.
+@kernel mixes_restarts(rng, spare, x) = begin
+    inner = restarts(rng, spare, x)
+    restart_own!() = begin
+        rng.counter = 0
+    end
+    by_copy!() = begin
+        by_copy!(inner)
+    end
+    by_name!() = begin
+        by_name!(inner)
+    end
+end
+@testset "$update writes the stream that it is told, held as $held" for (held, state) in (
+            ("a record", restarts), ("one value", holds_restarts), ("a record beside one value", mixes_restarts)),
+        (update, x, stream) in (
+            (:by_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_copy!, () -> random_uniform(9, 5), random_stream(9, 6)),
+            (:by_record!, () -> random_uniform(7, 3), random_stream(7, 4)),
+            (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
+            (:in_a_function!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
+            (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_default_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
+            (:by_read_default!, () -> 2.0, random_stream(7, 0)))
+    state === mixes_restarts && update ∉ (:by_copy!, :by_name!) && continue
+    spare = random_stream(9, 5)
+    step = compile_state_transition(state, update, (; rng=random_stream(7, 2), spare, x=0.0); outputs=(:x, :rng, :spare))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ x()
+        @test out.rng == stream
+        @test out.spare == spare
+    end
+end
+
+# A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
+# from the copy.
+@kernel draw_from_copies!(s) = begin
+    mine = s.rng
+    first_draw = rand(mine)
+    spare = (; mine..., counter=0)
+    second_draw = rand(spare)
+    copy!(mine, s.rng)
+    third_draw = rand(mine)
+    copy!(mine, spare)
+    fourth_draw = rand(mine)
+    return first_draw, second_draw, third_draw, fourth_draw
+end
+@testset "a free update draws from copies of the stream" begin
+    step = compile_state_transition(point_with_stream, draw_from_copies!, (; x=.5, rng=random_stream(7, 2));
+        outputs=(:first_draw, :second_draw, :third_draw, :fourth_draw, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.first_draw == out.third_draw == random_uniform(7, 2)
+        @test out.second_draw == random_uniform(7, 0)
+        @test out.fourth_draw == random_uniform(7, 1)
+        @test out.rng == random_stream(7, 2)
+    end
+end
+# The part of the input that is the stream, asked for by the build's name for it.
+@testset "a part of an input comes back drawn from: $outputs" for outputs in ((:pack_rng,), (:pack, :pack_rng))
+    step = compile_state_transition(holds_with_part, :go!, (; x=.5, pack=(; rng=random_stream(7), scale=2.0)); outputs)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.pack_rng == random_stream(7, 1)
+        :pack in outputs && @test out.pack == (; rng=random_stream(7, 1), scale=2.0)
+    end
+end
+
+# What the build knows of a stream only where the draw stands: `pack.rng` is `nothing` here and the build cuts the arm,
+# and `r` of `start_anew!` has a value by the line before the draw. These were built up to 0.1.95 too.
+@kernel kicks_if_given(x, pack) = begin
+    kick!(; p=pack) = begin
+        if !isnothing(p.rng)
+            x += randn(p.rng)
+        end
+        x += p.scale
+    end
+    shrink!(p) = begin
+        if !isnothing(p.rng)
+            x += randn(p.rng)
+        end
+        p.scale = p.scale / 2
+        x += p.scale
+    end
+    by_default!() = begin
+        kick!()
+    end
+    told!() = begin
+        shrink!(pack)
+    end
+end
+# `pack` is one value here.
+@kernel holds_kicks(x, pack) = begin
+    inner = kicks_if_given(x, pack)
+    by_default!() = begin
+        by_default!(inner)
+    end
+    told!() = begin
+        told!(inner)
+    end
+end
+@kernel start_anew!(z; r=z.rng) = begin
+    r = (; r..., counter=0)
+    z.x += randn(r)
+end
+@kernel starts_anew(x, rng) = begin
+    skip!() = begin
+        rng.counter += 1
+    end
+    go!() = begin
+        start_anew!(__self__)
+    end
+end
+@testset "a draw that has no stream while the writes of a call are collected" begin
+    pack = (; rng=nothing, scale=2.0)
+    @testset "$update" for (update, x) in ((:by_default!, 2.5), (:told!, 1.5))
+        step = compile_state_transition(holds_kicks, update, (; x=.5, pack); outputs=(:x,))
+        @test run!(step).x == transition!(prepare_julia(step)).x == x
+    end
+    step = compile_state_transition(starts_anew, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(7, 0)
+        @test out.rng == random_stream(7, 2)
     end
 end
 
@@ -403,6 +812,124 @@ end
     end
 end
 
+# ---- The draws of one call -------------------------------------------------
+
+# Julia computes the arguments of a call from left to right, and those after a
+# `;` last. Each text stands here once, for an update and for Julia. In Julia
+# its `rng` gives the numbers of the stream in the order in which it is asked.
+@traceable weighed(a; k, l=0.0) = a + 10k + 100l
+const CALLS = (
+    semicolon=:(weighed(randn(rng); k=randn(rng))),
+    comma=:(weighed(randn(rng), k=randn(rng))),
+    keyword_first=:(weighed(k=randn(rng), randn(rng))),
+    several=:(weighed(randn(rng); k=randn(rng), l=randn(rng))),
+    both_kinds=:(weighed(k=randn(rng), randn(rng); l=randn(rng))),
+    # The counter is read before the draw moves it on.
+    counter_first=:(weighed(1.0 * rng.counter; k=randn(rng))),
+)
+mutable struct StreamNumbers
+    key::Int64
+    counter::Int64
+end
+Random.randn(g::StreamNumbers) = (g.counter += 1; random_normal(g.key, g.counter - 1))
+const JULIA_CALLS = map(call -> eval(:(rng -> $call)), CALLS)
+function call_numbers(rng, calls=JULIA_CALLS)
+    g = StreamNumbers(rng.key, rng.counter)
+    numbers = map(call -> call(g), calls)
+    (; numbers..., rng=random_stream(g.key, g.counter))
+end
+const CALL_STREAMS = [random_stream(key, 3) for key in KEYS]
+called(update, outputs=keys(CALLS)) = compile_state_transition(RandomDraws.number, update, (; x=0., rng=random_stream(0));
+    outputs=(outputs..., :rng))
+function same_as_julia(step, numbers, draws)
+    prepared = prepare_julia(step)
+    for rng in CALL_STREAMS
+        expected = numbers(rng)
+        @test expected.rng.counter == rng.counter + draws
+        @test run!(step; rng) == expected
+        @test transition!(prepared; rng) == expected
+    end
+end
+
+# The same arguments, given to an update.
+@kernel weigh!(s, a; k, l=0.0) = begin
+    s.x = a + 10k + 100l
+end
+function told(call)
+    at = Meta.isexpr(call.args[2], :parameters) ? 3 : 2
+    Expr(:call, :weigh!, call.args[2:at-1]..., :s, call.args[at:end]...)
+end
+@eval @kernel by_update!(s; rng) = begin
+    $((:($(told(call)); $name = s.x) for (name, call) in pairs(CALLS))...)
+    return $(Expr(:tuple, keys(CALLS)...))
+end
+# The arguments are left out, and their defaults draw: one signature, for an update and for Julia.
+const DEFAULTS = :(weigh_defaults!(s, rng, a=randn(rng); k=randn(rng), l=randn(rng)))
+@eval @kernel $DEFAULTS = begin
+    s.x = a + 10k + 100l
+end
+@kernel by_default!(s; rng) = begin
+    weigh_defaults!(s, rng)
+end
+mutable struct Slot
+    x::Float64
+end
+@eval $(Expr(:call, :julia_defaults!, DEFAULTS.args[2:end]...)) = (s.x = a + 10k + 100l)
+function default_numbers(rng)
+    s, g = Slot(0.), StreamNumbers(rng.key, rng.counter)
+    julia_defaults!(s, g)
+    (; x=s.x, rng=random_stream(g.key, g.counter))
+end
+
+@testset "the draws of one call of an update come in Julia's order" begin
+    same_as_julia(called(by_update!), call_numbers, 13)
+    same_as_julia(called(by_default!, (:x,)), default_numbers, 3)
+end
+
+# The same texts as calls of a Julia function, all but `both_kinds`. A call of a Julia function with a keyword
+# before the `;` and one after it does not build: ReactiveKernels, at the version this package pins, writes such a
+# call with two parts after a `;`, and Julia refuses it where the text is defined. The call of an update with
+# both builds (`by_update!`), because this package writes that call itself.
+of_a_function(calls) = NamedTuple{filter(!=(:both_kinds), keys(calls))}(calls)
+const FUNCTION_CALLS = of_a_function(CALLS)
+@eval @kernel by_function!(s; rng) = begin
+    $((:($name = $call) for (name, call) in pairs(FUNCTION_CALLS))...)
+    return $(Expr(:tuple, keys(FUNCTION_CALLS)...))
+end
+function_numbers(rng) = call_numbers(rng, of_a_function(JULIA_CALLS))
+function_step() = called(by_function!, keys(FUNCTION_CALLS))
+# Each step with what Julia gives for it, for the checks of C++ and JAX.
+ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(function_step(), function_numbers),
+    by_default=(called(by_default!, (:x,)), default_numbers))
+
+@testset "the draws of one call of a Julia function come in Julia's order" begin
+    same_as_julia(function_step(), function_numbers, 10)
+    # A splat stands beside the named arguments in the order of the text, and its record is not copied.
+    lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
+    for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),
+            :(s.x = weighed(randn(rng); k=randn(rng), extra...)) => :(s.x = weighed(draw; k=draw_2, extra...)))
+        statements = lowered(text).args
+        @test [first(x.args) for x in statements if Meta.isexpr(x, :kr_call)] == [(:draw,), (:draw_2,)]
+        @test last(statements) == call
+    end
+    # A field one dot deep that stands alone is read when a call with a keyword is made, as Julia to 1.13 does.
+    # After the `;`, and two dots deep, it is read in its turn.
+    texts(call) = string.(filter(x -> x isa Expr, lowered(:(s.x = $call)).args)[[1, end]])
+    @test last(texts(:(weighed(rng.counter, k=randn(rng))))) == string(:(s.x = weighed(rng.counter, k=draw)))
+    @test last(texts(:(weighed(rng.counter; k=randn(rng))))) == string(:(s.x = weighed(rng.counter; k=draw)))
+    @test texts(:(weighed(0.0; l=rng.counter, k=randn(rng)))) ==
+        [string(:(value = rng.counter)), string(:(s.x = weighed(0.0; l=value, k=draw)))]
+    @test texts(:(weighed(extra.rng.counter; k=randn(extra.rng)))) ==
+        [string(:(value = extra.rng.counter)), string(:(s.x = weighed(value; k=draw)))]
+    # A `;` with nothing after it changes neither: the first call has no keyword, and the second has one.
+    @test texts(:(weighed(rng.counter, randn(rng);))) ==
+        [string(:(value = rng.counter)), string(:(s.x = weighed(value, draw;)))]
+    @test last(texts(:(weighed(k=rng.counter, randn(rng);)))) == string(:(s.x = weighed(k=rng.counter, draw;)))
+    # This held before the arguments had Julia's order, and has to stay: a draw writes its generator alone, so
+    # before a keyword that only draws nothing else is copied, such as a table of data.
+    @test last(lowered(:(s.x = weighed(extra.a; l=extra.b, k=randn(rng)))).args) == :(s.x = weighed(extra.a; l=extra.b, k=draw))
+end
+
 # ---- Draws in loops and branches ------------------------------------------
 
 function truncated_reference(key, counter, low, high, limit, start)
@@ -571,20 +1098,36 @@ entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> value
     end
 end
 
-@testset "compiled C++ draws the same numbers" begin
-    draws, keys_ = sampled(D), (KEYS..., -831, typemax(Int64))
+# What the C++ of `step` prints for each stream, by the case's number. `wanted` has the results' shapes.
+function cpp_lines(step, streams, wanted)
     decl, body = String[], IOBuffer()
-    for (k, key) in enumerate(keys_)
-        want = sample_reference(key, D)
+    for (k, (rng, want)) in enumerate(zip(streams, wanted))
         println(body, "static void case_$k(void) {\n  drawn_inputs in = {0};\n  drawn_outputs out = {0};")
-        assign!(body, decl, "in", NamedTuple{draws.program.inputs}(entry_arguments(draws, (; rng=random_stream(key)))))
+        assign!(body, decl, "in", NamedTuple{step.program.inputs}(entry_arguments(step, (; rng))))
         buffers!(body, decl, "out.rk_result", want)
         println(body, "  int status = drawn(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
         emit_print(body, "$k out", "out.rk_result", want)
         println(body, "}")
     end
-    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(keys_)])
-    lines = output_lines(compile_and_run(cpp_source(draws; name=:drawn), cpp_header(draws; name=:drawn), host))
+    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(streams)])
+    output_lines(compile_and_run(cpp_source(step; name=:drawn), cpp_header(step; name=:drawn), host))
+end
+
+@testset "compiled C++ takes the draws of one call in Julia's order" begin
+    for (step, numbers) in ordered_steps()
+        wanted = numbers.(CALL_STREAMS)
+        lines = cpp_lines(step, CALL_STREAMS, wanted)
+        for (k, want) in enumerate(wanted)
+            @test lines[("case", "$k")] == "status 0"
+            @test all(n -> parity(lines, k, "out.$n", want[n]), Base.front(keys(want)))
+            @test parity(lines, k, "out.rng.counter", want.rng.counter; exact=true)
+        end
+    end
+end
+
+@testset "compiled C++ draws the same numbers" begin
+    draws, keys_ = sampled(D), [KEYS..., -831, typemax(Int64)]
+    lines = cpp_lines(draws, random_stream.(keys_), [sample_reference(key, D) for key in keys_])
     for (k, key) in enumerate(keys_)
         want = sample_reference(key, D)
         @test lines[("case", "$k")] == "status 0"
@@ -618,7 +1161,7 @@ end
                 hmc_dense_today=hamiltonian_monte_carlo(joint; dense..., momentum=zeros(D), uniform=.5),
                 mh=metropolis_hastings(density; position=POSITION, scale=.5, rng=random_stream(0)),
                 loop=truncated(random_stream(0)), coins=coins(random_stream(0)), addressed=addressed(random_stream(0)),
-                kept=kept(random_stream(0)))
+                kept=kept(random_stream(0)), map(first, ordered_steps())...)
             for (name, sampler) in pairs(sources)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
             end
@@ -646,6 +1189,10 @@ end
             for key in KEYS
                 values, slots = kept_reference(key, ITEMS)
                 push!(cases, join(("kept", key, values..., slots...), ' '))
+            end
+            for (name, (_, numbers)) in pairs(ordered_steps()), rng in CALL_STREAMS
+                want = numbers(rng)
+                push!(cases, join(("calls", name, rng.key, rng.counter, want.rng.counter, Base.front(Tuple(want))...), ' '))
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
             # Every kind of draw from compiled Julia, for a count of the bits that differ:

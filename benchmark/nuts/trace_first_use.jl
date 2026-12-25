@@ -5,7 +5,8 @@
 #
 # Cases: `jax_nuts` (the first JAX text of NUTS, as `examples/emit_nuts.jl` writes it),
 # `nuts` (a method, its program, its driver and one transition, as `startup_native.jl`
-# does), `warmup_text` (the JAX text of the warm-up module) and `selftest`.
+# does), `nuts_default` (the same with the target handed over as it is, which `transition!`
+# binds after 0.1.95), `warmup_text` (the JAX text of the warm-up module) and `selftest`.
 #
 # Type inference is timed per method instance with the compiler's own timers
 # (`Core.Compiler.Timings`, the mechanism of SnoopCompile's `@snoopi_deep`), native code
@@ -43,7 +44,11 @@ function gaussian!(g, q, control)
     g .= .-q
     -dot(q, q) / 2
 end
-function nuts()
+# `nuts` compiles the function into the transition, as `transition!` did with a function
+# up to 0.1.95; after 0.1.95 that takes `specialize_julia_oracle`. `nuts_default` hands the
+# function over as it is, which `transition!` binds after 0.1.95.
+nuts_default() = nuts(true)
+function nuts(default::Bool=false)
     d = 50
     binding = RKM.BlackBoxKernel(:eval; native=RKM.NativeBinding((q, c) -> (-dot(q, q) / 2, -q)),
         jax=RKM.JAXBinding("rkm_nuts", "value_gradient"))
@@ -55,7 +60,8 @@ function nuts()
     outputs = (:position, :logdensity, :gradient, :n_states, :diverged)
     program = RKM.resolve_method(method; valid=inputs, outputs)
     ws = RKM.prepare_julia(program, prototypes; gradient=:eval)
-    RKM.transition!(ws, map(n -> destination(prototypes[n]), outputs), gaussian!;
+    target = default || !isdefined(RKM, :specialize_julia_oracle) ? gaussian! : RKM.specialize_julia_oracle(gaussian!)
+    RKM.transition!(ws, map(n -> destination(prototypes[n]), outputs), target;
         inputs=map(n -> prototypes[n], inputs))[4]
 end
 
@@ -69,7 +75,7 @@ end
 
 selftest() = sum(sort!(collect(Iterators.map(x -> x^2 + 1 // 3, 1:10))))
 
-const CASES = (; jax_nuts, nuts, warmup_text, selftest)
+const CASES = (; jax_nuts, nuts, nuts_default, warmup_text, selftest)
 
 root_name(m::Module) = string(nameof(Base.moduleroot(m)))
 function owner(mi)
