@@ -605,7 +605,8 @@ end
     @test build(; data=:weights).data == [:weights]
     @test occursin("must be a source quantity", refusal(() -> build(; data=(:summary,))))
     @test occursin("each chain's own", refusal(() -> build(; data=(:verdict,))))
-    @test occursin("the method writes", refusal(() -> build(; data=(:clock,))))
+    @test occursin("the round writes clock, and data stays the same for a whole run",
+        refusal(() -> build(; data=(:clock,))))
     @test occursin("named once", refusal(() -> build(; data=(:weights, :weights))))
     @test occursin("is not `common` too", refusal(() -> build(; data=(:weights,), common=(:weights,))))
     # A module that reads the data says so, and one of a method without data has nothing new.
