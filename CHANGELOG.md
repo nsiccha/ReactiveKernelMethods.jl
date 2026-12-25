@@ -2937,6 +2937,25 @@ the write, and `var` is gone without a word. The same for a spread, as in
   tests assigns a name that is an input of a state which calls it. In the tests
   of 0.1.96 nine states have such an input, and none of them is a named tuple.
 
+### The manual page on code added to a sampler: what four texts of an observer meet
+
+The round of 0.1.96 ran texts of which no page said what they meet. The
+package builds and refuses what it did; the page now says it, and tests hold
+it.
+
+- **A field that the text only updates,** as `visited += 1` with no
+  `visited = 0`, is refused by `reactive_nuts_method`, `nuts_segment_method`
+  and `nuts_advance_method`, with `cannot infer sampler layout for visited`.
+- **`held = copy(z)` at a leaf gives the observer a phase point of its own.**
+  Its fields are named `held_position` and so on, and an entry can be asked
+  for one by its name.
+- **A copy of the `inverse_mass` of a low-rank metric is refused.** It is one
+  value with the metric's three parts, for which the build knows no shape.
+- **A function of Julia with two results, in a JAX module:** `divrem` is
+  written. For `sincos`, `jax_source` stops with ReactiveKernels 0.2.267, at
+  a call in the function's own code that has no translation. The error shows
+  the call of `sincos`. No test holds the second.
+
 ### NUTS refuses a depth limit of 0
 
 - **Breaking: `max_depth = 0` is refused** by `reactive_nuts_state`,
