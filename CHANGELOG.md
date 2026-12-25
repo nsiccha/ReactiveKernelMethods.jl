@@ -1695,6 +1695,34 @@ this file. An entry that breaks something a dependant relies on says
     `warmuphmc_method`, which has one key. `ExportBundle.template` gives the
     builder a second key now; the runner overwrites both, so no fit draws
     other numbers.
+- **Breaking, and fixed: Python's builder is given the target's value and
+  gradient at the start of a dense chain.** The first transition of a chain
+  of `fixed_dense_method` takes both from the state.
+  `rkm_warmuphmc.warmuphmc_state` does not hold the target, left both at
+  zero, and said nothing: the chain that the manual's call built took its
+  first step from a density of 0 and a gradient of zeros, and after one round
+  52 of its 97 carried values differed from those of the chain that Julia's
+  `fixed_dense_state` starts with the same keys. The builder now takes
+  `logdensity` and `gradient` and refuses a dense chain without them, with
+  either kind of key. Write
+
+  ```python
+  logdensity, gradient = value_and_gradient(position, control)
+  state = warmuphmc_state(module, spec, key=17, sampling_key=rkm_warmuphmc.stream_fold(17, 0),
+      logdensity=logdensity, gradient=gradient, ...)
+  ```
+
+  where `value_and_gradient` is the function that the module was bound with.
+  A caller who wrote both into the state afterwards now gives the builder
+  both as well.
+  - **What is not affected:** the fits of `rkm_fits`, whose runner writes
+    the target's value and gradient at every chain's own start into its
+    state. `ExportBundle.template` gives the builder zeros for both, which
+    the runner overwrites. A chain of `warmuphmc_method` evaluates the target
+    before its first transition, and the builder refuses the two for it.
+  - `test/warmup_draws.py` gives the builder both for the dense chain, whose
+    six rounds in JAX then agree with the interpreter's, and holds the
+    refusals.
 - **Fixed: Python takes a stream's key by its bits, as Julia does.**
   `rkm_warmuphmc.stream_key`, and with it `warmuphmc_state` and
   `stream_fold`, takes any integer by its low 64 bits: `2**64 - 1` is the

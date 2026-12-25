@@ -209,9 +209,11 @@ class ExportBundle(_ExportedModel):
             log_densities=(segment_draws,), trace_divergent=(segment_draws,))
         spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e
                 for e in self.metadata["state_spec"]]
-        # The runner writes each chain's own two keys over these.
+        # The runner writes each chain's own two keys over these, and the
+        # target's value and gradient at the chain's own start over the zeros.
         state = warmuphmc_state(self.module, spec, key=jax.random.key(0), sampling_key=jax.random.key(1),
-            position=np.zeros(d, self.dtype), inverse_mass=np.eye(d, dtype=self.dtype), dtype=self.dtype)
+            position=np.zeros(d, self.dtype), inverse_mass=np.eye(d, dtype=self.dtype),
+            logdensity=np.zeros((), self.dtype), gradient=np.zeros(d, self.dtype), dtype=self.dtype)
         settings = dict(segment_length=segment_draws, warmup=self.settings["warmup"],
             n_draws=self.settings["draws"], max_depth=depth,
             target_acceptance=jnp.asarray(self.settings["target_acceptance"], self.dtype))
