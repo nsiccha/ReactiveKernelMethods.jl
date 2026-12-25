@@ -112,7 +112,7 @@ bits = key % 2**64
 typed = jax.random.wrap_key_data(jnp.asarray(np.array([bits >> 32, bits & 0xFFFFFFFF], dtype=np.uint32)), impl="threefry2x32")
 ```
 
-`test/random_draws.jl` gives the `hmc` module two such streams and holds each step to compiled Julia's: the decision exactly, the position and the logarithm of the acceptance probability to `Float32` rounding. A stream whose key fits in 32 bits is given as a 32-bit integer there, as before. Up to 0.1.96 a 32-bit module refused a typed key: "ValueError: Cannot convert_element_type from key<fry> to int32". The step that reads the key out of the stream draws nothing, and ReactiveKernels hands a typed key on in such a step from its 0.2.345.
+`test/random_draws.jl` gives the `hmc` module two such streams and holds each step to compiled Julia's: the decision exactly, the position and the logarithm of the acceptance probability to `Float32` rounding. The stream that the step returns has to be the one it was given: its key as a typed key of the same two words, and its counter the one that compiled Julia returns. A stream whose key fits in 32 bits is given as a 32-bit integer there, as before. Up to 0.1.96 a 32-bit module refused a typed key: "ValueError: Cannot convert_element_type from key<fry> to int32". The step that reads the key out of the stream draws nothing, and ReactiveKernels hands a typed key on in such a step from its 0.2.345.
 
 ## Limits
 

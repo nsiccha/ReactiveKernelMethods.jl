@@ -1325,12 +1325,16 @@ end
                     push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
                 end
                 # The stream of a transition, which the page advises for a
-                # chain. Its key is a fold and so beyond 32 bits.
+                # chain. Its key is a fold and so beyond 32 bits. A row has
+                # the counter of the stream that the step returns, too: the
+                # module has to return the key it was given and that counter.
                 name === :hmc || continue
                 for (seed, transition) in TRANSITION_STREAMS
                     stream = random_stream(seed, transition, 0)
                     out = transition!(prepared; rng=stream)
-                    push!(typed, join((name, stream.key, out.accepted, out.log_acceptance, out.position...), ' '))
+                    @test out.rng == random_stream(stream.key, D + 1)
+                    push!(typed, join((name, stream.key, out.rng.counter, out.accepted, out.log_acceptance,
+                        out.position...), ' '))
                 end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
@@ -1345,9 +1349,11 @@ end
             # gave for such streams against compiled Julia, and where JAX
             # refused the key, JAX's words with the statements of the module.
             # The answer is printed whatever it is, and the module has to
-            # agree for every stream. The step that reads the key out of the
-            # stream draws nothing, and ReactiveKernels hands a typed key on
-            # in such a step from 0.2.345.
+            # agree for every stream, in what the step computes and in the
+            # stream that it returns. The step that reads the key out of the
+            # stream draws nothing, and neither does the one that joins the
+            # stream again. ReactiveKernels hands a typed key on in such a
+            # step from 0.2.345.
             file = joinpath(dir, "typed_keys_answer.txt")
             answer = isfile(file) ? read(file, String) : "no answer"
             println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)

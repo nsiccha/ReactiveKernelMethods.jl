@@ -132,7 +132,9 @@ this file. An entry that breaks something a dependant relies on says
   - `test/random_draws.jl` gives the `hmc` module two such streams and asks,
     without `broken=`, that each step agrees with compiled Julia: the
     decision exactly, the position and the logarithm of the acceptance
-    probability to `Float32` rounding.
+    probability to `Float32` rounding. The stream that the step returns has
+    to be the one it was given, its key as a typed key of the same two
+    words, moved on to compiled Julia's counter.
   - By ReactiveKernels' account of 0.2.345, not run here: a `Float32` module
     no longer refuses a typed key where it enters as an argument that a
     kernel declares `Int64`. A key given by mistake in the place of a count
