@@ -6973,6 +6973,25 @@ end
         u = u + 1
     end
 end
+# The same two lines in updates that only read the fields of `r`: the state holds it as one value.
+@kernel takes_apart_read(r, u, v, low, high, rest) = begin
+    of_one!() = begin
+        s = (; y=10 * u, x=10 * v)
+        pair = (; s, last=v)
+        r, rest = pair
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    of_one_inside!() = begin
+        s = (; y=10 * u, x=10 * v)
+        pair = (; s, last=v)
+        lead, (r, rest) = u, pair
+        low = r.x + lead
+        high = r.y
+        u = u + 1
+    end
+end
 # One call of a function of Julia gives two names their values, in a method that copies a named tuple and in one whose
 # loop can end early. The build follows the paths through both.
 @kernel splits_on_paths(k, r, seen) = begin
@@ -11368,6 +11387,9 @@ end
 
 @testset "a line that takes a value apart gives a named tuple by the names of its fields" begin
     S = UpdateSyntax
+    # Which inputs the state holds by their fields. The `_` of two lines in `drops!` is no name that ties them.
+    @test getfield(S.takes_apart, :unpacked) == (:r,)
+    @test getfield(S.takes_apart_read, :unpacked) == ()
     outputs = (:u, :low, :high, :rest)
     build(update) = compile_state_transition(S.takes_apart, update,
         (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0); outputs)
@@ -11387,6 +11409,14 @@ end
     @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
     @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!, :by_part!)
         @test calls(update) == expected
+    end
+    # Up to 0.1.96 the build stopped at both lines where the state holds `r` as one value. The value that comes back has
+    # the fields in the order in which the caller gave them.
+    read_alone(u, _...) = (u + 1, 30.0 + u, 10 * u, 3.0, (; x=30.0, y=10 * u))
+    @testset "$update, with `r` as one value" for update in (:of_one!, :of_one_inside!)
+        @test two_calls(S.takes_apart_read, update,
+            (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0), (outputs..., :r)) == two_plain_calls(read_alone, 2.0) ==
+            ((3.0, 32.0, 20.0, 3.0, (; x=30.0, y=20.0)), (4.0, 33.0, 30.0, 3.0, (; x=30.0, y=30.0)))
     end
     function swaps(u, _...)
         q, r = (; y=10 * u, x=10 * 3.0), (; x=u, y=3.0)

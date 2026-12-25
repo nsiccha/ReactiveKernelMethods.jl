@@ -15,6 +15,7 @@ scheduled program: 187 instructions
       candidate_position, candidate_momentum, candidate_logdensity, candidate_gradient,
       candidate_energy, num_joined, path_first, path_last, path_rho, pending_first, pending_last,
       pending_rho
+  holds at entry: max_depth in 1:62
   call sites: key 1, forward 3, subtree_key 3, choice_key 3, signed_step 3, (momentum0, tree_key) 1,
       velocity 3, energy 2, weight 2, sum_log_accept 2, half_size 2, momentum 2, position 1,
       eval() 1, gradient 1, n_states 1, logdensity 1, energy_error 2, unusable 1, log_accept 1,

@@ -23,7 +23,8 @@ Base.@nospecializeinfer Quantity(name::Symbol, @nospecialize(deps), @nospecializ
 # example is right for every value that decides it the same way. The method
 # keeps each such test as it held at the example, and every way of running the
 # method tests it on what it is given (`_check_entry`, `_entry_check`,
-# `_entry_python`).
+# `_entry_python`). A builder can add the range of a number that its method is
+# right for (`_EntryRange`), and that is tested in the same places.
 
 # A value of an entry: the entry `name`, or the field `fields` of the named
 # tuple or tuple it holds. `places` are the positions of those fields, for a
@@ -69,7 +70,13 @@ struct _EntryKind
     type::Type
     of::Symbol
 end
-const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind}
+# The value is an integer in `range`. The build decided nothing by it: the
+# builder of the method says so, as that of NUTS does of the depth limit.
+struct _EntryRange
+    value::_EntryPath
+    range::UnitRange{Int}
+end
+const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind,_EntryRange}
 
 _entry_text(a::_EntryPath) = string(a.name, (f isa Symbol ? ".$f" : "[$f]" for f in a.fields)...)
 _entry_text(x::Int) = string(x)
@@ -82,6 +89,7 @@ function _entry_text(c::_EntryType)
     c.holds ? "$x isa $(c.type)" : "!($x isa $(c.type))"
 end
 _entry_text(c::_EntryKind) = string("typeof(", _entry_text(c.value), ") == ", c.type)
+_entry_text(c::_EntryRange) = string(_entry_text(c.value), " in ", c.range)
 
 const _ENTRY_ADVICE = "build the method with an example of the sizes it runs at"
 const _ENTRY_TYPE_ADVICE = "build the method with an example of what it runs on (`nothing` or a value, and its type)"
@@ -96,9 +104,16 @@ _entry_message(c::_EntryType) = "this method was built for $(_entry_text(c)), wh
     _ENTRY_TYPE_ADVICE
 _entry_message(c::_EntryKind) = "this method was built for $(_entry_text(c)): the type of $(c.of), which the method " *
     "computes, decided a branch when it was built; " * _ENTRY_TYPE_ADVICE
-# A size that does not fit is a `DimensionMismatch`, a value of another kind an `ArgumentError`.
+_entry_message(c::_EntryRange) = "$(_entry_text(c.value)) must be in $(c.range)"
+# A size that does not fit is a `DimensionMismatch`, a value of another kind or out of its range an `ArgumentError`.
 _entry_error(::Union{_EntryComparison,_EntryShape}) = DimensionMismatch
-_entry_error(::Union{_EntryType,_EntryKind}) = ArgumentError
+_entry_error(::Union{_EntryType,_EntryKind,_EntryRange}) = ArgumentError
+# Why a program takes the entry `name` as an input though it may read it nowhere.
+function _entry_reason(conditions, name::Symbol)
+    ranged = any(c -> c isa _EntryRange && c.value.name === name, conditions)
+    ranged ? "the method asks at entry whether $name is in its range" :
+        "a size or the type of $name decided a branch when the method was built"
+end
 
 # On values: `get(name)` gives the value of an entry. A record that does not
 # hold the field gives `_EntryMissing()`, with which no condition holds.
@@ -125,6 +140,7 @@ end
 _entry_holds(c::_EntryShape, get) = (x = _entry_value(c.array, get); x isa AbstractArray && size(x) == c.size)
 _entry_holds(c::_EntryType, get) = (x = _entry_value(c.value, get); !(x isa _EntryMissing) && (x isa c.type) == c.holds)
 _entry_holds(c::_EntryKind, get) = typeof(_entry_value(c.value, get)) === c.type
+_entry_holds(c::_EntryRange, get) = (x = _entry_value(c.value, get); x isa Integer && x in c.range)
 function _check_entry(conditions, get)
     for c in conditions
         _entry_holds(c, get) || throw(_entry_error(c)(_entry_message(c)))
@@ -142,6 +158,7 @@ _entry_expr(c::_EntryComparison, access) = Expr(:call, c.op, _entry_expr(c.left,
 _entry_expr(c::_EntryShape, access) = :(size($(_entry_expr(c.array, access))) == $(c.size))
 _entry_expr(c::_EntryType, access) = :(($(_entry_expr(c.value, access)) isa $(c.type)) == $(c.holds))
 _entry_expr(c::_EntryKind, access) = :(typeof($(_entry_expr(c.value, access))) === $(c.type))
+_entry_expr(c::_EntryRange, access) = :($(_entry_expr(c.value, access)) in $(first(c.range)):$(last(c.range)))
 _entry_check(c::_EntryCondition, access) =
     :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
 

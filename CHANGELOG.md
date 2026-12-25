@@ -98,15 +98,28 @@ In the warm-up:
 - **`warmuphmc_carried` lists more names** for a method with an observer, a
   layer or a step-size rule of the caller's that notes a value which no round
   reads. The emitted JAX module and a chain's state in it grow with the list.
+- **With a `stepsize_adaptation_limit` of 0 or 1, `warmuphmc_method` gives
+  other draws:** such a chain samples with a step size that passed its
+  search, and searches again after each restart.
 
 In NUTS:
 
 - **A depth limit of 0 is refused** among the prototypes with which a method is
-  built, also where they only fix types, and by the C++ and JAX entries. A call
-  of a prepared transition or segment is not asked.
+  built, also where they only fix types, by the C++ and JAX entries, and where a
+  call gives it or a state holds it.
 - **Low-rank `metric_directions` that are not orthonormal are refused** among
   these prototypes too, and by the C++ entries of a segment and of a search. A
   column that is not used is zero, as before.
+
+In Metropolis, Hamiltonian Monte Carlo, its Riemannian form and the exchange
+between two chains:
+
+- **A proposal whose log density is NaN or `Inf` is refused, and every other
+  one is taken with probability min(1, exp(log ratio)).** Only a run that met a
+  log density of NaN, `Inf` or `-Inf` gives other draws.
+- **A start whose log density is NaN or `Inf` is refused,** and by the two
+  Hamiltonian samplers a start whose gradient is not finite. A chain never left
+  such a start.
 
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
@@ -480,7 +493,9 @@ What each of the last eleven of the same list meets is counted in its section.
 
 - **Breaking, and a result differs from 0.1.96: `r, c = pair` and
   `a, (r, c) = p, (s, q)` in an update copy a named tuple by the names of its
-  fields.** They copied it by the order of the fields, without a word:
+  fields.** Where the state holds `r` by its fields, they copied it by the
+  order of the fields, without a word. It does so where an update writes a
+  field of `r`, as here, or gives `r` a named tuple in another line:
 
   ```julia
   swap_fields!() = begin
@@ -492,11 +507,16 @@ What each of the last eleven of the same list meets is counted in its section.
   end
   ```
 
-  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of such
-  a line has run. The fault stood since 0.1.85, the first version in which an
+  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of this
+  update has run. The fault stood since 0.1.85, the first version in which an
   update can hold a named tuple.
+  - **Where the updates only read the fields of `r`, both lines stopped the
+    build.** A run of 0.1.96 gave a `TypeError` for `r, c = pair` and a
+    `DimensionMismatch` for `a, (r, c) = p, (s, q)`, and neither names the
+    line. Both are built now.
   - **What was right:** `a, r = p, s`, where each name has its value beside
-    it, and every line where the fields stand in the same order on both sides.
+    it, and, with `r` held by its fields, every line where the fields stand in
+    the same order on both sides.
   - **Newly refused:** a line in which a name does not find one value, as
     `r, c = three` where the name `three` has three numbers. They went into
     `r.x`, `r.y` and `c` in a row. The words say to write a line for each
@@ -515,13 +535,21 @@ What each of the last eleven of the same list meets is counted in its section.
 - **Each `_` in a tuple inside a tuple has a name of its own,** as in
   `a, _ = f(x)`. In `a, (_, c) = p, (s, q)` the value was kept under the name
   `_`, one for all such lines of an update.
+- **Fixed: a value that a line drops ties no two names.** A state holds an
+  input by its fields where a line between names ties it to a named tuple, and
+  `_` counted as such a name. With `_, b = s, u` and `_, c = p, v` in one
+  state, where `s` is a named tuple, the input `p` was held by its fields too,
+  so a line `p = f(x)` elsewhere in the state met the refusal of the next
+  point. By reading, 0.1.96 held `p` so as well. One text of this package has
+  such lines, in the tests, and `r` is its one input with a named tuple.
 - **A call or an expression for a named tuple is refused,** by the rule that
   such a name takes no one value (see "A name that holds a named tuple takes
   no one value"): `r, c = f(x)`, `a, r = p + 1, s`, and `r = f(x)` of a
   function that does not name its results, where the state holds `r` with the
   fields `x` and `y`. A kernel with the results `x` and `y` still gives them
-  to `r` by their names. What the three lines did in 0.1.96 is read in its
-  source, except for `r = f(x)`, which has a run in that section.
+  to `r` by their names. What `r, c = f(x)` did in 0.1.96 is read in its
+  source. `r = f(x)` has a run in that section, and `a, r = p + 1, s` one of
+  25 December 2026.
   - **In a method that copies a named tuple, or has a loop that can end
     early, the build stopped,** with a `BoundsError` that names no line. The
     points below are of the other methods.
@@ -532,7 +560,8 @@ What each of the last eleven of the same list meets is counted in its section.
   - `r = f(x)`, where `f` returns a named tuple, stopped in Julia when the
     update ran, in any order of the fields. Generated C++ took the fields by
     their order.
-  - `a, r = p + 1, s` stopped too: the line has two values for three places.
+  - `a, r = p + 1, s` stopped the build, with a `TypeError` that names no
+    line.
   - What to write: `made = f(x)`, and then `r = (; x=made.x, y=made.y)`, or
     a line for each field, as `r.x = made.x`.
   - **Met:** no text outside the tests, and none of the 74 of PreWarmupHMC.
@@ -780,7 +809,7 @@ What each of the last eleven of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1454 texts in `src`, `ext` and `test`
+    without it, and for each of the 1455 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1285,6 +1314,56 @@ each with what to write. No default of a keyword changes.
   Five scripts beside it say where the round's trace and compile time is
   (`warmup_round_branches.py`, `warmup_round_parts.py`,
   `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
+
+### A chain whose step size nothing adapts samples with one that passed its search
+
+- **Breaking: with a `stepsize_adaptation_limit` of 0 or 1, `warmuphmc_method`
+  gives other draws.** Neither limit adapts a step size. Up to 0.1.96 such a
+  chain sampled at a step size of 1, with 1 from its second transition on and
+  with 0 from its first restart on, which the entry of 0.1.96 names as a
+  fault. It now samples with a step size that passed the test of its search:
+  the search's result where it halved, and half of it where it doubled, since
+  a doubling search ends at the first step size to fail. This is WarmupHMC's
+  rule from 0.3.61. Nothing is to change in a call.
+- **A limit of 2 or more runs as before.** Every changed line takes its former
+  value there.
+- **Such a chain searches again after each restart,** at the point where it is
+  and under the metric of the restart. The search runs at the start of the
+  chain's next round. Until then the chain evaluates nothing, and its `phase`
+  is 2 (`"initializing"`), which only a new chain had: a caller that read
+  `phase == 2` as a chain without a transition reads `transitions == 0`.
+- **What a result says at these limits.** `initial_step`, the runner's
+  `initial_step_size`, is the step size that the latest search gave. The
+  trials of a search are no evaluations of the chain's count, after a restart
+  as for a new chain. A search that does not cross the threshold within
+  `max_search_iterations` trials ends the chain as `"exhausted"`.
+- **The random numbers at these limits.** Each search draws one momentum under
+  a number of its own, between those of the transitions: a transition or a
+  search takes the number `transitions + restarts`. So a chain draws other
+  numbers than in 0.1.96 from its first restart on. The tapes of
+  `warmuphmc_randomness(:replay)` need a row for every search:
+  `warmuphmc_replay_tapes` takes the number of transitions plus the number of
+  restarts.
+- **The step sizes that the judgment of collapsed step sizes compares** are
+  those of the chain's last two window ends, as before. The step size of a
+  window end with a restart is the one of the search after it, as WarmupHMC
+  publishes it, so at these limits the two move up when that search has run.
+  In the judgment between the round of the restart and the round of the search
+  the chain shows the two of before. A chain that is left out there does not
+  search and stays at `phase` 2.
+- **The point at a chain's start comes once at these limits too.** The warm-up
+  calls `observe_chain_start!` after the chain's first search, and not after
+  the search that follows a restart: there `restarts` is above zero.
+- Differences from WarmupHMC: its restart searches before the window's end is
+  reported, and here the search waits for the next round. WarmupHMC also
+  divides the step size of such a search by two for each halving that its
+  health gates recorded, and this package has no such halvings.
+- `test/warmuphmc_inputs.jl` holds, for both limits and for a search that
+  doubles and one that halves, that the step size after each of three
+  restarts passes the test of one leapfrog step and that twice it fails,
+  what the chain shows of its last two window ends before and after each
+  search, and that an observer at the chain's start is called once, with the
+  position that the chain started from.
 
 ### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
 
@@ -1906,8 +1985,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1539 texts under `@kernel` in this repository, with
-2022 methods of states and 260 free updates. Outside the tests these are
+Julia's parser finds 1540 texts under `@kernel` in this repository, with
+2024 methods of states and 260 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2926,12 +3005,33 @@ it.
   - The examples from which a kernel or a C++ source is built only fix types,
     and a limit of 0 among them is refused too. This is the one class of texts
     that ran right and is refused.
-  - Not asked, as before: the inputs of a call of a prepared transition or
-    segment, and `assign!(state, :max_depth, 0)`. Both still give `NaN`.
+  - **Each call asks the limit too,** of a method of `reactive_nuts_method`,
+    `nuts_segment_method` or `nuts_advance_method`: `run!` on a state, also
+    after `assign!(state, :max_depth, 0)`, `run_resolved`, `transition!` of a
+    prepared program, the emitted JAX module and `resolved_kernel`. They refuse
+    it with the same words before the first step. `program_text` prints
+    `holds at entry: max_depth in 1:62`. A resolve of such a method needs an
+    entry value of `max_depth`, also for outputs that do not depend on it.
+  - JAX asks a limit that it knows while it traces, also a `jnp` array that the
+    traced function holds. The transition took such an array before, and
+    `pack_inputs`, which stopped with a `TracerBoolConversionError`, takes it
+    now too. A limit among the arguments of `jax.jit(module.transition)` is not
+    asked, and 0 gives `NaN` there as before. `pack_inputs` takes no such
+    limit, as before: the sizes of its arrays follow it.
+  - Not asked: a `max_depth` that `assign!` puts into the state of one of the
+    two warm-ups. Their constructors ask it.
+  - **Met at a call:** one text, a test of this package that ran a transition
+    with a limit of 0. No text of its examples or benchmarks gives such a limit,
+    and PreWarmupHMC gives none.
   - What to change: a depth limit of at least 1. A chain that is not to move
     needs no transition.
   - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
-    step-size search, which has no tree.
+    step-size search, which has no tree. Its refusal says so: "max_depth must be
+    in 0:62, and 0 draws the momentum of a step-size search alone".
+  - Tests: `test/nuts_reference.jl`, "a depth limit of 0 is refused, and 1 is
+    not" and "a depth limit out of range is refused at a call",
+    `test/reactive_nuts.jl`, and `test/resolve_method.jl`, "a number out of the
+    range that its method has is refused at entry".
 
 ### Low-rank directions have to be orthonormal
 
@@ -2987,7 +3087,9 @@ it.
   - **A builder that takes examples,** as `reactive_nuts_method`, refuses an
     observer that defines the point: there the loop over transitions is the
     caller's.
-  - A chain without a listener there has the program that it had.
+  - A chain without a listener there calls nothing at the point. On the
+    warm-up the comparison that finds the first search, `restarts == 0`, stays
+    in the program.
 - **The manual page on code added to a sampler** lists `epoch_transitions` and
   `restarts` among the names that a header may take on the warm-up. They were
   offered since observers came, and only the part on step-size rules said so.
@@ -3173,6 +3275,104 @@ statements was run alone, on these texts. No method of either version was
 built for this entry. The same part, before and after the change, gives the
 same statements for the 2,345 methods and free updates that the package, its
 tests, its examples and its pages had before it.
+
+### One rule for the acceptance of a proposal
+
+- **Breaking: `metropolis_hastings`, `hamiltonian_monte_carlo`,
+  `riemannian_hmc` and `replica_exchange_pair` take a proposal by one rule.** A
+  proposal whose log density is NaN or `Inf` is refused. Every other one is
+  taken with probability min(1, exp(log ratio)). Up to 0.1.96 there were three
+  rules, one of them for both Hamiltonian samplers. Only a run that met such a
+  point gives other draws: where every log density of a run and the kinetic
+  energy at each start are finite, the new rule gives the same
+  `log_acceptance` and the same decision. What the sources of 0.1.96 asked, as
+  read and not run:
+  - `metropolis_hastings` asked only whether the log ratio is NaN. A proposal
+    at `Inf` has the ratio `Inf` and was taken, and from there no ratio is
+    above `-Inf`.
+  - `replica_exchange_pair` asked nothing but the ratio. A left chain at
+    temperature 0 samples the prior and can stand at a log likelihood of
+    `Inf`. The ratio is `Inf` there, so the right chain was given the
+    position.
+  - `hamiltonian_monte_carlo` and `riemannian_hmc` asked for a finite change of
+    the energy, which no proposal has from a start at `-Inf`.
+    `hamiltonian_monte_carlo` leaves such a start now with the first trajectory
+    that ends at a finite log density, as `metropolis_hastings` does. The
+    `energy_error` of that step is `-Inf`, so the runner of
+    `ReplicaExchangeBundle` counts it as a divergence, as it counted every step
+    from such a start.
+  - `riemannian_hmc` leaves a start at `-Inf` with the first trajectory whose
+    solves all converge and whose positions all have a finite log density. The
+    reversal check is not asked there: the way back stops where it meets `-Inf`
+    again, and leaves `reverse_converged` and `reversible` at `false`.
+- **Breaking: a start whose log density is NaN or `Inf` is refused.** By its
+  source, 0.1.96 took such a start in all four and said nothing, and the first
+  three could take no proposal from it. A start at `-Inf` is taken.
+  - A given log density is refused where the sampler is built and at a call,
+    under the name of the argument and with its value: "`cached_logdensity` is
+    NaN, and a chain never leaves a start whose log density is NaN or Inf; give
+    another `position`". A `cached` pair and the `logdensity` of a call are
+    asked in the same way.
+  - A build never evaluates the target, so without a given value the start is
+    refused where the method runs, before its first step: "the log density at
+    `position` is NaN or Inf, and a chain never leaves such a start; give
+    another `position`". It is an `ArgumentError` in Julia, and the JAX module
+    raises it as its runtime checks do. The C++ function of
+    `metropolis_hastings`, `hamiltonian_monte_carlo` or `replica_exchange_pair`
+    returns the status 1 and no message. In a batch of chains in JAX one such
+    start ends the call for every chain.
+  - `metropolis_hastings` reads the log density of its start for a proposal
+    inside the support alone, and refuses the start at the first such proposal.
+  - `replica_exchange_pair` names `left` or `right`. It does not ask `left` at
+    `beta_left = 0`.
+  - **Met:** no text of this package, of its examples or of its benchmarks
+    starts one of the four at such a point, and PreWarmupHMC uses none of the
+    four.
+  - What to change: give a start at which the target is finite or `-Inf`.
+- **Breaking: `hamiltonian_monte_carlo` and `riemannian_hmc` refuse a start
+  whose gradient is not finite,** also where its log density is. One entry at
+  NaN or infinite makes the momentum so with the first half kick, and it is
+  never finite again. By its source, 0.1.96 refused every proposal from such a
+  start and said nothing. Only a run that met such a start is touched. A
+  trajectory that ends at such a point is refused, as before, so a chain that
+  one of the two moves alone does not get there.
+  - A given gradient is refused where the sampler is built and at a call, under
+    its name and with the entry: "`gradient` is not finite: its entry 2 is NaN,
+    and a chain never leaves such a start; give another `position`". Without
+    one the start is refused where the method runs: "the gradient at `position`
+    is not finite, ...". In C++ that is the status 1, as above.
+  - An exchange can put a chain at such a point: it asks the log likelihood and
+    not its gradient, and the chain at temperature 0 goes where the prior does.
+    `ReplicaExchangeBundle` goes on there: the chain sits out its local step,
+    which counts as a divergence, as it did, until an exchange takes the point
+    away. No draw of a run whose gradients are all finite is touched. An
+    exchange that refused such a point would keep the colder chains out of a
+    region that has probability. With `replica_exchange_pair` in a loop of your
+    own, do the same.
+  - The quorum's limit on divergences is as before: a cold chain with
+    divergences at more than a tenth of its draws is not admitted, and a fit
+    with too few admitted chains is `quorum_failed`, while the other fits of
+    the batch go on. A step that would take the chain to such a point counts
+    too, so their share is larger than the share of the posterior there. If
+    your posterior has such a region, raise the limit;
+    `thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+  - **Met:** by reading, no start that this package, its examples or its
+    benchmarks give, and PreWarmupHMC uses neither of the two.
+  - What to change: give a start at which the gradient is finite too.
+- **`ReplicaExchangeBundle` reads a log likelihood of NaN or `Inf` as `-Inf` in
+  an exchange.** An exchange gives no chain such a point, but a centring map
+  can round the point that it gave across the edge of the likelihood's support.
+  The refusal of `replica_exchange_pair` would then end the batch. Now the
+  chain hands the point on towards temperature 0 with the next exchange.
+- Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
+  and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
+  same table on JAX in `test/standard_mh_hmc.py`, "a start with a gradient that
+  is not finite is refused", `test/standard_rmhmc.jl`, `check_unusable_points`
+  in `test/replica_exchange.py`, "the example's step and
+  the package's treat a start alike, also one that a chain cannot leave" in
+  `test/random_draws.jl`, whose example has the shared rule now, and
+  `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of
+  NaN or Inf".
 
 ## 0.1.96
 

@@ -3984,7 +3984,8 @@ function _state_records(bodies, inputs)
             values = Meta.isexpr(v,:tuple) && !_is_record(v) ? v.args : Any[v]
             return length(t.args) == length(values) && foreach(link,t.args,values)
         end
-        t isa Symbol || return
+        # `_` drops a value and is no name that two lines share.
+        t isa Symbol && t !== :_ || return
         _is_copy(v) && (v = last(v.args))
         _is_record(v) && push!(names,t)
         v isa Symbol && push!(links,t => v)
