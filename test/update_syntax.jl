@@ -5846,7 +5846,10 @@ end
         (:(shifted.(tick!(); by=n, scale=1.0)), :(shifted.(by=n, tick!(), scale=1.0)), 12.0),
         (:(shifted.(1.0; by=n, scale=tick!())), :(shifted.(1.0, by=n, scale=tick!())), 11.0),
         (:(shifted(n, scale=2.0)), nothing, 6.0),
-        (:(sum(shifted.(shifted.(v, scale=2.0); scale=3.0))), nothing, 18.0))
+        (:(sum(shifted.(shifted.(v, scale=2.0); scale=3.0))), nothing, 18.0),
+        # The build can also read this one with `sum(...)` as an equation of its own, which it does where `sum` is a
+        # function of `bindings`.
+        (:(shifted.(sum(shifted.(v, scale=2.0)); scale=3.0)), nothing, 18.0))
     text(call) = quote
         tick!() = begin
             n += 1
@@ -5869,6 +5872,24 @@ end
     s = Base.invokelatest(compile_state_transition, state, :read_it!, (; n=3.0, v=[1.0, 2.0], x=0.0); outputs=(:x,))
     @test only(values(Base.invokelatest(run!, s))) == expected
     @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == expected
+end
+
+# A function of `bindings` is called by an equation of its own, so its call is taken out of the dotted call with the
+# `;`, and the dotted call in its argument is no longer one that ReactiveKernels leaves to Julia. That `given` is such
+# a function is known where the method is built, so the text is refused there. With the `;` it is built.
+@testset "a dotted call with a keyword written with a comma, in the call of a function of `bindings`" begin
+    state = Core.eval(UpdateSyntax, :(@kernel dotted_in_bound(v, x) = begin
+        with_comma!() = begin
+            x = shifted.(given(shifted.(v, scale=2.0)); scale=3.0)
+        end
+        with_semicolon!() = begin
+            x = shifted.(given(shifted.(v; scale=2.0)); scale=3.0)
+        end
+    end))
+    built(update) = Base.invokelatest(compile_state_transition, state, update, (; v=[1.0, 2.0], x=0.0);
+        bindings=(; given=sum), outputs=(:x,))
+    @test_throws "the dotted call `shifted.(...)` is given the keyword `scale` without a `;`" built(:with_comma!)
+    @test only(values(Base.invokelatest(run!, built(:with_semicolon!)))) == 18.0
 end
 
 # What the syntax pass writes for a call of a Julia function that has a keyword written with a comma, without the

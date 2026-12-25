@@ -1571,9 +1571,18 @@ end
 _kernel_no_keywords(name) = throw(ArgumentError(
     "$name is a function given in `bindings`, which takes its arguments by position; write them without keywords"))
 
+_kernel_refused(words) = throw(ArgumentError(words))
+
 function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said)
     scope = gensym(:operands)
-    instructions = [_kr_assign_leaf(n,v,scope,line,caller,derived,said) for (n,v) in eqs]
+    instructions = Any[]
+    for (n,v) in eqs
+        # The statement as it is written holds no dotted call that is refused (`_src_math`). A call that was taken out
+        # of a dotted call with a `;` can hold one, and is refused only where the build takes this reading.
+        refused = _src_dotted_keywords(v)
+        push!(instructions,isnothing(refused) ? _kr_assign_leaf(n,v,scope,line,caller,derived,said) :
+            _kr_call(:_kernel_refused,refused))
+    end
     push!(instructions,_kr_assign_leaf(lhs,rhs,scope,line,caller,derived,said))
     _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,instructions...)),env,
         QuoteNode(Tuple(first.(eqs))),QuoteNode(Tuple(callees)))

@@ -161,8 +161,13 @@ this file. An entry that breaks something a dependant relies on says
   in Julia. 0.1.96 built such a text, and its run stopped at a `MethodError`
   that named nothing of it: ReactiveKernels writes a dotted call as a call of
   a function of its own, which takes no keywords.
+  - The whole state is refused, also where the call stands in a method or in
+    a branch that is never run. 0.1.96 built the other methods of such a
+    state.
   - A dotted call that has something after its `;` is built, with all that
-    stands in it: ReactiveKernels leaves it to Julia.
+    stands in it: ReactiveKernels leaves it to Julia. One exception is
+    refused where the method is built: `f.(g(f.(x, a=1)); a=2)` with `g` a
+    function of `bindings`, whose call is an equation of its own.
   - A kernel without methods is handed to ReactiveKernels as it is written,
     so nothing is refused there.
   - No text of the package or of PreWarmupHMC has the form, by Julia's
