@@ -1564,6 +1564,11 @@ end
             form in both_forms(calls(turned, example; state=doubles_result, outputs=(:doubled,)))
         @test only(values(form())) == [2.0 4.0 6.0]
     end
+    # The transpose of a matrix is a matrix, also where it has one row: its product with a vector is a vector of one
+    # entry. A low-rank factor with one column is such a matrix, and the size of the transpose does not tell the two apart.
+    column = Dict{Symbol,Any}(:U => zeros(3, 1), :z => zeros(3), :q => zeros(3))
+    @test drawn_shape(R._layout_expr(:(transpose(U) * z), column, @__MODULE__)) == (Float64, (1,))
+    @test R._layout_expr(:(-transpose(q) * q / 2), column, @__MODULE__) === 0.0
     # What has one shape for both is built, and so is `dot`.
     built = compile_state_transition(uses_named_row, :go!, (; x, y, A); outputs=(:scaled, :through, :total, :inner))
     scaled, through, total, inner = values(run!(built))

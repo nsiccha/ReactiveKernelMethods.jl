@@ -25,6 +25,9 @@ this file. An entry that breaks something a dependant relies on says
     such a product that starts as an array of one entry, as in
     `e = zeros(1)`, or has one for its example in `hints`. Give it a number
     there, as `zero(c)` is.
+  - A kernel that is given to a warm-up as its target can write its log
+    density so, as in `-transpose(q) * q / 2`. The build refused it beside
+    the number that a chain has for its log density.
 - **Breaking: `r * y` is refused where the name `r` was given a transposed
   vector**, as `r = transpose(x)` gives it one, and so is every other equation
   for which Julia's transposed vector and a matrix of one row differ in

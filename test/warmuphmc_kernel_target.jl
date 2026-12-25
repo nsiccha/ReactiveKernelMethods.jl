@@ -174,6 +174,28 @@ end
     end
 end
 
+# The product of two vectors written with `transpose`. Julia gives a number for it, and the build takes it as one,
+# beside the number that a chain has for its log density: under a name, and as the first of two expressions.
+@kernel transposed_target(position, control) = begin
+    logdensity = -transpose(position) * position / 2
+    gradient = -position
+end
+@kernel returning_transposed(position, control) = begin
+    return -transpose(position) * position / 2, -position
+end
+@testset "a target with `transpose(q) * q` gives the chain of the one with `dot(q, q)`: $label" for (label, build) in
+        (("diagonal", diagonal), ("dense", dense))
+    plain = build(kernel_target())
+    names, a = warmuphmc_carried(plain.method), plain.fresh()
+    run!(a, plain.method.method)
+    for target in (PureKernel(transposed_target; have=HAVE, want=WANT), returning_transposed)
+        turned = build(target)
+        b = turned.fresh()
+        run!(b, turned.method.method)
+        @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, turned.method)))
+    end
+end
+
 # The module of a method whose target is a kernel, and that of its twin with a black box.
 function modules(build)
     text(method) = jax_source(method, warmuphmc_carried(method))
