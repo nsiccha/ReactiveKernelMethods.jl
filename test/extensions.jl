@@ -14,7 +14,7 @@ using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 # The accumulators of the package, which an extension holds as a state of the method does.
-using ReactiveKernelMethods: welford, dual_averaging, shifted_sums
+using ReactiveKernelMethods: welford, dual_averaging, shifted_sums, sign_counts
 const R = ReactiveKernelMethods
 
 # `sampler_example`, `printed_forms`, `julia_program` and where the tracked
@@ -3725,6 +3725,47 @@ end
         add!(again, z.position)
     end
 end
+# `sums_twice` with a third state between the two. The counts are held twice in the same two fields, and the
+# update of the second state is called in the text of the third, which the observer hands the second state: every
+# leaf would be counted twice, as there. `sign_counts` keeps nothing of its own, so each of its updates writes
+# only what the observer gave the state.
+@kernel hands_on() = begin
+    add_to!(p, x) = begin
+        add!(p, x)
+    end
+end
+@kernel counts_twice() = begin
+    counts = sign_counts(twice_above, twice_below)
+    again = sign_counts(twice_above, twice_below)
+    third = hands_on()
+    observe_initial!(; z) = begin
+        twice_above = zero(z.position)
+        twice_below = zero(z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(counts, z.position)
+        add_to!(third, again, z.position)
+    end
+end
+# `counts_twice` with two fields of its own for the second state, so that each state writes what no other state
+# was given. The first state is handed on as well, after its update was called by its name: that is one state
+# whose update runs twice, and its counts are twice those of the second.
+@kernel counts_apart() = begin
+    counts = sign_counts(apart_above, apart_below)
+    again = sign_counts(apart_over, apart_under)
+    third = hands_on()
+    observe_initial!(; z) = begin
+        apart_above = zero(z.position)
+        apart_below = zero(z.position)
+        apart_over = zero(z.position)
+        apart_under = zero(z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(counts, z.position)
+        add_to!(third, counts, z.position)
+        add_to!(third, again, z.position)
+    end
+end
 # Two sums less one start. Both states are given `pair_from`: the first sets it and the second reads it.
 @kernel sums_from_one_start() = begin
     pair_sums = shifted_sums(pair_from, pair_total, pair_squares; count=pair_count)
@@ -4283,6 +4324,15 @@ end
     @test read!(both, :pair_total) == read!(both, :more_total) == read!(both, :sum_total)
     @test any(!iszero, read!(both, :more_total))
     @test read!(both, :sum_count) == read!(both, :pair_count) == n
+    # A state that an observer holds is handed to the update of another state, which calls its update
+    # (`hands_on`). It writes there what it writes where its update is called by its name. The second state counts
+    # every leaf once, above zero or below. The first counts every leaf twice: by its name, and where it is handed on.
+    apart = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(counts_apart,))
+    counted = reactive_nuts_state(apart; EXT_ARGS...)
+    run!(counted, apart)
+    @test read!(counted, :apart_over) .+ read!(counted, :apart_under) == fill(n, 2)
+    @test read!(counted, :apart_above) == 2 .* read!(counted, :apart_over)
+    @test read!(counted, :apart_below) == 2 .* read!(counted, :apart_under)
     # A state may be given a value that another state of the same observer keeps as its own, where it only
     # reads it. It adds what the sums added, in the same order, so the two totals are equal to the last digit.
     watching = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_read_by_another,))
@@ -4449,6 +4499,10 @@ end
     # writes it and the other reads it are built (`sums_from_one_start`, above).
     text = refused(() -> build(observers=(sums_twice,)))
     @test occursin(r"the observer `sums_twice` gives `twin_\w+` to two states that it holds, `sums` and `again`", text)
+    # The same where the update of the second state runs in the text of a third state, which was handed the second
+    # (`counts_twice`): the refusal names the two states that the observer holds, and not the one between them.
+    text = refused(() -> build(observers=(counts_twice,)))
+    @test occursin(r"the observer `counts_twice` gives `twice_\w+` to two states that it holds, `counts` and `again`", text)
     # What an equation of a held state fixed, no update of it assigns, also not through the receiver.
     text = refused(() -> build(observers=(holds_fixed,)))
     @test occursin("`mode` is nothing, fixed when the method is built, and takes a value of the run here; " *
