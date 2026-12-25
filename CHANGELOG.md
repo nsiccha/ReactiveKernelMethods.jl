@@ -119,6 +119,42 @@ this file. An entry that breaks something a dependant relies on says
     is what Julia 1.10 to 1.13 do, for an update as for a function.
   - To keep the old value, write the step as a statement of its own before
     the line.
+- **Breaking: a name given to a keyword written with a comma is read where
+  Julia gathers the keywords,** in a call that has something after the `;`:
+  after the arguments before the `;`, and before those after it. Up to 0.1.96
+  the call of an update read such a name when it made the call, after every
+  step.
+  - `update!(a=n, step!(); k=step!())` gives `a` the 2 from between the two
+    steps. It gave 3.
+  - `update!(a=n, 1; k=step!())` gives `a` 1. It gave 2.
+  - Unchanged: `update!(a=n, step!(); k=1)` gives `a` 2, and so does
+    `update!(a=n, step!(), k=1)`, where nothing stands after the `;`.
+  - A field one dot deep, `a=m.n`, is read as the name is. Julia 1.10 to 1.13
+    do so. Julia 1.14.0-beta2 reads the field where it stands, before the
+    step.
+  - A call of a Julia function, `f(a=n, step!(); k=1)`: 0.1.96 computed `a`
+    before the step, where Julia reads `n` after it, and the package writes
+    Julia's order now. No result shows it yet. ReactiveKernels 0.2.267, which
+    this package pins, builds no call of a function with a keyword on each
+    side of the `;`.
+  - Julia's parser finds a call that has a keyword on each side of the `;`
+    once outside the tests of this entry, in the package and in PreWarmupHMC:
+    in a test of 0.1.96 in which every argument is a draw, whose order is as
+    it was.
+- **Breaking: in a dotted call every keyword is computed after the arguments
+  that are none,** as in Julia: those written with a comma first, then those
+  after the `;`. The package computed a keyword written with a comma where it
+  stood.
+  - `f.(a=2n, step!())` computes `2n` after the step, and `f.(a=m.n, step!())`
+    reads the field after it. Both were computed before the step.
+  - `f.(a=step!(), step!())` runs the step of `a` last. It ran first.
+  - `f.(1, a=n, k=step!())` reads `n` before the step, since a dotted call
+    computes its keywords from left to right. It was read after the step.
+  - No text of the package or of PreWarmupHMC has a dotted call with a keyword
+    written with a comma: Julia's parser finds the form only in the tests of
+    this entry. They hold what the package writes for the call. No test builds
+    one without a `;`, and the one with a keyword on each side of the `;`
+    waits for the pin as above.
 - **What the name before the step is.** A number or an array is copied before
   the step. A stream, a named tuple that the state holds, a state and a
   function are handed on as themselves, as Julia hands on the same object: in

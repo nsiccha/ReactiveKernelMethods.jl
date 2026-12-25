@@ -1253,6 +1253,58 @@ end
     step_by_call!()
     (x, y, m.n)
 end
+# A keyword written with a comma, in the call of an update that has something after the `;`. Julia reads a name that
+# such a keyword is given where it gathers the keywords: after the arguments before the `;`, and before those after
+# it. The methods stand once, for the state and for Julia, in a state of their own.
+const GATHERED = quote
+    # Adds one to `n` and returns ten times the new value.
+    tick!() = begin
+        n += 1
+        return 10n
+    end
+    take_three!(b; a, k) = begin
+        x = a
+        y = b + k
+    end
+    # A step before the `;`: the name is read after it.
+    comma_after_step!() = take_three!(a=n, tick!(); k=1.0)
+    # A step on each side of the `;`: the name is read between the two.
+    comma_between_steps!() = take_three!(a=n, tick!(); k=tick!())
+    # A step after the `;` only: the name is read before it.
+    comma_before_step!() = take_three!(a=n, 1.0; k=tick!())
+    # Nothing after the `;`: the name is read when the call is made, after the step.
+    comma_by_call!() = take_three!(a=n, tick!(), k=1.0)
+    # A value that is computed is computed where it stands, before the step.
+    comma_computed!() = take_three!(a=3n, tick!(); k=1.0)
+end
+@eval @kernel gathered_keyword(n, x, y) = begin
+    $(GATHERED.args...)
+end
+@eval function julia_gathered(method, n, x, y)
+    $(GATHERED.args...)
+    getfield((; comma_after_step!, comma_between_steps!, comma_before_step!, comma_by_call!, comma_computed!), method)()
+    (x, y, n)
+end
+# The same with a field one dot deep. On the Julia side the record is an object with that field.
+const GATHERED_FIELD = quote
+    tick!() = begin
+        m.n += 1
+        return 10 * m.n
+    end
+    take_three!(b; a, k) = begin
+        x = a
+        y = b + k
+    end
+    comma_after_step!() = take_three!(a=m.n, tick!(); k=1.0)
+end
+@eval @kernel gathered_field(m, x, y) = begin
+    $(GATHERED_FIELD.args...)
+end
+@eval function julia_gathered_field(m, x, y)
+    $(GATHERED_FIELD.args...)
+    comma_after_step!()
+    (x, y, m.n)
+end
 # An array that a later step writes in place. Julia hands the function the array itself, so it sees the new entry.
 @traceable total_with(v, c) = sum(v) + c
 const IN_PLACE = quote
@@ -4485,11 +4537,37 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "a field one dot deep before the `;` is read when the call is made" begin
         # Julia 1.10 to 1.13 read `m.n` when they make the call, after the keyword's step: 2. Julia 1.14.0-beta2
         # reads it before the step and gives 1, so the next line fails there. The build follows the released
-        # versions (`_is_read_by_call`), and this line is where a run on 1.14 shows it.
+        # versions (`_read_when`), and this line is where a run on 1.14 shows it.
         @test S.julia_beside_field(S.BesideRecord(1.0), 0.0, 0.0) == (2.0, 20.0, 2.0)
         s = owned(S.beside_a_field, :step_by_call!, (; m=(; n=1.0), x=0.0, y=0.0), (:x, :y))
         for out in (run!(s), transition!(prepare_julia(s)))
             @test (out.x, out.y) == (2.0, 20.0)
+        end
+    end
+    # A keyword written with a comma, in the call of an update that has something after the `;`. `tick!` adds one to
+    # `n`, which is 1, and returns ten times the new value; `x`, the first value, is what the keyword `a` got. The
+    # values are those of the same text in plain Julia, 1.10.12 to 1.14.0-beta2.
+    # - 0.1.96 read the name when it made the call, after every step: 2 for `comma_after_step!` as here, 3 for
+    #   `comma_between_steps!` and 2 for `comma_before_step!`.
+    # - A hold of the name before every later step gives 1 for all three, which is wrong for the first two: Julia
+    #   reads the name after the steps before the `;`.
+    # - The last two are the controls, which no version read otherwise.
+    @testset "gathered_$(chop(string(method)))" for (method, expected) in ((:comma_after_step!, (2.0, 21.0, 2.0)),
+            (:comma_between_steps!, (2.0, 50.0, 3.0)), (:comma_before_step!, (1.0, 21.0, 2.0)),
+            (:comma_by_call!, (2.0, 21.0, 2.0)), (:comma_computed!, (3.0, 21.0, 2.0)))
+        @test S.julia_gathered(method, 1.0, 0.0, 0.0) == expected
+        s = owned(S.gathered_keyword, method, (; n=1.0, x=0.0, y=0.0), (:x, :y, :n))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    @testset "a field one dot deep in a keyword written with a comma is read where the keywords are gathered" begin
+        # Julia 1.10 to 1.13 read `m.n` after the step before the `;`: 2. Julia 1.14.0-beta2 reads it where it
+        # stands, before the step, and gives 1, so the next line fails there. The build follows the released
+        # versions (`_read_when`), and this line is where a run on 1.14 shows it.
+        @test S.julia_gathered_field(S.BesideRecord(1.0), 0.0, 0.0) == (2.0, 21.0, 2.0)
+        s = owned(S.gathered_field, :comma_after_step!, (; m=(; n=1.0), x=0.0, y=0.0), (:x, :y))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.y) == (2.0, 21.0)
         end
     end
     @testset "an array that a later step writes in place" begin
@@ -5462,18 +5540,15 @@ end
 end
 
 # A dotted call of a Julia function with a keyword on each side of the `;` and a step before the `;`. Julia reads the
-# keyword before the `;` when it makes the call, after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4.
-# Julia 1.10.12 to 1.14.0-beta2 give 12, for a plain call as well.
+# keyword before the `;` after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4. Julia 1.10.12 to
+# 1.14.0-beta2 give 12, for a plain call as well.
 #
-# Broken for two reasons, which is why the build stands inside one `@test_broken`:
-# - ReactiveKernels 0.2.267, the pin, writes a call that has a keyword on each side of the `;` with two parts after a
-#   `;`, and Julia refuses that where the text is defined (snag `a-call-with-a-ke-7e346efc` of ReactiveKernels). The
-#   test waits for the pin that holds that repair.
-# - By reading, the build gives 11 at any pin: a keyword written with a comma is held before a later step wherever the
-#   call has a `;` with something after it (`_is_read_by_call`, since 0.1.96), also where that step stands before the
-#   `;`. Julia reads it before the steps after the `;` only.
-# The line turns red by itself once both are repaired. The text is defined inside the test, so that its refusal is
-# this test's and not the file's. Written and not run.
+# Broken, which is why the build stands inside `@test_broken`: ReactiveKernels 0.2.267, the pin, writes a call that
+# has a keyword on each side of the `;` with two parts after a `;`, and Julia refuses that where the text is defined
+# (snag `a-call-with-a-ke-7e346efc` of ReactiveKernels). The line turns red by itself at the pin that holds that
+# repair, and is a plain `@test` from then on. What this package writes for the call is held by the testset after
+# this one. The text is defined inside the test, so that its refusal is this test's and not the file's. Written and
+# not run.
 @testset "a dotted call with a keyword on each side of the `;` reads the one before it after a step" begin
     text = quote
         tick!() = begin
@@ -5498,6 +5573,53 @@ end
         (values(Base.invokelatest(run!, s)), values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))))
     end
     @test_broken all(out -> isapprox_values(out, (12.0, 4.0)), built())
+end
+
+# What the syntax pass writes for a call of a Julia function that has a keyword written with a comma, without the
+# build: the pin builds no call with a keyword on each side of the `;`, and no other text has a dotted call with a
+# keyword written with a comma. The statements that the pass writes are plain Julia but for the call of a method,
+# which is written out as a call here, and they run as the body of a Julia function. `tick!` adds one to `n`, which
+# is 3, and returns twice the new value, and `shifted(x; scale, by)` is `scale * x + by`. Each value is that of the
+# text as written in plain Julia, 1.10.12 to 1.14.0-beta2.
+# - A plain call: Julia reads the name where it gathers the keywords, after the steps before the `;` and before
+#   those after it. Where nothing stands after the `;`, that is when it makes the call.
+# - A dotted call: Julia computes every keyword after the arguments that are none, those written with a comma first,
+#   and reads a name or a field there as it computes any other value.
+@testset "a call of a Julia function with a keyword written with a comma, as the syntax pass writes it" begin
+    plain(x) = x isa Expr ? (x.head === :kr_call ? Expr(:(=), only(x.args[1]), plain(x.args[2])) :
+        Expr(x.head, map(plain, x.args)...)) : x
+    function both(call, formal)
+        written, = ReactiveKernelMethods._lower_method(UpdateSyntax, :read!, [formal, :x], Expr(:block, :(x = $call));
+            methods=Set([:tick!, :read!]))
+        tick = formal === :n ? :(n += 1; 2n) : :(m.n += 1; 2 * m.n)
+        value(body) = Base.invokelatest(Core.eval(UpdateSyntax, :(function ($formal, x)
+            tick!() = ($tick)
+            $body
+            x
+        end)), formal === :n ? 3.0 : UpdateSyntax.BesideRecord(3.0), 0.0)
+        (value(:(x = $call)), value(plain(written)))
+    end
+    @testset "$call" for (call, formal, expected) in (
+            # The name is read after the step before the `;`: 8 + 4. A hold before every later step gives 11.
+            (:(shifted(by=n, tick!(); scale=1.0)), :n, 12.0),
+            # Between the two steps: 10 * 8 + 4. Read first it is 83, and read last 85.
+            (:(shifted(by=n, tick!(); scale=tick!())), :n, 84.0),
+            # The control: nothing after the `;`, so the name is read when the call is made: 8 + 4.
+            (:(shifted(1.0, by=n, scale=tick!())), :n, 12.0),
+            # The dotted call of the testset before this one.
+            (:(shifted.(by=n, tick!(); scale=1.0)), :n, 12.0),
+            # Dotted, the keywords from left to right: `by` is 3 before the step of `scale`. Read at the call: 12.
+            (:(shifted.(1.0, by=n, scale=tick!())), :n, 11.0),
+            # Dotted, a computed keyword comes after the argument that is none: 8 + 2 * 4. In written order: 14.
+            (:(shifted.(by=2n, tick!(), scale=1.0)), :n, 16.0),
+            # Dotted, the step of a keyword runs after the step of the argument: 2 * 8 + 10. In written order: 28.
+            (:(shifted.(by=tick!(), tick!(), scale=2.0)), :n, 26.0),
+            # Dotted, a field is read where its keyword is computed, after the step: 8 + 4. Held before it: 11.
+            (:(shifted.(by=m.n, tick!(), scale=1.0)), :m, 12.0))
+        julia, written = both(call, formal)
+        @test julia == expected
+        @test written == expected
+    end
 end
 
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin

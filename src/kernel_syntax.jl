@@ -236,6 +236,11 @@ _is_entry_index(i) = _is_dotted_name(i) ||
 # the part after the `;` first.
 _in_order(args, at=eachindex(args)) = Int[Int[i for i in at if !Meta.isexpr(args[i], :parameters)];
     Int[i for i in at if Meta.isexpr(args[i], :parameters)]]
+# The same for the arguments of a call with a dot, `f.(a, k=x, b; l=y)`, which are a tuple. There Julia computes
+# every keyword after the arguments that are none: those written with a comma first, then those after the `;`.
+_in_dotted_order(args) = Int[Int[i for i in eachindex(args) if !Meta.isexpr(args[i], (:kw, :parameters))];
+    Int[i for i in eachindex(args) if Meta.isexpr(args[i], :kw)];
+    Int[i for i in eachindex(args) if Meta.isexpr(args[i], :parameters)]]
 
 # Can a step inside the later argument `x` overwrite what `a` reads? Before a
 # positional argument with a step every value is held. A draw writes only its
@@ -249,20 +254,31 @@ function _overwrites(s, x, a)
         ((_is_method_call(s, y) && first(y.args) ∉ s.pure && !apart(y)) || any(writes, y.args))
     writes(x)
 end
-# Does Julia (1.10 to 1.13) read the argument `a` of `call` only when it makes the
-# call, after every argument is computed? If the call has a keyword, it does so
-# with a name that stands alone before the `;`, as `n` in `f(n; k=step!(z))`, in
-# `f(n, k=step!(z))` and in `f(n, step!(z); k=1)`, and with a field one dot deep,
-# if the call has no dot. A keyword `a=n` written with a comma is such a name
-# where the call has no `;`. A `;` with nothing after it is as none. The arguments
-# of `f.(...)` are a tuple.
-function _is_read_by_call(call, a)
-    call.head in (:call, :tuple) || return false
+# When Julia (1.10 to 1.13) reads the argument `a` of `call`, among the arguments
+# that it computes after `a` (`_in_order`, `_in_dotted_order`):
+# - `:now`, before all of them. So it is for every argument of a call without a
+#   keyword, and for every value that is computed.
+# - `:called`, when it makes the call, after all of them. In a call with a keyword
+#   that is a name that stands alone before the `;`, as `n` in `f(n; k=step!(z))`,
+#   in `f(n, k=step!(z))` and in `f(n, step!(z); k=1)`, and a field one dot deep,
+#   if the call has no dot.
+# - `:gathered`, where it gathers the keywords: after the arguments before the `;`
+#   and before those after it. That is such a name or field as the value of a
+#   keyword written with a comma, as `n` in `f(a=n, step!(z); k=step!(z))`, which
+#   is read between the two steps. Where nothing stands after the `;`, or the call
+#   has none, that is when the call is made: `:called`.
+# The arguments of `f.(...)` are a tuple. There a keyword written with a comma is
+# computed like one after the `;`, in its place among the keywords: `:now`.
+function _read_when(call, a)
+    call.head in (:call, :tuple) || return :now
     split = any(b -> Meta.isexpr(b, :parameters) && !isempty(b.args), call.args)
-    split || any(b -> Meta.isexpr(b, :kw), call.args) || return false
-    Meta.isexpr(a, :kw, 2) && (split ? (return false) : (a = last(a.args)))
+    split || any(b -> Meta.isexpr(b, :kw), call.args) || return :now
+    comma = Meta.isexpr(a, :kw, 2)
+    comma && call.head === :tuple && return :now
+    comma && (a = last(a.args))
     Meta.isexpr(a, :..., 1) && (a = only(a.args))
-    a isa Symbol || (call.head === :call && _is_dotted_name(a) && first(a.args) isa Symbol)
+    a isa Symbol || (call.head === :call && _is_dotted_name(a) && first(a.args) isa Symbol) || return :now
+    comma && split ? :gathered : :called
 end
 # The argument `x` with the values that it reads now, under a name of their own.
 # This pass cannot tell a value that the build fixes from a quantity. The build
@@ -337,12 +353,23 @@ function _lift!(s, out, x)
     # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
     x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
-    operands = _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
-        x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
+    operands = x.head === :tuple && any(a -> Meta.isexpr(a, :kw), args) ? _in_dotted_order(args) :
+        _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
+            x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
+    gathered = Int[]
     for (n, i) in enumerate(operands)
+        # Julia gathers the keywords here. One written with a comma that names a quantity is read now, after the steps
+        # before the `;`, which stand in `out`, and before those after it.
+        if Meta.isexpr(x.args[i], :parameters)
+            for j in gathered
+                _overwrites(s, x.args[i], args[j]) && (args[j] = _hold!(s, out, args[j]))
+            end
+        end
         args[i] = _lift!(s, out, args[i])
         # A later argument can overwrite a quantity that Julia has already read.
-        _is_read_by_call(x, args[i]) && continue
+        when = _read_when(x, args[i])
+        when === :gathered && push!(gathered, i)
+        when === :now || continue
         any(j -> _overwrites(s, x.args[j], args[i]), operands[n+1:end]) && (args[i] = _hold!(s, out, args[i]))
     end
     Expr(x.head, args...)
@@ -381,7 +408,8 @@ _is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) &&
 # A method takes names: evaluate every other argument first. Julia reads a name when it comes to it. `later` are
 # the arguments that it computes after `a`: where one of them has a step that can overwrite what `a` names, the
 # name is held before that step (`_hold_name!`). A name that Julia reads only when it makes the call is given no
-# `later` (`_is_read_by_call`).
+# `later`, and one that it reads where it gathers the keywords is held there, against the steps after the `;`
+# (`_read_when`).
 function _method_call!(s, out, x)
     function argument(a, stem, later)
         steps = any(b -> _overwrites(s, b, a), later)
@@ -397,22 +425,32 @@ function _method_call!(s, out, x)
         end
         _save!(s, out, a, stem)
     end
-    positional, keywords = Any[], Any[]
+    positional, keywords, gathered = Any[], Any[], Int[]
     order = _in_order(x.args, 2:length(x.args))
     for (n, i) in enumerate(order)
         a, after = x.args[i], x.args[order[n+1:end]]
         if Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw)
-            given = a.head === :kw ? Any[a] : a.args
+            comma = a.head === :kw
+            given = comma ? Any[a] : a.args
+            # Julia gathers the keywords here: a name that one written with a comma was given is read now, after the
+            # steps before the `;`, which stand in `out`, and before those after it.
+            if !comma
+                for at in gathered
+                    k, v = keywords[at].args
+                    _overwrites(s, a, v) && (keywords[at] = Expr(:kw, k, _hold_name!(s, out, v)))
+                end
+            end
             for (m, kw) in enumerate(given)
                 Meta.isexpr(kw, :...) && _refuse("splatted keywords in $(first(x.args))", "name each keyword")
                 k, v = kw isa Symbol ? (kw, kw) : Meta.isexpr(kw, :., 2) ? (kw.args[2].value, kw) : kw.args
                 # The keywords after a `;` are computed from left to right, after every other argument.
-                later = _is_read_by_call(x, Expr(:kw, k, v)) ? Any[] : Any[given[m+1:end]; after]
-                push!(keywords, Expr(:kw, k, argument(v, k, later)))
+                when = comma ? _read_when(x, Expr(:kw, k, v)) : :now
+                push!(keywords, Expr(:kw, k, argument(v, k, when === :now ? Any[given[m+1:end]; after] : Any[])))
+                when === :gathered && push!(gathered, length(keywords))
             end
         else
             Meta.isexpr(a, :...) && _refuse("splatted arguments in $(first(x.args))", "name each argument")
-            push!(positional, argument(a, :argument, _is_read_by_call(x, a) ? Any[] : after))
+            push!(positional, argument(a, :argument, _read_when(x, a) === :now ? after : Any[]))
         end
     end
     isempty(keywords) ? Expr(:call, first(x.args), positional...) :
