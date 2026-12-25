@@ -1426,6 +1426,39 @@ function _extension_own(s, state::_KernelState)
     end
     own
 end
+# Of the finished method, the quantities that hold what the texts of the
+# builder's caller keep: the values of each extension, and those of a state
+# held in place of one of the method's (`_held_binding`).
+function _extension_fields!(ctx, s, pieces)
+    own = Set{Symbol}()
+    isnothing(pieces) || foreach(state -> union!(own, _extension_own(s, state)), pieces.extensions)
+    _read_states!(own, s.members)
+    ctx.build.extension_fields = Symbol[q.name for q in ctx.quantities if q.name in own]
+    nothing
+end
+# The values of the states among `members` that are read with a reader, and of
+# those inside them: a text of the caller's holds such a state, or it stands in
+# place of another one.
+function _read_states!(own, members)
+    for member in values(members)
+        scope = member.scope
+        if scope.reader isa _KernelReader
+            union!(own, member.own)
+            for name in _julia_names(member.state.fields)
+                haskey(scope.records, name) && _kernel_write!(own, scope.records[name])
+            end
+        end
+        _read_states!(own, scope.members)
+    end
+end
+# Those that a chain carries, though nothing in its method may read them
+# (`warmuphmc_carried`): each that is a number or an array of numbers by the
+# examples of the method's quantities. The list from which a driver builds a
+# chain's state has no other value, and a `UInt64` is the chain's key there
+# (`_whmc_spec_value`).
+_extension_fields(ctx, prototypes::NamedTuple) =
+    Symbol[n for n in ctx.build.extension_fields if _carries_field(getfield(prototypes, n))]
+_carries_field(@nospecialize(x)) = x isa Union{Real,AbstractArray{<:Real}} && !(x isa UInt64)
 # What a name in a header stands for in the method: its quantity, or the values
 # of the record that it holds (`_kernel_named`, which asks no reader).
 function _header_values(s, name::Symbol)

@@ -567,7 +567,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1325 texts in `src`, `ext` and `test`
+    without it, and for each of the 1328 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1257,9 +1257,9 @@ each with what to write. No default of a keyword changes.
   before, "writes `...`, which is not its own". No text has this form
   either. Outside the tests of this section Julia's parser finds 18 calls
   under the name of a point or of an open routine, and none of them passes a
-  held state: they pass the phase point, numbers and arrays. It finds 197
+  held state: they pass the phase point, numbers and arrays. It finds 199
   routines that are read as an extension's, all but 3 of them in the tests,
-  and none of them calls an update of a state on an argument: 173 listeners,
+  and none of them calls an update of a state on an argument: 175 listeners,
   which are the routines in a state's text under the name of a point
   (`observe_initial!`, `observe_leaf!`, `after_pace!`), 19 routines of
   layers and 5 free routines that call `next`. PreWarmupHMC has no listener
@@ -1432,6 +1432,27 @@ each with what to write. No default of a keyword changes.
     method is built.
 - The build of a method with an extension takes a little longer, since it
   works out every shape a second time. A method without one does not.
+
+### A chain carries every field of an observer, also one that is only noted
+
+- **`warmuphmc_carried` lists every field of the caller's texts** that is a
+  real number or an array of them: the fields of an observer and of a layer,
+  those of a state that one of them holds, and those of a step-size rule given
+  in place of the standard one, as `da_<name>`. Up to 0.1.96 it listed a field
+  only if a round reads the value that the round before left, as a count does.
+  By reading, the module of `jax_source(method, warmuphmc_carried(method))`
+  therefore had no value for a field that is only noted, as in
+  `last_error = energy_error`. A chain's state in Julia kept it, and the manual
+  said of both that a field keeps its value from one round to the next.
+  - Such a field is in `QUANTITIES` of the module and in
+    `warmuphmc_state_spec`, and is zero in a new state. A state for a module
+    of this version is made from the list of this version.
+  - A method without an observer, a layer and a rule of the caller's has the
+    list that it had.
+  - A field of another kind, such as a named tuple that a function returns as
+    one value, is listed as before, where a round reads what the round before
+    left. The values of a named tuple that the text writes with `(; ...)` are
+    fields of their own, as `last_pair_position`.
 
 ### The build of a method
 
@@ -1621,8 +1642,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1410 texts under `@kernel` in this repository, with
-1774 methods of states and 233 free updates. Outside the tests these are
+Julia's parser finds 1413 texts under `@kernel` in this repository, with
+1779 methods of states and 233 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names

@@ -63,9 +63,14 @@ struct QuorumMethod
     # input's value in a chain's state, unless the prototype that the state is
     # made from has a field of the name.
     inputs::NamedTuple
+    # The quantities that hold what the texts of the builder's caller keep, as
+    # the fields of an observer (`_extension_fields`). A chain carries them
+    # between its rounds, whether the method reads them or not.
+    extension_fields::Vector{Symbol}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing, common=(), data=(), inputs=(;))
+            prototypes=nothing, between=nothing, between_when=nothing, common=(), data=(), inputs=(;),
+            extension_fields=())
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -127,8 +132,10 @@ struct QuorumMethod
         inputs isa NamedTuple || throw(ArgumentError(
             "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
             "it is a `$(typeof(inputs))`"))
+        extension_fields = collect(Symbol, extension_fields)
+        foreach(n -> _require_quantity(method.graph, n), extension_fields)
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs)
+            synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs, extension_fields)
     end
 end
 
