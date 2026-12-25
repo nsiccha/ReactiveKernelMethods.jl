@@ -1268,6 +1268,21 @@ end
     end
 end
 
+# A vector that a branch writes one entry at a time, with a number of another type than its entries: under a name,
+# and as the statement writes it.
+@kernel stored_weights(weights, slot, picked, unit) = begin
+    named!() = begin
+        if picked
+            weights[slot] = unit
+        end
+    end
+    literal!() = begin
+        if picked
+            weights[slot] = 1
+        end
+    end
+end
+
 # ---- arrays stored outside their branches --------------------------------
 # A ring of rows and a matrix of columns, each written where the rule says so.
 @kernel stored(rows, draws, slot, x, picked, n, count) = begin
@@ -5804,6 +5819,29 @@ end
         @test build(:two_axes!, :draws) isa SamplerTransition
         @test_throws "the branch writes it along two different axes or from two different first indices" build(
             :two_axes!, :draws; stored_outside=(:draws,))
+    end
+    # The branch notes the index and the entry as they are, and the store after it takes them so. As written, a store
+    # in its branch converts what it is given, so a text with an entry or an index of another type than the array's
+    # builds. Stored outside it is refused, and by the write that the author made, not by a name of the build's.
+    said(write, rest) = "is stored outside its branch (`stored_outside`), but the write of $write " * rest
+    @testset "another type: $update with $(only(keys(other)))" for (update, other, message) in (
+            (:leave!, (; x=Float32[10.0, 20.0]), said("`x` to `rows` at index `slot`", "gives a value of type " *
+                "`Vector{Float32}` and size (2,), and what it replaces in `rows` is a value of type " *
+                "`Vector{Float64}` and size (2,). Stored after the branch, the value is not converted")),
+            (:leave!, (; slot=Int32(2)), said("`x` to `rows` at index `slot`", "has an index of type `Int32`, and " *
+                "the index that is stored after the branch is an `$Int`")))
+        other_build(; kw...) = compile_state_transition(S.stored, update, (; ring..., other...); outputs=(:rows,),
+            kw...)
+        @test other_build() isa SamplerTransition
+        @test_throws message other_build(; stored_outside=(:rows,))
+    end
+    # An entry of a vector is a number. One that the statement computes has no name of the author's.
+    weighted(update; kw...) = compile_state_transition(S.stored_weights, update,
+        (; weights=[0.5, 0.25, 0.25], slot=2, picked=true, unit=1); outputs=(:weights,), kw...)
+    @testset "another type: $update" for (update, write) in ((:named!, "`unit`"), (:literal!, "a computed value"))
+        @test weighted(update) isa SamplerTransition
+        @test_throws said("$write to `weights` at index `slot`", "gives a value of type `$Int`, and what it replaces " *
+            "in `weights` is a value of type `Float64`") weighted(update; stored_outside=(:weights,))
     end
     # A name that no branch writes by index is taken without a word: there is nothing to move.
     @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
