@@ -788,9 +788,11 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # A field that the holder offers to a state held in place of this one is given under its own name.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
-    # A field of the name that was read before this line. The text can name a value of the state by `name_field` where
-    # the state has the value to itself and the text carries it under that name, which it does where the stem is the name.
-    _check_read_above(s, name, stem, true, inline, stem === name ? Symbol[n for n in names if !haskey(actual, n)] : Symbol[])
+    # A field of the name that was read before this line. The text can name a value of the state by `name_field` for an
+    # input that the line does not give, where the stem is the name: the state takes what the method has under that
+    # name (below). Of the names that the state itself assigns not each is such a quantity: the name of a state or a
+    # phase point that it holds is the stem of its slots, and a slot whose name `constants` has is renamed.
+    _check_read_above(s, name, stem, true, inline, stem === name ? Symbol[n for n in inputs if !haskey(actual, n)] : Symbol[])
     # The slots of the instance's own values. An input that is not given takes what the method has under the name of
     # its slot, a name of `constants` among it (below). A value that the state assigns is its own whatever `constants`
     # has under that spelling, so it is held under another name there. Up to 0.1.95 `steps` of the state held as `warm`
@@ -863,8 +865,8 @@ end
 # stem is the name of none after the state is set up.
 # The same for a phase point, `held` false: `name.field` above `name = point(q)`. There only the order is said, since
 # the fields of a phase point have names of the build's own. For a state the name of the value is said only for a
-# field in `own`, the values that the state has to itself and that the text can name so: a value that the line gives
-# the state is the text's own under its own name, and `name_field` would be a value that nothing has.
+# field in `own`, the inputs of the state that the line does not give and that the text can name so: a value that the
+# line gives the state is the text's own under its own name, and `name_field` would be a value that nothing has.
 #
 # Two texts have words of their own. `inline` are the fields of the name that the line itself reads
 # (`_kr_fields_of!`): where no other was read, nothing stands above the line, as in `name = part(name.a)`. And where

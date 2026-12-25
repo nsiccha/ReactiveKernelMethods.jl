@@ -20,8 +20,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1100 texts under `@kernel` in this repository, with
-1244 methods of states and 203 free updates. Outside the tests these are
+Julia's parser finds 1101 texts under `@kernel` in this repository, with
+1245 methods of states and 203 free updates. Outside the tests these are
 274 texts with 165 methods and 52 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes, and none under
@@ -168,9 +168,10 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
   `kept = ...` above the first line that reads a field of it, or name the
   state's value itself, as in `kept_a`". The same for a field that an
   equation of the holder reads above that line. The words give the name
-  of the value only where the state has that value to itself: where the
-  line gives the state its `a`, as in `kept = shrinks_mean(stats)`, they
-  end with the order of the lines.
+  of the value only for an input of the state that the line does not
+  give. Where the line gives the state its `a`, as in
+  `kept = shrinks_mean(stats)`, and for a value that is no input of the
+  state, they end with the order of the lines.
   - What 0.1.96 gave, by reading its source; no run of it is recorded for
     such a text. `lent` was given a field of a value `kept` of the method,
     and not the first state's value. Where the call that builds the method
@@ -211,7 +212,7 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
   state's own.
 - Julia's parser finds no text under `@kernel` in this repository that
   reads a field of a name above the equation which gives that name a call,
-  or in that equation, beside the five of the tests that ask for these
+  or in that equation, beside the six of the tests that ask for these
   words. A call there is a state, a phase point or any function.
 
 ### A named tuple that a line makes for a field with a dot, or for a value of the state, has the fields of that value
