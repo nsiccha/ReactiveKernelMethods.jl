@@ -5259,6 +5259,209 @@ end
         out += made.mu
     end
 end
+# Methods without `!` that write into an argument and assign its name as well. The name is the method's own, and starts with a
+# copy of what the call gave.
+@kernel writes_own_argument(x, v, out) = begin
+    halved(r) = begin
+        r.mu = 0.0
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    halved_left_out(; r=made) = begin
+        r.mu = 0.0
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    halved_onto(r, from) = begin
+        copy!(r, from)
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    halved_spread(r, from) = begin
+        r .= from
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    zero_it!(a) = begin
+        a.mu = 0.0
+    end
+    halved_by_update(r) = begin
+        zero_it!(r)
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    onto_it!(a, from) = begin
+        copy!(a, from)
+    end
+    halved_by_copy(r, from) = begin
+        onto_it!(r, from)
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    halved_in_arm(r) = begin
+        if r.n > 0.5
+            r.mu = 0.0
+        end
+        low = r.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    # The name has another value after the first arm alone.
+    halved_after_arm(r) = begin
+        if r.n > 5.0
+            r = moments_of(r.n)
+        end
+        r.mu = 0.0
+        return r.mu + r.n
+    end
+    halved_beside_arm(r) = begin
+        low = r.n
+        if r.n > 5.0
+            r = moments_of(r.n)
+            low = r.mu
+        else
+            r.mu = 0.0
+            low = r.mu
+        end
+        return low
+    end
+    # Here the write comes after the line that gives the name a value of its own.
+    own_first(r) = begin
+        r = moments_of(r.n)
+        r.mu = 0.0
+        return r.mu + r.n
+    end
+    own_in_arm(r) = begin
+        low = r.mu
+        if r.n > 0.5
+            r = moments_of(2 * r.n)
+            r.mu = 0.0
+            low = r.mu + r.n
+        end
+        return low
+    end
+    own_in_both(r) = begin
+        if r.n > 0.5
+            r = moments_of(2 * r.n)
+        else
+            r = moments_of(r.n)
+        end
+        r.mu = 0.0
+        return r.mu + r.n
+    end
+    own_under_name(r) = begin
+        mine = (; r..., mu=0.0)
+        return mine.mu + mine.n
+    end
+    # An array. The method has a copy of it, as every update has.
+    entry_of(r) = begin
+        r[1] = 0.0
+        low = sum(r)
+        r = 2 .* r
+        return low + sum(r)
+    end
+    copy_of(r, from) = begin
+        copy!(r, from)
+        low = sum(r)
+        r = 2 .* r
+        return low + sum(r)
+    end
+    spread_over(r, from) = begin
+        r .= from
+        low = sum(r)
+        r = 2 .* r
+        return low + sum(r)
+    end
+    field!() = begin
+        made = moments_of(x)
+        out = halved(made)
+        out += made.mu
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        out = halved_left_out()
+        out += made.mu
+    end
+    onto!() = begin
+        made = moments_of(x)
+        other = moments_of(3 * x)
+        out = halved_onto(made, other)
+        out += made.mu
+    end
+    spread!() = begin
+        made = moments_of(x)
+        other = moments_of(3 * x)
+        out = halved_spread(made, other)
+        out += made.mu
+    end
+    by_update!() = begin
+        made = moments_of(x)
+        out = halved_by_update(made)
+        out += made.mu
+    end
+    by_copy!() = begin
+        made = moments_of(x)
+        other = moments_of(3 * x)
+        out = halved_by_copy(made, other)
+        out += made.mu
+    end
+    in_arm!() = begin
+        made = moments_of(x)
+        out = halved_in_arm(made)
+        out += made.mu
+    end
+    after_arm!() = begin
+        made = moments_of(x)
+        out = halved_after_arm(made)
+        out += made.mu
+    end
+    beside_arm!() = begin
+        made = moments_of(x)
+        out = halved_beside_arm(made)
+        out += made.mu
+    end
+    first!() = begin
+        made = moments_of(x)
+        out = own_first(made)
+        out += made.mu
+    end
+    first_in_arm!() = begin
+        made = moments_of(x)
+        out = own_in_arm(made)
+        out += made.mu
+    end
+    first_in_both!() = begin
+        made = moments_of(x)
+        out = own_in_both(made)
+        out += made.mu
+    end
+    under_name!() = begin
+        made = moments_of(x)
+        out = own_under_name(made)
+        out += made.mu
+    end
+    entry!() = begin
+        list = 2 .* v
+        out = entry_of(list)
+        out += list[1]
+    end
+    copy_array!() = begin
+        list = 2 .* v
+        out = copy_of(list, v)
+        out += list[1]
+    end
+    spread_array!() = begin
+        list = 2 .* v
+        out = spread_over(list, v)
+        out += list[1]
+    end
+end
 @kernel resets_left_out(x, out) = begin
     reset!(; r=made) = begin
         r = (; mu=0.0, n=1.0)
@@ -8384,6 +8587,29 @@ end))
         s = second(; hints=(; made=(; mu=0.0, n=0.0)))
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # A method without `!` that writes into an argument whose name it assigns. With `hints` for `made` the build knows at the
+    # call that `r` holds a named tuple, and refuses `r = ...`. Without them the write would be one to the method's copy: by
+    # reading its source, 0.1.96 leaves `made.mu` at 2.0 there, without a word.
+    own_argument(update; kw...) = compile_state_transition(S.writes_own_argument, update, (; x=1.0, v=[1.0, 2.0], out=0.0);
+        outputs=(:out,), kw...)
+    moments = (; made=(; mu=0.0, n=0.0))
+    @testset "a method without `!` writes into an argument whose name it assigns: $update" for (update, name) in (
+            (:field!, "halved"), (:left_out!, "halved_left_out"), (:onto!, "halved_onto"), (:spread!, "halved_spread"),
+            (:by_update!, "halved_by_update"), (:by_copy!, "halved_by_copy"), (:in_arm!, "halved_in_arm"),
+            (:after_arm!, "halved_after_arm"), (:beside_arm!, "halved_beside_arm")), kw in ((;), (; hints=moments))
+        @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a " *
+            "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" own_argument(update; kw...)
+    end
+    # Built: the write comes after the name has a value of the method's own, or the method gives its value another name, or
+    # what the call gives is an array. `out` is what the method returns and 2.0, which `made.mu` and `list[1]` still are.
+    @testset "a method without `!` writes what is its own: $update" for (update, kw, expected) in (
+            (:first!, (;), 3.0), (:first_in_arm!, (;), 4.0), (:first_in_both!, (;), 4.0),
+            (:under_name!, (; hints=moments), 3.0), (:entry!, (;), 14.0), (:copy_array!, (;), 11.0),
+            (:spread_array!, (;), 11.0))
+        s = own_argument(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # A line that writes one field of the argument shows that the value has fields. So leaving the argument out is giving
     # it what the default names, with `hints` and without: `made.mu` is 0.0 after the call. By reading its source, 0.1.96
