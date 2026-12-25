@@ -471,8 +471,9 @@ What each of the last six of the same list meets is counted in its section.
   - **What was right:** `a, r = p, s`, where each name has its value beside
     it, and every line where the fields stand in the same order on both sides.
   - **Newly refused:** a line in which a name does not find one value, as
-    `r, c = three` for three numbers. They went into `r.x`, `r.y` and `c` in a
-    row. The words say to write a line for each name.
+    `r, c = three` where the name `three` has three numbers. They went into
+    `r.x`, `r.y` and `c` in a row. The words say to write a line for each
+    name. A call on the right, as in `r, c = f(x)`, is not refused: see below.
   - **Met:** no text of this package, tests included, and none of
     PreWarmupHMC. A line of this kind stands in the tests with numbers and
     arrays alone, which go by their order as in Julia.
@@ -485,10 +486,20 @@ What each of the last six of the same list meets is counted in its section.
 - **Each `_` in a tuple inside a tuple has a name of its own,** as in
   `a, _ = f(x)`. In `a, (_, c) = p, (s, q)` the value was kept under the name
   `_`, one for all such lines of an update.
-- **Not settled:** what `r = f(x)` does where the state holds `r` as a named
-  tuple and the function returns one with its fields in another order, and
-  what `a, r = p + 1, s` does. No run has shown either. A line for each field
-  is right in both cases.
+- **Not repaired: a line that gives a held named tuple what a call or an
+  expression has.** The state holds `r` with the fields `x` and `y`, and `f`
+  is a function of Julia. All of this is as in 0.1.96, and is read in the
+  source; no build of such a line has run.
+  - **`r, c = f(x)` can give wrong values without a word.** Where `f` returns
+    three numbers, `r.x`, `r.y` and `c` take them in a row. In Julia `r` is
+    the first number and `c` the second. So is `r = f(x)` where `f` returns
+    two numbers.
+  - `r = f(x)`, where `f` returns a named tuple, stops in Julia when the
+    update runs, in any order of the fields. Generated C++ takes the fields by
+    their order.
+  - `a, r = p + 1, s` stops: the line has two values for three places.
+  - What to write: `made = f(x)`, and then a line for each field, as
+    `r.x = made.x`.
 - **Tested,** and not run yet: two calls against plain Julia, on the
   interpreter and as compiled Julia, for each form, for a swap and for `_`;
   and the two refusals.
