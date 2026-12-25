@@ -435,6 +435,9 @@ end
 The quantile at `q` of `v[1:n]`, given the order `o` that sorts it, as numpy's `quantile` with method "linear":
 the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixes them. A `Float32` value is made
 a `Float64` before the two are mixed.
+
+Where the position is a whole number, the quantile is the value at that position itself, natively and in every
+emitted program: the rest of the position is then zero and is not computed.
 """
 @traceable function linear_quantile(v, o, q, n)
     at = (n - 1) * q
@@ -444,7 +447,9 @@ a `Float64` before the two are mixed.
             below = k
         end
     end
-    gamma = at - below
+    # A compiled program may take the product above and this subtraction in one step. At a position that is a whole
+    # number the rest would then be the rounding of the product and not zero, and the quantile no value of `v`.
+    gamma = ifelse(at <= below, 0.0, at - below)
     i = below + 1
     j = min(i + 1, n)
     a = 1.0 * v[o[i]]
