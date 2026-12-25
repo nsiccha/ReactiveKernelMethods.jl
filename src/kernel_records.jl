@@ -589,11 +589,11 @@ end
 
 """`name = spec(args...; kws...)` in a state: a phase point with its own sources."""
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
-        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), inline::Tuple=())
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
     ctx = s.source
     # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
     stem = _kernel_named(s, name)
-    stem isa Symbol && _check_read_above(s, name, stem, false, inline)
+    stem isa Symbol && _check_read_above(s, name, stem, false, inline, Symbol[])
     have = spec.have_names
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
@@ -674,12 +674,11 @@ field of that input, `owner.n` in the text of `part`, is the enclosing state's
 value of the name.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
-        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), inline::Tuple=())
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
     ctx = s.source
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
-    _check_read_above(s, name, stem, true, inline)
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
@@ -700,6 +699,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # A field that the holder offers to a state held in place of this one is given under its own name.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
+    # A field of the name that was read before this line. The text can name a value of the state by `name_field` where
+    # the state has the value to itself and the text carries it under that name, which it does where the stem is the name.
+    _check_read_above(s, name, stem, true, inline, stem === name ? Symbol[n for n in names if !haskey(actual, n)] : Symbol[])
     # The slots of the instance's own values. An input that is not given takes what the method has under the name of
     # its slot, a name of `constants` among it (below). A value that the state assigns is its own whatever `constants`
     # has under that spelling, so it is held under another name there. Up to 0.1.95 `steps` of the state held as `warm`
@@ -771,13 +773,15 @@ end
 # refused and not built as something else. `projections` has every field that was read of a quantity, and the state's
 # stem is the name of none after the state is set up.
 # The same for a phase point, `held` false: `name.field` above `name = point(q)`. There only the order is said, since
-# the fields of a phase point have names of the build's own.
+# the fields of a phase point have names of the build's own. For a state the name of the value is said only for a
+# field in `own`, the values that the state has to itself and that the text can name so: a value that the line gives
+# the state is the text's own under its own name, and `name_field` would be a value that nothing has.
 #
 # Two texts have words of their own. `inline` are the fields of the name that the line itself reads
 # (`_kr_fields_of!`): where no other was read, nothing stands above the line, as in `name = part(name.a)`. And where
 # the method is given a value under the name, as it is for an input of the text itself, Julia reads that value's field
 # before the line and the state's after it: the name is two things, and one of them takes another name.
-function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, inline::Tuple)
+function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, @nospecialize(inline::Tuple), own::Vector{Symbol})
     fields = Symbol[]
     for key in keys(s.source.projections)
         first(key) === stem && push!(fields, last(key))
@@ -795,10 +799,11 @@ function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, inline::Tu
     isempty(above) && throw(ArgumentError("$read $is read in the line `$name = ...` $here. In that line `$name` is no " *
         "$what yet, so the dot would read a field of another value under the name `$name`, and not the $what's. Give " *
         "that value or the $what another name"))
+    named = findfirst(in(own), fields)
     throw(ArgumentError("$read $is read above the line `$name = ...` $here. There `$name` is no $what yet, so the dot " *
         "would read a field of another value under the name `$name`, and not the $what's. Write `$name = ...` above " *
         "the first line that reads a field of it" *
-        (held ? ", or name the state's value itself, as in `$(name)_$(first(fields))`" : "")))
+        (isnothing(named) ? "" : ", or name the state's value itself, as in `$(name)_$(fields[named])`")))
 end
 
 # What the text that holds a state has under the name `n` of that state, whose record has `slot` there.

@@ -167,7 +167,10 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
   another value under the name `kept`, and not the state's. Write
   `kept = ...` above the first line that reads a field of it, or name the
   state's value itself, as in `kept_a`". The same for a field that an
-  equation of the holder reads above that line.
+  equation of the holder reads above that line. The words give the name
+  of the value only where the state has that value to itself: where the
+  line gives the state its `a`, as in `kept = shrinks_mean(stats)`, they
+  end with the order of the lines.
   - What 0.1.96 gave, by reading its source; no run of it is recorded for
     such a text. `lent` was given a field of a value `kept` of the method,
     and not the first state's value. Where the call that builds the method
@@ -201,11 +204,14 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
   is given, of which `kept.a` is read above the line `kept = ...`, and the
   state that this line makes. Give one of the two another name". By
   reading its source, 0.1.96 built the second where it held the value as
-  one value, and the dot read that value's field above the line and the
-  state's below it.
+  one value. Where the text carries no value under the name `kept_a`, the
+  state's own `a` was the field of the given value there, one value under
+  both spellings. Where it carries one, as an input `kept_a`, the dot
+  above the line read the given value's field and the dot below it the
+  state's own.
 - Julia's parser finds no text under `@kernel` in this repository that
   reads a field of a name above the equation which gives that name a call,
-  or in that equation, beside the four of the tests that ask for these
+  or in that equation, beside the five of the tests that ask for these
   words. A call there is a state, a phase point or any function.
 
 ## 0.1.96
