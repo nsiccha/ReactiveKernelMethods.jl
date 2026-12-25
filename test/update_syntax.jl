@@ -6728,6 +6728,23 @@ end
         n = n + 3
     end
 end
+# An equation that reads entries of a record of arrays inside a larger expression: the build names each entry, and the
+# index that is computed.
+@kernel weighs_rows(draws, k, seen) = begin
+    joined = 2 .* draws[k].position .+ draws[k + 1].weight
+    look!() = begin
+        seen = 10 * seen + sum(joined)
+    end
+end
+@kernel holds_two_weighs(draws, k, n, seen) = begin
+    one = weighs_rows(draws, k, seen)
+    two = weighs_rows(draws, n, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+        k, n = n, k
+    end
+end
 @traceable three_of(u) = (u, 2 * u, 3 * u)
 @traceable turned_of(u, v) = (; y=10 * u, x=10 * v)
 # The same two values as the named results of a kernel.
@@ -11046,6 +11063,12 @@ end
     beside_split(k, n, seen, total) = (k + 1, n + 3, split_count(k, seen), total + 100 * div(n, 2) + rem(n, 2))
     @test two_calls(S.holds_and_splits, :go!, (; k=7, n=10, seen=0, total=0), (:k, :n, :seen, :total)) ==
         two_plain_calls(beside_split, 7, 10, 0, 0)
+    # An entry and an index that is computed have such names too.
+    draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    weigh(k, seen) = 10 * seen + sum(2 .* draws.position[k, :] .+ draws.weight[k+1])
+    two_weighs(k, n, seen) = (n, k, weigh(n, weigh(k, seen)))
+    @test two_calls(S.holds_two_weighs, :go!, (; draws, k=1, n=2, seen=0.0), (:k, :n, :seen)) == two_plain_calls(two_weighs, 1, 2, 0.0) ==
+        ((2, 1, 310.0), (1, 2, 31526.0))
     # The names are fields of the state, and the name that the build makes for the whole value is none.
     @test getfield(S.takes_fields, :fields) == (:low, :high, :hi, :width, :mu, :n, :wide)
     @test_throws "`(; low, x[1]) = pair` stands among the equations of a state, where such a line gives names their values: " *
