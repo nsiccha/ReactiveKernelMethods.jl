@@ -1055,6 +1055,8 @@ function _frame_target(gradient_given::Bool, density_given::Bool)
         (density_given ? "and not as both" : "and the call that was refused has neither")
     (; keyword=density_given ? "logdensity" : "value_and_gradient", density=density_given, owed)
 end
+# What a message says of the backend to name and of what it needs loaded: one text for every answer and refusal of
+# the warm-ups that asks for `ad_backend`.
 const _BACKEND_LOADED = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
 # The target and the prototype in the call for a prototype that does not adapt.
 # A log density brings its backend there, and `_density_backend` is what an
@@ -1119,8 +1121,7 @@ function _warmuphmc_frame(prototype, to_model, centering, retired, target)
         (isnothing(to_model) ? "" : " in place of `to_model`") * ", with `k` what " *
         "`centering_kernels` or `brm_centering_kernels` returns, and the backend that differentiates " *
         (target.density ? "the log density and " : "") *
-        "the frame's maps as `ad_backend`, as in `ad_backend=AutoEnzyme()` after " *
-        "`using DifferentiationInterface, Enzyme`" * target.owed))
+        "the frame's maps as `ad_backend`, $_BACKEND_LOADED" * target.owed))
     isnothing(to_model) || throw(ArgumentError(
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
@@ -1538,8 +1539,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
             throw(DimensionMismatch("level states need both c and phi"))
         isnothing(ad_backend) && throw(ArgumentError(
             "the prototype adapts its centring: name the backend that differentiates the frame's maps, " *
-            "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`. " *
-            "It takes the retained gradients into a new frame when a chain changes its controls"))
+            "$_BACKEND_LOADED. It takes the retained gradients into a new frame when a chain changes its controls"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
