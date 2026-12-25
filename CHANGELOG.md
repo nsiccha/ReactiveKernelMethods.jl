@@ -570,7 +570,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1307 texts in `src`, `ext` and `test`
+    without it, and for each of the 1309 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1577,8 +1577,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1392 texts under `@kernel` in this repository, with
-1770 methods of states and 232 free updates. Outside the tests these are
+Julia's parser finds 1394 texts under `@kernel` in this repository, with
+1777 methods of states and 232 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -1968,6 +1968,14 @@ text had two results, by whether `hints` named the caller's quantity.
     the caller's value may have one more, which would be gone without a word.
     An example is a state with an input `result`, and the value that a method
     returns, which the build calls `result` too.
+  - **The same where the call leaves the argument out and its default names
+    the value,** as `reset!()` does for `reset!(; r=stats)`. With `hints` for
+    `stats` the line writes it. Without them, by reading its source, 0.1.96
+    gave the argument a copy, and `stats` stayed as it was without a word. No
+    text has the form: beside the tests of this point Julia's parser finds
+    three arguments that an update assigns and whose default is a name, all in
+    the tests, and each of them is a stream, which the build knows. An update that gives such an argument a number has a copy
+    of its own, as before.
   - What to change: give `hints` for the quantity that the words name, or
     give the new value a name of its own, as in `mine = (; mu=0.0, n=r.n)`.
 - **Breaking: the same line in a free update is refused too.** A free
