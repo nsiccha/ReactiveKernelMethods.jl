@@ -5935,7 +5935,8 @@ end
                 r.weight = 1.0
             end
         end))
-    # `(r=2.0, b=3.0)` is a named tuple and assigns neither `r` nor `b`: the state has no field `b`.
+    # `(r=2.0, b=3.0)` is a named tuple and assigns neither `r` nor `b`: the state has no field `b`. It has no `total`
+    # either, which is the own name of `scaled`, a method without `!`. In 0.1.96 `total` was the state's one field.
     @testset "a named tuple without `;` assigns nothing" for parts in (:((r=2.0, b=3.0)), :((; r=2.0, b=3.0)))
         state = Core.eval(UpdateSyntax, :(@kernel named_parts(y, r) = begin
             scaled(x) = begin
@@ -5946,7 +5947,7 @@ end
                 y = scaled(y) + sum($parts)
             end
         end))
-        @test state.fields == (:total,)
+        @test state.fields == ()
     end
     # Wherever it stands, it gives the code that it gives with the `;`.
     code(line) = replace(string(Base.remove_linenums!(macroexpand(UpdateSyntax, :(@kernel named_elsewhere(y, r) = begin
