@@ -6728,6 +6728,14 @@ end
         n = n + 3
     end
 end
+@traceable three_of(u) = (u, 2 * u, 3 * u)
+@traceable turned_of(u, v) = (; y=10 * u, x=10 * v)
+# The same two values as the named results of a kernel.
+ReactiveKernels.@kernel ends_of(u, v) = begin
+    y = 10 * u
+    x = 10 * v
+    return y, x
+end
 # Lines that take a tuple or a named tuple apart with a named tuple among the values. The fields of `s` stand in another
 # order than those of `r`, which the state holds as a record.
 @kernel takes_apart(r, u, v, low, high, rest) = begin
@@ -6787,6 +6795,35 @@ end
     one_value!() = begin
         r, rest = u
         low = r.x
+    end
+    # What a function gives that names no results is one value, as an expression is, and `r` takes no part of it.
+    of_call!() = begin
+        r, rest = three_of(u)
+        low = r.x
+    end
+    whole_call!() = begin
+        r = turned_of(u, v)
+        low = r.x
+    end
+    beside_expression!() = begin
+        s = (; y=10 * u, x=10 * v)
+        low, r = u + 1, s
+    end
+    # A kernel with several results names them, so each goes to the field of its name.
+    by_results!() = begin
+        r = ends_of(u, v)
+        rest = v
+        low = r.x + u
+        high = r.y
+        u = u + 1
+    end
+    written_out!() = begin
+        r_made = turned_of(u, v)
+        r = (; x=r_made.x, y=r_made.y)
+        rest = v
+        low = r.x + u
+        high = r.y
+        u = u + 1
     end
 end
 end
@@ -11017,7 +11054,7 @@ end
     end
     expected = two_plain_calls(inside, 2.0)
     @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
-    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!)
+    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!)
         @test calls(update) == expected
     end
     function swaps(u, _...)
@@ -11032,6 +11069,14 @@ end
     # Three numbers for a name that holds two and one that holds one: up to 0.1.96 the three went there in a row.
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
+    # A call that gives three numbers, and one that gives a named tuple with its fields in another order. The words say
+    # what `written_out!` does.
+    @testset "$update" for (update, line) in ((:of_call!, "(r, rest) = three_of(u)"), (:whole_call!, "r = turned_of(u, v)"),
+            (:beside_expression!, "(low, r) = (u + 1, s)"))
+        @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
+            "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
+            "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)
+    end
 end
 
 @testset "a refusal shows a value that the build named as the text has it" begin

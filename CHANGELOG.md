@@ -501,9 +501,11 @@ What each of the last nine of the same list meets is counted in its section.
   `_`, one for all such lines of an update.
 - **A call or an expression for a named tuple is refused,** by the rule that
   such a name takes no one value (see "A name that holds a named tuple takes
-  no one value"): `r, c = f(x)`, `r = f(x)` and `a, r = p + 1, s`, where the
-  state holds `r` with the fields `x` and `y`. This is what they did in
-  0.1.96, read in the source; no build of such a line has run.
+  no one value"): `r, c = f(x)`, `a, r = p + 1, s`, and `r = f(x)` of a
+  function that does not name its results, where the state holds `r` with the
+  fields `x` and `y`. A kernel with the results `x` and `y` still gives them
+  to `r` by their names. What is said here of 0.1.96 is read in its source;
+  no build of such a line has run.
   - **`r, c = f(x)` could give wrong values without a word.** Where `f`, a
     function of Julia, returns three numbers, `r.x`, `r.y` and `c` took them
     in a row. In Julia `r` is the first number and `c` the second. So did
@@ -512,11 +514,18 @@ What each of the last nine of the same list meets is counted in its section.
     update ran, in any order of the fields. Generated C++ took the fields by
     their order.
   - `a, r = p + 1, s` stopped: the line has two values for three places.
-  - What to write: `made = f(x)`, and then a line for each field, as
-    `r.x = made.x`.
+  - What to write: `made = f(x)`, and then `r = (; x=made.x, y=made.y)`, or
+    a line for each field, as `r.x = made.x`.
+  - **Met:** no text outside the tests, and none of the 74 of PreWarmupHMC.
+    In `src`, `ext`, `docs`, `examples` and `benchmark` Julia's parser finds
+    five lines that give a call or an entry to a name which the same text
+    gives a named tuple. By reading, three call a method of the state itself,
+    and two are in a method without `!`, which owns the name. It finds no such
+    line for an input or an argument of which the text reads a field.
 - **Tested,** and not run yet: two calls against plain Julia, on the
-  interpreter and as compiled Julia, for each form, for a swap and for `_`;
-  and the two refusals.
+  interpreter and as compiled Julia, for each form, for a swap, for `_`, for
+  a call whose value has a name of its own and for a kernel that names its
+  results; and the refusals.
 
 ### An equation that takes a value apart by the names of its fields
 
@@ -1858,7 +1867,7 @@ refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
 Julia's parser finds 1490 texts under `@kernel` in this repository, with
-1950 methods of states and 252 free updates. Outside the tests these are
+1955 methods of states and 252 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
