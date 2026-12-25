@@ -1872,7 +1872,7 @@ this file. An entry that breaks something a dependant relies on says
   has as `da_t`.
   `test/fixed_dense.jl` holds the functions and the state's updates against
   the arithmetic written out, bit for bit, in `Float32` and `Float64`.
-- **Two differences from DynamicHMC at the edges,** for a package that calls
+- **Two things at the edges,** for a package that calls
   the functions where it called DynamicHMC's `adapt_stepsize`:
   - **The functions check nothing.** DynamicHMC's dual averaging refuses an
     acceptance rate above 1. A
