@@ -147,8 +147,8 @@ const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelCallSignature => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
     :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_kernel_straight_child => 1, :_native_mul => 1,
-    :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
-    :kernel_sourceop_form => 4,
+    :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
+    :_stable_generated_name => 1, :kernel_sourceop_form => 4,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has
@@ -202,9 +202,11 @@ const RK_FIELD_READS = Dict(
     # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     "src/source_layout.jl" => [:graph => 1, :have_names => 1, :ports => 1, :want_names => 1],
-    # `_name_returned`, which asks the type of the port that holds what a
-    # target returns.
-    "src/warmuphmc.jl" => [:ports => 1],
+    # `_name_returned` and `_known_result`, which ask the type of the port that
+    # holds what a target returns, and the second also the layout of that
+    # result for examples of the inputs; and `_check_chain_types`, which asks
+    # the type that a kernel declares for an input.
+    "src/warmup_target.jl" => [:graph => 1, :ports => 5],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the

@@ -11,6 +11,679 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.97
 
+### A warm-up takes a model's log density, with its data
+
+- **`warmuphmc_method(; logdensity, ad_backend, prototype)` takes the model's
+  log density in place of `value_and_gradient`:** a `KernelSpec` or a
+  `PureKernel` of the position in the model's own coordinates, with one
+  result. The method brings a chain's position into these coordinates where
+  the prototype has centring cells, adds the log Jacobian, and has
+  ReactiveKernels differentiate the whole: with `ad_backend` in Julia, with
+  `jax.value_and_grad` in emitted JAX. Before, a caller wrote the chain's
+  target and its gradient, or composed them from the model and the frame's
+  map. `value_and_gradient` was a required keyword. Now the method asks for
+  one of the two, with an `ArgumentError` for none and for both.
+- **The answers of `warmuphmc_method` on the centring frame show the target
+  that the caller gave:** `logdensity` with its `ad_backend` to a caller who
+  passed a log density, and `value_and_gradient` to the other. The frame is
+  checked before the target, so a call with neither keyword, or with both, is
+  told of that in the same answer.
+- **`warmuphmc_prototype(...; data)` gives a target the model's data,** a named
+  tuple. The model is then `logdensity(position, data)`, and a
+  `value_and_gradient` of either kind is called with
+  `(position, control, data)`. The data are an input of the method, named in
+  its new field `data`, and no part of what a chain carries. One method serves
+  every dataset of the model: a chain's state takes the data of the prototype
+  it is made from, without a copy, and a compiled round takes them as declared
+  data (`prepare_julia(program, prototypes; data=method.data)`).
+- **An emitted module takes the data once.** The module of
+  `jax_source(method, carried)` for a method with data has `DATA` and
+  `prepare_data`, as the module of a resolved program has, and
+  `bind(data=module.prepare_data(data))` returns the module for these data.
+  `prepare_data` computes on the host what depends on the data alone. A
+  function of a module without its data raises. `jax_source(method)` refuses
+  such a method, and so does `rkm_bundle`, which gives a fit's data to the
+  bundle's model.
+- **Data of another kind than the prototype's are refused by the name of
+  their entry,** as in "`data.counts` holds Float64 values, and Int64 values
+  in the data that the method was built with". The names, the types and the
+  numbers of axes stay; lengths are free. In Julia `warmuphmc_state`,
+  `quorum_state` and a compiled round refuse them, and in JAX `prepare_data`
+  does, because NumPy would cast 1.5 to 1 without a word. All of them also
+  refuse integers where the prototype has floating-point numbers, and say what
+  converts them, as `Float64.(values)`.
+  - `prepare_data` takes a number of another width, as `float32` for `float64`,
+    if the module holds it. Without its 64-bit mode JAX has 32 bits for it, and
+    an integer above 2147483647 is refused. A module of `float_type=Float32`
+    has 32 bits for a floating-point number in either mode. What these round
+    is taken: a number that is too small for them becomes zero, and one that
+    is too large is refused. A dictionary's order says nothing there. In Julia
+    the fields of a named tuple have the prototype's order.
+  - Without the 64-bit mode `prepare_data` also refuses what it computed and
+    JAX would hold as another integer or as infinite, such as a running sum of
+    large counts.
+  - `bind` refuses data that `prepare_data` did not return.
+  - `jax_source(method, carried)` refuses data with a struct among its own
+    fields, as a node of a tree is, because their entries have no end.
+  - `prepare_julia(program, prototypes; data)` names the entry for every
+    method, and says what the data of the method hold there. 0.1.96 names the
+    input that holds the entry, as in "`table`: expected a data array with
+    element type Int64 and 1 dimensions, got a value of type Vector{Float64}".
+- **`QuorumMethod(...; data)` names the source quantities that stay the same
+  for a run,** as a tuple or as one name. It refuses one that the method
+  writes, and `quorum_state` refuses chains with different data.
+- **`fixed_dense_method` takes `logdensity` and `ad_backend` in the same way,**
+  and `fixed_dense_prototype` the model's `data`. `fixed_dense_state` gives a
+  chain the data of the prototype, without a copy, and refuses data of another
+  kind. `value_and_gradient` was a required keyword here, too. The method has no
+  centring cells, so a chain moves in the model's own coordinates.
+- The NUTS methods take no `logdensity`.
+- `test/warmuphmc_log_density.jl` holds the chain to that of a black box with
+  a gradient written by hand: on the interpreter, as compiled Julia and, where
+  `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed
+  and a changing centring frame. The move into a new frame runs on the
+  interpreter and in JAX.
+
+### The JAX module of a method refuses data that a cast would change
+
+- **Breaking: `prepare_data` of `jax_source(program; data)` refuses a value
+  that would become another number,** with a `ValueError` that names the entry:
+  "`table.counts` holds 1.5, which int64 does not hold". The data are cast to
+  the types that the method reads, and nothing said where that changes them.
+  Up to 0.1.96 a module went on with other data than it was given:
+  - 1.5 in an array of integers became 1, also in an array of Python objects.
+    NaN became the lowest integer. In an array of Booleans 2 and every text
+    became `True`, and `None` became `False`;
+  - 1.5 for an integer scalar became 1 where the scalar sets a size or a
+    branch, and where the transition is handed it. Where `prepare_data`
+    computes with it, and mostly in a record, it was read as 1.5. That is
+    refused too, as in compiled Julia, because this package cannot tell the
+    two apart;
+  - an integer that the type does not hold, such as 2^63 for `Int64`, became
+    another integer;
+  - an integer of more than 32 bits that the transition is handed became
+    another integer in JAX without its 64-bit mode, as a module of
+    `float_type=Float32` usually runs;
+  - 1e300 became infinite in a module of `float_type=Float32`, and in JAX
+    without its 64-bit mode where the transition is handed it;
+  - a Python named tuple with the method's fields in another order had its
+    entries taken for one another.
+- What to change: give an integer for an entry that is declared as one, or
+  declare the entry as a floating-point number, in the kernel or in the inputs
+  that the method is built with. For numbers out of the range of single
+  precision build the module with `float_type=Float64`, or scale the data.
+  Turn JAX's 64-bit mode on for large integers, and give a record as a
+  dictionary.
+- Every other call is taken as before: whole floating-point numbers for
+  integers, integers for floating-point numbers, another width, a dictionary
+  with further entries, a tuple in the order of the fields, and rows that can
+  be read only once, such as a generator. A floating-point number is rounded to
+  the method's type, as in Julia. One that is too small for that type becomes
+  zero, as the tail of a table does in single precision, and one that is too
+  large is refused.
+- The text of every module with declared data has this check. A module without
+  is unchanged.
+- This check covers the methods of this package only. The casts are those of
+  ReactiveKernels, whose own `prepare_data` still makes them: the module of a
+  model reads 1.5 as the count 1.
+
+### A kernel as a warm-up's target: the model's data, a pair under one name, and one value in place of two
+
+- A kernel given as `value_and_gradient` reads the prototype's `data` as a
+  third input, `(position, control, data)` (the entry "A warm-up takes a
+  model's log density, with its data", above). Its names are its own, as in
+  0.1.96: `have=(:q, :control)` and `have=(:control, :q)` both take the
+  position first. Two or more of the chain's own names in another order are
+  refused, as `have=(:control, :position)` is in 0.1.96.
+- A kernel may return the two as one tuple under a name, as in
+  `pair = (a, b)` and `return pair`. 0.1.96 refuses that as one result, and
+  `fixed_dense_method` of 0.1.95 took it. Names and expressions
+  (`return -dot(q, q) / 2, -q`) are taken as in 0.1.96. A list, `[a, b]`,
+  is taken in Julia only. For JAX return a tuple: JAX has no array of a
+  number and a vector.
+- **A kernel that returns one number is refused when the method is built,** in
+  words that say that its gradient is missing and what to return. So is one
+  that returns one array of numbers. The build knows what a kernel returns from
+  its text, which it does not run, or from a type that the text declares. Where
+  neither says it, as for the value of a function, the first evaluation refuses
+  the two. 0.1.96 takes a kernel whose text ends in an expression for one
+  number, and its first evaluation fails. Of one array of numbers it takes the
+  first two entries as the log density and the gradient.
+
+### `bind` of a JAX module refuses a name that the module does not take
+
+- **Breaking: `module.bind(name=...)` raises a `TypeError` for a name that
+  the module does not ask for.** Every module that this package writes for a
+  method or a program has `bind`, and up to 0.1.96 it left such a name out
+  without a word. A target under a misspelt name, as in
+  `bind(value_and_gradent=f)`, gave a module that still lacked its target,
+  and only the first call of the target said so. A module with its target
+  inside, as a warm-up has whose target is a kernel, took any function and
+  sampled its own target. The error names what `bind` got and what the
+  module takes: `bind() got 'value_and_gradent', which this module does not
+  take. It takes 'data', 'value_and_gradient'`. For a module that calls
+  nothing from outside it ends in `It takes nothing: what it calls is inside
+  it`. `bind` asks before it builds anything.
+- **New: `module.BINDINGS`,** a tuple of strings beside `TARGET_BINDING` and
+  `DATA`: the names that the module's `bind` takes, sorted, and `()` for a
+  module that calls nothing from outside. A caller that was refused for a
+  name can ask the module which names it takes.
+- **The names that a module takes** are those of the black boxes that its
+  text calls, also of one that brings a JAX function of its own, which `bind`
+  replaces, and `data` where the method has data. A black box that the method
+  declares and that no program of the module calls is not among them.
+- **What to change:** bind the names that the module calls. A caller that
+  hands one set of functions to several modules gives each module its own,
+  as in `module.bind(**{name: functions[name] for name in module.BINDINGS})`.
+  `rkm_bundle` and `bind_nuts` bind a target under the name that the module
+  says (`TARGET_BINDING`), as before.
+- A module that an earlier version wrote keeps its `bind` until it is
+  exported again, so `rkm_bundle` goes on refusing a `method.py` that does
+  not ask for the bundle's model.
+- Compiled Julia answers the same question since 0.1.96: `transition!`
+  refuses a target where the workspace calls none.
+
+### The warm-up and the states it holds: what a text of 0.1.96 meets
+
+The four entries after this one are the warm-up's. This one names in one
+place what 0.1.96 takes and this version refuses or answers differently,
+each with what to write. No default of a keyword changes.
+
+- **Breaking: a warm-up that adapts its centring names its backend.**
+  `warmuphmc_method` on a prototype built with `centering=:adapt` is refused
+  without `ad_backend`: "the prototype adapts its centring: name the backend
+  that differentiates the frame's maps, as in `ad_backend=AutoEnzyme()`
+  after `using DifferentiationInterface, Enzyme`". Write
+  `warmuphmc_method(; value_and_gradient, prototype, centering=k,
+  ad_backend=AutoEnzyme())`. A prototype with fixed controls builds as
+  before. The two answers of `warmuphmc_method` that advise `centering=k`,
+  for a keyword that the frame replaced and for a missing frame, name
+  `ad_backend` too, and the `using` that it needs: in 0.1.96 they show a call
+  that this version refuses.
+- **The answer for a keyword that the frame replaced shows each prototype the
+  call that builds for it.** In 0.1.96 every prototype is shown
+  `centering=k`, which the method refuses for one with fixed controls. Now a
+  prototype with fixed controls is shown `to_model=k.map`, and one without
+  centring cells a call without a frame. A caller who passed `to_model` for a
+  prototype that adapts is told that the frame takes its place, in this
+  answer and in the one for a missing frame: in 0.1.96 the caller who added
+  `centering=k` met "leave `to_model` out" next. The answer to `centering`
+  for a prototype that does not adapt makes the same difference: one without
+  centring cells is told that the method takes neither `centering` nor
+  `to_model`, where 0.1.96 tells it `to_model=k.map`.
+- **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
+  the package's accumulators, and its manual shows an observer that holds it
+  as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
+  the state is held: "sums has no value for its input count; pass it, or
+  give it a default". The words that follow say where the holder keeps such
+  a value: in a field of its own, which is 0 where it starts the sums, one
+  more with each value it adds, and given as `count=`. In an observer of
+  NUTS:
+
+  ```julia
+  @kernel leaf_sums() = begin
+      sums = shifted_sums(sum_from, sum_total, sum_squares; count=sum_count)
+      observe_initial!(; z) = begin
+          sum_count = 0
+          sum_from = zero(z.position)
+          sum_total = zero(z.position)
+          sum_squares = zero(z.position)
+          start!(sums, z.position)
+      end
+      observe_leaf!(; z) = begin
+          add!(sums, z.position)
+          sum_count += 1
+      end
+  end
+  ```
+
+  A state of a method gives a count that it keeps, as `count=n`. An input
+  `sums_count` that the method carries instead would stay what it was at
+  entry while the sums add values. The sums have two more names of their
+  own, `mean` and `sd`, which their holder has as `sums_mean` and `sums_sd`
+  and reads as `sums.mean` and `sums.sd`.
+- **Breaking: a chain's state has seven fields fewer,** the pending row and
+  the pending draw (`halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot`,
+  `draw_pending_column`). Build a chain's state from this version's
+  prototype or state specification. The values of a chain that 0.1.96 saved
+  are refused with the seven among them: `MethodState` says "unknown input
+  halo_pending", and `initialize` of an emitted module, which also takes the
+  values of a specification, "requires exactly the carried quantities". A
+  prototype of 0.1.96 is taken: `warmuphmc_method` keeps the seven as fields
+  that nothing reads or writes, and `warmuphmc_state` leaves out those that
+  its method does not have.
+- **Breaking: two updates of the warm-up's text are gone,** `store!` of
+  `leaf_recorder` and `store_draw!` of the chain, which stored the pending
+  row and the pending draw after every evaluation. `leaf_recorder` is not
+  exported and no page of the manual shows it. A text that imports and holds
+  it calls no `store!` (the call is refused: "has no update `store!`"),
+  carries no `pending`, `pending_slot`, `pending_q` and `pending_g` for it,
+  and names the arrays that it gives as `rows` in `stored_outside` where its
+  method is built. Without that the rows are still right, and a batch under
+  JAX `vmap` selects the whole ring where the recorder keeps a row.
+- **Breaking: one count of evaluations for a batch.** A quorum of
+  `warmuphmc_method` refuses chains that were built with different
+  `segment_evaluations`: "the chains of a batch must hold the same
+  segment_evaluations". Build the chains of a batch from one prototype.
+- **Breaking: an input of a state whose name ends in `!` is an update.** A
+  state that took a value under such a name is given an update there now
+  (the entry "Authoring: an update among a state's inputs", below). A value
+  given for it is refused ("is an update; give it one by its name"), a state
+  that is compiled alone asks `bindings` for the update, and a default other
+  than `nothing` is refused where the state is defined. Give the value a
+  name without `!`.
+- **Breaking: an input and an update of a state have two names.** A state
+  with an input `rate` and an update `rate(v)` is refused where it is
+  defined: "`rate` is an input of `...` and one of its updates; give one of
+  the two another name". 0.1.96 took it, with the value where the name was
+  read and the update where it was called. An input can be an update now, so
+  a call of such a name would have two answers. Rename the input or the
+  update.
+- **Not refused, and the draws differ: a warm-up that changes its
+  centring.** The retained gradients come into the new frame by
+  differentiation and no longer by an evaluation of the target at every
+  row. They agree within rounding, so the distribution of outcomes is the
+  same, and the draws for a given key are not those of 0.1.96.
+- **Not refused, and the emitted text differs: a JAX module of the
+  warm-up.** It gives a batch one count of evaluations and stores a row and
+  a draw after their branches. Its numbers are the same. A module that
+  0.1.96 exported runs as it did until it is exported again.
+- **Names that the warm-up's text has now,** and that an extension can
+  therefore not keep a field or take an input under: `draw_slot`, and the
+  mean and the spread of each of the sums that the chain and its recorder
+  hold (`halo_q_mean`, `halo_q_sd`, `halo_g_mean`, `halo_g_sd`,
+  `moved_q_mean`, `moved_q_sd`, `moved_g_mean`, `moved_g_sd`). The build
+  names the one it meets. The seven fields above are free.
+
+### The warm-up: a change of centring moves the retained rows by differentiation
+
+- **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
+  adapts its centring, and does not build such a warm-up without it. It is the
+  DifferentiationInterface backend that differentiates the centring frame's two
+  maps, as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface,
+  Enzyme`. To change: add the keyword where `centering=k` is passed. The
+  backend's package must be loaded when the method is built, also where only
+  JAX is emitted. A prototype with fixed controls does not read the keyword.
+- When a chain changes its centring controls, each retained halo row's
+  gradient is taken into the new frame through the derivative of the frame's
+  two maps, as WarmupHMC does, and the target is evaluated once, for the
+  chain's current point. Before, the target was evaluated at every moved row
+  as well: up to 1,000 times per change with the default `recording_target`,
+  and up to 2,000 times per group of walks in the whole-chain comparisons of
+  level walks. Those evaluations were not counted in `evaluations`. The moved
+  gradients agree with the re-evaluated ones within rounding, so a warm-up
+  that changes its centring has the same distribution of outcomes and not the
+  same draws as in 0.1.96. Emitted JAX differentiates the maps with
+  `jax.value_and_grad`; an exported module has the new transport after a new
+  export.
+
+### The warm-up's text: a row and a draw are stored where the rule says, and the diagonal scale rule is written once
+
+- **Breaking:** the state of a chain of `warmuphmc_method` loses seven
+  fields: `halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot` and
+  `draw_pending_column`. `warmuphmc_prototype`, `warmuphmc_carried` and
+  `warmuphmc_state_spec` no longer name them. To change: build a chain's
+  state from this version's prototype or state specification, and do not hand
+  a state that an earlier version built or saved to a method of this version.
+  The warm-up's draws and counts do not change.
+- `compile_state_transition` takes `stored_outside=(:rows,)`. It names arrays
+  that an update writes one entry at a time inside a branch, as in
+  `if picked; rows[slot] = point; end`. Under JAX `vmap` a branch selects
+  each array it writes whole, for every chain. For a named array the branch
+  notes the index and the entry, and one store follows the outermost branch,
+  so the branch selects an index and an entry. The array must hold at least
+  one entry. A branch in which a path writes the array twice, reads it after
+  the write, writes it in a loop or assigns it as a whole is refused, with
+  the write named. Without the keyword no method changes.
+- The text of `warmuphmc_method` writes a row of the halo where a leaf is
+  kept and a draw where a transition retains one, and names the ring and the
+  draws in `stored_outside`. Before, it kept a pending row and a pending draw
+  in the seven fields above and stored both by hand after every evaluation.
+- `diagonal_scale(position_sd, gradient_sd, previous)` is the scale rule of a
+  diagonal metric, `sqrt(sd(position) / sd(gradient))` coordinate by
+  coordinate, as a rule that a state holds: `fit = diagonal_scale(q.sd, g.sd,
+  scales)`, with `using ReactiveKernelMethods: diagonal_scale`. `fit.scale` is
+  the new scale and `fit.skipped` says which coordinates the window did not
+  determine: fewer than two points, a spread that is zero or not finite, or an
+  estimate that is not a finite positive number. A skipped coordinate keeps
+  `previous`. The rule gives no zero and no NaN and raises nothing.
+  `position_scale(position_sd, previous)` is the same from positions alone.
+- **Breaking:** `shifted_sums` takes `count`, the number of values its sums
+  hold, and gives `q.sd` and `q.mean`, the corrected standard deviation and
+  the mean of each coordinate. `sd` is NaN below two values. To change: a
+  state that holds the sums says how many values they hold, as in
+  `q = shifted_sums(; count=n)`. Without it the state is refused ("has no
+  value for its input count"). An observer that holds the sums as the
+  manual of 0.1.96 shows them is refused so too; the first entry of the
+  warm-up above ("what a text of 0.1.96 meets") says what it writes.
+- The restart test and the refit of `warmuphmc_method` use the same rule.
+  Their results do not change.
+
+### The warm-up's JAX round: one count of evaluations for a batch, and a benchmark arm for the round a fit runs
+
+- **Breaking:** a quorum of `warmuphmc_method` refuses a batch whose chains
+  were built with different `segment_evaluations`. `quorum_state` and `run!`
+  throw an `ArgumentError`, and `begin_quorum` and `run_quorum` of an emitted
+  JAX module raise "the chains of a batch must hold the same
+  segment_evaluations". Before, each chain ran its own count. To change: build
+  the chains of a batch from one prototype, and run chains with another count
+  as a batch of their own. One chain's `run` and the fit drivers (`run_fits`)
+  are unchanged: the drivers already passed one count.
+- `QuorumMethod` takes `common`: the names of source quantities that every
+  chain of a batch holds with the same value, as a tuple or as one name. `warmuphmc_method` names
+  `segment_evaluations`. A method that names none is built, run and emitted
+  as before, and its emitted text is the same text.
+- The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
+  common quantity from the first chain and give it to every chain as one
+  value. The warm-up's evaluation loop then has one test for the batch. With
+  a count per chain, `jax.vmap` selected every value that loop carries, about
+  100 of them and the halo among them, at every evaluation, by whether the
+  chain still ran. The results are the same numbers. On a standard normal
+  target with 512 chains a round takes 6.1 to 6.5 s where it took 7.7 to
+  11.5 s (CPU, 100 dimensions, five calls of each in turn on a loaded host),
+  and 0.16 s where it took 0.18 s (RTX 5060 Ti, 20 dimensions). The compile
+  time does not change. An exported module runs a count per chain until it is
+  exported again.
+- `benchmark/nuts`: `emit_jax.jl` also writes `warmup_checkify.py`, the
+  warm-up with `runtime_checks = :checkify`, and `warmup_round_jax.py --arm
+  rkm-lanes` times the round as a fit pays for it: the chain's `run` of that
+  module, mapped and compiled as `python/rkm_lanes.py` does. The arm `rkm`
+  times `round_quorum` of the default-mode module, which no fit driver runs.
+  On the GPU the fit's round compiles in 6.3 s and takes 0.07 s, where
+  `round_quorum` compiles in 15 s and takes 0.19 s, and BlackJAX's window
+  adaptation compiles in 2.3 s (one run of each, 512 chains, 20 dimensions).
+  The difference between the two RKM arms is the runtime checks of a
+  default-mode module in a batch, which is ReactiveKernels' text.
+  ReactiveKernels 0.2.284 changes that text; the times here are of modules
+  emitted by 0.2.267. `warmup_round_variants.py` compares the two texts in
+  either direction (`checkbarrier`, `checkfused`).
+  `warmup_round_jax.py` gave the judge three thresholds where the judge reads
+  six, and its second call of the RKM arm did nothing; both are corrected.
+  Five scripts beside it say where the round's trace and compile time is
+  (`warmup_round_branches.py`, `warmup_round_parts.py`,
+  `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
+
+### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
+
+- A state can take an update among its inputs. An input whose name ends in
+  `!` is an update that the state's holder gives where it holds the state, as
+  in `path = walk(x; observe! = see!)`. The held state calls it by the
+  input's name, `observe!(leaf)`, and it runs on the holder's fields. A held
+  state that hands itself whole, `observe!(__self__)`, is that state in the
+  update's text: `whole.n` there is the held state's `n`, as a holder that
+  hands itself to a state it holds is the holder there (0.1.96, "A state that
+  another state holds"). The
+  holder gives one of its own updates, an update it was given itself, or a
+  free update. With `observe! = nothing` in the state's inputs a state that is
+  given none calls nothing; without that default the update is required.
+  Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
+  comparison, and that spelling is refused with the way to write it. A state
+  that is compiled alone takes the update from `bindings`. The samplers of
+  the package do not call an observer this way: NUTS and the warm-up call
+  the states that a builder adds at their points, `observe_initial!` and
+  `observe_leaf!` (0.1.95, "Another package adds code to a sampler"), and
+  no state of the package takes an update among its inputs.
+- In a state's equations `leaf = (; position = z.position, error)` puts
+  quantities under one name. `leaf.error` reads one of them, and an update
+  that is handed `leaf` reads the fields it needs. Nothing is copied. Each
+  entry is a name; an expression needs a name of its own first. Such a record
+  is a way to read the quantities and no value of the state: a transition
+  returns the quantities, and `outputs` cannot name the record.
+  0.1.96 refuses such an equation where the kernel's definition is read ("a
+  state cannot declare a named tuple as an equation"; its entry "An update
+  can write a named tuple in the argument of a call" names
+  `ends = (; low, high)`). It is built now, with the `;` and without it. An
+  entry that is no name is refused there: "the record `ends` in a state's
+  equations names quantities, as in `(; position = z.position, error)`; give
+  `high + 1.0` a name of its own first".
+  A named tuple that is given to something other than one name is refused
+  as before, in new words: for `ends.both = (; low, high)`, "among a state's
+  equations a named tuple of names is given to one name, as in
+  `ends = (; low, high)`, and not to `ends.both`".
+- A state reads a record that an update of a state it holds has made, and a
+  transition returns a record of a held state. When an update of the held
+  state assigns `right = (; x, v)`, its holder reads `path.right.x` after
+  that update, and `outputs=(:path_right,)` returns the record as one named
+  tuple. 0.1.96 reads a record that the equations of the held state make,
+  and says of one that only an update makes that it "is not reached so" ("A
+  state that another state holds"): there the read named a quantity that did
+  not exist ("cannot infer sampler layout for path_right"), and the output
+  was unknown. A copy of the whole state after such an update, as in
+  `snap = path`, has the record with the rest. Where the state gave itself
+  whole to a state that it holds, the holder of `snap.inner` is `snap`, as it
+  is in 0.1.96 for a state that has made no such record.
+- A held state carries a named tuple that its updates write. Where
+  `stats = moments(; x)` holds a state with the input `a` and `a` is not
+  given, the entry `stats_a=(; n, mu, var)` is that named tuple, the held
+  state's updates assign it, and `outputs=(:stats_a,)` returns it. 0.1.95
+  refused this ("cannot assign a record to the input stats_a here"), while a
+  state compiled alone could carry one. 0.1.96 names as built the whole
+  value for a named tuple that a held state was given, and returns a named
+  tuple that the holder gives, as in `stats = moments(; x, a=summary)`, as
+  the held state left it ("A named tuple or a random stream that a method
+  writes comes back as written"). The carried one is held as a record from
+  where the state is held, as the named tuple of a state that is compiled
+  alone is, and is tested here.
+- A bank of a held state is part of the storage of its holder's transition.
+  Before, a held state that reads an entry of its bank on a path that has not
+  written it was refused ("local ... is read before assignment"), while the
+  same state compiled alone was not.
+- `flags = .!flags` and `done = !done` are negations in an update. Before,
+  `.!flags` was refused with "no update `.!` is defined here", because a call
+  whose name ends in `!` was read as a call of an update.
+
+### A held state that is handed on runs its own update
+
+- **The texts that 0.1.96 refuses for two states of one record are built.**
+  0.1.96 refuses the call of an update on a held state that was handed on
+  where two held states were given the same values under the same input
+  names and keep nothing of their own: "the build cannot tell which of these
+  it is" (0.1.96, "A state that another state holds"). In the text of that
+  entry, with `up = adds(t)`, `twice = doubles(t)` and
+  `run_it!(p) = begin step!(p) end`, the call `run_it!(twice)` runs `step!`
+  of `twice` now, and `run_it!(up)` runs `step!` of `up`. A text that was
+  changed as that entry says is built as it is.
+- **A call hands a state on as itself where its text names the state.** The
+  name is one under which the text's own state holds it, `run_it!(twice)`;
+  an argument that was handed the state, `run_it!(p)` in an update that took
+  `p`; or the names with dots through the states that hold one another,
+  `step!(runner.mine)`, and `step!(m.twice)` in a free update that was
+  handed the state whole. The build keeps the state beside the argument that
+  takes it, and the call of an update on that argument is that state's.
+  Built with it, where the tests of 0.1.96 hold a refusal for two such
+  states:
+  - the state handed to an update of the text that holds it, and to an
+    update of another held state, `run_given!(runner, up)`;
+  - the state named with a dot, `step!(runner.mine)`;
+  - the call where only one of the two states has the update;
+  - the call in the default of an argument,
+    `run_first!(p; y=step_and_tell!(p))`.
+
+  Built too, where 0.1.96 refuses by reading its source, with no run of it
+  on record: the state handed on under a keyword, `run_named!(; p=twice)`,
+  and through two updates.
+
+  A compiled method is as before: the state is known where the method is
+  built, and nothing is added to what runs.
+- **Breaking, for one form: the update of the state that was handed comes
+  first in the text of another held state too.** Where a state is handed on
+  within the text that holds it, a call `step!(p)` runs the state's own
+  `step!` and looks for another `step!` only if the state has none. That was
+  so before. What 0.1.96 does elsewhere is said here by reading its source,
+  and no run of it is on record for these texts. There the call knows the
+  state by its record: it looks among the states that the text's own state
+  holds for one with the record that the argument has. A state that was
+  handed to an update of another held state is none of those, and neither is
+  a state that is named with a dot and handed on, `run_it!(runner.mine)`.
+  Where none of them has the same record, 0.1.96 takes `step!` for an update
+  of the text's own state, for a routine that was passed as an argument or
+  is given in `bindings`, or for a free update, with the values of the state
+  as an argument. Now the state's own `step!` runs there too. A text has
+  another value by this only where both have an update of the name:
+
+  ```julia
+  @kernel steps_its_own(t) = begin
+      step!(p) = begin
+          t += 100p.t
+      end
+      run_given!(p) = begin
+          step!(p)            # `step!` of the state that `p` was handed
+      end
+  end
+  @kernel holder(t) = begin
+      up = adds(t)
+      other = steps_its_own(t)
+      go!() = begin
+          run_given!(other, up)
+      end
+  end
+  ```
+
+  No text of this package or of PreWarmupHMC has the form. Julia's parser
+  finds 26 calls of an update on an argument under a name that is found both
+  ways. Ten of them stand in the tests of a state that is handed on, those
+  of 0.1.96 and of this section. Of the other 16, 9 stand outside the tests.
+  By reading, 15 of the 16 are handed no held state: they are handed the
+  phase point, a number, a generator, the state that a free update is
+  compiled over, or the text's own state. One is handed a held state,
+  `draw!(readers; ...)` in the free update `draw_readers!` of
+  `src/svi_fields.jl`. The second `draw!` that the parser found for it is a
+  free update in a test file, which the text in `src` does not reach, so
+  that call does not have the form either. Where the update of the other
+  state is meant, give it a name that the state which is handed on does not
+  have. A call that 0.1.96 refuses there with "no update `step!` is defined
+  here" is built.
+
+  The same holds in a third place, the text of an extension. A listener at a
+  point, a routine that a layer puts in place of another and a routine that
+  a builder binds in place of one take their arguments as every update does.
+  Where the method passes a state that it holds at a point, as in
+  `after_walk!(; walker=up)`, or calls a routine that it opens with one, a
+  call of an update on that argument runs the update of the state that was
+  handed. By reading its source, 0.1.96 looks for a state with the
+  argument's record among the states that the texts at the top of the method
+  hold, those of the method and of its extensions alike:
+  - a state held there whose record no other state has is found in 0.1.96
+    too, and nothing changes for it;
+  - where a second state that the method holds anywhere has the same
+    record, at the top, as one that an extension holds itself, or inside
+    another state, and one of the two has the update, 0.1.96 refuses the
+    call, "the build cannot tell which of these it is", and now the state
+    that was handed runs its update;
+  - a state that is named with a dot where it is passed,
+    `after_walk!(; walker=keeper.inner)`, is none of those. Where one of
+    them has the same record, 0.1.96 finds that one, and the case before
+    this one holds. Where none has, 0.1.96 takes the update for a routine of
+    the extension's module that has the name, with the values of the state
+    as its argument, and refuses the text where there is none. Now the
+    state's own update runs. This is the breaking form there: a routine of
+    the module with the name of the state's update.
+
+  What an extension may write is as before: at a point its own fields, and
+  in a routine that it replaces also what that routine writes. An update of
+  the method's state that writes a value of the method is refused there as
+  before, "writes `...`, which is not its own". No text has this form
+  either. Outside the tests of this section Julia's parser finds 15 calls
+  under the name of a point or of an open routine, and none of them passes a
+  held state: they pass the phase point, numbers and arrays. It finds 185
+  routines that are read as an extension's, all but 3 of them in the tests,
+  and none of them calls an update of a state on an argument: 162 listeners,
+  which are the routines in a state's text under the name of a point
+  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 19 routines of
+  layers and 4 free routines that call `next`. PreWarmupHMC has no listener
+  and no layer.
+- **Breaking, for one form: two states that one text gave the same field to
+  write are refused wherever the two updates are called.** The text of an
+  extension does not give two states that it holds the same field to write:
+  where an update of each writes it, the call of the second is refused,
+  "gives `...` to two states that it holds", with the names of the two. The
+  same for the text of a state that is held in place of another, and of a
+  state that one of these holds. A state that is handed on writes in the
+  text that took it what it writes where it is held, so the refusal is the
+  same there:
+
+  ```julia
+  @kernel hands_on() = begin
+      add_to!(p, x) = begin
+          add!(p, x)          # `add!` of the state that `p` was handed
+      end
+  end
+  @kernel counts_twice() = begin
+      counts = sign_counts(above, below)
+      again = sign_counts(above, below)
+      third = hands_on()
+      observe_initial!(; z) = begin
+          above = zero(z.position)
+          below = zero(z.position)
+      end
+      observe_leaf!(; z) = begin
+          add!(counts, z.position)
+          add_to!(third, again, z.position)
+      end
+  end
+  ```
+
+  This is refused as `add!(again, z.position)` in the observer's own text
+  is, in the same words, and the refusal names `counts` and `again`: every
+  leaf would be counted twice. What to change is what the refusal says: hold
+  one state and call its update twice, or give each state a value of its own
+  to keep. One state whose update is called by its name and again where the
+  state was handed on is built: it is one state, and its update runs twice.
+
+  The breaking form is the call of an update on a state that is named with a
+  dot, `add!(held.again)`, in a text of the method itself, where `held` is a
+  state that is held in place of another and gave `again` and a second state
+  that it holds the same field, and where an update of that second state
+  which writes the field is called as well. By reading its source, with no
+  run of it on record, 0.1.96 builds the text: it knows the state by its
+  record at the call with the dot, and asks what the record holds and not
+  what a second state was given. Now the text is refused in the words above,
+  at the second of the two calls. With the call with the dot alone it is
+  built as it was. No text has the form. Outside the tests Julia's parser
+  finds one call of an update on a name with a dot, in this package or in
+  PreWarmupHMC: `refresh_momentum!!(state.init; rng)` in
+  `docs/examples/archived_nuts_kernel.jl`, a NUTS text that was written for
+  the archived compiler, which the page on HMC shows a part of and which
+  nothing builds. It is a free update on a phase point that the state was
+  given, and no state that another holds. The tests have no such call on a
+  state that is held so.
+  Through what the package exports, a state comes to be held in place of
+  another by the warm-up's `step_size_rule` alone, in a text of the package:
+  the `bindings` of a compiled transition take no state. `kernel_method`,
+  which is not exported and which no page names, takes one.
+- **Still refused, in the words of 0.1.96: values of a held state that reach
+  a call with no name of a state.** A state that is given another state as an
+  input where it is held, and hands that input on:
+
+  ```julia
+  @kernel hands_its_input(t, other) = begin
+      mine = doubles(t)
+      run_it!(p) = begin
+          step!(p)
+      end
+      hand_on!() = begin
+          run_it!(other)      # `other` is an input here, no name of a state
+      end
+  end
+  @kernel gives_a_state(t) = begin
+      up = adds(t)
+      taker = hands_its_input(t, up)
+      go!() = begin
+          hand_on!(taker)
+      end
+  end
+  ```
+
+  In the text of `hands_its_input` the name `other` stands for the values
+  that the input was given, and by those `up` is the same as `mine`. The
+  build refuses `step!(p)` and names both states, as 0.1.96 does by reading
+  its source. Where one state alone has the values, the call is built as
+  before. What to change is what 0.1.96 says: call the update in the text
+  that holds the state, by its name there, or give one of the two
+  definitions another input name or a field of its own.
+
 ### The size of an observer's field in a NUTS state
 
 - **A NUTS state gives a field the size of the array that it is given.** An
@@ -48,7 +721,7 @@ this file. An entry that breaks something a dependant relies on says
     way out.
   - By Julia's parser, on this branch: this repository calls
     `reactive_nuts_method`, `nuts_advance_method` and `nuts_segment_method` at
-    170 places, 22 of them with `inputs=`, all in `test/extensions.jl` and
+    177 places, 24 of them with `inputs=`, all in `test/extensions.jl` and
     `test/resolver_methods.jl`. PreWarmupHMC 0.1.76 calls them at 3 places,
     none with a text of an extension.
 - **Two added arrays with one number of entries in the example count as one

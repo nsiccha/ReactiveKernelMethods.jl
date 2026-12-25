@@ -321,8 +321,9 @@ end
 
 """
     compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;))
-    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
-    compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
+    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;), stored_outside=())
+    compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;),
+        stored_outside=())
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
@@ -353,7 +354,9 @@ use is then written once, as a state of its own, and each method gives it with
 the state that holds its entry. A function without `!` that a state's text
 defines is a name of that text alone: a function that several states share is
 a function of their module, marked `@traceable` for JAX and C++. Every state
-needs its inputs, and two methods of one name are refused.
+needs its inputs, and two methods of one name are refused. An input of one
+state whose name ends in `!` is an update that the state is given: the method
+of that name where another of the states has it.
 
 A call of a name that nothing defines is refused when the method is built. A
 name is defined by the module, also below the text, by `bindings`, or by the
@@ -400,6 +403,18 @@ field of the values is one array whose first axis counts the values, and these
 arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the
 example's size.
+
+`stored_outside=(:rows,)` names arrays that an update of the state writes one
+entry at a time inside a branch, as in `if picked; rows[slot] = point; end`.
+Under JAX `vmap` a branch selects each array it writes whole, for every chain.
+For a named array the branch only notes the index and the entry, and one store
+follows the outermost branch, so the branch selects an index and an entry. The
+values are the same when the array holds at least one entry, every path
+through the branch writes it at most once, by index, and nothing in the branch
+reads it after the write. A text for which that does not hold is refused, with
+the write named. An array that is not named is written where the text says. A
+quantity that no branch writes by index may be named too: there is no write to
+move, and nothing says so.
 
 Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
@@ -513,24 +528,29 @@ compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple
 # one, and hand it on before a `;` (`_standard_transition`,
 # `test/builder_new_target.jl`).
 function compile_state_transition(states::Tuple{_KernelState,Vararg{_KernelState}}, update::Symbol, inputs::NamedTuple;
-        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
+        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto, stored_outside=())
     named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
-    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode)
+    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode, _name_tuple(stored_outside))
 end
 # What is asked of `bindings` is asked of its names, `bound`, and a loop makes
 # its kernels (`_update_method`, `_sampler_bindings`).
 Base.@nospecializeinfer function _state_transition(states, update, inputs, @nospecialize(bindings::NamedTuple),
-        outputs, hints, constants, cache_mode)
+        outputs, hints, constants, cache_mode, stored_outside::Tuple)
     bound = _julia_names(fieldnames(typeof(bindings)))
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
     for (name,spec) in pairs(phases), n in getfield(spec, :have_names)
         haskey(inputs,n) || n in bound || throw(ArgumentError("missing input $n of the phase point $name"))
     end
+    # An update among the inputs of one state may be an update of another of the states.
+    updates = Symbol[]
+    foreach(state -> append!(updates, keys(getfield(state, :methods))), states)
     for state in states
         available = union(keys(inputs),bound,keys(constants),keys(state.defaults),keys(phases))
         for n in state.inputs
-            n in available || throw(ArgumentError("missing state input $n"))
+            n in available || (_names_update(n) && n in updates) || throw(ArgumentError(_names_update(n) ?
+                "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`" :
+                "missing state input $n"))
         end
     end
     for n in keys(inputs)
@@ -542,7 +562,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
     kernels = _sampler_bindings(bindings)
-    (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
+    (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
     slots = map(n -> _output_slot(records,n), selected)

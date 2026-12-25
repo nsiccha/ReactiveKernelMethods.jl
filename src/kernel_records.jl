@@ -167,9 +167,15 @@ Base.@nospecializeinfer function _copied_holders(s, @nospecialize(from), @nospec
     end
     facts, outer = s.source.build, length(holders)
     if from isa NamedTuple
-        for (record, scope) in Iterators.flatten((((last(h).record, last(h).scope) for h in facts.held_states), facts.holders))
-            record === from && push!(holders, scope => _KernelScope(scope.source, scope.bindings, scope.constants, (;),
-                scope.methods, Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue, scope.active, scope.reader))
+        # A held state is known by the record that was copied as it is where a record is looked up: a name of it
+        # can stand there for the record that the state has made under it since it was set up (`_reads_member`).
+        # A copy that was made before is known by its record as the copy left it.
+        scopes = Any[last(h).scope for h in facts.held_states if _reads_member(last(h), from)]
+        append!(scopes, (scope for (record, scope) in facts.holders if record === from))
+        for scope in scopes
+            push!(holders, scope => _KernelScope(scope.source, scope.bindings, scope.constants, (;),
+                scope.methods, Dict{Symbol,Any}(), nothing, Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue,
+                scope.active, scope.reader))
         end
     end
     values = Tuple(Any[_copied_holders(s, getfield(from, i), getfield(to, i), holders) for i in 1:nfields(to)])
@@ -496,7 +502,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     end
     bindings, sources, callables = Pair{Symbol,Any}[], Symbol[], Any[]
     for port in have
-        value = actual[port]
+        value = actual[port] = _given_value(s, name, port, actual[port])
         if value isa Symbol && isdefined(s.bindings, value)
             push!(callables, port => getfield(s.bindings, value))
             push!(bindings, last(callables))
@@ -553,14 +559,22 @@ instance's own and is held as `name_field`: carried by the enclosing state
 where that declares it, and otherwise an input's default or a local. Updates
 are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
 
+An input whose name ends in `!` is an update that the enclosing state gives,
+as in `path = walk(x; observe! = see!)`. The instance calls it by the input's
+name, and it runs on the enclosing state's fields. Where the input is
+`nothing` by default and none is given, the call does nothing.
+
 A state that the instance holds in turn, `inner = other()` in its text, is
 that state through the instance: `name.inner.field` reads and writes its
 field, held as `name_inner_field`, and `fit!(name.inner, x)` calls its
 update. In a text that is read as an extension's, an update is called on a
 state by the name under which that text holds it. The same for a record that
 the instance's equations make, such as a phase point `init = point(q)`:
-`name.init.q` is its field. A record that only an update of the instance
-makes has no name there.
+`name.init.q` is its field. A record that an update of the instance makes
+is read so from that update on, `name.right.position` after an update
+assigned `right` (`_member_record`). It is not known where the instance is
+set up, so a state that holds the enclosing one does not read it two names
+deep.
 
 The enclosing state itself can be given whole, `inner = part(__self__)`: a
 field of that input, `owner.n` in the text of `part`, is the enclosing state's
@@ -589,7 +603,27 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     args, kws = _kernel_handed(s, args), _kernel_handed(s, kws)
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
+    # The updates among the inputs join the instance's own updates. For a state
+    # held in place of another they are those of the state that is held.
+    methods = getfield(state, :methods)
+    for n in filter(_names_update, inputs)
+        update = if haskey(actual, n)
+            _given_update(s, pop!(actual, n))
+        elseif isdefined(state.defaults, n)
+            _NoUpdate(n)
+        else
+            throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
+        end
+        update isa Union{_GivenMethod,_NoUpdate} || throw(ArgumentError(
+            "the input $n of $name is an update; give it one by its name, as in `$n = see!`"))
+        methods = merge(methods, NamedTuple{(n,)}((update,)))
+    end
+    filter!(!_names_update, inputs)
+    for n in inputs
+        haskey(actual, n) && (actual[n] = _given_value(s, name, n, actual[n]))
+    end
     # A field that the holder offers to a state held in place of this one is given under its own name.
+    # The inputs are the values by now: an update is given by its holder alone.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
     # The slots of the instance's own values. An input that is not given takes what the method has under the name of
@@ -609,16 +643,24 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     # What the state keeps values in, for a state that it holds in turn.
     isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
-    scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
+    scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
         isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`" :
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`. A carried value " *
+                "that no update writes stays what it was at entry. $_CHANGING_INPUT" :
             _held_lacks(s, name, state, n)))
         getfield(state.defaults, n)(scope)
+    end
+    # A named tuple that the instance carries and writes is held as a record, as at the top.
+    for n in _julia_names(state.unpacked)
+        slot = _kernel_ref(scope, n)
+        slot isa Symbol && slot in ctx.entries || continue
+        fields = _unpack!(ctx, slot)
+        fields isa Symbol || (scope.records[n] = fields)
     end
     getfield(state, :equations)(scope)
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
@@ -673,6 +715,16 @@ end
 function _phase_record(spec, names, bound)
     ports = filter(n -> n ∉ bound, unique([getfield(spec, :have_names); getfield(spec, :port_order)]))
     NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, getfield(spec, :ports)[n])], Tuple(ports)))
+end
+
+# `leaf = (; position = z.position, error)` in a state's equations: `leaf`
+# stands for those quantities, and `leaf.error` reads one of them. An update
+# that is handed `leaf` reads the fields it needs.
+Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple))
+    _kernel_ref(s, name) isa Symbol && !haskey(s.arguments, name) ||
+        throw(ArgumentError("$name already names a record or an argument here; give the record another name"))
+    s.records[name] = _NamedQuantities(fields)
+    Sequence()
 end
 
 # In a state's equations, `b = a` names the same phase point again, while

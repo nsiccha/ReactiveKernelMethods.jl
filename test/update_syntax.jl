@@ -4,7 +4,7 @@ using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernels
 
 module UpdateSyntax
-using ReactiveKernelMethods: @kernel
+using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale, position_scale, _joined_state
 using ReactiveKernels: @traceable
 using LinearAlgebra
 import ReactiveKernels
@@ -928,6 +928,281 @@ end
     end
 end
 
+# ---- an update that a holder gives to a state it holds ---------------------
+# A walk offers every point it reaches to `observe!`, an update among its
+# inputs. A holder gives it one of its own updates where it holds the walk,
+# and that update runs on the holder's fields. A walk that is given none
+# calls nothing.
+@kernel walk(x, n; step, observe! = nothing) = begin
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(x, n)
+    end
+    go!(count) = begin
+        for _ in 1:count
+            advance!()
+        end
+    end
+end
+# A state between the two hands on the update it was given, and calls it too.
+@kernel relay(x, n; step, observe! = nothing) = begin
+    inner = walk(x, n; step, observe!)
+    twice!() = begin
+        go!(inner, 2)
+        observe!(x, 0)
+    end
+end
+# This walk asks its holder whether a point counts. The update is required.
+@kernel choosy_walk(x, n; step, keep!) = begin
+    kept = tally()
+    advance!() = begin
+        x += step
+        wanted = keep!(kept; position=x)
+        if wanted
+            n += 1
+        end
+    end
+end
+# This walk puts what it offers under one name, and an observer reads the
+# fields it needs.
+@kernel marked_walk(x, n; step, observe! = nothing) = begin
+    half = x / 2
+    mark = (; position = x, index = n, half)
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(mark)
+    end
+end
+# A free update, bound as the update of a state that is compiled alone.
+@kernel add_position!(t; position) = begin
+    t.total += position
+    return position > 1
+end
+@kernel watched(x, n, total, seen, last; step, limit) = begin
+    path = walk(x, n; step, observe! = see!)
+    relayed = relay(x, n; step, observe! = see!)
+    quiet = walk(x, n; step)
+    choosy = choosy_walk(x, n; step, keep! = above!)
+    marked = marked_walk(x, n; step, observe! = note!)
+    see!(position, index) = begin
+        if position > limit
+            total += position
+            seen += 1
+        end
+        last = index
+    end
+    # The walk passes the tally it holds; the update adds to it and answers.
+    above!(t; position) = begin
+        t.total += position
+        seen += 1
+        return position > limit
+    end
+    run!(count) = begin
+        go!(path, count)
+    end
+    run_relayed!() = begin
+        twice!(relayed)
+    end
+    run_quiet!(count) = begin
+        go!(quiet, count)
+    end
+    run_choosy!() = begin
+        advance!(choosy)
+        advance!(choosy)
+    end
+    note!(mark) = begin
+        total += mark.half
+        last = mark.index
+    end
+    run_marked!() = begin
+        advance!(marked)
+        advance!(marked)
+    end
+    # The holder reads the walk's record too.
+    read_marked!() = begin
+        advance!(marked)
+        total = marked.mark.half + marked.half
+    end
+end
+# A state whose updates make records of their own and change them, as the two
+# ends of a path. Its holder reads them and returns them.
+@kernel ends(x, v) = begin
+    seed!() = begin
+        left = (; x, v)
+        right = copy(left)
+    end
+    grow!() = begin
+        right = (; x=right.x + right.v, right.v)
+        grown += 1
+    end
+end
+@kernel spanned(x, v) = begin
+    path = ends(x, v)
+    run!() = begin
+        seed!(path)
+        grow!(path)
+        grow!(path)
+        width = path.right.x - path.left.x
+    end
+    # The path is handed on, and its record is read where it has been made.
+    run_handed!() = begin
+        seed_and_grow!(path)
+    end
+    seed_and_grow!(p) = begin
+        seed!(p)
+        grow!(p)
+        width = p.right.x - p.left.x
+    end
+end
+# Two states of one text, which both make a record under the same name before one of them is handed on.
+@kernel end_of(x) = begin
+    seed!() = begin
+        left = (; x)
+    end
+    grow!() = begin
+        left = (; x=left.x + 1)
+        x = left.x
+    end
+end
+@kernel held_twice(x) = begin
+    one = end_of(x)
+    two = end_of(x)
+    grow_it!(p) = begin
+        grow!(p)
+    end
+    run!() = begin
+        seed!(one)
+        x = x + 10
+        seed!(two)
+        grow_it!(one)
+        grow_it!(two)
+    end
+    # The second one, handed on before it has made its record.
+    run_second!() = begin
+        seed!(one)
+        x = x + 10
+        seed_and_grow!(two)
+    end
+    seed_and_grow!(p) = begin
+        seed!(p)
+        grow!(p)
+        reached = p.left.x
+    end
+end
+# A named tuple of the holder's that only the held state writes.
+@kernel shifted_mean(a) = begin
+    push_mean!() = begin
+        a.mu += 1.0
+    end
+end
+@kernel holds_shifted_mean(stats) = begin
+    held = shifted_mean(stats)
+    go!() = begin
+        push_mean!(held)
+    end
+end
+# A state that is held keeps its bank in the storage of its holder's transition.
+@kernel holds_bank(a, x, v, depth, heights) = begin
+    held = banked(a, x, v, depth, heights)
+    run!() = begin
+        field!(held)
+        root = held.root_value
+    end
+end
+# A state that holds `moments` carries its named tuple under the holder's name.
+@kernel summarized(x) = begin
+    stats = moments(; x)
+    spread = stats.sd
+    take!() = begin
+        push!(stats)
+        center = stats.a.mu
+    end
+end
+# Three states that are one text: the driver calls the counter's update by
+# name, and the counter calls an update that it takes as an input.
+@kernel counter(x; observe! = nothing) = begin
+    bump!() = begin
+        n += 1
+        sum += x
+        observe!(n)
+    end
+end
+@kernel driver(x, rounds) = begin
+    go!() = begin
+        for _ in 1:rounds
+            bump!()
+        end
+        done += 1
+    end
+end
+@kernel last_seen() = begin
+    observe!(index) = begin
+        last = index
+    end
+end
+const counting = _joined_state(counter, driver)
+# Joined with a state that defines the update, the counter calls that one.
+const counting_seen = _joined_state(counter, driver, last_seen)
+# A state whose update is required, and a state that defines it. Compiled
+# together they are one text, as the joined states are.
+@kernel asks(x; told!) = begin
+    step!() = begin
+        x += 1
+        told!(x)
+    end
+end
+@kernel hears() = begin
+    told!(value) = begin
+        heard = value
+    end
+end
+@kernel holds_counting(x, last; rounds) = begin
+    count = counting(x; rounds, observe! = see!)
+    see!(index) = begin
+        last = 10 * index
+    end
+    run!() = begin
+        go!(count)
+        mean = count.sum / count.n
+    end
+end
+@kernel unobserved(x, n; step) = begin
+    path = choosy_walk(x, n; step)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel observed_by_value(x, n; step) = begin
+    path = choosy_walk(x, n; step, keep! = x)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel update_for_value(x, n; step) = begin
+    path = walk(run!, n; step)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel unknown_observer(x, n; step) = begin
+    path = walk(x, n; step, observe! = nowhere!)
+    run!() = begin
+        advance!(path)
+    end
+end
+# The observer steps the walk that calls it.
+@kernel observer_recurses(x, n; step) = begin
+    path = walk(x, n; step, observe! = again!)
+    again!(position, index) = begin
+        advance!(path)
+    end
+    run!() = begin
+        advance!(path)
+    end
+end
+
 # ---- calls with keywords, and anonymous functions ------------------------
 @traceable shifted(x; scale, by=0.0) = scale * x + by
 @traceable combined(x, y; more=0.0) = x + 10y + 100more
@@ -969,6 +1244,180 @@ end
     end
     bound_inside!() = begin
         y = map(u -> given(u), y)
+    end
+end
+
+# ---- the scale rule, held on the spreads of two sums ------------------------
+@kernel scale_window(n, scales, position, gradient) = begin
+    q = shifted_sums(; count=n)
+    g = shifted_sums(; count=n)
+    fit = diagonal_scale(q.sd, g.sd, scales)
+    alone = position_scale(q.sd, scales)
+    center = q.mean
+    # One point of the window.
+    see!() = begin
+        if n == 0
+            start!(q, position)
+            start!(g, gradient)
+        end
+        add!(q, position)
+        add!(g, gradient)
+        n += 1
+    end
+    # The end of the window.
+    refit!() = begin
+        skipped = fit.skipped
+        scales = fit.scale
+        empty!(q)
+        empty!(g)
+        n = 0
+        return skipped
+    end
+    refit_positions!() = begin
+        skipped = alone.skipped
+        scales = alone.scale
+        return skipped
+    end
+end
+# Sums that are not told how many values they hold.
+@kernel uncounted_sums(x) = begin
+    sums = shifted_sums()
+    take!() = begin
+        add!(sums, x)
+    end
+end
+
+# ---- arrays stored outside their branches --------------------------------
+# A ring of rows and a matrix of columns, each written where the rule says so.
+@kernel stored(rows, draws, slot, x, picked, n, count) = begin
+    # One row. The slot moves on after the write.
+    keep!() = begin
+        if picked
+            rows[slot] = x
+            slot = 1 + mod(slot, count)
+        end
+    end
+    # The row is read before it is written.
+    add!() = begin
+        if picked
+            old = rows[slot]
+            value = old .+ x
+            rows[slot] = value
+        end
+    end
+    # Two paths, with one write on each.
+    either!() = begin
+        if picked
+            if slot > 1
+                rows[slot] = x
+            else
+                value = 2 .* x
+                rows[count] = value
+            end
+        end
+    end
+    # A column in every other pass of a loop.
+    columns!() = begin
+        for k in 1:n
+            if isodd(k)
+                column = k .* x
+                draws[:, k] = column
+            end
+        end
+    end
+    # After an early exit, and after a pass that is skipped.
+    leave!() = begin
+        picked || return
+        rows[slot] = x
+    end
+    skip!() = begin
+        for k in 1:n
+            k == slot && continue
+            column = k .* x
+            draws[:, k] = column
+        end
+    end
+    # Refused when stored outside: two writes on one path, a read between the
+    # write and the store, a loop inside the branch, and another assignment.
+    twice!() = begin
+        if picked
+            rows[slot] = x
+            rows[count] = x
+        end
+    end
+    read_after!() = begin
+        if picked
+            rows[slot] = x
+            x = rows[count]
+        end
+    end
+    loop_inside!() = begin
+        if picked
+            for k in 1:n
+                rows[k] = x
+            end
+        end
+    end
+    whole!() = begin
+        if picked
+            rows[slot] = x
+        else
+            rows = zero(rows)
+        end
+    end
+    # Refused too: a row on one path and a column on the other, and a condition and a loop count that are
+    # computed from the array after the write.
+    two_axes!() = begin
+        if picked
+            row = draws[slot, :]
+            draws[slot, :] = row
+        else
+            draws[:, slot] = x
+        end
+    end
+    condition_after!() = begin
+        if picked
+            rows[slot] = x
+            if rows[1, 1] > 0
+                slot = 1
+            end
+        end
+    end
+    count_after!() = begin
+        if picked
+            rows[slot] = x
+            for k in 1:round(Int, rows[1, 1])
+                slot = k
+            end
+        end
+    end
+end
+# A function under a name that ends in `!`, given to a phase point: a function of the module, by position
+# and by keyword, and one of `bindings`. An update of the state is no function.
+@kernel measured_point(measure, q) = begin
+    value = measure(q)
+end
+double_it!(q) = 2q
+@kernel measures(x) = begin
+    first_point = measured_point(double_it!, x)
+    second_point = measured_point(; q=x, measure=double_it!)
+    third_point = measured_point(triple_it!, x)
+    look!() = begin
+        seen = first_point.value + second_point.value + third_point.value
+    end
+end
+@kernel measures_by_update(x) = begin
+    by_update = measured_point(look!, x)
+    look!() = begin
+        seen = by_update.value
+    end
+end
+
+# ---- operators that end in an exclamation mark ----------------------------
+@kernel negated(flags, done) = begin
+    turn!() = begin
+        flags = .!flags
+        done = !done
     end
 end
 
@@ -1019,6 +1468,20 @@ end
     width = gap_of((low=low, high=high), scale)
     take!() = begin
         scale = width
+    end
+end
+# A named tuple of names among a state's equations puts those quantities under one name, with the `;` and
+# without it: `ends.high` is the quantity `high`. Up to 0.1.96 both forms were refused.
+@kernel named_ends(low, high) = begin
+    ends = (; low, high)
+    go!() = begin
+        low = ends.high
+    end
+end
+@kernel named_ends_plain(low, high) = begin
+    ends = (low=low, high=high)
+    go!() = begin
+        low = ends.high
     end
 end
 
@@ -2924,6 +3387,50 @@ end
         seen = later.inner.owner.n
     end
 end
+# A state that gave itself whole to a state it holds, and whose update makes a record under a name of its
+# own. Its holder reads that record in the place of the name from then on, and a copy of the state is still
+# a copy of this one: the holder of `snap.inner` is `snap`.
+@kernel marks_part(n, out) = begin
+    inner = part(__self__)
+    mark!() = begin
+        at = (; n, out)
+    end
+end
+@kernel holds_marked(n, seen) = begin
+    m = marks_part()
+    copied!() = begin
+        mark!(m)
+        snap = m
+        m.n = seen
+        seen = snap.inner.owner.n
+    end
+    # The copy has the record that the update made, with the values it had at the copy.
+    copied_record!() = begin
+        mark!(m)
+        snap = m
+        m.n = seen
+        seen = snap.at.n
+    end
+end
+# A state that hands itself whole to the update which its holder gave it. `__self__` is the state in whose
+# text it is written, so `whole.n` in the holder's update is that state's `n`, here `steps_n`, and `n`
+# alone there is the holder's.
+@kernel shows_itself(by; observe! = nothing) = begin
+    step!() = begin
+        n += by
+        observe!(__self__)
+    end
+end
+@kernel sees_whole(n, by) = begin
+    steps = shows_itself(by; observe! = see!)
+    see!(whole) = begin
+        n += 10 * whole.n
+    end
+    go!() = begin
+        step!(steps)
+        step!(steps)
+    end
+end
 # A call with a dot finds the update of the held state, one dot deep in a free update as well. `hoist!` is an
 # update of the held state and a free one: `hoist!(t.inner)` is the held state's, as `hoist!(inner)` is.
 @kernel hoist!(t) = begin
@@ -3562,9 +4069,9 @@ end
         T[picked, :, :] = V
     end
 end
-# States that keep nothing of their own. Two that are given the same values have one record, by which a state that is
-# handed on is known, so the call of an update on it could mean either. `doubles_named` is `doubles` with another
-# name for its input, and its record is another one.
+# States that keep nothing of their own. Two that are given the same values have one record. A call hands a state on
+# as itself where its text names the state, so each of the two runs its own update. `doubles_named` is `doubles` with
+# another name for its input, and its record is another one.
 @kernel adds_one(t) = begin
     step!() = begin
         t += 1
@@ -3594,6 +4101,10 @@ end
         step!(p)
     end
 end
+# A free update that is handed a state whole names a state which that one holds, with a dot.
+@kernel step_twice_of!(m) = begin
+    step!(m.twice)
+end
 @kernel two_rules(t, u, shown) = begin
     up = adds_one(t)
     twice = doubles(t)
@@ -3620,6 +4131,14 @@ end
     take!(p, q) = begin
         copy!(p, q)
     end
+    # The state goes through two updates.
+    pass_on!(p) = begin
+        run_it!(p)
+    end
+    # It is handed on under a keyword.
+    run_named!(; p) = begin
+        step!(p)
+    end
     hands_up!() = begin
         run_it!(up)
     end
@@ -3637,6 +4156,15 @@ end
     end
     hands_to_default!() = begin
         run_first!(up)
+    end
+    hands_on_twice!() = begin
+        pass_on!(up)
+    end
+    hands_by_keyword!() = begin
+        run_named!(; p=twice)
+    end
+    hands_itself!() = begin
+        step_twice_of!(__self__)
     end
     names_both!() = begin
         step!(up)
@@ -3668,6 +4196,40 @@ end
     hands_both!() = begin
         run_it!(left)
         run_it!(right)
+    end
+end
+# A state that is given another state where it is held, and hands it on. In its text `other` is an input and no name
+# of a state: what it hands on are the values that the input was given, and by those `up` is the same as `mine`.
+@kernel hands_its_input(t, other) = begin
+    mine = doubles(t)
+    run_it!(p) = begin
+        step!(p)
+    end
+    hand_on!() = begin
+        run_it!(other)
+    end
+end
+@kernel gives_a_state(t) = begin
+    up = adds_one(t)
+    taker = hands_its_input(t, up)
+    hands_given!() = begin
+        hand_on!(taker)
+    end
+end
+# A state with an update of the name that the state which its other update is handed has too.
+@kernel steps_its_own(t) = begin
+    step!(p) = begin
+        t += 100p.t
+    end
+    run_given!(p) = begin
+        step!(p)
+    end
+end
+@kernel hands_to_namesake(t) = begin
+    up = adds_one(t)
+    other = steps_its_own(t)
+    hands_over!() = begin
+        run_given!(other, up)
     end
 end
 end
@@ -4005,6 +4567,8 @@ end))
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
+    walked = (; x=0.0, n=0, total=0.0, seen=0, last=7, step=1.5, limit=2.0, choosy_kept_n=0.0, choosy_kept_total=0.0)
+    span = (; x=[1.0, 2.0], v=[0.5, -1.0], path_grown=0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
     binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
@@ -4017,6 +4581,22 @@ end))
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    rows, no_draws, x = [1.0 2.0; 3.0 4.0; 5.0 6.0], zeros(2, 4), [10.0, 20.0]
+    ring = (; rows, draws=no_draws, slot=2, x, picked=true, n=4, count=3)
+    with_row(i, v) = (r = copy(rows); r[i, :] = v; r)
+    with_columns(ks) = (d = copy(no_draws); foreach(k -> d[:, k] = k .* x, ks); d)
+    stored(update, inputs, outputs) = compile_state_transition(S.stored, update, inputs; outputs,
+        stored_outside=(:rows, :draws))
+    # A window of five points whose third coordinate never moves. The gradients
+    # are those of a Gaussian with the scales 0.5 and 2 in the first two.
+    points = [0.5 -1.0 2.0; 1.5 0.5 2.0; -0.5 2.0 2.0; 2.5 -2.5 2.0; 0.0 1.0 2.0]
+    slopes = -points .* [4.0 0.25 1.0]
+    sums(x) = (x[1, :], vec(sum(x .- x[1:1, :]; dims=1)), vec(sum(abs2, x .- x[1:1, :]; dims=1)))
+    sd(x) = sqrt(sum(abs2, x .- sum(x) / length(x)) / (length(x) - 1))
+    # The sums of the first `n` points, and the next point.
+    window(n) = (; n, scales=[1.0, 1.0, 9.0], position=points[min(n + 1, 5), :], gradient=slopes[min(n + 1, 5), :],
+        NamedTuple{(:q_shift, :q_total, :q_squares)}(sums(points[1:n, :]))...,
+        NamedTuple{(:g_shift, :g_total, :g_squares)}(sums(slopes[1:n, :]))...)
     columns, descended = (; X=[1.0 2.0 4.0; 4.0 5.0 5.0], w=[1.0, -1.0]), [2.5 3.5 4.5; 2.5 3.5 4.5]
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
@@ -4413,6 +4993,73 @@ end))
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        "member_observed" => (owned(S.watched, :run!, (; walked..., count=3), (:x, :n, :total, :seen, :last)),
+            (4.5, 3, 7.5, 2, 3), 0),
+        "member_observed_not_reached" => (owned(S.watched, :run!, (; walked..., count=1), (:x, :n, :total, :seen, :last)),
+            (1.5, 1, 0.0, 0, 1), 0),
+        "member_observed_handed_on" => (owned(S.watched, :run_relayed!, walked, (:x, :n, :total, :seen, :last)),
+            (3.0, 2, 6.0, 2, 0), 0),
+        "member_observed_by_none" => (owned(S.watched, :run_quiet!, (; walked..., count=3), (:x, :n, :total, :seen, :last)),
+            (4.5, 3, 0.0, 0, 7), 0),
+        "member_observer_answers" => (owned(S.watched, :run_choosy!, walked,
+            (:x, :n, :seen, :choosy_kept_total)), (3.0, 1, 2, 4.5), 0),
+        "member_observed_alone" => (owned(S.walk, :go!, (; x=0.0, n=0, step=1.5, count=3), (:x, :n)), (4.5, 3), 0),
+        "member_observer_reads_record" => (owned(S.watched, :run_marked!, walked, (:x, :n, :total, :last)),
+            (3.0, 2, 2.25, 2), 0),
+        "member_record_read" => (owned(S.watched, :read_marked!, walked, (:x, :total)), (1.5, 1.5), 0),
+        "member_record_alone" => (owned(S.marked_walk, :advance!, (; x=0.0, n=0, step=1.5), (:x, :n, :half)),
+            (1.5, 1, 0.75), 0),
+        "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
+            (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
+            bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
+        "member_record_made" => (owned(S.spanned, :run!, span, (:path_left, :path_right, :width, :path_grown)),
+            ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
+        "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
+            ((; x=[1.5, 1.0], v=[0.5, -1.0]), [0.5, -1.0]), 0),
+        # `one` starts at 0 and `two` at 10, and each grows by one. Both are handed on, so that taking the one
+        # for the other shows whichever of them is found first.
+        "member_two_of_one_text" => (owned(S.held_twice, :run!, (; x=0.0), (:x, :one_left, :two_left)),
+            (11.0, (; x=1.0), (; x=11.0)), 0),
+        "member_second_of_one_text" => (owned(S.held_twice, :run_second!, (; x=0.0), (:x, :one_left, :reached)),
+            (11.0, (; x=0.0), 11.0), 0),
+        "member_writes_given_tuple" => (owned(S.holds_shifted_mean, :go!, (; stats=(; n=2.0, mu=1.0)), (:stats,)),
+            ((; n=2.0, mu=2.0),), 0),
+        "member_bank" => (owned(S.holds_bank, :run!, bank, (:root, :held_root_moment)), Tuple(P.tree(xs, q)), 0),
+        "member_record_carried" => (owned(S.summarized, :take!, (; x=3.0, stats_a=(; n=1.0, mu=1.0, var=0.5)),
+            (:stats_a, :spread, :center)), ((; n=2.0, mu=2.0, var=2.25), 1.5, 2.0), 0),
+        "member_joined" => (owned(S.holds_counting, :run!, (; x=1.5, last=0, rounds=3, count_n=0, count_sum=0.0, count_done=0),
+            (:count_n, :count_sum, :count_done, :last, :mean)), (3, 4.5, 1, 30, 1.5), 0),
+        "joined_alone" => (owned(S.counting, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0), (:n, :sum, :done)),
+            (3, 4.5, 1), 0),
+        "joined_observed_inside" => (owned(S.counting_seen, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0),
+            (:n, :last)), (3, 3), 0),
+        # Several states compiled together, where one takes an update among its inputs: the update is the
+        # one that another of them defines, and without such a state the default `nothing` calls nothing.
+        "together_observed_inside" => (owned((S.counter, S.driver, S.last_seen), :go!,
+            (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0), (:n, :last)), (3, 3), 0),
+        "together_observed_by_none" => (owned((S.counter, S.driver), :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0),
+            (:n, :sum, :done)), (3, 4.5, 1), 0),
+        "together_required_update" => (owned((S.asks, S.hears), :step!, (; x=1.0, heard=0.0), (:x, :heard)),
+            (2.0, 2.0), 0),
+        "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
+        "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
+        "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),
+        "stored_either_high" => (stored(:either!, ring, (:rows,)), (with_row(2, x),), 0),
+        "stored_either_low" => (stored(:either!, (; ring..., slot=1), (:rows,)), (with_row(3, 2 .* x),), 0),
+        "stored_columns" => (stored(:columns!, ring, (:draws,)), (with_columns((1, 3)),), 0),
+        "stored_after_return" => (stored(:leave!, ring, (:rows,)), (with_row(2, x),), 0),
+        "stored_returned_early" => (stored(:leave!, (; ring..., picked=false), (:rows,)), (rows,), 0),
+        "stored_after_continue" => (stored(:skip!, ring, (:draws,)), (with_columns((1, 3, 4)),), 0),
+        "negation" => (owned(S.negated, :turn!, (; flags=[true, false, true], done=false), (:flags, :done)),
+            ([false, true, false], true), 0),
+        "scale_fit" => (owned(S.scale_window, :refit!, window(5), (:scales, :skipped, :n, :q_total)),
+            ([0.5, 2.0, 9.0], [false, false, true], 0, zeros(3)), 0),
+        "scale_fit_one_point" => (owned(S.scale_window, :refit!, window(1), (:scales, :skipped)),
+            ([1.0, 1.0, 9.0], [true, true, true]), 0),
+        "scale_fit_positions" => (owned(S.scale_window, :refit_positions!, window(5), (:scales, :skipped, :center)),
+            ([sd(points[:, 1]), sd(points[:, 2]), 9.0], [false, false, true], [0.8, 0.0, 2.0]), 0),
+        "scale_window_point" => (owned(S.scale_window, :see!, window(4), (:n, :q_total, :g_squares)),
+            (5, sums(points)[2], sums(slopes)[3]), 0),
         # A field through the receiver in a state that another state holds is the held state's own, by
         # `self.seen` and by `t.seen` in a free update given the state whole. Up to 0.1.94 both were the
         # holder's `seen`.
@@ -4568,6 +5215,20 @@ end))
             ("copied_holder_read", () -> owned(S.holds_holder, :copied!, held_kept, (:seen, :m_n)), (5.0, 0.0)),
             ("copied_holder_written", () -> owned(S.holds_holder, :copy_written!, held_kept, (:seen, :m_n)), (1.0, 5.0)),
             ("copied_holder_copied", () -> owned(S.holds_holder, :copy_of_copy!, held_kept, (:seen, :m_n)), (5.0, 2.0)),
+            # The same for a holder whose update made a record under a name of its own before the copy: its
+            # holder reads the record in the place of the name, and the copy is still known as a copy of it.
+            # Taken for no copy of a held state, `snap.inner.owner` stays `m`, and this gives (0.0, 0.0).
+            ("copied_holder_with_made_record", () -> owned(S.holds_marked, :copied!,
+                (; n=7.0, seen=0.0, m_n=5.0, m_out=0.0, m_inner_total=0.0), (:seen, :m_n)), (5.0, 0.0)),
+            # The copy holds the record too: `mark!` took `m_n` as 5.0 into `at`, and the copy keeps that while
+            # `m.n` becomes 0.0. A copy without the record has no `snap.at`, and the build refuses the read.
+            ("copied_holder_copies_made_record", () -> owned(S.holds_marked, :copied_record!,
+                (; n=7.0, seen=0.0, m_n=5.0, m_out=0.0, m_inner_total=0.0), (:seen, :m_n)), (5.0, 0.0)),
+            # The state handed whole to the update that its holder gave it is the state that makes the call:
+            # `steps_n` is 1.0 and then 2.0 there. Read as the holder, `whole.n` is the holder's `n`, and
+            # this gives (60.5, 2.0).
+            ("given_update_handed_the_state", () -> owned(S.sees_whole, :go!, (; n=0.5, by=1.0, steps_n=0.0), (:n, :steps_n)),
+                (30.5, 2.0)),
             # One dot deep in a free update, where the held state and the module both have the update. In
             # 0.1.95 the free one ran, and gave 12.0.
             ("one_dot_call_own_update", () -> owned(S.holds_hoisted, :go!, (; x=0.0, inner_n=2.0), (:inner_n,)), (3.0,)),
@@ -4730,7 +5391,8 @@ end))
         startswith(name, "member_") || continue
         kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
         result = kernel((s.inputs[n] for n in s.program.inputs)...)
-        @test isapprox_values(result isa NamedTuple ? values(result) : (result,), expected)
+        # A kernel with one output returns it as it is, a named tuple too.
+        @test isapprox_values(length(expected) == 1 ? (result,) : values(result), expected)
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
@@ -4802,6 +5464,8 @@ end))
         bindings, hints, outputs=(:q,))
     @test_throws "the bank rows is declared twice, with depth and with heights entries" owned(S.banked, :declared_twice!, bank, (:v,))
     @test_throws "give the entry a name first, as in `entry = rows[i]`" owned(S.banked, :whole_inside!, bank, (:v,))
+    @test_throws "two of the joined states have an update `bump!`; give one of the two another name" ReactiveKernelMethods._joined_state(
+        S.counter, S.counter)
     @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
         (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
     @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)
@@ -4826,6 +5490,48 @@ end))
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
     @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
         outputs=(:inside_total,))
+    # An update among a held state's inputs.
+    walking = (; x=0.0, n=0, step=1.5)
+    @test_throws "path has no update for its input keep!; give it one, as in `keep! = see!`" owned(
+        S.unobserved, :run!, walking, (:x,))
+    @test_throws "the input keep! of path is an update; give it one by its name, as in `keep! = see!`" owned(
+        S.observed_by_value, :run!, walking, (:x,))
+    @test_throws "the input x of path is a value, and an update was given for it" owned(
+        S.update_for_value, :run!, walking, (:x,))
+    @test_throws "no update `nowhere!` is defined here to give to a state" owned(
+        S.unknown_observer, :run!, walking, (:x,))
+    @test_throws r"advance!.*calls itself" owned(S.observer_recurses, :run!, walking, (:x,))
+    @test_throws "the state has no update for its input `keep!`; bind one, as in `bindings=(; keep! = ...)`" owned(
+        S.choosy_walk, :advance!, (; walking..., kept_n=0.0, kept_total=0.0), (:x,))
+    # Nor is it given one by states compiled with it of which none defines the update.
+    @test_throws "the state has no update for its input `told!`; bind one, as in `bindings=(; told! = ...)`" owned(
+        (S.asks, S.counter), :step!, (; x=1.0), (:x,))
+    expanded(text) = macroexpand(S, Meta.parse(text))
+    @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
+        "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
+    @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
+        "@kernel named_twice(x; observe!) = begin\n observe!() = begin\n x += 1\n end\nend")
+    # Also under a name without `!`, which 0.1.96 took: the value where it is read, the update where it is called.
+    @test_throws "`rate` is an input of `named_twice` and one of its updates; give one of the two another name" expanded(
+        "@kernel named_twice(x, rate) = begin\n rate(v) = begin\n x += v * rate\n end\nend")
+    @testset "a phase point is given a function whose name ends in `!`" begin
+        s = compile_state_transition(S.measures, :look!, (; x=1.5); outputs=(:seen,),
+            bindings=(; triple_it! = q -> 3q))
+        @test only(values(run!(s))) == 10.5
+        @test only(values(transition!(prepare_julia(s)))) == 10.5
+        @test_throws "the input measure of by_update is a value, and an update was given for it" owned(
+            S.measures_by_update, :look!, (; x=1.5), (:seen,))
+    end
+    @test_throws "the record `mark` in a state's equations names quantities" expanded(
+        "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
+    @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
+        "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
+    # A carried count would stay what it was at entry, so the words say where a count is kept.
+    @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`. " *
+        "A carried value that no update writes stays what it was at entry. A value that the state only reads and that " *
+        "changes while the state is used is a field of the holder's own. The `count` of `shifted_sums` is one: the " *
+        "holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`" owned(
+        S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
     @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
     @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
         step!() = begin
@@ -5281,7 +5987,12 @@ end))
                 println(io, "import numpy as np\nCASES = (")
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
-                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
+                    # The black boxes that the program of the case calls, which are the names that `bind` of
+                    # its module takes. They are read off the program and not off the module's text, so a
+                    # module that loses a read of its target does not pass.
+                    takes = sort!(unique!([String(site.kernel) for site in resolved_kernel_sites(s.program)]))
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)...,
+                        "), (", map(t -> "\"$t\", ", takes)..., ")),")
                 end
                 println(io, ")")
                 # A case called with sizes that decide a branch of its build the other way.
@@ -5577,7 +6288,10 @@ end
                     @test why_source == ""
                     isnothing(source) && continue
                     write(joinpath(dir, "case_$name.py"), source)
-                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", )),")
+                    # The names that `bind` of the module takes, read off the program as for the cases above.
+                    takes = sort!(unique!([String(site.kernel) for site in resolved_kernel_sites(s.program)]))
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", ), (",
+                        map(t -> "\"$t\", ", takes)..., ")),")
                 end
                 # The driver compares the shape of each result too: an array of one entry in the place of the
                 # number of `turned` would pass its comparison of the values.
@@ -5586,6 +6300,63 @@ end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
         end
     end
+end
+
+# Where a method writes `name` by index: `true` for a write inside a branch.
+function indexed_writes(x, name, inside=false, found=Bool[])
+    RKM = ReactiveKernelMethods
+    if x isa RKM.Sequence
+        foreach(i -> indexed_writes(i, name, inside, found), x.instructions)
+    elseif x isa RKM.Choose
+        indexed_writes(x.yes, name, true, found)
+        indexed_writes(x.no, name, true, found)
+    elseif x isa RKM.Repeat
+        indexed_writes(x.body, name, inside, found)
+    elseif x isa RKM.While
+        isnothing(x.test) || indexed_writes(x.test, name, inside, found)
+        indexed_writes(x.body, name, inside, found)
+    elseif x isa RKM.Transition && x.kernel isa RKM._ReplaceSlice && x.outputs == (name,)
+        push!(found, inside)
+    end
+    found
+end
+
+@testset "Indexed writes stored outside their branches" begin
+    S = UpdateSyntax
+    ring = (; rows=[1.0 2.0; 3.0 4.0; 5.0 6.0], draws=zeros(2, 4), slot=2, x=[10.0, 20.0], picked=true, n=4, count=3)
+    build(update, array; kw...) = compile_state_transition(S.stored, update, ring; outputs=(array,), kw...)
+    # As written, the write stands in its branch. Stored outside, each array
+    # has one store, after the outermost branch, and the same result.
+    @testset "$update" for (update, array, written) in ((:keep!, :rows, 1), (:add!, :rows, 1), (:either!, :rows, 2),
+            (:columns!, :draws, 1), (:leave!, :rows, 1), (:skip!, :draws, 1))
+        plain, outside = build(update, array), build(update, array; stored_outside=(:rows, :draws))
+        @test indexed_writes(plain.method.body, array) == fill(true, written)
+        @test indexed_writes(outside.method.body, array) == [false]
+        @test only(values(run!(plain))) == only(values(run!(outside)))
+    end
+    # An array that is not named keeps its write where it stands.
+    @test indexed_writes(build(:keep!, :rows; stored_outside=(:draws,)).method.body, :rows) == [true]
+    # What cannot be stored after the branch is refused, and builds as written.
+    @testset "$update is refused" for (update, message) in (
+            (:twice!, "two writes to it can run before the store: the write of `x` to `rows` at index `slot` and " *
+                "the write of `x` to `rows` at index `count`"),
+            (:read_after!, "the statement that assigns `x` reads `rows` before that"),
+            (:loop_inside!, "the write of `x` to `rows` at index `k` is in a loop inside the branch"),
+            (:whole!, "the branch also assigns `rows` as a whole"),
+            (:condition_after!, "reads `rows` before that"),
+            (:count_after!, "reads `rows` before that"))
+        @test build(update, :rows) isa SamplerTransition
+        @test_throws message build(update, :rows; stored_outside=(:rows, :draws))
+    end
+    @testset "two_axes! is refused" begin
+        @test build(:two_axes!, :draws) isa SamplerTransition
+        @test_throws "the branch writes it along two different axes or from two different first indices" build(
+            :two_axes!, :draws; stored_outside=(:draws,))
+    end
+    # A name that no branch writes by index is taken without a word: there is nothing to move.
+    @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
+    @test_throws "`stored_outside` names `absent`, which is no quantity of this method" build(:keep!, :rows;
+        stored_outside=(:absent,))
 end
 
 @testset "Calls with keywords and anonymous functions" begin
@@ -5603,32 +6374,24 @@ end
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end
 
-@testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
+@testset "a held state that is handed on runs its own update" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
-    # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
-    # The words name each state that has the update. A call in the default of an
-    # argument is said to be of the update whose argument it is.
-    either = "`step!(up)` or `step!(twice)`"
-    @testset "$name" for (name, begins, instead) in (
-            (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
-            (:hands_twice!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
-            (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed", either),
-            (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot", either),
-            (:hands_to_halve!, "`run_halve!` calls `halve!` on `p`, a state that it was handed", "`halve!(twice)`"),
-            (:hands_to_default!, "`run_first!` calls `step_and_tell!` on `p`, a state that it was handed", "`step_and_tell!(up)`"))
-        text = try
-            build(name)
-            ""
-        catch err
-            sprint(showerror, err)
-        end
-        @test startswith(text, "ArgumentError: $begins, and the build cannot tell which of these it is: " *
-            "`up`, a state `adds_one`; `twice`, a state `doubles`.")
-        @test occursin("by the state's name there, as in $instead; or give one of the definitions another input name or a " *
-            "field of its own.", text)
+    # `up` and `twice` have one record: both were given `t` and keep nothing of their own. Up to 0.1.95 a call on the
+    # one that was handed on ran the update of whichever the build met first, and 0.1.96 refused the call. A call
+    # hands a state on as itself where its text names the state, so each of these runs the update of the state that it
+    # names: by the state's name, to an update of another held state, with a dot, where only one of the two has the
+    # update, in the default of an argument, through two updates, under a keyword, and with a dot from the state that
+    # was handed whole.
+    @testset "$name" for (name, expected) in ((:hands_up!, (4.0, 5.0, 0.0)), (:hands_twice!, (6.0, 5.0, 0.0)),
+            (:hands_across!, (4.0, 5.0, 0.0)), (:names_with_a_dot!, (6.0, 5.0, 0.0)), (:hands_to_halve!, (1.5, 5.0, 0.0)),
+            (:hands_to_default!, (4.0, 5.0, 4.0)), (:hands_on_twice!, (4.0, 5.0, 0.0)), (:hands_by_keyword!, (6.0, 5.0, 0.0)),
+            (:hands_itself!, (6.0, 5.0, 0.0)))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
-    # Built: each state is called by its own name; the input has another name, or was given another value; and the
-    # fields of the state that is handed on are read, written or copied.
+    # Built in 0.1.96 too: each state is called by its own name; the input has another name, or was given another
+    # value; and the fields of the state that is handed on are read, written or copied.
     @testset "$name" for (name, expected) in ((:names_both!, (8.0, 5.0, 0.0)), (:hands_renamed!, (6.0, 5.0, 0.0)),
             (:hands_far!, (3.0, 10.0, 0.0)), (:shows!, (3.0, 5.0, 30.0)), (:raises!, (13.0, 5.0, 0.0)),
             (:takes!, (5.0, 5.0, 0.0)))
@@ -5639,6 +6402,28 @@ end
     twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
+    # A state that is handed to an update of another held state is that state there too. `other` has an update `step!` of
+    # its own, and holds no state. By reading its source, and with no run of it on record for this text: in 0.1.96 the
+    # call `step!(p)` in the text of `other` looks for the state among those that `other` holds, finds none, and takes
+    # `step!` for the update of `other`, with the values of `up` as its argument, which gives 3 + 100 * 3. The state's
+    # own update comes first, as it does where a state is handed on within the text that holds it.
+    namesake = compile_state_transition(UpdateSyntax.hands_to_namesake, :hands_over!, (; t=3.0); outputs=(:t,))
+    @test only(values(run!(namesake))) == 4.0
+    @test only(values(transition!(prepare_julia(namesake)))) == 4.0
+    # Still refused, in the words that 0.1.96 has for two states of one record: values of a state that reach the call
+    # with no name of a state. `taker` was given `up` as an input, and its text hands that input on. The update that
+    # takes it knows a state by its record there, and `mine`, which `taker` holds itself, has the same one. By reading
+    # its source 0.1.96 refuses this text too; no run of it is on record for it.
+    text = try
+        compile_state_transition(UpdateSyntax.gives_a_state, :hands_given!, (; t=3.0); outputs=(:t,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test startswith(text, "ArgumentError: `run_it!` calls `step!` on `p`, a state that it was handed, and the build cannot " *
+        "tell which of these it is: `up`, a state `adds_one`; `mine`, a state `doubles`.")
+    @test occursin("by the state's name there, as in `step!(up)` or `step!(mine)`; or give one of the definitions another " *
+        "input name or a field of its own.", text)
 end
 
 @testset "a named tuple written in the argument of a call" begin
@@ -5662,17 +6447,31 @@ end
             (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
-    # What is no equation of a state.
+    # A named tuple of names is an equation of a state: the names under one name. 0.1.96 refused it ("a state cannot
+    # declare a named tuple as an equation").
+    for state in (UpdateSyntax.named_ends, UpdateSyntax.named_ends_plain)
+        s = compile_state_transition(state, :go!, (; low=1.0, high=3.5); outputs=(:low,))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 3.5
+    end
+    # What is no equation of a state: a named tuple with an entry that is no name.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
-    for ends in (:((; low, high)), :((low=low, high=high)))
-        refused(": a state cannot declare a named tuple as an equation; declare its fields, and write the named tuple where it " *
-            "is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
+    for ends in (:((; low, high=high + 1.0)), :((low=low, high=high + 1.0)))
+        refused("the record `ends` in a state's equations names quantities, as in `(; position = z.position, error)`; " *
+            "give `high + 1.0` a name of its own first", :(@kernel holder(low, high) = begin
                 ends = $ends
                 go!() = begin
                     low = ends.high
                 end
             end))
     end
+    # Nor one that is given to something other than one name.
+    refused("among a state's equations a named tuple of names is given to one name, as in `ends = (; low, high)`, " *
+        "and not to `ends.both`", :(@kernel holder(low, high) = begin
+            ends.both = (; low, high)
+            go!() = begin
+                low = high
+            end
+        end))
     refused("only a name takes `nothing` among the equations of a state, as in `part = nothing`", :(@kernel holder(r) = begin
             r.weight = nothing
             go!() = begin

@@ -16,7 +16,7 @@ import JSON
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 # The accumulators of the package, which an extension holds as a state of the method does.
-using ReactiveKernelMethods: welford, dual_averaging, shifted_sums
+using ReactiveKernelMethods: welford, dual_averaging, shifted_sums, sign_counts
 const R = ReactiveKernelMethods
 
 # `sampler_example`, `printed_forms`, `julia_program` and where the tracked
@@ -1820,6 +1820,109 @@ end
         sprint(showerror, err)
     end
     @test occursin("method names unknown quantity kept_left", text)
+end
+
+# A state that the method holds and hands on: at a point, and to a routine that it opens. The text that takes it is an
+# extension's, and a call of an update on its argument runs the update of the state that was handed
+# (`_kernel_formals`, `_handed_state`, src/kernel_methods.jl). `marks_more` and `marks_double` keep nothing of their
+# own and write into the record that they are told, so two of them that are given the same value under the same
+# input name have one record.
+@kernel marks_more(t) = begin
+    mark!(record) = begin
+        record.right = t + 1
+    end
+end
+@kernel marks_double(t) = begin
+    mark!(record) = begin
+        record.right = 2t
+    end
+end
+# The point passes the state that the method holds as `up`.
+@kernel walks(t) = begin
+    up = marks_more(t)
+    walk!() = begin
+        after_walk!(; walker=up)
+    end
+end
+# The observer holds a state of its own with an update of the same name, given the same value under the same input
+# name: by its record `mine` is the same as `up`. `kept` is a record of the observer's own, which the update writes.
+@kernel marks_at_the_point(pair, t) = begin
+    kept = copy(pair)
+    mine = marks_double(t)
+    after_walk!(; walker) = begin
+        mark!(walker, kept)
+        by_handed = kept.right
+    end
+end
+# The point passes a state that is named with a dot: `inner`, which the state `keeper` holds. No text at the top of
+# the method holds it, and no state there has its record.
+@kernel keeps_marker(t) = begin
+    inner = marks_double(t)
+    mark_inner!(record) = begin
+        mark!(inner, record)
+    end
+end
+@kernel strolls(t) = begin
+    keeper = keeps_marker(t)
+    stroll!() = begin
+        after_walk!(; walker=keeper.inner)
+    end
+end
+# A routine of the module with the name of the states' update. An observer's text finds it by that name where its
+# argument is no state.
+@kernel mark!(walker, record) = begin
+    record.right = 100 * walker.t
+end
+@kernel marks_far(pair) = begin
+    kept = copy(pair)
+    after_walk!(; walker) = begin
+        mark!(walker, kept)
+        by_handed = kept.right
+    end
+end
+# The method hands the state to a routine that it opens, and a layer replaces that routine.
+@kernel walks_judged(t) = begin
+    up = marks_more(t)
+    judge(p) = p.t > 0
+    walk!() = begin
+        ok = judge(up)
+    end
+end
+@kernel marks_in_the_routine(pair, t) = begin
+    kept = copy(pair)
+    mine = marks_double(t)
+    walks_judged.judge(p) = begin
+        mark!(p, kept)
+        by_handed = kept.right
+        return next(p)
+    end
+end
+
+@testset "a held state that a point or an open routine hands to an extension runs its own update there" begin
+    inputs = (; t=3.0, u=7.0, v=8.0)
+    groups = (; pair=(; left=:u, right=:v))
+    run_one(pieces, entry, outputs) = begin
+        ctx = R.MethodSource(; inputs)
+        method = R.kernel_method(ctx, pieces, entry; groups)
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs))
+    end
+    # At a point. The observer's own `mine` has the record of `up`, and both have an update `mark!`. By reading its
+    # source, the line before this change (and 0.1.96) knows the argument by its record alone and refuses the call:
+    # "`after_walk!` calls `mark!` on `walker`, a state that it was handed, and the build cannot tell which of these it
+    # is". The state that the point passed runs its update, 3 + 1. That of the observer's own state would give 2 * 3.
+    out = run_one(merge(R._KernelPieces((walks,); points=(:after_walk!,)), marks_at_the_point), :walk!, (:by_handed,))
+    @test out.by_handed == 4.0
+    # At a point, with a dot. By reading its source, the line before this change (and 0.1.96) looks for the state among
+    # those that the texts at the top of the method hold, finds none, and takes `mark!` for the routine of the module,
+    # with the values of `inner` as its argument: 100 * 3. The state's own update runs, 2 * 3.
+    out = run_one(merge(R._KernelPieces((strolls,); points=(:after_walk!,)), marks_far), :stroll!, (:by_handed,))
+    @test out.by_handed == 6.0
+    # In the routine of a layer, which is handed what the routine that it replaces is handed, and hands it on to `next`.
+    # As at the point, the layer's own `mine` has the record of `up`.
+    judged = R._KernelPieces((walks_judged,); open=(:judge,))
+    out = run_one(merge(judged, marks_in_the_routine; replace=(:judge,)), :walk!, (:ok, :by_handed))
+    @test out.ok
+    @test out.by_handed == 4.0
 end
 
 # What a caller of the five builders can copy. A header of theirs names no record: `point` stands for
@@ -4082,9 +4185,12 @@ end
     end
 end
 # The sums of the leaves' positions and of their squares, less the start.
+# Whoever holds the sums counts their values (`shifted_sums`): the observer counts its leaves, here and
+# in the observers below that hold the sums.
 @kernel leaf_sums() = begin
-    sums = shifted_sums(sum_from, sum_total, sum_squares)
+    sums = shifted_sums(sum_from, sum_total, sum_squares; count=sum_count)
     observe_initial!(; z) = begin
+        sum_count = 0
         sum_from = zero(z.position)
         sum_total = zero(z.position)
         sum_squares = zero(z.position)
@@ -4092,13 +4198,34 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        sum_count += 1
+    end
+end
+# `leaf_sums` with what the sums compute, read at every leaf after its count: the mean and the spread so far.
+@kernel leaf_spread() = begin
+    sums = shifted_sums(spread_from, spread_total, spread_squares; count=spread_count)
+    observe_initial!(; z) = begin
+        spread_count = 0
+        spread_from = zero(z.position)
+        spread_total = zero(z.position)
+        spread_squares = zero(z.position)
+        spread_mean = zero(z.position)
+        spread_sd = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        spread_count += 1
+        spread_mean = sums.mean
+        spread_sd = sums.sd
     end
 end
 # `leaf_sums` with the sums held twice in the same three fields: every leaf would be added twice.
 @kernel sums_twice() = begin
-    sums = shifted_sums(twin_from, twin_total, twin_squares)
-    again = shifted_sums(twin_from, twin_total, twin_squares)
+    sums = shifted_sums(twin_from, twin_total, twin_squares; count=twin_count)
+    again = shifted_sums(twin_from, twin_total, twin_squares; count=twin_count)
     observe_initial!(; z) = begin
+        twin_count = 0
         twin_from = zero(z.position)
         twin_total = zero(z.position)
         twin_squares = zero(z.position)
@@ -4106,14 +4233,57 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        twin_count += 1
         add!(again, z.position)
+    end
+end
+# `sums_twice` with a third state between the two. The counts are held twice in the same two fields, and the
+# update of the second state is called in the text of the third, which the observer hands the second state: every
+# leaf would be counted twice, as there. `sign_counts` keeps nothing of its own, so each of its updates writes
+# only what the observer gave the state.
+@kernel hands_on() = begin
+    add_to!(p, x) = begin
+        add!(p, x)
+    end
+end
+@kernel counts_twice() = begin
+    counts = sign_counts(twice_above, twice_below)
+    again = sign_counts(twice_above, twice_below)
+    third = hands_on()
+    observe_initial!(; z) = begin
+        twice_above = zero(z.position)
+        twice_below = zero(z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(counts, z.position)
+        add_to!(third, again, z.position)
+    end
+end
+# `counts_twice` with two fields of its own for the second state, so that each state writes what no other state
+# was given. The first state is handed on as well, after its update was called by its name: that is one state
+# whose update runs twice, and its counts are twice those of the second.
+@kernel counts_apart() = begin
+    counts = sign_counts(apart_above, apart_below)
+    again = sign_counts(apart_over, apart_under)
+    third = hands_on()
+    observe_initial!(; z) = begin
+        apart_above = zero(z.position)
+        apart_below = zero(z.position)
+        apart_over = zero(z.position)
+        apart_under = zero(z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(counts, z.position)
+        add_to!(third, counts, z.position)
+        add_to!(third, again, z.position)
     end
 end
 # Two sums less one start. Both states are given `pair_from`: the first sets it and the second reads it.
 @kernel sums_from_one_start() = begin
-    pair_sums = shifted_sums(pair_from, pair_total, pair_squares)
-    pair_more = shifted_sums(pair_from, more_total, more_squares)
+    pair_sums = shifted_sums(pair_from, pair_total, pair_squares; count=pair_count)
+    pair_more = shifted_sums(pair_from, more_total, more_squares; count=pair_count)
     observe_initial!(; z) = begin
+        pair_count = 0
         pair_from = zero(z.position)
         pair_total = zero(z.position)
         pair_squares = zero(z.position)
@@ -4123,6 +4293,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(pair_sums, z.position)
+        pair_count += 1
         add!(pair_more, z.position)
     end
 end
@@ -4130,9 +4301,10 @@ end
 # less the start, which the sums keep as their own. Both would write it: the sums at each leaf, and the
 # second state where its update clears what it was given.
 @kernel sums_cleared_by_another() = begin
-    sums = shifted_sums(mark_from, mark_total, mark_squares)
+    sums = shifted_sums(mark_from, mark_total, mark_squares; count=mark_count)
     other = resets(sums.delta)
     observe_initial!(; z) = begin
+        mark_count = 0
         mark_from = zero(z.position)
         mark_total = zero(z.position)
         mark_squares = zero(z.position)
@@ -4140,6 +4312,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        mark_count += 1
         clear!(other)
     end
 end
@@ -4152,9 +4325,10 @@ end
 # The same giving, to a state that only reads `sums.delta`: it adds each one to a field of the observer's own.
 # One state writes the value, so this is built, and the second sum is the first.
 @kernel sums_read_by_another() = begin
-    sums = shifted_sums(read_from, read_total, read_squares)
+    sums = shifted_sums(read_from, read_total, read_squares; count=read_count)
     other = gathers(sums.delta, read_again)
     observe_initial!(; z) = begin
+        read_count = 0
         read_from = zero(z.position)
         read_total = zero(z.position)
         read_squares = zero(z.position)
@@ -4163,6 +4337,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        read_count += 1
         note!(other)
     end
 end
@@ -4180,9 +4355,10 @@ end
 # `sums_read_by_another` with `sums.delta` told at the call, `note!(other, sums.delta)`. The update reads
 # what it is told and writes a field of the observer's own and a count of the state's own, so this is built.
 @kernel sums_told_to_another() = begin
-    sums = shifted_sums(heard_from, heard_total, heard_squares)
+    sums = shifted_sums(heard_from, heard_total, heard_squares; count=heard_count)
     other = gathers_told(heard_again)
     observe_initial!(; z) = begin
+        heard_count = 0
         heard_from = zero(z.position)
         heard_total = zero(z.position)
         heard_squares = zero(z.position)
@@ -4192,15 +4368,17 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        heard_count += 1
         note!(other, sums.delta)
     end
 end
 # `sums_cleared_by_another` with the value told at the call: the second state is given nothing where it is
 # held, and its update assigns the name it is told (`clears_told`), which stands for `sums.delta` there.
 @kernel sums_cleared_when_told() = begin
-    sums = shifted_sums(said_from, said_total, said_squares)
+    sums = shifted_sums(said_from, said_total, said_squares; count=said_count)
     cleaner = clears_told()
     observe_initial!(; z) = begin
+        said_count = 0
         said_from = zero(z.position)
         said_total = zero(z.position)
         said_squares = zero(z.position)
@@ -4208,6 +4386,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        said_count += 1
         clear!(cleaner, sums.delta)
     end
 end
@@ -4220,9 +4399,10 @@ end
     end
 end
 @kernel sums_cleared_when_handed() = begin
-    sums = shifted_sums(hand_from, hand_total, hand_squares)
+    sums = shifted_sums(hand_from, hand_total, hand_squares; count=hand_count)
     cleaner = clears_handed()
     observe_initial!(; z) = begin
+        hand_count = 0
         hand_from = zero(z.position)
         hand_total = zero(z.position)
         hand_squares = zero(z.position)
@@ -4230,6 +4410,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        hand_count += 1
         clear!(cleaner, sums)
     end
 end
@@ -4275,9 +4456,10 @@ end
     end
 end
 @kernel sums_cleared_through_whole() = begin
-    sums = shifted_sums(far_from, far_total, far_squares)
+    sums = shifted_sums(far_from, far_total, far_squares; count=far_count)
     cleaner = clears_through_whole()
     observe_initial!(; z) = begin
+        far_count = 0
         far_from = zero(z.position)
         far_total = zero(z.position)
         far_squares = zero(z.position)
@@ -4285,6 +4467,7 @@ end
     end
     observe_leaf!(; z) = begin
         add!(sums, z.position)
+        far_count += 1
         clear!(cleaner, __self__)
     end
 end
@@ -4419,6 +4602,19 @@ end
     gate = gated()
     observe_leaf!(; energy_error) = begin
         check!(gate, energy_error)
+    end
+end
+# Holds the sums and does not count their values, which the state only reads.
+@kernel leaf_sums_uncounted() = begin
+    sums = shifted_sums(bare_from, bare_total, bare_squares)
+    observe_initial!(; z) = begin
+        bare_from = zero(z.position)
+        bare_total = zero(z.position)
+        bare_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
     end
 end
 # A state that assigns and reads its fields through the receiver, `self.field`, and in a routine that is
@@ -5128,6 +5324,16 @@ end
     @test read!(state, :sum_from) == EXT_ARGS.position
     @test read!(state, :sum_total) ≈ vec(sum(moved; dims=1))
     @test read!(state, :sum_squares) ≈ vec(sum(abs2, moved; dims=1))
+    @test read!(state, :sum_count) == n
+    # What the sums compute with that count: the mean and the corrected standard deviation of the leaves' positions.
+    spreading = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(leaf_spread,))
+    spread = reactive_nuts_state(spreading; EXT_ARGS...)
+    run!(spread, spreading)
+    leaves = read!(spread, :leaf_positions)[2:n + 1, :]
+    middle = vec(sum(leaves; dims=1)) ./ n
+    @test read!(spread, :spread_count) == read!(spread, :n_states) == n
+    @test read!(spread, :spread_mean) ≈ middle
+    @test read!(spread, :spread_sd) ≈ sqrt.(vec(sum(abs2, leaves .- middle'; dims=1)) ./ (n - 1))
     # Two states of one observer may be given the same field where one of them writes it and the other reads
     # it. Both sums are less the start that the first state set: with a start of its own, which a new state
     # has as zero, the second would be the sum of the positions themselves.
@@ -5137,6 +5343,16 @@ end
     @test read!(both, :pair_from) == EXT_ARGS.position
     @test read!(both, :pair_total) == read!(both, :more_total) == read!(both, :sum_total)
     @test any(!iszero, read!(both, :more_total))
+    @test read!(both, :sum_count) == read!(both, :pair_count) == n
+    # A state that an observer holds is handed to the update of another state, which calls its update
+    # (`hands_on`). It writes there what it writes where its update is called by its name. The second state counts
+    # every leaf once, above zero or below. The first counts every leaf twice: by its name, and where it is handed on.
+    apart = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(counts_apart,))
+    counted = reactive_nuts_state(apart; EXT_ARGS...)
+    run!(counted, apart)
+    @test read!(counted, :apart_over) .+ read!(counted, :apart_under) == fill(n, 2)
+    @test read!(counted, :apart_above) == 2 .* read!(counted, :apart_over)
+    @test read!(counted, :apart_below) == 2 .* read!(counted, :apart_under)
     # A state may be given a value that another state of the same observer keeps as its own, where it only
     # reads it. It adds what the sums added, in the same order, so the two totals are equal to the last digit.
     watching = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_read_by_another,))
@@ -5145,12 +5361,13 @@ end
     @test read!(watched, :read_again) == read!(watched, :read_total)
     @test read!(watched, :read_total) ≈ read!(both, :sum_total)
     @test any(!iszero, read!(watched, :read_again))
+    @test read!(watched, :read_count) == n
     # The same value told where the update is called, `note!(other, sums.delta)`: the second state reads it at
     # every leaf, after the sums wrote it, and counts what it was told.
     telling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_told_to_another,))
     told = reactive_nuts_state(telling; EXT_ARGS...)
     run!(told, telling)
-    @test read!(told, :other_noted) == n
+    @test read!(told, :other_noted) == read!(told, :heard_count) == n
     @test read!(told, :heard_again) == read!(told, :heard_total)
     @test read!(told, :heard_total) ≈ read!(both, :sum_total)
     # Two states whose updates are both told one field of the observer's own, and both assign the name they
@@ -5302,6 +5519,10 @@ end
     # writes it and the other reads it are built (`sums_from_one_start`, above).
     text = refused(() -> build(observers=(sums_twice,)))
     @test occursin(r"the observer `sums_twice` gives `twin_\w+` to two states that it holds, `sums` and `again`", text)
+    # The same where the update of the second state runs in the text of a third state, which was handed the second
+    # (`counts_twice`): the refusal names the two states that the observer holds, and not the one between them.
+    text = refused(() -> build(observers=(counts_twice,)))
+    @test occursin(r"the observer `counts_twice` gives `twice_\w+` to two states that it holds, `counts` and `again`", text)
     # What an equation of a held state fixed, no update of it assigns, also not through the receiver.
     text = refused(() -> build(observers=(holds_fixed,)))
     @test occursin("`mode` is nothing, fixed when the method is built, and takes a value of the run here; " *
@@ -5351,6 +5572,12 @@ end
     text = refused(() -> build(observers=(holds_bare,)))
     @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
         "gives a state that it holds every value which the state keeps", text)
+    # A count changes while the sums are used, so it is no input of the observer's header, though the state only reads it.
+    text = refused(() -> build(observers=(leaf_sums_uncounted,)))
+    @test occursin("sums has no value for its input count; pass it, or give it a default: the observer " *
+        "`leaf_sums_uncounted` gives a state that it holds every value which the state keeps", text)
+    @test occursin("changes while the state is used is a field of the holder's own. The `count` of `shifted_sums` is one: " *
+        "the holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`", text)
 end
 
 end # module KernelExtensions

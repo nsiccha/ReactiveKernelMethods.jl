@@ -29,6 +29,8 @@
 
 using Test
 using ReactiveKernelMethods
+import DifferentiationInterface as DI
+import Enzyme
 
 const FLOOR_RKM = ReactiveKernelMethods
 
@@ -579,7 +581,8 @@ function floor_fit_run(frame, target, indices, control, position, inverse_mass)
         n_draws=60, n_evaluations=200, recording_target=200, stepsize_adaptation_limit=20,
         variance_cond_target=1.0, segment_evaluations=64, segment_length=32)
     native = FLOOR_RKM.BlackBoxKernel(:value_and_gradient; native=FLOOR_RKM.NativeBinding(target))
-    method = warmuphmc_method(; value_and_gradient=native, prototype=proto, centering=frame)
+    method = warmuphmc_method(; value_and_gradient=native, prototype=proto, centering=frame,
+        ad_backend=DI.AutoEnzyme())
     state = warmuphmc_state(method, proto; key=UInt64(7), position, inverse_mass)
     carry = advance!(quorum_state([state], method), 20_000)
     (; carry, state, control=copy(read!(state, :control)), position=copy(read!(state, :position)),
