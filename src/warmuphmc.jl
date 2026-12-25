@@ -1037,24 +1037,54 @@ _whmc_root_key(::Int64, key) = throw(ArgumentError(
     "given is a $(typeof(key)): pass an integer, as in `key=17`"))
 _whmc_root_key(_, key) = key
 
+# What an answer of the frame says of a call's target, from whether the caller
+# gave `value_and_gradient` and whether they gave `logdensity`. The frame is
+# checked before the target, so a call can have neither or both.
+# - `keyword` is the target in the call that an answer shows: the keyword that
+#   the caller gave, `logdensity` where they gave both, and
+#   `value_and_gradient` where they gave neither.
+# - `density` says that the call shown has a log density, which needs its
+#   backend with every prototype.
+# - `owed` is a sentence for a call that the method refuses for its target
+#   next, in the words of that refusal.
+function _frame_target(gradient_given::Bool, density_given::Bool)
+    owed = gradient_given != density_given ? "" :
+        ". Give `warmuphmc_method` its target as `value_and_gradient` or as `logdensity`, " *
+        (density_given ? "and not as both" : "and this call has neither")
+    (; keyword=density_given ? "logdensity" : "value_and_gradient", density=density_given, owed)
+end
+const _BACKEND_LOADED = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
+# The target and the prototype in the call for a prototype that does not adapt.
+# A log density brings its backend there, and `_density_backend` is what an
+# answer says of it after `lead`.
+_frame_free(target) = target.density ? "logdensity, ad_backend, prototype" : "value_and_gradient, prototype"
+_density_backend(target, lead) = target.density ?
+    "$lead `ad_backend` the backend that differentiates the log density, $_BACKEND_LOADED" : ""
+# The call for a prototype without centring cells, which takes neither a frame
+# nor a map.
+_cell_free_call(target) = "`warmuphmc_method(; $(_frame_free(target)))`" * _density_backend(target, ", with") *
+    target.owed
+
 # The call that builds a method for a prototype, in the answer for a keyword
 # that the frame replaced. Each kind of prototype has its own: one that adapts
 # its centring takes the frame and a backend and no `to_model`, one with fixed
 # controls takes the frame's map alone, and one without centring cells takes
-# neither.
-function _warmuphmc_frame_call(prototype, to_model)
+# neither. The call has the target that the caller gave (`_frame_target`), and
+# with a log density its backend.
+function _warmuphmc_frame_call(prototype, to_model, target)
     returned = "with `k` what `centering_kernels` or `brm_centering_kernels` returns"
     if warmuphmc_centering(prototype) === :adapt
         replaced = isnothing(to_model) ? "" : ", in place of `to_model` too"
+        differentiated = target.density ? "the log density and the frame's maps" : "the frame's maps"
         return "Give the centring frame as one argument$replaced: " *
-            "`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`, $returned, and " *
-            "`ad_backend` the backend that differentiates the frame's maps, as in `ad_backend=AutoEnzyme()` " *
-            "after `using DifferentiationInterface, Enzyme`"
+            "`warmuphmc_method(; $(target.keyword), prototype, centering=k, ad_backend)`, $returned, and " *
+            "`ad_backend` the backend that differentiates $differentiated, $_BACKEND_LOADED" * target.owed
     end
     isempty(prototype.control) && return "The prototype has no centring cells, so the method takes no frame: " *
-        "`warmuphmc_method(; value_and_gradient, prototype)`"
+        _cell_free_call(target)
     "The prototype's centring is fixed, so the method takes the frame's map alone: " *
-        "`warmuphmc_method(; value_and_gradient, prototype, to_model=k.map)`, $returned"
+        "`warmuphmc_method(; $(_frame_free(target)), to_model=k.map)`, $returned" *
+        _density_backend(target, ", and") * target.owed
 end
 
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`
@@ -1065,15 +1095,20 @@ end
 # refusal: the answer is chosen by the prototype's kind, a prototype that
 # adapts its centring is told of `ad_backend` and of what the backend needs
 # loaded, and a caller who passed `to_model` is told that the frame takes its
-# place.
-function _warmuphmc_frame(prototype, to_model, centering, retired)
+# place. `target` is what the answers say of the call's target
+# (`_frame_target`): a caller who gave `logdensity` is not shown
+# `value_and_gradient`, which they do not have.
+function _warmuphmc_frame(prototype, to_model, centering, retired, target)
     for name in keys(retired)
         name in (:from_model, :geometry, :level, :score) && throw(ArgumentError(
-            "warmuphmc_method no longer takes `$name`. " * _warmuphmc_frame_call(prototype, to_model)))
+            "warmuphmc_method no longer takes `$name`. " * _warmuphmc_frame_call(prototype, to_model, target)))
         throw(ArgumentError("warmuphmc_method has no keyword `$name`"))
     end
     if warmuphmc_centering(prototype) !== :adapt
-        isnothing(centering) || throw(ArgumentError(
+        # A prototype without centring cells takes no map either: the method refuses `to_model` for it.
+        isnothing(centering) || throw(ArgumentError(isempty(prototype.control) ?
+            "the prototype has no centring cells, so the method takes neither `centering` nor `to_model`: " *
+            _cell_free_call(target) :
             "the prototype's centring is fixed: pass the frame's map as `to_model=k.map`, and no `centering`"))
         return (; to_model, from_model=nothing, geometry=nothing, score=nothing, level=nothing)
     end
@@ -1081,8 +1116,9 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
         "the prototype adapts its centring: pass its frame as `centering=k`" *
         (isnothing(to_model) ? "" : " in place of `to_model`") * ", with `k` what " *
         "`centering_kernels` or `brm_centering_kernels` returns, and the backend that differentiates " *
+        (target.density ? "the log density and " : "") *
         "the frame's maps as `ad_backend`, as in `ad_backend=AutoEnzyme()` after " *
-        "`using DifferentiationInterface, Enzyme`"))
+        "`using DifferentiationInterface, Enzyme`" * target.owed))
     isnothing(to_model) || throw(ArgumentError(
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
@@ -1241,7 +1277,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         ad_backend=nothing, randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
-    (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
+    (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired,
+        _frame_target(!isnothing(value_and_gradient), !isnothing(logdensity)))
     randomness = _whmc_randomness(randomness, prototype)
     T = eltype(prototype.position)
     d = length(prototype.position)

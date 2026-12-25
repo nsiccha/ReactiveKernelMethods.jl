@@ -142,6 +142,12 @@ end
     @test_throws "pass its frame as `centering=k`" build(adapt; to_model=k.map)
     @test_throws "leave `to_model` out" build(adapt; to_model=k.map, centering=k)
     @test_throws "`to_model=k.map`, and no `centering`" build(fixed; centering=k)
+    # A prototype without centring cells is not told `to_model=k.map`: the method takes a map exactly when there
+    # are cells. With the frame alone and with the map beside it, the answer shows the call without either.
+    neither = "takes neither `centering` nor `to_model`: `warmuphmc_method(; value_and_gradient, prototype)`"
+    for given in ((; centering=k), (; centering=k, to_model=k.map))
+        @test_throws neither build(plain; given...)
+    end
 end
 
 function regression(q, control)

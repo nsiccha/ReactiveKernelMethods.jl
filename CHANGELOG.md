@@ -23,6 +23,11 @@ this file. An entry that breaks something a dependant relies on says
   target and its gradient, or composed them from the model and the frame's
   map. `value_and_gradient` was a required keyword. Now the method asks for
   one of the two, with an `ArgumentError` for none and for both.
+- **The answers of `warmuphmc_method` on the centring frame show the target
+  that the caller gave:** `logdensity` with its `ad_backend` to a caller who
+  passed a log density, and `value_and_gradient` to the other. The frame is
+  checked before the target, so a call with neither keyword, or with both, is
+  told of that in the same answer.
 - **`warmuphmc_prototype(...; data)` gives a target the model's data,** a named
   tuple. The model is then `logdensity(position, data)`, and a
   `value_and_gradient` of either kind is called with
@@ -202,7 +207,10 @@ each with what to write. No default of a keyword changes.
   centring cells a call without a frame. A caller who passed `to_model` for a
   prototype that adapts is told that the frame takes its place, in this
   answer and in the one for a missing frame: in 0.1.96 the caller who added
-  `centering=k` met "leave `to_model` out" next.
+  `centering=k` met "leave `to_model` out" next. The answer to `centering`
+  for a prototype that does not adapt makes the same difference: one without
+  centring cells is told that the method takes neither `centering` nor
+  `to_model`, where 0.1.96 tells it `to_model=k.map`.
 - **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
   the package's accumulators, and its manual shows an observer that holds it
   as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
