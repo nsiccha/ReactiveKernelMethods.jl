@@ -2299,6 +2299,11 @@ end
             a = x
         end
     end
+    # The name stands in a tuple inside a tuple.
+    nested!(x) = begin
+        one, (x, two) = a, (xs, a)
+        a = one + two
+    end
     use!(x) = begin
         x = x + 1
         a = 10x
@@ -2330,6 +2335,9 @@ end
     end
     in_other_arm!() = begin
         other_arm!(a)
+    end
+    in_nested!() = begin
+        nested!(xs)
     end
     frees!() = begin
         lose_free!(__self__, a)
@@ -5966,6 +5974,111 @@ end
     other = steps_its_own(t)
     hands_over!() = begin
         run_given!(other, up)
+    end
+end
+# A state whose update takes a value apart by names, held by a state that has names of its own among them. A name that a
+# text assigns is a field of its state, in each way to write it: `(; a, b) = pair`, a tuple inside a tuple, and the
+# variable of a loop. `adds_each` has a line for each field.
+@kernel adds_product(total) = begin
+    add!(pair) = begin
+        (; a, b) = pair
+        total = total + a * b
+    end
+    add_first!() = begin
+        total = total + a
+    end
+end
+@kernel adds_each(total) = begin
+    add!(pair) = begin
+        a = pair.a
+        b = pair.b
+        total = total + a * b
+    end
+    add_first!() = begin
+        total = total + a
+    end
+end
+@kernel holds_product(a, total) = begin
+    product = adds_product(total)
+    go!() = begin
+        pair = (; a=2 * a, b=1.0)
+        add!(product, pair)
+    end
+end
+@kernel holds_each(a, total) = begin
+    product = adds_each(total)
+    go!() = begin
+        pair = (; a=2 * a, b=1.0)
+        add!(product, pair)
+    end
+end
+# Two of one text. Each of them and the state that holds them has an `a` of its own.
+@kernel holds_two_products(a, b, one, two) = begin
+    left = adds_product(one)
+    right = adds_product(two)
+    go!() = begin
+        pair = (; a=2 * a, b=b + 1)
+        add!(left, pair)
+        other = (; a=a + 10, b=b)
+        add!(right, other)
+        add_first!(left)
+        add_first!(right)
+    end
+end
+@kernel holds_two_each(a, b, one, two) = begin
+    left = adds_each(one)
+    right = adds_each(two)
+    go!() = begin
+        pair = (; a=2 * a, b=b + 1)
+        add!(left, pair)
+        other = (; a=a + 10, b=b)
+        add!(right, other)
+        add_first!(left)
+        add_first!(right)
+    end
+end
+# A tuple inside a tuple, in a held state, in a method without `!` and in a free update.
+@kernel adds_nested(total) = begin
+    add!(p, q, r) = begin
+        a, (b, c) = p, (q, r)
+        total = total + a * b * c
+    end
+    product(p, q, r) = begin
+        a, (b, c) = p, (q, r)
+        return a * b * c
+    end
+    add_product!(p, q, r) = begin
+        total = total + product(p, q, r)
+    end
+end
+@kernel holds_nested(b, u, v, total) = begin
+    sums = adds_nested(total)
+    go!() = begin
+        add!(sums, u, v, u)
+    end
+    go_by_product!() = begin
+        add_product!(sums, u, v, u)
+    end
+end
+@kernel holds_a_b(b, total) = begin
+    doubled = 2 * total
+end
+@kernel adds_nested_free!(s; p, q, r) = begin
+    a, (b, c) = p, (q, r)
+    s.total = s.total + a * b * c
+end
+# The variable of a loop over records.
+@kernel adds_all(total) = begin
+    add!(given) = begin
+        for (; a, b) in given
+            total = total + a * b
+        end
+    end
+end
+@kernel holds_all(a, given, total) = begin
+    sums = adds_all(total)
+    go!() = begin
+        add!(sums, given)
     end
 end
 end
@@ -9765,6 +9878,70 @@ end
         "input name or a field of its own.", text)
 end
 
+# Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
+# as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
+# that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
+@testset "a held state that takes a value apart by names writes its own fields" begin
+    S = UpdateSyntax
+    fields(state) = getfield(state, :fields)
+    @test fields(S.adds_product) == fields(S.adds_each) == (:a, :b)
+    @test fields(S.adds_nested) == (:a, :b, :c)
+    @test fields(S.adds_all) == (:a, :b)
+    @test issubset((:a, :b, :c), getfield(S.adds_nested_free!, :locals))
+    # Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
+    function twice(state, update, inputs, outputs; compiled=true)
+        s = compile_state_transition(state, update, inputs; outputs)
+        named(x) = NamedTuple{outputs}(Tuple(values(x)))
+        one = named(run!(s))
+        two = named(run!(s; one...))
+        if compiled
+            p = prepare_julia(s)
+            first_call = named(transition!(p))
+            @test (first_call, named(transition!(p; first_call...))) == (one, two)
+        end
+        (Tuple(one), Tuple(two))
+    end
+    julia(go, start...) = (one = go(start...); (one, go(one...)))
+    # The smallest text: one field of the record has the name of a value of the holder.
+    add(total, (; a, b)) = total + a * b
+    go(a, total) = (a, add(total, (; a=2 * a, b=1.0)))
+    @test julia(go, 3.0, 0.0) == ((3.0, 6.0), (3.0, 12.0))
+    @testset "$(getfield(state, :name))" for state in (S.holds_product, S.holds_each)
+        @test twice(state, :go!, (; a=3.0, total=0.0), (:a, :total)) == julia(go, 3.0, 0.0)
+    end
+    # Two held states of one text: each adds the `a` of its own pair once more at the end.
+    both(total, pair) = add(total, pair) + pair.a
+    go_two(a, b, one, two) = (a, b, both(one, (; a=2 * a, b=b + 1)), both(two, (; a=a + 10, b=b)))
+    @test first(julia(go_two, 3.0, 5.0, 0.0, 0.0)) == (3.0, 5.0, 42.0, 78.0)
+    @testset "$(getfield(state, :name))" for state in (S.holds_two_products, S.holds_two_each)
+        @test twice(state, :go!, (; a=3.0, b=5.0, one=0.0, two=0.0), (:a, :b, :one, :two)) ==
+            julia(go_two, 3.0, 5.0, 0.0, 0.0)
+    end
+    # A tuple inside a tuple. The `b` of the holder, and of the state that a free update is given, stays as it is.
+    add_nested(total, p, q, r) = ((a, (b, c)) = (p, (q, r)); total + a * b * c)
+    go_nested(b, total) = (b, add_nested(total, 2.0, 5.0, 2.0))
+    @test julia(go_nested, 3.0, 0.0) == ((3.0, 20.0), (3.0, 40.0))
+    @testset "$update" for update in (:go!, :go_by_product!)
+        @test twice(S.holds_nested, update, (; b=3.0, u=2.0, v=5.0, total=0.0), (:b, :total)) == julia(go_nested, 3.0, 0.0)
+    end
+    @test twice(S.holds_a_b, S.adds_nested_free!, (; b=3.0, total=0.0, p=2.0, q=5.0, r=2.0), (:b, :total)) ==
+        julia(go_nested, 3.0, 0.0)
+    # The variable of a loop.
+    given = [(; a=2.0, b=5.0), (; a=4.0, b=1.0)]
+    go_all(a, total) = (a, foldl(add, given; init=total))
+    @test julia(go_all, 3.0, 0.0) == ((3.0, 14.0), (3.0, 28.0))
+    @test twice(S.holds_all, :go!, (; a=3.0, given, total=0.0), (:a, :total); compiled=false) == julia(go_all, 3.0, 0.0)
+    # A method without `!` that gives a value of its state another one in a tuple inside a tuple is refused where the
+    # state is defined, as with one name on the left.
+    @test_throws r"the method `taken` assigns `b`.*, which is an input of the state" macroexpand(S,
+        :(@kernel sets_nested(b, total) = begin
+            taken(p, q) = begin
+                a, (b, c) = p, (q, p)
+                return a * b * c
+            end
+        end))
+end
+
 @testset "a refusal shows a value that the build named as the text has it" begin
     R = ReactiveKernelMethods
     # For each name that the lowering adds to a text, it keeps the expression whose value the name holds, as the
@@ -10145,6 +10322,7 @@ end
     # says the update, the name and the statement, and the place stands below it.
     @testset "$name" for (name, update, argument, statement) in ((:loses!, "lose!", "x", "x = x + 1"),
             (:totals!, "total!", "total", "total += terms[i]"), (:in_other_arm!, "other_arm!", "x", "x = 2x"),
+            (:in_nested!, "nested!", "x", "(one, (x, two)) = (a, (xs, a))"),
             (:frees!, "lose_free!", "x", "x = x + state.a"))
         text = try
             build(name)

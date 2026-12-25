@@ -3470,12 +3470,16 @@ function _kr_plain_signature(def)
         "write `$name(...) = ...` without it: a result has the type that the method's equations give it " *
         "for the example it is built from")
 end
+# The places on the left of an assignment, each alone: `a`, `b` and `c` of `a, (b, c)`, and `a` and `b` of `(; a, b)`,
+# which the pass over the syntax writes as `a, b` later on. An entry `x[i]` and a field `z.x` stand as written. Whoever
+# collects what a text assigns asks here, in the author's text and in the lowered one: a name that is missed is taken
+# for one of whoever holds or calls the text, and written there.
+_left_places(lhs) = Meta.isexpr(lhs,(:tuple,:parameters)) ? Any[p for t in lhs.args for p in _left_places(t)] : Any[lhs]
 function _kernel_locals!(names, x)
     x isa Expr && x.head !== :generator || return
     if x.head === :(=) || haskey(_kr_updates,x.head)
-        lhs = first(x.args)
-        for field in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
-            field isa Symbol && field !== :_ && push!(names,field)
+        for place in _left_places(first(x.args))
+            place isa Symbol && place !== :_ && push!(names,place)
         end
     elseif x.head === :kr_call
         append!(names,(t for t in first(x.args) if t isa Symbol))
@@ -3491,8 +3495,7 @@ function _kr_written_arguments!(names, x, arguments)
     note(t) = (root = _kr_root(t); root isa Symbol && root in arguments && root ∉ names && push!(names,root))
     part(t) = t isa Expr && note(t)
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-        lhs = first(x.args)
-        foreach(x.head === :.= ? note : part, Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
+        foreach(x.head === :.= ? note : part, _left_places(first(x.args)))
     elseif x.head === :kr_call
         foreach(part, first(x.args))
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES
@@ -3584,7 +3587,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
     elseif x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
         lhs, rhs = x.args
         assigned, entered, after = Set{Symbol}(), Set{Symbol}(), copy(live)
-        for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,)), name in (Meta.isexpr(t,:parameters) ? t.args : (t,))
+        for name in _left_places(lhs)
             if name isa Symbol
                 name in names && push!(assigned,name)
             elseif Meta.isexpr(name,:ref) && first(name.args) in names
@@ -3724,9 +3727,7 @@ function _written_records!(names, x, candidates)
     x isa Expr || return names
     note(a) = (while Meta.isexpr(a,:.,2); a = first(a.args); end; a isa Symbol && a in candidates && push!(names,a))
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-        for t in (Meta.isexpr(first(x.args),:tuple) ? first(x.args).args : (first(x.args),))
-            Meta.isexpr(t,:.,2) && note(t)
-        end
+        foreach(t -> Meta.isexpr(t,:.,2) && note(t),_left_places(first(x.args)))
     elseif x.head === :kr_call
         foreach(t -> Meta.isexpr(t,:.,2) && note(t),first(x.args))
     elseif x.head === :call && length(x.args) >= 2 && (first(x.args) in values(_DRAW_METHODS) || first(x.args) in _DRAW_FUNCTIONS)
@@ -3749,10 +3750,9 @@ function _state_fields(equations, defs, inputs, layered=())
     function assigned!(names, x)
         x isa Expr && x.head ∉ (:->,:generator) || return names
         if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-            lhs = first(x.args)
-            for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
-                Meta.isexpr(t,:ref) && (t = first(t.args))
-                t isa Symbol && t !== :_ && push!(names,t)
+            for name in _left_places(first(x.args))
+                Meta.isexpr(name,:ref) && (name = first(name.args))
+                name isa Symbol && name !== :_ && push!(names,name)
             end
         end
         foreach(a -> assigned!(names,a),x.args)

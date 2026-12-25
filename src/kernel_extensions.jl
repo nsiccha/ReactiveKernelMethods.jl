@@ -1371,8 +1371,10 @@ end
 # the method is built on.
 function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
     state = reader.owner
-    own = "an extension may assign only its own fields, so give this one another name"
     for name in _julia_names(state.fields)
+        # `(; energy) = z` assigns `energy` too, and in that form a name cannot be changed alone.
+        own = "an extension may assign only its own fields, so give this one another name. Where `(; $name) = record` " *
+            "takes it out of a record, write `own_$name = record.$name`"
         for j in 1:i-1
             other = getfield(states, j)
             other isa _KernelState || continue
@@ -1514,13 +1516,12 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
         !isnothing(held) ?
         "`$name` is what `$held`, a state that `$(state.name)` holds, was given to keep a value in, and no text of " *
             "`$(state.name)` assigns it. A field of an extension is a name that its own text assigns, and that " *
-            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" :
-        "If the text takes `$name` out of a record as `(; $name) = record`: that form is not " *
-            "taken in an extension's text yet. Write `$name = record.$name`, or take a tuple apart, `a, b = pair`"
+            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" : ""
     throw(ArgumentError(
         "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$name`, which is not its own; " *
         "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
-        "What the method computes changes through a routine that it opens, which a layer replaces. " * hint))
+        "What the method computes changes through a routine that it opens, which a layer replaces." *
+        (isempty(hint) ? "" : " " * hint)))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))

@@ -38,6 +38,9 @@ In the text of a kernel or of a state:
   another held state and of an extension too, and two states that one text
   gave the same field to write are refused wherever the two updates are
   called.
+- **A held state that takes a value apart by names writes its own values,**
+  and not those that its holder has under these names. An update owns the
+  names of a tuple inside a tuple.
 - **`transpose(x) * y` of two vectors is a number.** `r * y` is refused
   where the name `r` was given a transposed vector, and an input that is a
   transposed vector is a matrix of one row.
@@ -81,6 +84,9 @@ In the warm-up:
   fewer.
 - **A quorum of `warmuphmc_method` refuses chains that were built with
   different `segment_evaluations`.**
+- **`warmuphmc_carried` lists more names** for a method with an observer, a
+  layer or a step-size rule of the caller's that notes a value which no round
+  reads. The emitted JAX module and a chain's state in it grow with the list.
 
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
@@ -380,6 +386,69 @@ What each of the last six of the same list meets is counted in its section.
   - `(a,) = (x,)`, the one entry of a tuple that the line writes, and
     `(; a) = r`, a field by its name, are as they were.
 
+### A line that takes a value apart by names, in a state that another state holds
+
+- **Breaking, and a result differs from 0.1.96: `(; a, b) = pair` in an
+  update of a held state writes the held state's own `a` and `b`.** A name
+  that a text assigns is a field of its state. The names of this line were
+  not among the fields, so the line wrote what the holder has under such a
+  name, without a word:
+
+  ```julia
+  @kernel adds_product(total) = begin
+      add!(pair) = begin
+          (; a, b) = pair
+          total = total + a * b
+      end
+  end
+  @kernel holds_product(a, total) = begin
+      product = adds_product(total)
+      go!() = begin
+          pair = (; a=2 * a, b=1.0)
+          add!(product, pair)
+      end
+  end
+  ```
+
+  From `a = 3` and `total = 0`, `go!` gives `a = 3` and `total = 6`. Up to
+  0.1.96 it gave `a = 6`, by reading; no build of the text has run. The fault
+  stood since 0.1.91, the first version in which a state can hold another
+  one.
+  - **Two more lines had it:** `a, (b, c) = p, (q, r)` for `b` and `c`, and
+    the variable of `for (; a, b) in pairs`.
+  - **Two held states of one text shared such a name,** also where their
+    holder has none. Each has its own now.
+  - **What to look for:** one of the three lines in an update of a state that
+    another one holds, with a name that is no input of the held state. A line
+    for each field, `a = pair.a`, was right, and a state that nothing holds
+    was right too.
+  - **Met:** no text. Of the 207 texts under `@kernel` in the files that the
+    package and its extensions load, one has such a line, `dual_averaging` in
+    three updates, and the names there are its own inputs. PreWarmupHMC has
+    no such line. In the five files of the SVI source that nothing loads yet,
+    7 of 20 texts have one.
+  - A held state has such a value under the name of its slot, as
+    `product_a`. That name is taken in the method, as for any other field.
+- **Breaking, and a result differs from 0.1.96: an update owns the names of a
+  tuple inside a tuple.** A free update owns every name that it assigns. In
+  `a, (b, c) = p, (q, r)` it owned `a` alone and wrote the `b` and the `c` of
+  the method. A method of a state without `!` owns them too, so it is refused
+  where the state carries one of these names.
+  - An argument that such a line assigns and nothing reads is refused, as
+    with one name on the left, and a field that it writes counts as written.
+  - **Met:** no text of this package or of PreWarmupHMC. The five test texts
+    with a tuple inside a tuple on the left are refused for `(b,)`.
+- **An observer, a layer and a step-size rule of the caller's can take a
+  record apart by the names of its fields,** which are then their own. It was
+  refused with "that form is not taken in an extension's text yet". A name
+  that the method has is refused as in any other assignment, `(; energy) = z`
+  for one, and the words say what to write: `own_energy = record.energy`.
+- **Tested,** and not run yet: two calls, the second from the results of the
+  first, against plain Julia, on the interpreter and as compiled Julia, for
+  each of the three lines, for two held states of one text, for a free
+  update and a method without `!`; and by a build each for an observer, a
+  state that it holds, a layer and a rule.
+
 ### Values under names that a line takes by their place
 
 - **The words of a stop.** `left, right = f(x)`, where `f` returns its values
@@ -569,7 +638,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1347 texts in `src`, `ext` and `test`
+    without it, and for each of the 1366 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1264,11 +1333,11 @@ each with what to write. No default of a keyword changes.
   before, "writes `...`, which is not its own". No text has this form
   either. Outside the tests of this section Julia's parser finds 18 calls
   under the name of a point or of an open routine, and none of them passes a
-  held state: they pass the phase point, numbers and arrays. It finds 217
+  held state: they pass the phase point, numbers and arrays. It finds 223
   routines that are read as an extension's, all but 3 of them in the tests,
-  and none of them calls an update of a state on an argument: 179 listeners,
+  and none of them calls an update of a state on an argument: 184 listeners,
   which are the routines in a state's text under the name of a point
-  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 26 routines of
+  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 27 routines of
   layers and 12 free routines that call `next`. PreWarmupHMC has no listener
   and no layer.
 - **Breaking, for one form: two states that one text gave the same field to
@@ -1451,11 +1520,26 @@ each with what to write. No default of a keyword changes.
   therefore had no value for a field that is only noted, as in
   `last_error = energy_error`. A chain's state in Julia kept it, and the manual
   said of both that a field keeps its value from one round to the next.
-  - Such a field is in `QUANTITIES` of the module and in
-    `warmuphmc_state_spec`, and is zero in a new state. A state for a module
-    of this version is made from the list of this version.
+  - **Breaking for a method that has such a field: the list is longer.** The
+    names that were there keep their order, and a new one stands among them.
+    So a name after it has another place.
+    - In the emitted module `QUANTITIES`, `READERS`, `WRITERS` and the tuple
+      of a chain's values are longer by the same names. `initialize` refuses
+      values that lack one of them. `warmuphmc_state_spec` has an entry for
+      each, and it is zero in a new state.
+    - **What to change:** nothing where the module and the list of
+      `warmuphmc_state_spec` are written by one version, and a value is found
+      by its name, as in `QUANTITIES.index("position")`. A place written as a
+      number is to be looked up again. A state or a list that 0.1.96 made for
+      such a method does not fit a module of this version. An export stored
+      whole keeps its own module and list.
+    - **Met:** no text. In this package and in PreWarmupHMC no text writes a
+      length of this list, or the place of a name in it, as a number. 16 files
+      of this package use its order: 2 of the source, 1 page, 3 benchmarks and
+      10 tests. Each writes the list, compares it with the list of a second
+      method, or pairs it with values that it makes from that same list.
   - A method without an observer, a layer and a rule of the caller's has the
-    list that it had.
+    list that it had, in its order.
   - A field of another kind, such as a named tuple that a function returns as
     one value, is listed as before, where a round reads what the round before
     left. The values of a named tuple that the text writes with `(; ...)` are
@@ -1671,8 +1755,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1432 texts under `@kernel` in this repository, with
-1798 methods of states and 241 free updates. Outside the tests these are
+Julia's parser finds 1451 texts under `@kernel` in this repository, with
+1825 methods of states and 242 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
