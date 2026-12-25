@@ -11,12 +11,14 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.97
 
-### ReactiveKernels 0.2.345
+### ReactiveKernels 0.2.349
 
-- **Breaking: the package needs ReactiveKernels 0.2.345 or later.** It needed
-  0.2.267. The pin is commit `026bc428`, and the recipe in the README names
-  it. A kernel of your own meets what ReactiveKernels changed between the two;
-  its changelog marks each such change **Breaking** and says what to write.
+- **Breaking: the package needs ReactiveKernels 0.2.349 or later.** It needed
+  0.2.267. The pin is commit `3c80b3ac`, and the recipe in the README names
+  it. A package that depends on this one and has a `[compat]` bound of its
+  own for ReactiveKernels raises that bound if it excludes 0.2.349. A kernel
+  of your own meets what ReactiveKernels changed between the two; its
+  changelog marks each such change **Breaking** and says what to write.
   Four of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
@@ -36,6 +38,21 @@ this file. An entry that breaks something a dependant relies on says
     an array and then reads that array under another name** (0.2.281,
     0.2.316), where the store cannot be followed to that name. Store into
     a `copy`, or read the name that was written.
+- **The environment has one more package, ReactiveKernelsCpp.**
+  ReactiveKernels 0.2.346 moved its C++ back end into that package, which
+  lives in the same repository. This package depends on it and loads it, so
+  the C++ of a method needs nothing new in your text. Whoever names the
+  sources of the unregistered dependencies by hand, as the recipe in the
+  README does, adds it: the repository of ReactiveKernels at the pinned
+  commit, with `subdir = "packages/ReactiveKernelsCpp"`. With
+  ReactiveKernelsPPL in the environment, that package is 0.2.150 or later;
+  an earlier one does not load beside ReactiveKernels 0.2.346, by
+  ReactiveKernels' changelog.
+- **ReactiveKernels warns about a name that nothing defines** (0.2.348).
+  Where the code of a kernel uses a name that its module does not define,
+  such as a misspelled function, `prepare` prints a warning once in a
+  process for each name and place. Until then nothing was said before the
+  first call threw `UndefVarError`. What a kernel computes does not change.
 - **A value can change in its last digits, and a wrong value can become a
   right one.** ReactiveKernels' repairs of wrong results stand under
   **Fixed** in its changelog. A sum can be added in another order, so it

@@ -3,6 +3,11 @@ module ReactiveKernelMethods
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
+# ReactiveKernels' C++ back end is a package of its own since ReactiveKernels
+# 0.2.346: `cpp_source`, `cpp_header`, `cpp_entry` and `cpp_wasm_bindings` of a
+# kernel stop with an error until it is loaded. It is loaded here, so that the
+# C++ of a method needs no `using` of the caller's.
+import ReactiveKernelsCpp
 import MutatingFunctions
 import TOML
 import Treebars

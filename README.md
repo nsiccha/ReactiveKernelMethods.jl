@@ -18,7 +18,8 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="026bc4289d6aafd2a729dc14201fe921a3dfe05d"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="3c80b3acfb091d9d39b3c48f96da074035c55c72"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="3c80b3acfb091d9d39b3c48f96da074035c55c72", subdir="packages/ReactiveKernelsCpp"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="1c5de062c7fbbe54ac507232f84341b674a79bc9"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -29,6 +30,8 @@ using ReactiveKernelMethods
 
 This lists the unregistered transitive dependency OutputSignatures explicitly;
 `Pkg.instantiate()` alone does not discover its source from ReactiveKernels.
+ReactiveKernelsCpp is ReactiveKernels' C++ back end, a package in the same
+repository; it is named at the commit of ReactiveKernels.
 The resulting Manifest records the resolved versions.
 
 That copy is installed, so the first `using` builds it with the package's
@@ -75,7 +78,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.345 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.349 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -308,7 +311,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.345 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.349 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
