@@ -47,6 +47,8 @@ In the text of a kernel or of a state:
   gives another value to the name of an argument which holds a named tuple or
   a stream is refused, and so is an update that does so where the build does
   not know the fields of the caller's value.
+- **An argument that a layer's routine adds to those of the routine it
+  replaces, assigns and then does not read is refused.**
 - **A field of a held state or of a phase point that is read above the line
   which makes it is refused.**
 - **A named tuple that is given with a dot, to a value of the state by its
@@ -567,7 +569,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1333 texts in `src`, `ext` and `test`
+    without it, and for each of the 1341 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1262,12 +1264,12 @@ each with what to write. No default of a keyword changes.
   before, "writes `...`, which is not its own". No text has this form
   either. Outside the tests of this section Julia's parser finds 18 calls
   under the name of a point or of an open routine, and none of them passes a
-  held state: they pass the phase point, numbers and arrays. It finds 199
+  held state: they pass the phase point, numbers and arrays. It finds 207
   routines that are read as an extension's, all but 3 of them in the tests,
   and none of them calls an update of a state on an argument: 175 listeners,
   which are the routines in a state's text under the name of a point
-  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 19 routines of
-  layers and 5 free routines that call `next`. PreWarmupHMC has no listener
+  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 25 routines of
+  layers and 7 free routines that call `next`. PreWarmupHMC has no listener
   and no layer.
 - **Breaking, for one form: two states that one text gave the same field to
   write are refused wherever the two updates are called.** The text of an
@@ -1668,8 +1670,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1418 texts under `@kernel` in this repository, with
-1788 methods of states and 234 free updates. Outside the tests these are
+Julia's parser finds 1426 texts under `@kernel` in this repository, with
+1794 methods of states and 236 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2133,10 +2135,57 @@ text had two results, by whether `hints` named the caller's quantity.
 - Julia's parser finds 14 assignments to the name of an argument in the
   methods of states and the free updates outside the tests. All are in
   five free updates of `src/mclmc.jl`, and all assign numbers, so no text
-  outside the tests is refused. In the tests it finds 64, of which 34 give
+  outside the tests is refused. In the tests it finds 72, of which 34 give
   the name a named tuple that is written in the line. By reading, none of
-  the 64 is told a caller's value whose fields the build does not know,
+  the 72 is told a caller's value whose fields the build does not know,
   beside the three updates of this section's tests.
+
+### An argument that a layer's routine adds, assigns and does not read is refused
+
+A layer puts a routine of its own in place of one that the method leaves
+open, as `nuts.turns(u, v, rho) = ...` does. Its signature may add an
+argument with a default, which the method's call leaves out. An update,
+whose name ends in `!`, is refused where it assigns the name of an argument
+and reads it nowhere after that. The name `turns` has no `!`, so by reading
+its source 0.1.96 did not ask this text and built it, and the assignment
+was lost without a word:
+
+```julia
+@kernel stricter() = begin
+    nuts.turns(u, v, rho, factor=1.0) = begin
+        factor = 2.0
+        return next(u, v, rho)
+    end
+end
+```
+
+- **Breaking: such a routine is refused when the method is built.** The
+  words are those for an update up to "and not the caller's value", and go
+  on: "The method takes the result of a routine that stands in place of
+  another, and no argument back. Read `factor` after that line, in the call
+  of `next` or in what the routine returns, or leave the line out".
+  - The same for `x[i] = v` and `copy!(x, v)` where `x` is such an argument.
+  - What to change: read the name in the call of `next`, as in
+    `next(u, v, factor .* rho)`, or in the result, or leave the line out.
+- **An argument that the method's call gives was refused before.** With
+  `rho = 2 .* rho` the layer "writes `...` in `turns`, which is not its own
+  and which the routine it replaces does not write", also where the routine
+  reads `rho` afterwards. A changed value goes to `next` as an expression in
+  its call, as in `next(u, v, 2 .* rho)`.
+- **New words for a routine that `bindings` puts in place of another,** as
+  one for `generalized_leapfrog!` of `riemannian_hmc`. Its name ends in `!`,
+  so it was refused before, with the advice to return the value and let the
+  caller take it. Its caller is the method's own text, so the words are now
+  those above.
+  - A line that computes the value with `next`, as
+    `step_size = next(z; step_size, max_iterations, tolerance)`, is now the
+    line that the words name. They named an assignment above it, which
+    `next` reads.
+- Julia's parser finds no text that is newly refused, in this repository
+  outside the tests of this section and in PreWarmupHMC. Of the 20 routines
+  of layers and the 5 free routines that call `next` which stood here
+  before, none adds an argument with a default, and none assigns the name
+  of an argument.
 
 ### A copy between two named tuples of values takes the same fields, and a name that holds one takes another as in Julia or not at all
 

@@ -3530,9 +3530,10 @@ function _kr_reads!(reads::Set{Symbol}, x, names)
     foreach(a -> _kr_reads!(reads,a,names),x.head in (:kw,:(=)) ? x.args[2:end] : x.args)
     reads
 end
-# Whether `x` calls an update or draws.
+# Whether `x` calls an update, draws, or calls `next`, which may be the update that the routine stands in place of.
 _kr_calls_update(x) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
-    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS)) || any(_kr_calls_update,x.args))
+    (endswith(String(first(x.args)),'!') || first(x.args) === :next || first(x.args) in _DRAW_FUNCTIONS)) ||
+    any(_kr_calls_update,x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
 # or, for a write into an entry and a copy, `:part`, with the name, the statement
@@ -3613,10 +3614,13 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
     _kr_reads!(copy(live),x,names)
 end
 # What an update assigns and nothing reads: the first assignment to the name of an argument, or nothing, and for each
-# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line.
-function _kr_unread(name::Symbol, arguments, body, caller::Module, line)
+# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. A routine
+# that a layer puts in place of another (`layered`) is asked like an update, whatever its name: it owns no name that it
+# assigns (`_kr_owns`). What the method's call gives it is not its to assign, and `_check_layer` refuses that
+# (kernel_extensions.jl), so what is left for this are the arguments that its own signature adds with a default.
+function _kr_unread(name::Symbol, arguments, body, caller::Module, line, layered::Bool=false)
     found = Any[]
-    endswith(String(name),'!') && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
+    (layered || endswith(String(name),'!')) && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line)
     of(kind) = Any[f[2:4] for f in Iterators.reverse(found) if first(f) === kind]
     names = of(:name)
     isempty(names) ? nothing : first(names), unique(first,of(:part))
@@ -3635,9 +3639,9 @@ end
 function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     said() = "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *
         "reads `$name` after that$(_place_said(line))\nAn assignment to the name of an argument changes the update's copy of " *
-        "what it was told, and not the caller's value. Return the value and let the caller take it, as in " *
-        "`$name = $update(...)`; assign a field of the state's own, under another name than the argument's; or have the update " *
-        "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."
+        "what it was told, and not the caller's value. " * something(_replacing_ways(s,name), "Return the value and let the " *
+        "caller take it, as in `$name = $update(...)`; assign a field of the state's own, under another name than the " *
+        "argument's; or have the update handed the state that holds the value, and write through a dot, as in `s.$name = ...`.")
     if _kernel_told_record(s,name,private)
         # A named tuple that the call itself made has no caller to whom a write would arrive. With the fields that it
         # has, the line writes it as before. Where the line gives the name other fields, or a named tuple that differs
@@ -3656,10 +3660,15 @@ function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecial
     instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
     throw(ArgumentError("`$update` writes into `$name`, an argument that is a plain value in this call, in " *
         "`$(_statement_said(statement))`, and nothing else in it reads `$name` after that$(_place_said(line))\n" *
-        "Such a write changes the update's copy of what it was told, and not the caller's value. Return the value and " *
-        "let the caller take it, as in `$name = $update(...)`; or have the update handed the state that holds the value, " *
-        "and write through a dot, as in `$instead`."))
+        "Such a write changes the update's copy of what it was told, and not the caller's value. " *
+        something(_replacing_ways(s,name), "Return the value and let the caller take it, as in `$name = $update(...)`; or have " *
+        "the update handed the state that holds the value, and write through a dot, as in `$instead`.")))
 end
+# What to write in a routine that stands in place of another, for the words of the two refusals above, or `nothing` in
+# any other. Its caller is the method's text, which its author does not write.
+_replacing_ways(s, name::Symbol) = isnothing(_kernel_next(s)) ? nothing :
+    "The method takes the result of a routine that stands in place of another, and no argument back. Read `$name` after " *
+    "that line, in the call of `next` or in what the routine returns, or leave the line out."
 
 # Arguments with a default are a name and the assignment that gives it. The
 # defaults stand in the order in which Julia computes them (`_in_order`).
@@ -4021,7 +4030,7 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
 end
 
 function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}(),
-        carried=Dict{Symbol,String}())
+        carried=Dict{Symbol,String}(), layered=false)
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -4031,7 +4040,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
     body, returns, added, early, texts, made = _lower_method(caller,name,[pos;kw],body; methods,pure)
-    unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
+    unread, lost = _kr_unread(name,[pos;kw],authored,caller,line,layered)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -4251,7 +4260,8 @@ function _kr_kernel(given, def, __source__, __module__)
     carried = Dict{Symbol,String}(n => "an input of the state" for n in inputs)
     foreach(n -> carried[n] = "given by an equation of the state",_state_fields(equations,(),inputs))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered))) for x in defs)...))
+        _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered),
+            layered=first(first(x.args).args) in layered)) for x in defs)...))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records([last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
     fields = _state_fields(equations,defs,inputs,layered)
