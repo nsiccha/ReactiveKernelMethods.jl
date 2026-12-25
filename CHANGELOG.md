@@ -86,9 +86,15 @@ this file. An entry that breaks something a dependant relies on says
   - To keep the old value, declare `k` before `n`, or compute `n` in the
     body.
 - **Breaking: where such a name is nothing outside the call, the text is
-  refused where the method is built.** The refusal names both arguments and
-  says that a default sees only the arguments declared before it. Julia stops
-  there with `UndefVarError`. In 0.1.96 the call that gives `k` was built.
+  refused where the method is built.** Julia stops there with
+  `UndefVarError`. In 0.1.96 the call that gives the later argument was
+  built.
+  - A name that the default reads: the refusal names both arguments and says
+    that a default sees only the arguments declared before it.
+  - An update that the default calls, as `g!` in `f!(z; a=g!(z), g!)` where
+    neither the state nor the module has a `g!`: the refusal says the same,
+    and that no update of that name is defined outside the call. In 0.1.96
+    the default called the update that the call gives.
 - No update of this package has a default that reads or calls an argument
   declared after it, and none of PreWarmupHMC: outside the tests of this
   entry Julia's parser finds one in both repositories, in the test of 0.1.96

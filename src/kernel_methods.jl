@@ -202,10 +202,11 @@ mutable struct _BuildFacts
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
+    called_later::Dict{Symbol,Any}   # an argument declared after the default that only calls it => where (`_kernel_hide_later!`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
     Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
-    Any[], (), nothing)
+    Any[], (), nothing, Dict{Symbol,Any}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -460,23 +461,48 @@ end
 # `called` are the later arguments that the text only calls, as `length` in `n = length(x)`. They are taken out of the
 # scope too, so that a call finds the update or the function of `bindings` that the name is outside the call. None is
 # refused here: a name that is neither is Julia's function of that name, which the scope does not know, and a name
-# that is nothing at all is refused where the call is built, or by Julia.
+# that is nothing at all is refused where the call is built, or by Julia. For that refusal the build notes each of
+# them with the update, the argument and the arguments of this scope (`_called_later_said`), and what was noted
+# for the name before is returned with what the names stood for.
 function _kernel_hide_later!(s, routine::Symbol, n::Symbol, later::Tuple, called::Tuple)
-    hidden = Dict{Symbol,Any}()
+    hidden, noted = Dict{Symbol,Any}(), s.source.build.called_later
+    before = Dict{Symbol,Any}(k => get(noted, k, nothing) for k in _julia_names(called))
     for k in _julia_names(called)
         haskey(s.arguments, k) && (hidden[k] = pop!(s.arguments, k))
+        noted[k] = (routine, n, s.arguments)
     end
     for k in _julia_names(later)
         haskey(s.arguments, k) && (hidden[k] = pop!(s.arguments, k))
         _kernel_outside(s, k) && continue
-        merge!(s.arguments, hidden)
+        _kernel_show_later!(s, (hidden, before))
         throw(ArgumentError("the default of `$n` in `$routine` names `$k`, an argument declared after `$n`. A default sees " *
             "only the arguments declared before it, as in Julia, and `$k` is nothing outside the call: no field of the " *
             "state, and no name of `constants` or of `bindings`. Declare `$k` before `$n`, or compute the value in the body"))
     end
-    hidden
+    hidden, before
 end
-_kernel_show_later!(s, hidden::Dict{Symbol,Any}) = (merge!(s.arguments, hidden); nothing)
+function _kernel_show_later!(s, taken::Tuple{Dict{Symbol,Any},Dict{Symbol,Any}})
+    hidden, before = taken
+    merge!(s.arguments, hidden)
+    noted = s.source.build.called_later
+    for (k, was) in before
+        isnothing(was) ? delete!(noted, k) : (noted[k] = was)
+    end
+    nothing
+end
+# What a refusal says of a call of `name` that finds no update, where `name` is an argument of the update whose
+# default makes the call, declared after that default (`_kernel_hide_later!`). The call may hand an update over under
+# the name, and the default does not see it: Julia stops there with `UndefVarError`. `nothing` for a call in any other
+# text, also in that of an update which the default calls.
+function _called_later_said(s, name::Symbol)
+    noted = get(s.source.build.called_later, name, nothing)
+    isnothing(noted) && return nothing
+    routine, n, arguments = noted
+    arguments === s.arguments || return nothing
+    "the default of `$n` in `$routine` calls `$name`, an argument declared after `$n`. A default sees only the arguments " *
+        "declared before it, as in Julia, and no update `$name` is defined outside the call: none of the state, and none " *
+        "with `@kernel` before this kernel. Declare `$name` before `$n`, or make the call in the body"
+end
 
 # The default of an argument that is a name, as in `noisy(; r=rng) = randn(r)`: `root` and the fields `path` read of
 # it. `build` is the assignment that gives the argument a copy, as every default is (`_kr_routine`).
@@ -862,6 +888,8 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     # An update of the enclosing state, or a free one, takes the state as an argument.
     (isdefined(s.methods, name) || haskey(s.arguments, name) || outer isa _KernelRoutine) &&
         return _callee_by_name(s, name, outer, nothing)
+    later = _called_later_said(s, name)
+    isnothing(later) || throw(ArgumentError(later))
     # A state named through its holder is said by the name under which that holder holds it.
     said = receiver isa Symbol ? receiver : first(_kernel_held(s, receiver))
     throw(ArgumentError("the state `$said` has no update `$name`; its updates are $(keys(methods))"))
@@ -893,7 +921,7 @@ Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(
     outer isa _KernelRoutine && return outer
     # A text written as the routine that a layer puts in place of another, built where it replaces none.
     name === :next && !haskey(s.arguments, name) && throw(ArgumentError(_no_next(s)))
-    isnothing(outer) && throw(ArgumentError(something(missed,
+    isnothing(outer) && throw(ArgumentError(something(_called_later_said(s, name), missed,
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument")))
     throw(ArgumentError("`$name` is an ordinary Julia function, which cannot write a field; assign the value it returns"))
