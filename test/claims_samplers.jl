@@ -49,20 +49,22 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes one warm call allocates today, by case. Measured on Julia 1.10.12 with
-# ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
-# nothing in all eight cases and has no entry, and neither has a Metropolis or
-# HMC step whose draws are given. A step with fresh draws makes the arrays it
-# draws. The rounds that adapt the centring allocate for every evaluation, in
+# Bytes one warm call allocates, by case. The numbers are those of Julia
+# 1.10.12 with ReactiveKernels 0.2.267 (23 December 2026). No case was
+# measured with a later ReactiveKernels; the run that moves the floor measures
+# them again. What that measurement found: the NUTS segment allocated nothing
+# in any of its cases and has no entry, and neither has a Metropolis or HMC
+# step whose draws are given. A step with fresh draws makes the arrays it
+# draws. The rounds that adapt the centring allocated for every evaluation, in
 # the leaf score and in the cells' own maps. A leaf score prepared alone made
-# 336 bytes at 2 cells with ReactiveKernels 0.2.267: the vector of unit
-# weights and one `permutedims`. A window's number is the sum over its rounds.
-# A window with a fixed centring allocates nothing and has no entry. No round
-# of that window holds a draw. The rounds that do are a case of their own,
-# "rounds with draws", whose number is the sum over those rounds alone. The
-# round of a restart counts too. With adaptive centring the leaf score adds
-# its bytes, and the rounds are those of the chain's first epoch alone: the
-# measurement ends where a restart selects another control.
+# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
+# window's number is the sum over its rounds. A window with a fixed centring
+# allocated nothing and has no entry. No round of that window holds a draw.
+# The rounds that do are a case of their own, "rounds with draws", whose
+# number is the sum over those rounds alone. The round of a restart counts
+# too. With adaptive centring the leaf score added its bytes, and the rounds
+# are those of the chain's first epoch alone: the measurement ends where a
+# restart selects another control.
 #
 # The rounds with draws and a fixed centring have no entry. That is written
 # for ReactiveKernels 0.2.328 or later, and it rests on no measurement of this
@@ -75,12 +77,17 @@ const DIMENSIONS = (2, 5)
 # `permutedims` made 96 bytes a call before. Neither measurement ran a round
 # of this package. So the two cases are expected at zero and not known to be
 # there: a case that still allocates fails its zero assertion, which prints
-# the bytes, and gets its entry back with that number. The four entries with
-# adaptive centring are still the numbers of 0.2.267. They are expected to
-# shrink and not to reach zero: the window at d=2 made 43872 bytes in 56
-# evaluations at most, 783 an evaluation or more, and a leaf score made at
-# most 336 of them. Their second assertion holds for any number that is not
-# above the entry.
+# the bytes, and gets its entry back with that number.
+#
+# The four entries with adaptive centring are still the numbers of 0.2.267 and
+# are expected to shrink. The two of a window are expected not to reach zero:
+# a window made 43872 and 50848 bytes in 56 evaluations at most, 783 and 908
+# an evaluation or more, and a leaf score made at most 336 of them. For the
+# two of rounds with draws no such count holds: with the 592 bytes a round
+# taken off, 288 and 244 bytes an evaluation or more are left, and one leaf
+# score made more than that. An entry whose case reaches zero fails the file
+# as an unexpected pass and leaves the table. The second assertion holds for
+# any number that is not above the entry.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
