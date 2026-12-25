@@ -328,7 +328,7 @@ Base.@nospecializeinfer function _holds_state(s, @nospecialize(x))
 end
 # `copy!(to, from)`, `copy!!` and `copyto!` between two named tuples of which neither is a state: the two have the
 # same fields, as far down as the build knows them. With fewer fields in `from`, a field of `to` would keep its value
-# without a word, and with more, a field of `from` would be left out: by reading its source, 0.1.96 copied the fields
+# without a word, and with more, a field of `from` would be left out: 0.1.96 copied the fields
 # that both have. Where one of the two is a state, the copy takes the fields that both have, as the samplers of this
 # package copy between a phase point and a named tuple of some of its fields: what an equation of `to` gives follows
 # the copy, the other inputs of `to` stay, and a field that `to` lacks is not copied. `said` is the call and its two
@@ -404,8 +404,8 @@ end
 # this update opened. The name would come to stand for a record of its own from that line on (`_kernel_store!`), and
 # which of the two a name stands for is decided when the method is built. A read after the condition is then of a field
 # of the record, which has no value where the run did not take the line, and the resolver refuses that in words that
-# name no line of the text (`_path_dependent_error`). In a loop the body is built once, so what the line reads of the
-# name is the value of before the loop in every round: a wrong value without a word. By reading its source, 0.1.96 does
+# name no line of the text (`_demand!`). In a loop the body is built once, so what the line reads of the
+# name is the value of before the loop in every round: a wrong value without a word. Runs of 0.1.96 gave
 # the two. A read under the condition alone has neither fault, and 0.1.96 builds that text as Julia means it. It is
 # refused with the others, since nothing here knows what comes after the line: a stopgap, until the name keeps what it
 # held where the run does not take the line. Not met: a first value under a condition, where the name stands for
@@ -797,7 +797,7 @@ end
 # has to itself, and the quantity `dest` holds that as one value. The same fields were written before this, where the
 # build knows them (`_kernel_taking`). From here on the name would stand for a named tuple of its own
 # (`_kernel_store!`), and the state that holds this one, which reads the quantity by `m.a`, would read the old value
-# without a word. By reading its source, 0.1.96 does that. So it is refused whatever the line has on its right side, also
+# without a word, as in a run of 0.1.96. So it is refused whatever the line has on its right side, also
 # where the holder does not read the value: nothing here knows what comes after the line.
 # Not met: a first value, for which there is no quantity yet, unless an equation of the state reads the name and has made
 # its quantity when the state was set up; an input that the state was given (`_check_other_record`); a name of a method

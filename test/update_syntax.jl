@@ -7134,7 +7134,7 @@ end))
     # Between two named tuples of which neither is a state, a copy takes the same fields: with fewer, a field of the
     # target would keep its value without a word, and with more, a field of the source would be left out. None of
     # these tests was run where it was written. By reading its source, 0.1.96 builds each of the texts that are refused
-    # here, and copies the fields that both have.
+    # here, and copies the fields that both have. A run of it did so for the text of `fewer!`.
     part_inputs = (; stats=(; mu=1.0, n=3.0), out=0.0)
     @testset "a copy between two named tuples takes the same fields: $update, held as $held" for
             (held, state) in (("one value", S.copies_part), ("a record", S.copies_part_record)),
@@ -7176,7 +7176,7 @@ end))
         @test values(transition!(prepare_julia(s))) == expected
     end
     # A name that a free update assigns takes another named tuple as in Julia. By reading its source, 0.1.96 writes the
-    # fields that both have and leaves the others: after the second line of `fewer_own!`, `kept.b` would read 2.0.
+    # fields that both have and leaves the others. In a run of it such a line left `b`, which read 2.0 after it.
     renamed_own(update) = owned(S.renames_own, update, (; x=3.0, out=0.0), (:out,))
     @testset "a name of a free update takes another named tuple: $update" for (update, expected) in (
             (:fewer!, 3.0), (:more!, 5.0), (:from!, 3.0))
@@ -7227,8 +7227,8 @@ end))
     # for a named tuple of the update's own when the method is built, whichever way the run goes. After the `if`,
     # `t.mu` is a field of that one, which has no value where the run did not take the line; plain Julia gives the `mu`
     # of what `moments_of` returned there. In the loop the body is built once, so the `t.n` on the right would be the
-    # first `t`'s in every round, and `out` 2.0 where plain Julia gives 4.0. By reading its source, 0.1.96 refuses the
-    # first two in words that name no line of the text, and builds the third; no run of it is on record.
+    # first `t`'s in every round, and `out` 2.0 where plain Julia gives 4.0. Runs of 0.1.96 refuse a text of the
+    # first form in words that name no line of it, and give 2.0 for the third.
     # `inside_alone!` is another matter: by the same reading 0.1.96 builds it as plain Julia means it. The build does not
     # know at the line what comes after it, so it is refused with the others until the build can carry them all.
     renamed_under(update, x) = owned(S.renames_under, update, (; x, out=5.0), (:out,))
@@ -7444,7 +7444,7 @@ end))
     # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
     # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
     # of a state and in a free update, and the words name the caller's quantity. By reading its source, 0.1.96 builds
-    # both: `out` is 0.0, and `stats` stays `(; mu=2.0, n=1.0)`.
+    # both: `out` is 0.0, and `stats` stays `(; mu=2.0, n=1.0)`. A run of it did so for the update of the state.
     told_computed(update; hints=(;)) = compile_state_transition(S.resets_computed, update, (; x=1.0, out=0.0);
         outputs=(:out, :stats), hints)
     unknown = "gives a named tuple with the fields (:mu, :n) to `r`, an argument that was told `stats`. The build does not " *
