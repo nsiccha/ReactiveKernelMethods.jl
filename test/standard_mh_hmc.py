@@ -8,6 +8,7 @@ import importlib
 
 import jax
 import jax.numpy as jnp
+from jax.experimental import checkify
 import numpy as np
 
 jax.config.update("jax_enable_x64", True)
@@ -93,6 +94,43 @@ def check_hmc(dtype, module):
         assert bool(out["accepted"]) == accept and len(calls) == n
 
 
+def check_ends(folder):
+    """The table of test/standard_mh_hmc.jl: what a chain does at a log density of NaN, Inf or -Inf.
+
+    The two modules collect their checks (`runtime_checks = :checkify`), so each call says of itself what it refused.
+    """
+    def told(q, control):
+        x = q[0]
+        return jnp.select([x == 1, x == 2, x == 3], [jnp.nan, jnp.inf, -jnp.inf], -x**2 / 2)
+
+    walk, flight = importlib.import_module("ends_mh"), importlib.import_module("ends_hmc")
+    steps = (
+        (walk, walk.bind(logdensity=told, proposal=lambda q, z, scale, c: (z, jnp.zeros_like(scale))),
+         lambda a, b: dict(noise=np.array([b]), scale=1.)),
+        (flight, flight.bind(value_and_gradient=lambda q, c: (told(q, c), jnp.zeros_like(q))),
+         lambda a, b: dict(momentum=np.array([b - a]), step_size=1., n_steps=1, inverse_mass=np.ones(1))))
+    with open(folder + "/ends.txt") as file:
+        table = [line.split() for line in file]
+    assert len(table) == 13
+    for module, bound, inputs in steps:
+        step = jax.jit(checkify.checkify(bound.transition))
+        for a, b, expected in table:
+            # A uniform number of 0 takes every proposal that is not refused.
+            for uniform in (0., .95):
+                entry = dict(position=np.array([float(a)]), control=(), uniform=uniform, **inputs(float(a), float(b)))
+                error, result = step(*(entry[name] for name in module.INPUTS))
+                refusal = error.get()
+                if expected == "refused":
+                    assert refusal is not None and "a chain never leaves such a start" in refusal, (a, refusal)
+                    continue
+                assert refusal is None, (a, b, refusal)
+                out = dict(zip(module.OUTPUTS, result, strict=True))
+                accept = float(expected) > (-np.inf if uniform == 0 else np.log(uniform))
+                np.testing.assert_array_equal(out["log_acceptance"], float(expected))
+                assert bool(out["accepted"]) == accept
+                np.testing.assert_array_equal(out["position"], [float(b if accept else a)])
+
+
 if __name__ == "__main__":
     for dt,name in ((np.float32,"Float32"),(np.float64,"Float64")):
         check_mh(dt,importlib.import_module(f"mh_{name}"))
@@ -102,4 +140,5 @@ if __name__ == "__main__":
     entry = dict(position=q,momentum=p,uniform=.5,step_size=.2,n_steps=2,inverse_mass=np.ones(1),control=())
     out = run(pure,jax.jit(pure.transition),entry)
     np.testing.assert_allclose(out["logdensity"],-out["position"]@out["position"]/2)
+    check_ends(sys.argv[1])
     print("Metropolis–Hastings and Euclidean HMC: JIT transitions and target work match in both precisions.")

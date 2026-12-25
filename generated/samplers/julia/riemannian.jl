@@ -58,7 +58,7 @@
         reverse_converged = false
         log_acceptance = oftype(step_size, -Inf)
         reverse_error = oftype(step_size, Inf)
-        holds = isfinite(energy)
+        holds = !(isnan(_from_usable_start(energy, logdensity)))
         if holds
             returned = false
             index = 0
@@ -470,8 +470,8 @@
                     else
                         result_4 = true
                     end
-                    reverse_converged = result_4
-                    if result_4
+                    reverse_converged = result_4 | (z0_logdensity == oftype(z0_logdensity, -Inf))
+                    if reverse_converged
                         reverse_error = _julia_store!(nothing, ws.kernels.compute_reverse_error(position, z0_position, momentum, z0_momentum))
                         reversible = reverse_error <= reverse_tolerance
                     end
@@ -480,7 +480,7 @@
                         proposal_velocity = LinearAlgebra.mul!(proposal_velocity_buffer, proposal_precision, proposal_momentum)
                         proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
                         energy_change = energy - proposal_energy
-                        log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+                        log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
                         accepted = log(uniform) < log_acceptance
                     end
                 end
@@ -620,14 +620,14 @@
                 else
                     result_4 = true
                 end
-                reverse_converged = result_4
-                if result_4
+                reverse_converged = result_4 | (z0_logdensity == oftype(z0_logdensity, -Inf))
+                if reverse_converged
                     reverse_error = _julia_store!(nothing, ws.kernels.compute_reverse_error(position, z0_position, momentum, z0_momentum))
                     reversible = reverse_error <= reverse_tolerance
                 end
                 if reversible
                     energy_change = energy - energy
-                    log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+                    log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
                     accepted = log(uniform) < log_acceptance
                 end
             end

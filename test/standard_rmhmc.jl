@@ -234,6 +234,52 @@ end
         @test calls[] == 2
     end
 
+    # At what log densities a chain goes on: NaN at 1, Inf at 2, -Inf at 3 and -q^2 / 2 elsewhere, with a gradient of
+    # zero and the metric 1. The one step then leads from `a` to `b` without rounding, and back.
+    told(x) = (v = only(x); T = typeof(v); v == 1 ? T(NaN) : v == 2 ? T(Inf) : v == 3 ? T(-Inf) : -v^2 / 2)
+    flat(x,c) = (told(x), zero(x))
+    unit(x,c) = (ones(eltype(x),1,1), zeros(eltype(x),1,1,1))
+    for T in (Float32,Float64), cached in (false,true)
+        ends = riemannian_hmc(flat,unit; position=T[0],noise=T[0],uniform=T(0),step_size=1,n_steps=1,
+            cached=cached ? flat(T[0],()) : nothing)
+        prepared = prepare_julia(ends)
+        given(a) = cached ? (; logdensity=told(T[a]), gradient=T[0]) : (;)
+        for f in ((;kw...)->run!(ends;kw...), (;kw...)->transition!(prepared;kw...))
+            move(a,b;kw...) = f(;position=T[a],noise=T[b-a],given(a)...,kw...)
+            for (a,b,expected) in ((0,.5,-.125),(.5,0,0),(3,.5,0))
+                out = move(a,b)
+                @test out.accepted && out.forward_converged && out.reverse_converged && out.reversible
+                @test out.position == T[b] && out.logdensity === told(T[b]) && out.log_acceptance === T(expected)
+            end
+            # The trajectory stops at the first position whose log density is not finite.
+            for (a,b) in ((0,1),(0,2),(0,3),(3,1),(3,2),(3,3))
+                out = move(a,b)
+                @test !out.accepted && !out.forward_converged && out.log_acceptance === T(-Inf)
+                @test out.position == T[a] && out.logdensity === told(T[a])
+            end
+            # With no step the proposal is the start, at -Inf again.
+            @test !move(3,3;n_steps=0).accepted
+            for a in (1,2)
+                @test_throws ArgumentError move(a,.5)
+                @test_throws "a chain never leaves" move(a,.5)
+                @test_throws (cached ? "`logdensity` is $(told(T[a]))" : "the log density at `position`") move(a,.5)
+            end
+        end
+    end
+    for bad in (NaN,Inf)
+        @test_throws "the log density of `cached` is $bad" riemannian_hmc(flat,unit; position=[0.],step_size=1.,
+            n_steps=1,cached=(bad,[0.]))
+    end
+    # A way back that does not find the start at -Inf is no reason to leave it.
+    lost = riemannian_hmc((x,c) -> (only(x) == 3 ? -Inf : -only(x)^2/2, -x),
+        (x,c) -> (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1)); position=[3.],noise=[-.4],uniform=0.,
+        step_size=.1,n_steps=2)
+    for f in ((;kw...)->run!(lost;kw...), (;kw...)->transition!(prepare_julia(lost);kw...))
+        @test f().accepted
+        far = f(;tolerance=1e-4,reverse_tolerance=eps()/10)
+        @test far.forward_converged && !far.reversible && !far.accepted && far.position == [3.]
+    end
+
     # A positive eigenvalue smaller than a common diagonal jitter stays
     # visible in a zero-step draw from the specified momentum distribution.
     tiny_metric(x,c) = (diagm([1e-16,1.]), zeros(2,2,2))

@@ -1,10 +1,10 @@
-scheduled program: 463 instructions
+scheduled program: 465 instructions
   inputs: position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
       reverse_tolerance, logdensity, gradient
   outputs: position, logdensity, gradient, momentum, accepted, log_acceptance, forward_converged,
       reverse_converged, reverse_error, reversible
   call sites: metric_and_jacobian() 5, metric 5, #joint16 5, factor 1, momentum 11, precision 5,
-      log_volume 1, velocity 9, energy 1, accepted 3, reversible 3, reverse_converged 1,
+      log_volume 1, velocity 9, energy 1, accepted 3, reversible 3, reverse_converged 3,
       log_acceptance 3, reverse_error 3, holds 1, #integrate!_46_more 3, #integrate!_46_index 2,
       #generalized_leapfrog!_50_half_step 2, #generalized_leapfrog!_50_count 2,
       #generalized_leapfrog!_50_more 3, #generalized_leapfrog!_50_index 3, metric_jacobian 13,
@@ -160,7 +160,7 @@ program
   update reverse_converged = false
   update log_acceptance = oftype(step_size, -Inf)
   update reverse_error = oftype(step_size, Inf)
-  update holds = isfinite(z0_energy)
+  update holds = !(isnan(_from_usable_start(z0_energy, z0_logdensity)))
   if holds
     merged: accepted, reversible, reverse_converged, log_acceptance, reverse_error,
         forward_converged, proposal_position, proposal_momentum, proposal_logdensity,
@@ -845,6 +845,7 @@ program
                 else:
                   set #integrate!_88_result = true
               copy reverse_converged = #integrate!_88_result
+              update reverse_converged = reverse_converged | (z0_logdensity == oftype(z0_logdensity, -Inf))
               if reverse_converged
                 merged: reversible, reverse_error
                 then:
@@ -858,7 +859,7 @@ program
                   compute proposal_velocity = proposal_precision * proposal_momentum
                   compute proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
                   update energy_change = z0_energy - proposal_energy
-                  update log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+                  update log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
                   update accepted = log(uniform) < log_acceptance
                 else: (nothing)
             else: (nothing)
@@ -1087,6 +1088,7 @@ program
             else:
               set #integrate!_88_result = true
           copy reverse_converged = #integrate!_88_result
+          update reverse_converged = reverse_converged | (z0_logdensity == oftype(z0_logdensity, -Inf))
           if reverse_converged
             merged: reversible, reverse_error
             then:
@@ -1097,7 +1099,7 @@ program
             merged: accepted, log_acceptance
             then:
               update energy_change = z0_energy - proposal_energy
-              update log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+              update log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
               update accepted = log(uniform) < log_acceptance
             else: (nothing)
     else:

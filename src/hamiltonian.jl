@@ -36,11 +36,12 @@ end
         uniform = rand(rng)) = begin
     z.momentum = momentum
     z0 = copy(z)
+    energy0 = _from_usable_start(z0.energy, z0.logdensity)
     for _ in 1:n_steps
         leapfrog!(z; step_size)
     end
-    energy_error = z.energy - z0.energy
-    log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+    energy_error = z.energy - energy0
+    log_acceptance = _proposal_log_acceptance(-energy_error, z.logdensity)
     accepted = log(uniform) < log_acceptance
     accepted || copy!(z, z0)
     return accepted, log_acceptance, energy_error
@@ -88,6 +89,11 @@ The joint callable accepts `(position, control)` and returns the log density
 and its gradient. Use `module.bind(value_and_gradient=...)` to supply its
 JAX implementation when constructing the method with a plain Julia callable.
 The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
+
+A proposal whose log density is NaN or `Inf` is refused, and so is a start
+there, with an `ArgumentError`: the chain would never leave it. A start at
+`-Inf` is left with the first trajectory that ends at a finite log density. Its
+energy error is `-Inf`.
 """
 Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and_gradient);
         position::AbstractVector{T}, momentum=nothing,
@@ -107,6 +113,7 @@ Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and
     mass = diagonal ? Vector{T}(inverse_mass) : Matrix{T}(inverse_mass)
     _check_inverse_mass(mass)
     cache = _target_cache(q, cached)
+    isnothing(cached) || _check_start("the log density of `cached`", cache.logdensity)
     entry = (; position=q, draws..., step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control, cache...)
     hints = (; logdensity=zero(T), gradient=q, velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)

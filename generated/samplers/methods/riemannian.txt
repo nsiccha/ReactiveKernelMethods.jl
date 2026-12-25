@@ -1,4 +1,4 @@
-method: 187 instructions
+method: 188 instructions
 
 quantities
   stored: position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
@@ -137,7 +137,7 @@ body
   update reverse_converged = false
   update log_acceptance = oftype(step_size, -Inf)
   update reverse_error = oftype(step_size, Inf)
-  update holds = isfinite(z0_energy)
+  update holds = !(isnan(_from_usable_start(z0_energy, z0_logdensity)))
   if holds
     then:
       materialize step_size  # compute it unless it is current
@@ -364,6 +364,7 @@ body
           set #integrate!_88_result = true
           set #integrate!_88_returned = true
       copy reverse_converged = #integrate!_88_result
+      update reverse_converged = reverse_converged | (z0_logdensity == oftype(z0_logdensity, -Inf))
       if reverse_converged
         then:
           update reverse_error = max(maximum(abs.(position .- z0_position)), maximum(abs.(momentum .+ z0_momentum)))
@@ -372,7 +373,7 @@ body
       if reversible
         then:
           update energy_change = z0_energy - proposal_energy
-          update log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+          update log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
           update accepted = log(uniform) < log_acceptance
         else: (nothing)
     else: (nothing)

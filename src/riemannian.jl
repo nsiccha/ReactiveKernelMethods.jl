@@ -75,20 +75,24 @@ end
     z0 = copy(z)
     accepted, reversible, reverse_converged = false, false, false
     log_acceptance, reverse_error = oftype(step_size, -Inf), oftype(step_size, Inf)
-    forward_converged = isfinite(z0.energy) && integrate!(z; step_size, n_steps, max_iterations, tolerance)
+    forward_converged = !isnan(_from_usable_start(z0.energy, z0.logdensity)) &&
+        integrate!(z; step_size, n_steps, max_iterations, tolerance)
     if forward_converged
         proposal = copy(z)
         # The exact map is an involution up to the sign of the momentum. Check
-        # that integrating back from the proposal recovers the start.
+        # that integrating back from the proposal recovers the start. A step
+        # stops where the log density is -Inf, as it is at the end of the way
+        # back to such a start: the error alone says then whether it is found.
         z.momentum = .-z.momentum
         reverse_converged = integrate!(z; step_size, n_steps, max_iterations, tolerance)
+        reverse_converged = reverse_converged | (z0.logdensity == oftype(z0.logdensity, -Inf))
         if reverse_converged
             reverse_error = max(maximum(abs.(z.position .- z0.position)), maximum(abs.(z.momentum .+ z0.momentum)))
             reversible = reverse_error <= reverse_tolerance
         end
         if reversible
             energy_change = z0.energy - proposal.energy
-            log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+            log_acceptance = _proposal_log_acceptance(energy_change, proposal.logdensity)
             accepted = log(uniform) < log_acceptance
         end
     end
@@ -144,6 +148,13 @@ the accepted phase point (the starting point after rejection). Diagnostics
 include convergence in both directions, reconstruction error, and the log
 acceptance probability. See Girolami & Calderhead (2011), generalized leapfrog.
 
+A trajectory stops, and its proposal is refused, at the first position whose
+log density is not finite. A start whose log density is NaN or `Inf` is refused
+with an `ArgumentError`, since the chain would never leave it. A start at
+`-Inf` is left with the first trajectory whose positions all have a finite log
+density. There `reverse_converged` is `true`, and `reversible` alone says
+whether the way back was found.
+
 `bindings=(; generalized_leapfrog! = my_step!)` puts a routine in place of the implicit step (manual:
 "Adding code to a sampler"). The routine takes `(z; step_size, max_iterations, tolerance)` and calls the
 step it replaces as `next`. It reads its arguments and what they hold, and writes of the phase point
@@ -171,6 +182,7 @@ Base.@nospecializeinfer function riemannian_hmc(@nospecialize(value_and_gradient
     _check_solver_tolerance(tol)
     _check_solver_tolerance(revtol)
     cache = _target_cache(q, cached)
+    isnothing(cached) || _check_start("the log density of `cached`", cache.logdensity)
     entry = (; position=q, control, draws..., step_size=h, n_steps=Int(n_steps),
         max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol, cache...)
     v, matrix = isnothing(noise) ? draws.noise : zero(q), zeros(T,d,d)

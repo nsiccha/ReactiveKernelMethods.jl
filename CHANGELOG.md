@@ -103,6 +103,15 @@ In NUTS:
   these prototypes too, and by the C++ entries of a segment and of a search. A
   column that is not used is zero, as before.
 
+In Metropolis, Hamiltonian Monte Carlo, its Riemannian form and the exchange
+between two chains:
+
+- **A proposal whose log density is NaN or `Inf` is refused, and every other
+  one is taken with probability min(1, exp(log ratio)).** Only a run that met a
+  log density of NaN, `Inf` or `-Inf` gives other draws.
+- **A start whose log density is NaN or `Inf` is refused.** A chain never left
+  such a start.
+
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
@@ -2914,6 +2923,55 @@ the write, and `var` is gone without a word. The same for a spread, as in
   - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
     these directions. In an example that only fixes types, columns of zeros
     will do.
+
+### One rule for the acceptance of a proposal
+
+- **Breaking: `metropolis_hastings`, `hamiltonian_monte_carlo`,
+  `riemannian_hmc` and `replica_exchange_pair` take a proposal by one rule.** A
+  proposal whose log density is NaN or `Inf` is refused. Every other one is
+  taken with probability min(1, exp(log ratio)). Each of the four had a rule of
+  its own up to 0.1.96. Only a run that met such a point gives other draws:
+  where every log density of a run is finite, each decision and each
+  `log_acceptance` is as before, to the bit. What was met:
+  - `metropolis_hastings` took every proposal at `Inf`, and never left it.
+  - `replica_exchange_pair` gave the right chain a position with a log
+    likelihood of `Inf`, which a left chain at temperature 0 can stand on, as
+    it samples the prior. The right chain never left it.
+  - `hamiltonian_monte_carlo` and `riemannian_hmc` never left a start at
+    `-Inf`. They leave it now with the first trajectory that ends at a finite
+    log density, as `metropolis_hastings` does. The `energy_error` of that step
+    is `-Inf`, so the runner of `ReplicaExchangeBundle` counts it as a
+    divergence, as it counted every step from such a start.
+  - From a start at `-Inf` `riemannian_hmc` runs its trajectories now, and
+    the way back, which ends at the start again. `reverse_converged` is `true`
+    there, and `reversible` alone says whether the start was found.
+- **Breaking: a start whose log density is NaN or `Inf` is refused.** Up to
+  0.1.96 none of the four said anything, and a chain of the first three stood
+  still for ever. A start at `-Inf` is taken.
+  - A given log density is refused where the sampler is built and at a call,
+    under the name of the argument and with its value: "`cached_logdensity` is
+    NaN, and a chain never leaves a start whose log density is NaN or Inf; give
+    another `position`". A `cached` pair and the `logdensity` of a call are
+    asked in the same way.
+  - A build never evaluates the target, so without a given value the start is
+    refused where the method runs, before its first step: "the log density at
+    `position` is NaN or Inf, and a chain never leaves such a start; give
+    another `position`". It is an `ArgumentError` in Julia, and the JAX module
+    raises it as its runtime checks do. In a batch of chains in JAX one such
+    start ends the call for every chain.
+  - `replica_exchange_pair` names `left` or `right`. It does not ask `left` at
+    `beta_left = 0`.
+  - **Met:** no text of this package, of its examples or of its benchmarks
+    starts one of the four at such a point, and PreWarmupHMC uses none of the
+    four.
+  - What to change: give a start at which the target is finite or `-Inf`.
+- A start with a finite log density and a gradient of NaN is not refused. A
+  chain of `hamiltonian_monte_carlo` still never leaves it.
+- Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
+  and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
+  same table on JAX in `test/standard_mh_hmc.py`, `test/standard_rmhmc.jl`, and
+  `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of
+  NaN or Inf".
 
 ## 0.1.96
 

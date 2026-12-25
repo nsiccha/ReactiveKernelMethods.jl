@@ -138,18 +138,22 @@ const KNOWN_UNPREPARED = Set{String}()
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
-        jax = [Symbol("#metropolis!_7_accepted")]),
+        jax = [Symbol("#metropolis!_7_accepted"), Symbol("#metropolis!_7_log_acceptance"),
+            Symbol("#metropolis!_7_start")]),
     "hmc, diagonal metric" => (;
         julia = Symbol[],
-        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+        jax = [Symbol("#hmc!_13_accepted"), Symbol("#hmc!_13_energy0"), Symbol("#hmc!_13_log_acceptance"),
+            :gradient, :logdensity]),
     "hmc, dense metric" => (;
         julia = Symbol[],
-        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+        jax = [Symbol("#hmc!_13_accepted"), Symbol("#hmc!_13_energy0"), Symbol("#hmc!_13_log_acceptance"),
+            :gradient, :logdensity]),
     "riemannian hmc" => (;
         julia = [Symbol("#generalized_leapfrog!_50_residual"), Symbol("#generalized_leapfrog!_50_result"),
             Symbol("#generalized_leapfrog!_92_residual"), Symbol("#generalized_leapfrog!_92_result"), Symbol("#joint16"),
             Symbol("#riemannian_hmc!_24_reverse_error"), :dH_dq],
-        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), :dH_dq, :factor, :gradient, :log_volume,
+        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), Symbol("#riemannian_hmc!_24_holds"),
+            Symbol("#riemannian_hmc!_24_log_acceptance"), :dH_dq, :factor, :gradient, :log_volume,
             :logdensity, :metric, :metric_jacobian, :precision]),
     "nuts segment of 4, dynamichmc, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
