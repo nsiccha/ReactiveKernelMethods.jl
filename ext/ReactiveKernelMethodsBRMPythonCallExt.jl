@@ -54,11 +54,12 @@ function _python()
        fits=pyimport("rkm_fits"))
 end
 
-# `run_fits` records its environment before it samples, but after the export was
-# written. Asked here, a package that is missing shows at once.
+# `run_fits` records its packages' versions before it samples, but after the
+# export was written. Asked here, a package that is missing shows at once. The
+# rest of the runner's environment is read from the bundle, which is not there yet.
 function _check_packages(fits)
     try
-        fits._environment()
+        fits._runner_packages()
     catch err
         err isa PyException && pyisinstance(err.v, pyimport("importlib.metadata").PackageNotFoundError) || rethrow()
         # PythonCall's own Python. The one on the path is often another.
