@@ -355,7 +355,12 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
     T = _whole_type(ctx, dest)
     isnothing(T) && return dest
     shared(n) = haskey(s.arguments, n) ? !_own_name(s, n) : isdefined(s.groups, n)
-    !(target isa _Name) || dest in ctx.entries || shared(target.name) || return dest
+    # What the call itself made, which a free update holds as one value under a name of its own, takes the same fields
+    # field by field too, as a record that the call made does: a line under a condition of the run then writes them
+    # where the run takes it. Left as one value, the name would come to stand for another named tuple (`_made_anew`),
+    # which no line under such a condition can decide.
+    made = target isa _Name && haskey(s.source.build.frame.ofcall, target.name)
+    !(target isa _Name) || dest in ctx.entries || shared(target.name) || made || return dest
     fixed = Symbol[]
     if issetequal(fieldnames(T), fieldnames(typeof(value)))
         record = _parts!(ctx, dest)
@@ -499,8 +504,9 @@ end
 # Whether `name = ...` gives the record `value` to an argument for which the call itself made the value, as the literal
 # in `f!((; a=1.0))`, the copy in `f!(copy(x))` or the result in `f!(g(x))`, where the name cannot take it in the fields
 # that it has: `dest`, which the name stands for, is a record with other fields as far down as the build knows them,
-# or one value still. One value is what `_kernel_taking` left so, for its other fields or for what is fixed in them;
-# a value of which the build knows no fields; and the quantity that a free update has for a name that it assigns.
+# or one value still. One value is what `_kernel_taking` left so, for its other fields or for what is fixed in them,
+# also in a free update, which has a quantity of its own for a name that it assigns; and a value of which the build
+# knows no fields.
 # Nobody else holds what a call made, so the name comes to stand for a named tuple of the update's own from here on
 # (`_kernel_store!`), and the answer does not turn on whether the build knows the fields. With the fields that it
 # has, the value that the call made is written as before.
@@ -685,6 +691,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                     "`$(target.name)` holds a record with fields fixed when the method is built, and takes one here that " *
                     "fixes others; give that record another name"))
                 facts.depth > facts.frame.floor && _built_refusal(target.name, nothing, "takes a record with other fields")
+                # The words that wait for an argument which the call itself made, where nothing reads the name after
+                # the line (`_kernel_unread`): they speak here as they do for other fields (`_made_anew`).
+                waits = get(facts.frame.ofcall, target.name, nothing)
+                isnothing(waits) || throw(ArgumentError(waits))
                 dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
             elseif target isa _Name && _made_anew(s, target.name, dest, value)
                 # An argument that the call itself made takes any named tuple: its name stands for another record

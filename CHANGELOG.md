@@ -393,29 +393,43 @@ text had two results, by whether `hints` named the caller's quantity.
     by the name of its argument holds it, and the update that it calls is
     asked as for any caller's value. So is the routine under a layer that
     hands its argument on to `next`.
-  - Which named tuple the name stands for is decided when the method is
-    built. Under a condition or in a loop that the run decides, the line
-    is refused where the build knows the fields of the value: "`r = ...` in
-    `widen_if!` gives `r` a named tuple with other fields under a condition
-    or in a loop that the run decides, and which fields `r` has is decided
-    when the method is built; assign it before the condition or the loop,
-    or give the new value a name of its own". By reading its source,
-    0.1.96 did not build that text either. Where the build knows no fields
-    of the value, 0.1.96 built the line, and the next point refuses it.
+  - **Breaking:** which named tuple the name stands for is decided when
+    the method is built. Under a condition or in a loop that the run
+    decides, a line that gives the name other fields is refused where the
+    build knows the fields of the value: "`r = ...` in `widen_if!` gives
+    `r` a named tuple with other fields under a condition or in a loop
+    that the run decides, and which fields `r` has is decided when the
+    method is built; assign it before the condition or the loop, or give
+    the new value a name of its own". By reading its source, 0.1.96
+    refused that text for one value, as the copy, in the words of an
+    argument that was told a named tuple. For a record, as the literal in
+    `widen_if!((; mu=5.0, n=3.0))`, it built the text where the update
+    reads no new field after the line, as `out = r.mu` in `widen_if!`: it
+    wrote the fields that both have where the run took the line, which is
+    the `out` of plain Julia there. So that one is a text which 0.1.96
+    built and this version refuses. Where the build knows no fields of the
+    value, 0.1.96 built the line, and the next point refuses it.
+  - With the same fields the line is no other named tuple for the name,
+    and it is not refused under a condition: the fields of the value that
+    the call made are written where the run takes the line. The same in an
+    update of a state and in a free update, for the literal and for the
+    copy.
   - Where nothing in the update reads the name after the line, the older
     refusal speaks for the literal and the copy as it does for what a
     function returns: "`clear!` assigns `r`, the name of one of its
-    arguments", "and nothing else in it reads `r` after that". With the
-    fields that the value has, the line writes the value that the call
-    made, as before.
+    arguments", "and nothing else in it reads `r` after that". The same
+    where the new named tuple differs from the one that the call made in
+    what is fixed when the method is built, as `on=false` for `on=true`.
+    With the fields that the value has, the line writes the value that
+    the call made, as before.
   - No text has the form. Outside the tests Julia's parser finds no call
     of an update with a named tuple written in the call or a copy made in
     it, and no update there gives the name of an argument a named tuple.
-    In the tests it finds none beside the nine calls of this point's own
-    tests, five with a literal and four with a copy.
+    In the tests it finds none beside the 14 calls of this point's own
+    tests, eight with a literal and six with a copy.
 - **Breaking: under a condition or in a loop that the run decides, the
-  name of an argument that the call itself made takes no named tuple,
-  also where the build knows no fields of the value.** With
+  name of an argument that the call itself made takes no named tuple
+  where the build knows no fields of the value.** With
 
   ```julia
   reset_if!(r) = begin
@@ -458,9 +472,9 @@ text had two results, by whether `hints` named the caller's quantity.
 - Julia's parser finds 14 assignments to the name of an argument in the
   methods of states and the free updates outside the tests. All are in
   five free updates of `src/mclmc.jl`, and all assign numbers, so no text
-  outside the tests is refused. In the tests it finds 51, of which 24 give
+  outside the tests is refused. In the tests it finds 59, of which 32 give
   the name a named tuple that is written in the line. By reading, none of
-  the 51 is told a caller's value whose fields the build does not know,
+  the 59 is told a caller's value whose fields the build does not know,
   beside the three updates of this section's tests.
 
 ### A copy between two named tuples of values takes the same fields, and so does a name that holds one

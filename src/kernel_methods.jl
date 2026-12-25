@@ -2572,7 +2572,8 @@ end
 # Whether this call gives the argument `name` as a record, or as a named tuple or a random stream that stands as one
 # value. Such a value is written field by field, and what becomes of the write is not for the two refusals to say. It
 # is never so for a name that is private to the update (`private`), as each is that a free update assigns: there the
-# value is a copy, and a record is refused before the body is built (`_kernel_expanded`).
+# value is a copy, and a record that a caller holds is refused before the body is built (`_kernel_expanded`). A record
+# that the call itself made is not refused there, and the name stands for it (`_free_takes_made`).
 function _kernel_told_record(s, name::Symbol, private::Bool)
     private && return false
     given = get(s.arguments,name,nothing)
@@ -2587,8 +2588,9 @@ function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospeci
         "handed the state that holds the value, and write through a dot, as in `s.$name = ...`."
     if _kernel_told_record(s,name,private)
         # A named tuple that the call itself made has no caller to whom a write would arrive. With the fields that it
-        # has, the line writes it as before. Where the line gives the name other fields, the name comes to stand for a
-        # named tuple of the update's own, and the refusal speaks there (`_made_anew`).
+        # has, the line writes it as before. Where the line gives the name other fields, or a named tuple that differs
+        # in what is fixed when the method is built, the name comes to stand for a named tuple of the update's own,
+        # and the refusal speaks there (`_made_anew`, `_kernel_store!`).
         ofcall = s.source.build.frame.ofcall
         haskey(ofcall,name) && (ofcall[name] = said())
         return
