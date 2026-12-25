@@ -244,9 +244,9 @@ function _demand!(s, name)
     # the sources it is given no entry value for, which it takes as scratch.
     # A copy of fields comes here for every field without an equation that it
     # copies (`_schedule!` of `CopyFields`).
-    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
+    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(_unassigned_said(graph, name,
         "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
-        "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
+        "assign it. Give it an entry value in `valid`, or assign it on every path before the read")))
     for dep in graph.quantities[i].dependencies
         _demand!(s, dep)
     end
@@ -254,6 +254,15 @@ function _demand!(s, name)
     flags !== nothing && haskey(flags, name) && push!(s.code, ResolvedConst(flags[name], true))
     s.valid[i] = true
     _each_case(c -> c.valid[i] = true, s)
+end
+
+# The refusal of a read of the source `name` that a path comes to without an assignment. A name that a method without
+# `!` owns is no name that a caller can give in `valid`, so the author's words stand there (`MethodGraph.unassigned`),
+# also for a field of the record that such a name holds. Every other source has the words `said`.
+function _unassigned_said(graph, name::Symbol, said::String)
+    haskey(graph.unassigned, name) && return graph.unassigned[name]
+    holders = [n for n in keys(graph.unassigned) if startswith(String(name), string(n, '_'))]
+    isempty(holders) ? said : graph.unassigned[argmax(n -> length(String(n)), holders)]
 end
 
 function _write_cache_flags!(code, resolution, destinations)
@@ -297,7 +306,7 @@ end
 _schedule!(s, x::Assign, _) = _schedule!(s, Publish((x.destination,), (x.source,)), nothing)
 function _schedule!(s, x::Transition, _)
     _emit_write!(s, ResolvedCall(x.outputs, x.kernel, x.inputs), x.outputs, x.inputs)
-    _learn!((c, i) -> _literal_bool(x.kernel, i), s, x.outputs)
+    _learn!((c, i) -> _literal_bool(x.kernel, i, length(x.outputs)), s, x.outputs)
 end
 function _schedule!(s, x::SetValue, _)
     _emit_write!(s, ResolvedConst(x.destination, x.value), (x.destination,), ())
@@ -378,10 +387,13 @@ end
 # for all of them, by the rule at the head of bindings.jl: `getfield` reads the kernel, and no closure holds
 # its specification. `_field_id` takes a `KernelSpec` and nothing else, and the `getproperty` of a `KernelSpec`
 # answers `ports` and `graph` with the fields of those names.
-Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
-    kernel isa PureKernel || return nothing
+# `count` is the number of quantities that the call gives a value. Where the kernel has another number of results,
+# several quantities take the parts of one result, as in `half, rest = divrem(k, 2)`, or one quantity has all of them
+# as a tuple, and none holds a literal (as in `_literal_bools` of the checker).
+Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int, count::Int)
+    kernel isa PureKernel && _procedure_results(kernel) == count || return nothing
     want = getfield(kernel, :want)
-    name = want isa Symbol ? (want,)[i] : want isa Tuple ? getfield(want, i) : want[i]
+    name = want isa Symbol ? want : want isa Tuple ? getfield(want, i) : want[i]
     spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
     id = _field_id(spec, getfield(spec, :ports)[name])
     for recipe in getfield(spec, :graph).recipes
@@ -402,7 +414,7 @@ function _const_bool_recipe(graph, name)
     # The same field: a specification of another kind is read as before.
     recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
-    _literal_bool(kernel, 1)
+    _literal_bool(kernel, 1, 1)
 end
 
 function _known_bool_condition(s, name)
@@ -1116,9 +1128,9 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
     # The fact of a source is other than `true` only if it has no entry
     # value: of the paths that meet there, some have assigned it and some have
     # not (`_demand!`).
-    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(text *
+    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(_unassigned_said(graph, name, text *
         ": source $name has no entry value, and only some of the paths that meet there assign it before it is read. " *
-        "Give it an entry value in `valid`, or assign it on every path to the read")
+        "Give it an entry value in `valid`, or assign it on every path to the read"))
     graph.quantities[graph.index[name]].kernel isa PureKernel || return ArgumentError(text)
     cause = nothing
     _each_observer(invocation) do copy

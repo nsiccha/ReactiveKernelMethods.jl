@@ -66,7 +66,7 @@ comparison("Stop when an endpoint turns back";
     ],
     jax = [
         excerpt("generated/samplers/jax/nuts.py";
-            from=r"^\s*rho\w* = half_sum", to=r"^\s*turns_\w+ = "),
+            from=r"^\s*rho\w* = half_sum", to=r"^\s*turns_\d+_result\w* = "),
         "Complete generated JAX module" => "generated/samplers/jax/nuts.py",
     ])
 ```

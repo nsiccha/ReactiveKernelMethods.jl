@@ -196,6 +196,25 @@ end
     end
 end
 
+# With a depth limit of 0 a transition would take no step. The refusals of the
+# C++ entries are among the cases of `nuts_cpp.jl` and `nuts_segment.jl`.
+@testset "a depth limit of 0 is refused, and 1 is not" begin
+    still(q) = (0.0, zero(q))
+    refusal = "max_depth must be in 1:$(8sizeof(Int) - 2)"
+    @test_throws refusal one_transition(still, :dynamichmc, ones(2), 0)
+    @test one_transition(still, :dynamichmc, ones(2), 1).n_states == 1
+    @test_throws refusal nuts_advance_state(zeros(2), 0)
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> still(q)))
+    segment = nuts_segment_method(; value_and_gradient=target)
+    one = (; position=zeros(2), logdensity=0.0, gradient=zeros(2), step_size=0.4, inverse_mass=ones(2), control=(),
+        adaptation=dual_averaging_state(0.4), n_transitions=1)
+    tapes(depth) = nuts_variates(1, 1, 1, 2, depth)
+    @test_throws refusal nuts_segment_prototypes(segment; one..., variates=tapes(0), max_depth=0)
+    @test nuts_segment_prototypes(segment; one..., variates=tapes(1), max_depth=1).max_depth == 1
+    # The variates of depth 0 are the momentum of a step-size search, which has no tree.
+    @test size.(tapes(0)) == ((2, 1), (0, 1), (0, 1), (0, 1))
+end
+
 # On a flat target a chain that starts at rest stays at rest, so every dot
 # product of a turn test is exactly zero.
 flat(q) = (0.0, zero(q))

@@ -34,8 +34,12 @@ end
 # adaptation.
 const CASES = [(d, D, n, adapting) for (i, (d, D)) in enumerate(Iterators.product((1, 3, 5), (0, 1, 4, 7)))
     for (n, adapting) in ((0, true), (1, true), (2, false), (5, true), (8, false))[mod1(i, 5):mod1(i, 5)]]
-cases(; model=GAUSSIAN) = (rng = Xoshiro(20261205);
+# An entry refuses a depth limit of 0. One generator draws all cases in turn, so those with that limit are
+# drawn (`every_case`) and left out, and the others keep their numbers.
+allowed(cases) = filter(a -> a.max_depth > 0, cases)
+every_case(; model=GAUSSIAN) = (rng = Xoshiro(20261205);
     [case(rng, d, D, n; adapting, model) for (d, D, n, adapting) in CASES])
+cases(; model=GAUSSIAN) = allowed(every_case(; model))
 
 # The segment as a resolved program, run natively.
 function native(m, args)

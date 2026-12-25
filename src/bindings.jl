@@ -227,7 +227,9 @@ end
 # whole selected cut. An unrelated call or a compound RK recipe uses RK.
 function _factor_operation(kernel, types)
     types isa Union{NamedTuple,Tuple} || return nothing
-    recipes = kernel.spec.graph.recipes
+    spec = kernel.spec
+    # A kernel's graph is read as a field; a specification of another kind is read as before (`_const_bool_recipe`).
+    recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
     recipe = only(recipes)
     kernel.have == map(v -> v.name, recipe.inputs) || return nothing
