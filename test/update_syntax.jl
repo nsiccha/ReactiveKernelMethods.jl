@@ -2898,6 +2898,23 @@ end
             out = t.mu
         end
     end
+    # The same line in a loop: each round adds one to the `n` that the round before gave.
+    in_loop!() = begin
+        t = moments_of(x)
+        for _ in 1:3
+            t = (; mu=0.0, n=t.n + 1.0)
+            out = t.n
+        end
+    end
+    # What the refusal advises first, for the loop.
+    tuple_before_loop!() = begin
+        t = moments_of(x)
+        t = (; mu=t.mu, n=t.n)
+        for _ in 1:3
+            t = (; mu=0.0, n=t.n + 1.0)
+            out = t.n
+        end
+    end
 end
 # An assignment between a state and a value with other fields. `switched` has `a` and `enabled`, and `ruled_by` has
 # `cfg` beside them. `enabled` is `true` in both states, as in `holds_both_ways`.
@@ -5149,12 +5166,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test values(transition!(prepare_julia(s))) == (5.0,)
     end
     # A name that holds one value takes a named tuple under a condition that the run decides. The name comes to stand
-    # for a named tuple of the update's own when the method is built, whichever way the run goes, so `out = t.mu` after
-    # the `if` would read a field of that one also where the run did not take the line. Plain Julia gives the `mu` of
-    # what `moments_of` returned there. By reading its source, 0.1.96 builds both texts; no run of it is on record.
+    # for a named tuple of the update's own when the method is built, whichever way the run goes. After the `if`,
+    # `t.mu` is a field of that one, which has no value where the run did not take the line; plain Julia gives the `mu`
+    # of what `moments_of` returned there. In the loop the body is built once, so the `t.n` on the right would be the
+    # first `t`'s in every round, and `out` 2.0 where plain Julia gives 4.0. By reading its source, 0.1.96 refuses the
+    # first two in words that name no line of the text, and builds the third; no run of it is on record.
     renamed_under(update, x) = owned(S.renames_under, update, (; x, out=5.0), (:out,))
     @testset "a name that holds one value takes no named tuple under a condition of the run: $update" for update in
-            (:again_if!, :in_other_arm!)
+            (:again_if!, :in_other_arm!, :in_loop!)
         @test_throws "`t = ...` in `$update` gives `t` a named tuple under a condition or in a loop that the run " *
             "decides, where `t` holds one value. `t` would stand for the named tuple from that line on, whichever way " *
             "the run goes: which of the two a name stands for is decided when the method is built. Give `t` a named " *
@@ -5172,6 +5191,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test values(run!(s)) == (expected,)
             @test values(transition!(prepare_julia(s))) == (expected,)
         end
+    end
+    @testset "a named tuple before the loop" begin
+        s = renamed_under(:tuple_before_loop!, 1.0)
+        @test values(run!(s)) == (4.0,)
+        @test values(transition!(prepare_julia(s))) == (4.0,)
     end
     # An assignment gives a name the whole of the other value, so one between a state and a value with other fields
     # is refused, in words that advise the copy. By reading its source, 0.1.96 builds each as the copy of the fields
@@ -5382,10 +5406,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws "`forget!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, n = r.n)`, and nothing " *
         "else in it reads `r` after that" told_computed(:unread!)
     # The same assignment under a condition that the run decides. The name of the argument comes to stand for a named
-    # tuple of the update's own when the method is built, whichever way the run goes, so the read after the `if` would
-    # take a field of that one also where the run did not make the assignment. Plain Julia gives the `mu` of what
-    # `moved_mean` returned there. So the line is refused, as it is for a value whose fields the build knows. By
-    # reading its source, 0.1.96 builds both texts; no run of it is on record for them.
+    # tuple of the update's own when the method is built, whichever way the run goes, so the read after the `if` is of
+    # a field of that one, which has no value where the run did not make the assignment. Plain Julia gives the `mu` of
+    # what `moved_mean` returned there. So the line is refused, as it is for a value whose fields the build knows. By
+    # reading its source, 0.1.96 refuses both texts too, in words that name no line; no run of it is on record.
     @testset "a named tuple under a condition of the run, for what a function returned in the call: $update" for (update, name) in
             ((:made_if!, "reset_if!"), (:free_made_if!, "reset_told_if!"))
         @test_throws "`r = ...` in `$name` gives `r` a named tuple under a condition or in a loop that the run decides. " *
