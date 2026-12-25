@@ -710,7 +710,7 @@ end
 @kernel turns_on_emptied() = begin
     nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
-# The same with an expression for the kernel's argument. A layer on `nuts.turns` assigns no name, so it has no
+# The same with an expression for the kernel's argument. A layer on `nuts.turns` assigns no field, so it has no
 # line that could name the sum first. What the definition throws is kept for the test, so that a text which is
 # refused where it is defined costs its own assertions and not this file.
 const TURNS_ON_EMPTIED_SUM = try
@@ -720,6 +720,24 @@ const TURNS_ON_EMPTIED_SUM = try
     "defined"
 catch err
     sprint(showerror, err)
+end
+
+# An argument of the layer's own signature, with a default. The method's call leaves it out, so its value is the
+# routine's alone. These assign it and read it after that, in the call of `next` and in the result.
+@kernel turns_against() = begin
+    nuts.turns(u, v, rho) = next(u, v, -1.0 .* rho)
+end
+@kernel turns_against_by_name() = begin
+    nuts.turns(u, v, rho, factor=1.0) = begin
+        factor = -1.0
+        return next(u, v, factor .* rho)
+    end
+end
+@kernel never_turns_by_name() = begin
+    nuts.turns(u, v, rho, kept=true) = begin
+        kept = false
+        return next(u, v, rho) & kept
+    end
 end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
@@ -753,11 +771,18 @@ end
     @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
     # The expression may call a kernel of the author's own, and that is what makes the one way enough: a
     # value that takes several steps to compute is computed in the kernel. A layer on `nuts.turns` assigns
-    # no name of its own, because the method calls that routine under `only_saves_work` (the set of
+    # no field of its own, because the method calls that routine under `only_saves_work` (the set of
     # refusals below). Here the layer has no field, the method is built, and the trajectory never turns.
     @test isempty(getfield(turns_on_emptied, :fields))
     emptied_run = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied,)))
     @test all(name -> isequal(read!(endless, name), read!(emptied_run, name)), nuts_outputs(patient))
+    # An argument that the layer's own signature adds may be assigned and read. The one that loses it is refused (below).
+    against, by_name, unending = map((turns_against, turns_against_by_name, never_turns_by_name)) do layer
+        run_once(reactive_nuts_method(; value_and_gradient=target, layers=(layer,)))
+    end
+    @test all(name -> isequal(read!(against, name), read!(by_name, name)), nuts_outputs(patient))
+    @test read!(by_name, :n_states) != read!(plain, :n_states)
+    @test all(name -> isequal(read!(endless, name), read!(unending, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
@@ -2266,6 +2291,26 @@ end
         return next(u, v, rho)
     end
 end
+# The same by an assignment to the name of the argument: one that hands the value to `next`, and one that loses it.
+@kernel assigns_argument() = begin
+    nuts.turns(u, v, rho) = begin
+        rho = 2 .* rho
+        return next(u, v, rho)
+    end
+end
+@kernel loses_argument() = begin
+    nuts.turns(u, v, rho) = begin
+        rho = 2 .* rho
+        return next(u, v, u)
+    end
+end
+# Loses the value of an argument that its own signature adds, which is no value of the method.
+@kernel loses_added_argument() = begin
+    nuts.turns(u, v, rho, factor=1.0) = begin
+        factor = 2.0
+        return next(u, v, rho)
+    end
+end
 # Counts the calls of the test it replaces, in a field of its own. The method tests a turn of two single
 # states once and, under `only_saves_work`, three times for longer runs (`join`, src/nuts.jl). A target that
 # does not test the guard makes the three calls always and would count more.
@@ -2566,9 +2611,20 @@ end
     @test occursin("is not open to an extension", text)
 
     # A routine that replaces another writes what that one writes, and its own.
-    text = message(() -> build(layers=(overwrites_argument,)))
-    @test occursin("the layer `overwrites_argument` writes `", text)
-    @test occursin("in `turns`, which is not its own and which the routine it replaces does not write", text)
+    for (layer, name) in ((overwrites_argument, "overwrites_argument"), (assigns_argument, "assigns_argument"),
+            (loses_argument, "loses_argument"))
+        text = message(() -> build(layers=(layer,)))
+        @test occursin("the layer `$name` writes `", text)
+        @test occursin("in `turns`, which is not its own and which the routine it replaces does not write", text)
+        @test occursin("Hand a changed value to `next` as an expression in its call, as in `next(u, v, 2 .* rho)`", text)
+    end
+    # An argument that the method does not give is no value of the method. An assignment to its name is lost where
+    # nothing reads it after that. The words name what a routine in place of another can do, and both ways are built above.
+    text = message(() -> build(layers=(loses_added_argument,)))
+    @test startswith(text, "ArgumentError: `turns` assigns `factor`, the name of one of its arguments, in `factor = 2.0`, and " *
+        "nothing else in it reads `factor` after that")
+    @test endswith(text, "The method takes the result of a routine that stands in place of another, and no argument back. Read " *
+        "`factor` after that line, in the call of `next` or in what the routine returns, or leave the line out.")
 
     # Where the method calls the routine under `only_saves_work`, it writes no field of its own either: the
     # count would differ between the targets that test the guard and those that do not, and a method whose
@@ -3660,6 +3716,18 @@ end
     z.control = z.control
     return next(z; step_size, max_iterations, tolerance)
 end
+# Assign the name of an argument and lose the value. The second one computes it with `next`, which may keep what it is
+# told, so the line before that one loses nothing.
+@kernel forgetful_step!(z; step_size, max_iterations, tolerance) = begin
+    converged = next(z; step_size, max_iterations, tolerance)
+    step_size = step_size / 2
+    return converged
+end
+@kernel mistaken_step!(z; step_size, max_iterations, tolerance) = begin
+    step_size = step_size / 2
+    step_size = next(z; step_size, max_iterations, tolerance)
+    return true
+end
 
 rm_joint(q, control) = (-dot(q, q) / 2, -q)
 function rm_geometry(q, control)
@@ -3707,6 +3775,15 @@ plain_step(z; step_size, max_iterations, tolerance) = true
     @test occursin("the routine `loud_step!`, bound in place of `generalized_leapfrog!`, writes `control` in `loud_step!`, " *
         "which is not its own and which the routine it replaces does not write",
         refusal(bindings=(; generalized_leapfrog! = loud_step!)))
+    # An argument that it assigns and loses is refused, with the line that loses it and what such a routine can do.
+    for (step, name, line) in ((forgetful_step!, "forgetful_step!", "step_size = step_size / 2"),
+            (mistaken_step!, "mistaken_step!", "step_size = next(z; step_size, max_iterations, tolerance)"))
+        text = refusal(bindings=(; generalized_leapfrog! = step))
+        @test startswith(text, "ArgumentError: `$name` assigns `step_size`, the name of one of its arguments, in `$line`, and " *
+            "nothing else in it reads `step_size` after that")
+        @test endswith(text, "Read `step_size` after that line, in the call of `next` or in what the routine returns, or " *
+            "leave the line out.")
+    end
 end
 
 # ---- Case 3: another step-size rule for the warm-up ------------------------
