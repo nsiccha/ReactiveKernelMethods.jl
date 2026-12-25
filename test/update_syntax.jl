@@ -2011,6 +2011,18 @@ end
 @kernel same_cell(a, b) = begin
     value = a === b ? 1.0 : 2.0
 end
+# A kernel that is `===` itself. In the arm of `object_through` ReactiveKernels has that function and not its name.
+@kernel same_object(a, b) = begin
+    same = a === b
+end
+@kernel object_through(c, a, b) = begin
+    value = c > 0 ? (same_object(a, b) ? 1.0 : 2.0) : 3.0
+end
+# A kernel of a named tuple, and one that hands another on by its name: what `mapreduce` gives that one, nobody knows.
+const same_kernels = (; same=same_value)
+@kernel same_reduced(a, b) = begin
+    value = mapreduce(same_value, +, (a,), (b,))
+end
 const CALLED_KERNELS = quote
     # Two numbers.
     numbers!() = begin
@@ -2026,6 +2038,12 @@ const CALLED_KERNELS = quote
     end
     numbers_given!() = begin
         x = given(v, u)
+    end
+    numbers_object!() = begin
+        x = object_through(u, v, u)
+    end
+    numbers_dotted!() = begin
+        x = any(w .=== u) ? 1.0 : 2.0
     end
     # Two arrays.
     arrays!() = begin
@@ -2052,6 +2070,31 @@ const CALLED_KERNELS = quote
         t = w
         x = given(t, w)
     end
+    object_in_arm!() = begin
+        t = w
+        x = u > 0 ? (same_object(t, w) ? 1.0 : 2.0) : 3.0
+    end
+    arrays_object!() = begin
+        t = w
+        x = object_through(u, t, w)
+    end
+    arrays_in_group!() = begin
+        t = w
+        x = 2 * same_kernels.same(t, w)
+    end
+    arrays_reduced!() = begin
+        t = w
+        x = same_reduced(t, w)
+    end
+    arrays_dotted!() = begin
+        t = w
+        x = any((t,) .=== (w,)) ? 1.0 : 2.0
+    end
+    # `applied` is a function of Julia, and `given` a kernel that it is handed.
+    arrays_applied!() = begin
+        t = w
+        x = applied(t, w, given)
+    end
 end
 @eval @kernel calls_same(u, v, w, X, x) = begin
     $(CALLED_KERNELS.args...)
@@ -2060,12 +2103,31 @@ end
     same_value(a, b) = a === b ? 1.0 : 2.0
     same_through(c, a, b) = c > 0 ? same_value(a, b) : 3.0
     same_cell(a, b) = (; value=same_value(a, b))
+    same_object(a, b) = a === b
+    object_through(c, a, b) = c > 0 ? (same_object(a, b) ? 1.0 : 2.0) : 3.0
+    same_reduced(a, b) = mapreduce(same_value, +, (a,), (b,))
+    same_kernels = (; same=same_value)
     given = same_value
+    applied(a, b, f) = f(a, b)
     $(CALLED_KERNELS.args...)
-    (; numbers!, numbers_through!, number_cells!, numbers_given!, arrays!, arrays_through!, arrays_in_arm!, arrays_in_sum!,
-        array_cells!, arrays_given!)[update]()
+    (; numbers!, numbers_through!, number_cells!, numbers_given!, numbers_object!, numbers_dotted!, arrays!, arrays_through!,
+        arrays_in_arm!, arrays_in_sum!, array_cells!, arrays_given!, object_in_arm!, arrays_object!, arrays_in_group!,
+        arrays_reduced!, arrays_dotted!, arrays_applied!)[update]()
     x
 end
+# A `let` in an equation of a kernel without methods. A function that it holds gives its names other values before they
+# are compared, so what the head of the `let` gives them says nothing of the two sides.
+const LATE_EQUATIONS = quote
+    a = vec(w)
+    same = let s = u, t = u
+        late = () -> (s = a; t = w; nothing)
+        late()
+        s === t
+    end
+    total = x + sum(a)
+end
+@eval @kernel same_late(u, w, x) = $LATE_EQUATIONS
+@eval julia_same_late(u, w, x) = ($(LATE_EQUATIONS.args...); same ? 1.0 : 2.0)
 @kernel reads_same_value!(z) = begin
     z.x = z.same
 end
@@ -4841,11 +4903,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # The equations of a kernel that a method calls, with what the call hands over.
     called_inputs = (; u=4.0, v=-4.0, w=[4.0, 8.0], X=[4.0 4.0; 8.0 1.0], x=0.0)
     called(update) = compile_state_transition(S.calls_same, update, called_inputs; outputs=(:x,),
-        bindings=endswith(String(update), "given!") ? (; given=PureKernel(S.same_value; have=(:a, :b), want=:value)) : (;))
+        bindings=endswith(String(update), "given!") ? (; given=PureKernel(S.same_value; have=(:a, :b), want=:value)) :
+            update === :arrays_applied! ? (; given=PureKernel(S.same_value; have=(:a, :b), want=:value), applied=(a, b, f) -> f(a, b)) : (;))
     @testset "called_$(chop(string(update)))" for (update, value, kernel) in (
             (:numbers!, 1.0, nothing), (:numbers_through!, 2.0, nothing), (:number_cells!, 3.0, nothing), (:numbers_given!, 2.0, nothing),
+            (:numbers_object!, 2.0, nothing), (:numbers_dotted!, 1.0, nothing),
             (:arrays!, 1.0, "same_value"), (:arrays_through!, 1.0, "same_through"), (:arrays_in_arm!, 1.0, "same_value"),
-            (:arrays_in_sum!, 12.0, "same_value"), (:array_cells!, 4.0, "same_cell"), (:arrays_given!, 1.0, "given"))
+            (:arrays_in_sum!, 12.0, "same_value"), (:array_cells!, 4.0, "same_cell"), (:arrays_given!, 1.0, "given"),
+            (:object_in_arm!, 1.0, "same_object"), (:arrays_object!, 1.0, "object_through"),
+            (:arrays_in_group!, 2.0, "same_kernels.same"))
         @test S.julia_calls_same(update, values(deepcopy(called_inputs))...) == value
         if isnothing(kernel)
             @test both_values(called(update)) == (value, value)
@@ -4854,6 +4920,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test_throws "The comparison is made by the kernel `$kernel`, which is called here" called(update)
         end
     end
+    # A place where nobody knows what `===` or a kernel is given, and a comparison of the entries of two values.
+    unknown_there(text, name) = "`$text`: the build does not know what `$name` is given there"
+    @testset "called_$(chop(string(update)))" for (update, value, words) in (
+            (:arrays_reduced!, 1.0, unknown_there("mapreduce(same_value, +, (a,), (b,))", "same_value")),
+            (:arrays_applied!, 1.0, "the build does not know what `given` is given there"),
+            (:arrays_dotted!, 1.0, one_object("(t,) .=== (w,)", "two arrays")))
+        @test S.julia_calls_same(update, values(deepcopy(called_inputs))...) == value
+        @test_throws words called(update)
+    end
+    late(update; more...) = compile_state_transition(S.same_late, update, (; u=4.0, w=[1.0, 2.0], x=0.0); outputs=(:x,), more...)
+    @test S.julia_same_late(4.0, [1.0, 2.0], 0.0) == 1.0
+    @test_throws "`===` is built between two numbers alone, and the build does not know here whether" late(S.reads_same!; hints=(; same=true))
+    @test both_values(late(S.reads_total!)) == (3.0, 3.0)
     takes_in(update; more...) = compile_state_transition(S.takes_in_same, update, (; u=4.0, w=[1.0, 2.0], x=0.0); outputs=(:x,), more...)
     @test_throws one_object("a === b", "two arrays") takes_in(S.reads_same_value!; hints=(; same=1.0))
     @test_throws "The comparison is made by a kernel that is called here" takes_in(S.reads_same_value!; hints=(; same=1.0))

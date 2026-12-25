@@ -1790,7 +1790,10 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     inputs, data, call = Symbol[], Symbol[], Any[:called]
     for (i,a) in enumerate(operands)
         if passed[i]
-            push!(named,Symbol(:function_,i) => _kernel_function(getfield(s.bindings,a)))
+            given = _kernel_function(getfield(s.bindings,a))
+            isnothing(_value_compares(given)) || isnothing(ctx.layouts) ||
+                throw(ArgumentError(_handed_refused(a,Expr(:call,f,operands...))))
+            push!(named,Symbol(:function_,i) => given)
             push!(call,Symbol(:function_,i))
         else
             push!(inputs,Symbol(:given_,i))

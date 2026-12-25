@@ -183,7 +183,18 @@ end
 # `===` and `!==`, also as `≡` and `≢`. A size is an `Int`, and of two `Int`s they mean `==` and `!=` (`_static_compare`).
 const _IDENTITY_COMPARISONS = (:(===), :(!==), :≡, :≢)
 const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, _IDENTITY_COMPARISONS...)
-_holds_identity(@nospecialize(x)) = x isa Expr ? any(_holds_identity, x.args) : x isa Symbol && x in _IDENTITY_COMPARISONS
+# `a .=== b` has an operator of its own in the text.
+const _DOTTED_IDENTITIES = (:.===, :.!==, :.≡, :.≢)
+# The operator that the text has at `f`, as in `a === b`, `a .=== b`, `Base.:(===)(a, b)` and `map(===, a, b)`, or
+# `nothing`. ReactiveKernels writes the function itself where it puts a kernel's equations into an arm.
+function _written_comparison(@nospecialize(f))
+    f isa QuoteNode && f.value isa Function && (f = f.value)
+    f === (===) && return :(===)
+    f === (!==) && return :(!==)
+    Meta.isexpr(f, :., 2) && last(f.args) isa QuoteNode && _is_dotted_name(first(f.args)) && (f = last(f.args).value)
+    f isa Symbol && (f in _IDENTITY_COMPARISONS || f in _DOTTED_IDENTITIES) ? f : nothing
+end
+_holds_identity(@nospecialize(x)) = !isnothing(_written_comparison(x)) || x isa Expr && any(_holds_identity, x.args)
 _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
     (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
 

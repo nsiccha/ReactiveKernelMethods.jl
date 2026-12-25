@@ -280,8 +280,8 @@ this file. An entry that breaks something a dependant relies on says
     `for (i, a) in enumerate(w)`. What goes over a tuple can hold any of its
     parts, so over `(u, w)` with an array `w` it is refused as an array.
   - The equations of a kernel without methods are asked too, where a method
-    reads them as its own. A name that such an equation gives a value itself,
-    as the index of a `for` loop, is not known to be a number there.
+    reads them as its own. A name to which such an equation gives a value in
+    two places is not known to be a number there.
   - The equations of a kernel that a method calls are asked as well, with
     what the call hands over: after `v = w`, `k(v, w)` hands Julia's `k` one
     array twice, and here two. That is so for a kernel called by its name,
@@ -289,6 +289,14 @@ this file. An entry that breaks something a dependant relies on says
     where the call stands in an arm, in a function or in another kernel. The
     refusal names the kernel that the method calls. The build has no example
     of a cell of a `plate` in such a kernel, so a comparison there is refused.
+  - `a .=== b` and `map(===, a, b)` compare entries, and are built where both
+    have numbers for entries. `(v,) .=== (w,)` with arrays is refused.
+  - Where a text hands `===` or a kernel that compares on by its name, as in
+    `mapreduce(k, +, (v,), (w,))`, `Base.Fix2(===, w)` or `f = k`, the build
+    does not know what it is given there, and refuses the text for numbers
+    too. Write the comparison with its two sides, or the call of `k` with its
+    arguments. `map` and the other functions named above are asked with the
+    entries that they hand on.
   - The check does not reach into a Julia function, of which the build has no
     text. The arrays that it is given are the method's copies, so where it
     asks whether two of them are one object, its answer can be another than
