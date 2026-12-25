@@ -24,7 +24,10 @@ name. A quorum refuses a batch whose chains differ in one of them. A target
 that runs the batch as one program gives the chains one value for each: in
 emitted JAX a loop that counts to a common quantity then runs equally long in
 every chain, and `jax.vmap` does not select every value the loop carries at
-each of its steps.
+each of its steps. The chains are asked once, where a quorum begins, so no
+text of the method writes a common quantity: a method whose round, step
+between rounds or synchronization writes one is refused where it is made, by
+the name of that text.
 
 `data` names source quantities that stay the same for a whole run, such as a
 model's data. The method may not write one. Every chain of a batch holds the
@@ -92,22 +95,24 @@ struct QuorumMethod
         # One name stands for itself, as in `common=:steps`: it can mean nothing else here.
         common = collect(Symbol, common isa Symbol ? (common,) : common)
         allunique(common) || throw(ArgumentError("a common quantity is named once"))
+        # No text of the method writes a common quantity or a data quantity, and `writers` has the text that writes
+        # a name. A method that names neither kind is not walked.
+        writers = isempty(common) ? nothing : _quorum_writers(method.body, between, synchronize)
         for name in common
             _require_quantity(method.graph, name)
             method.graph.quantities[method.graph.index[name]].kernel === nothing ||
                 throw(ArgumentError("the common quantity $name must be a source quantity"))
             name == verdict && throw(ArgumentError("the verdict is each chain's own, not common"))
+            # A batch is asked once, where a quorum begins, whether its chains agree. After a write the native round
+            # would run each chain on a value of its own, and an emitted round gives every chain the first chain's.
+            haskey(writers, name) && throw(ArgumentError(
+                "$(writers[name]) writes $name, and a common quantity is one that no text of the method writes: " *
+                "the chains of a batch are asked once, where a quorum begins, whether they hold the same $name"))
         end
         data = collect(Symbol, data isa Symbol ? (data,) : data)
         allunique(data) || throw(ArgumentError("a data quantity is named once"))
         if !isempty(data)
-            written = Set{Symbol}()
-            for body in (method.body, between)
-                isnothing(body) && continue
-                _each_write(n -> push!(written, n), body)
-                _each_copy((destination, _) -> push!(written, destination), body)
-            end
-            isnothing(synchronize) || union!(written, synchronize.outputs)
+            isnothing(writers) && (writers = _quorum_writers(method.body, between, synchronize))
             for name in data
                 _require_quantity(method.graph, name)
                 method.graph.quantities[method.graph.index[name]].kernel === nothing ||
@@ -115,8 +120,8 @@ struct QuorumMethod
                 name == verdict && throw(ArgumentError("the verdict is each chain's own, and no data"))
                 name in common && throw(ArgumentError(
                     "the data quantity $name is the same for every chain of a batch already, and is not `common` too"))
-                name in written && throw(ArgumentError(
-                    "the method writes $name, and data stays the same for a whole run"))
+                haskey(writers, name) && throw(ArgumentError(
+                    "$(writers[name]) writes $name, and data stays the same for a whole run"))
             end
         end
         inputs isa NamedTuple || throw(ArgumentError(
@@ -125,6 +130,22 @@ struct QuorumMethod
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
             synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs)
     end
+end
+
+# The text of a quorum method that writes each quantity which one of its texts writes, in the words of a refusal: the
+# round, the step between rounds or the synchronization, and the first of them in this order where several write the
+# name. A copy of fields into a quantity writes it. `rounds` is the body of the method and `between` the step's
+# instruction, or `nothing`.
+Base.@nospecializeinfer function _quorum_writers(@nospecialize(rounds), @nospecialize(between),
+        @nospecialize(synchronize))
+    writers = Dict{Symbol,String}()
+    for (text, body) in (("the round", rounds), ("the step between rounds", between))
+        isnothing(body) && continue
+        _each_write(name -> get!(writers, name, text), body)
+        _each_copy((destination, _) -> get!(writers, destination, text), body)
+    end
+    isnothing(synchronize) || foreach(name -> get!(writers, name, "the synchronization"), synchronize.outputs)
+    writers
 end
 
 # What sets the data `value` of a run apart from `example`, the data that the method was built with: one sentence
@@ -263,6 +284,9 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         first_index = get!(seen, state, i)
         first_index == i || throw(ArgumentError("chains $first_index and $i share the same MethodState"))
     end
+    # `isequal` here, and `==` in the text that a module is emitted with (`_emit_quorum_common`). The two differ for
+    # a floating-point quantity alone: a batch whose chains all hold NaN is taken here and refused there, and one
+    # with 0.0 beside -0.0 the other way round. A count, which is what the warm-up names, meets neither.
     for name in q.common
         value = read!(first(states), name)
         all(state -> isequal(read!(state, name), value), states) ||

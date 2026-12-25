@@ -129,7 +129,7 @@ The record `point` puts the walk's quantities under one name. Nothing is copied.
 end
 ```
 
-A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
+A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. A holder gives none by leaving the input out: `observe! = nothing` belongs to the walk's own inputs, and where the walk is held it is refused with these words. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
 
 This is for a state that an author's own state holds. NUTS and the warm-ups of the package call an observer another way: a builder adds states to the method, and they listen at its points, `observe_initial!` and `observe_leaf!` ([Adding code to a sampler](../extending.md)).
 

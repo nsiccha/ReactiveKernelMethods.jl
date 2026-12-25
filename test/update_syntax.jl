@@ -1168,6 +1168,15 @@ end
         mean = count.sum / count.n
     end
 end
+# A holder gives the walk it holds a free update: one that no state defines, written before the holder. It is the
+# second form that the refusal of a name without an update advises (`unknown_observer`, below).
+@kernel free_observer(x, n; step) = begin
+    choosy = choosy_walk(x, n; step, keep! = add_position!)
+    run!() = begin
+        advance!(choosy)
+        advance!(choosy)
+    end
+end
 @kernel unobserved(x, n; step) = begin
     path = choosy_walk(x, n; step)
     run!() = begin
@@ -1176,6 +1185,19 @@ end
 end
 @kernel observed_by_value(x, n; step) = begin
     path = choosy_walk(x, n; step, keep! = x)
+    run!() = begin
+        advance!(path)
+    end
+end
+# A holder that repeats the default of the walk's header, and one that gives `nothing` where an update is required.
+@kernel observed_by_nothing(x, n; step) = begin
+    path = walk(x, n; step, observe! = nothing)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel required_by_nothing(x, n; step) = begin
+    path = choosy_walk(x, n; step, keep! = nothing)
     run!() = begin
         advance!(path)
     end
@@ -1284,6 +1306,21 @@ end
     sums = shifted_sums()
     take!() = begin
         add!(sums, x)
+    end
+end
+
+# A vector that a branch writes one entry at a time, with a number of another type than its entries: under a name,
+# and as the statement writes it.
+@kernel stored_weights(weights, slot, picked, unit) = begin
+    named!() = begin
+        if picked
+            weights[slot] = unit
+        end
+    end
+    literal!() = begin
+        if picked
+            weights[slot] = 1
+        end
     end
 end
 
@@ -1404,6 +1441,15 @@ double_it!(q) = 2q
     third_point = measured_point(triple_it!, x)
     look!() = begin
         seen = first_point.value + second_point.value + third_point.value
+    end
+end
+# A record of names with a dotted entry, the form that the refusal of an entry which is no name shows: the field of
+# a phase point under a name of the record's own, beside a quantity under its name.
+@kernel measured_leaf(x) = begin
+    point = measured_point(double_it!, x)
+    leaf = (; doubled = point.value, x)
+    look!() = begin
+        seen = leaf.doubled + leaf.x
     end
 end
 @kernel measures_by_update(x) = begin
@@ -5057,6 +5103,11 @@ end))
         "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
             (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
             bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
+        # The update is a free one. It adds each position to the tally that the walk hands it, which starts at
+        # 0.5, and answers whether the position is above 1: 1.5 and 3.0 both are.
+        "member_observer_free" => (owned(S.free_observer, :run!,
+            (; x=0.0, n=0, step=1.5, choosy_kept_n=0.0, choosy_kept_total=0.5), (:x, :n, :choosy_kept_total)),
+            (3.0, 2, 5.0), 0),
         "member_record_made" => (owned(S.spanned, :run!, span, (:path_left, :path_right, :width, :path_grown)),
             ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
         "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
@@ -5541,10 +5592,17 @@ end))
         S.unobserved, :run!, walking, (:x,))
     @test_throws "the input keep! of path is an update; give it one by its name, as in `keep! = see!`" owned(
         S.observed_by_value, :run!, walking, (:x,))
+    # `nothing` is how a state's header says that it needs no update. A holder gives none by leaving the input out.
+    @test_throws "the input observe! of path is an update, and `nothing` is none: path is given no update by leaving " *
+        "`observe!` out" owned(S.observed_by_nothing, :run!, walking, (:x,))
+    @test_throws "path has no update for its input keep!, and `nothing` is none; give it one, as in " *
+        "`keep! = see!`" owned(S.required_by_nothing, :run!, walking, (:x,))
     @test_throws "the input x of path is a value, and an update was given for it" owned(
         S.update_for_value, :run!, walking, (:x,))
-    @test_throws "no update `nowhere!` is defined here to give to a state" owned(
-        S.unknown_observer, :run!, walking, (:x,))
+    # The words advise an update of the holder, as `watched` gives its walks, or a free one that is defined before
+    # the holder, as `free_observer` gives (the case "member_observer_free").
+    @test_throws "no update `nowhere!` is defined here to give to a state; define it as an update of this state, " *
+        "or with `@kernel nowhere!(...) = begin ... end` before it" owned(S.unknown_observer, :run!, walking, (:x,))
     @test_throws r"advance!.*calls itself" owned(S.observer_recurses, :run!, walking, (:x,))
     @test_throws "the state has no update for its input `keep!`; bind one, as in `bindings=(; keep! = ...)`" owned(
         S.choosy_walk, :advance!, (; walking..., kept_n=0.0, kept_total=0.0), (:x,))
@@ -5571,6 +5629,16 @@ end))
         "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
     @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
         "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
+    # Julia's parser gives the same expression for `observe!=see!` and for a comparison. What stands on the right
+    # tells them apart: an update is a name that ends in `!`, and `nothing` says that none is given. Any other
+    # comparison is an expression, which no input of a held state takes, and is refused as one.
+    unspaced(given) = expanded("@kernel unspaced(x, n; step) = begin\n path = walk($given)\n run!() = begin\n " *
+        "advance!(path)\n end\nend")
+    @test_throws "`observe!=nothing` reads as `observe != nothing`; a state is given no update `observe!` by leaving " *
+        "the input out" unspaced("x, n; step, observe!=nothing")
+    for given in ("x, n != 0; step", "x, n; step, n != 0", "x, n; step, n!=step")
+        @test_throws "expected a reactive field or method argument, got n != " unspaced(given)
+    end
     # A carried count would stay what it was at entry, so the words say where a count is kept.
     @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`. " *
         "A carried value that no update writes stays what it was at entry. A value that the state only reads and that " *
@@ -6404,6 +6472,29 @@ end
         @test_throws "the branch writes it along two different axes or from two different first indices" build(
             :two_axes!, :draws; stored_outside=(:draws,))
     end
+    # The branch notes the index and the entry as they are, and the store after it takes them so. As written, a store
+    # in its branch converts what it is given, so a text with an entry or an index of another type than the array's
+    # builds. Stored outside it is refused, and by the write that the author made, not by a name of the build's.
+    said(write, rest) = "is stored outside its branch (`stored_outside`), but the write of $write " * rest
+    @testset "another type: $update with $(only(keys(other)))" for (update, other, message) in (
+            (:leave!, (; x=Float32[10.0, 20.0]), said("`x` to `rows` at index `slot`", "gives a value of type " *
+                "`Vector{Float32}` and size (2,), and what it replaces in `rows` is a value of type " *
+                "`Vector{Float64}` and size (2,). Stored after the branch, the value is not converted")),
+            (:leave!, (; slot=Int32(2)), said("`x` to `rows` at index `slot`", "has an index of type `Int32`, and " *
+                "the index that is stored after the branch is an `$Int`")))
+        other_build(; kw...) = compile_state_transition(S.stored, update, (; ring..., other...); outputs=(:rows,),
+            kw...)
+        @test other_build() isa SamplerTransition
+        @test_throws message other_build(; stored_outside=(:rows,))
+    end
+    # An entry of a vector is a number. One that the statement computes has no name of the author's.
+    weighted(update; kw...) = compile_state_transition(S.stored_weights, update,
+        (; weights=[0.5, 0.25, 0.25], slot=2, picked=true, unit=1); outputs=(:weights,), kw...)
+    @testset "another type: $update" for (update, write) in ((:named!, "`unit`"), (:literal!, "a computed value"))
+        @test weighted(update) isa SamplerTransition
+        @test_throws said("$write to `weights` at index `slot`", "gives a value of type `$Int`, and what it replaces " *
+            "in `weights` is a value of type `Float64`") weighted(update; stored_outside=(:weights,))
+    end
     # A name that no branch writes by index is taken without a word: there is nothing to move.
     @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
     @test_throws "`stored_outside` names `absent`, which is no quantity of this method" build(:keep!, :rows;
@@ -6503,6 +6594,11 @@ end
     for state in (UpdateSyntax.named_ends, UpdateSyntax.named_ends_plain)
         s = compile_state_transition(state, :go!, (; low=1.0, high=3.5); outputs=(:low,))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 3.5
+    end
+    # An entry with a dot is a name too, as the refusal below shows it: `leaf.doubled` is the phase point's `value`,
+    # twice 1.5, and `leaf.x` is `x`.
+    let s = compile_state_transition(UpdateSyntax.measured_leaf, :look!, (; x=1.5); outputs=(:seen,))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 4.5
     end
     # What is no equation of a state: a named tuple with an entry that is no name.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)

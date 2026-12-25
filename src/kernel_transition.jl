@@ -411,8 +411,12 @@ For a named array the branch only notes the index and the entry, and one store
 follows the outermost branch, so the branch selects an index and an entry. The
 values are the same when the array holds at least one entry, every path
 through the branch writes it at most once, by index, and nothing in the branch
-reads it after the write. A text for which that does not hold is refused, with
-the write named. An array that is not named is written where the text says. A
+reads it after the write. The index is an `Int`, and the entry has the type
+and the size of the one it replaces: where a write stands in its branch the
+store converts what it is given, and the store after the branch takes the
+index and the entry as the branch noted them. A text for which that does not
+hold is refused, with the write named. An array that is not named is written
+where the text says. A
 quantity that no branch writes by index may be named too: there is no write to
 move, and nothing says so.
 
