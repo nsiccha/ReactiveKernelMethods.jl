@@ -1976,8 +1976,8 @@ text had two results, by whether `hints` named the caller's quantity.
     gave the argument a copy, and `stats` stayed as it was without a word. No
     text has the form: beside the tests of this point Julia's parser finds
     three arguments that an update assigns and whose default is a name, all in
-    the tests, and each of them is a stream, which the build knows. An update that gives such an argument a number has a copy
-    of its own, as before.
+    the tests, and each of them is a stream, which the build knows. An update
+    that gives such an argument a number has a copy of its own, as before.
   - What to change: give `hints` for the quantity that the words name, or
     give the new value a name of its own, as in `mine = (; mu=0.0, n=r.n)`.
 - **Breaking: the same line in a free update is refused too.** A free
@@ -2371,6 +2371,12 @@ method is built, with a `BoundsError` that names no line of the text.
     named tuple after it, and is called twice in one method: `t` keeps the
     named tuple between the two calls. What to change is in the words: one
     more name, and the fields written out.
+  - **So are two updates of one state that use one name,** one for a named
+    tuple and the other for one value, as `frame = (; shift=a)` in the first
+    and `frame = x[1]` in the second. The name is the state's, so a method that
+    calls both in this order is refused, where Julia runs it. Each alone is
+    built, and so is a state whose methods never meet in one method. What to
+    change: give the value of one of the two another name.
   - What to change where the value is no named tuple, as a number: give it
     another name. Julia stops at the next read of `t.mu`, and by reading its
     source 0.1.96 gave the number to the field.
@@ -2380,11 +2386,14 @@ method is built, with a `BoundsError` that names no line of the text.
   - `r = f(x)`, where `f` is a function of `bindings` that names its results,
     writes these results.
   - A name that holds one value takes another one.
-- No text has the form. Julia's parser finds no line outside the tests that
-  gives one value to a name which the same text gives a named tuple, or which
-  an equation of the state makes a state. Nor does it find one in the tests
-  of 0.1.96: four lines there read an entry of a bank into such a name, and
-  one calls a function that names its results, and both are as before.
+- No method that a text of this repository builds has the form. Julia's
+  parser finds no line outside the tests that gives one value to a name which
+  the same text gives a named tuple, or which an equation of the state makes a
+  state. In the tests of 0.1.96 one state, `parts`, has such a pair of
+  updates: `names!` gives `frame` a named tuple, and `late!` and `changed!`
+  give it an entry of a vector. No method there calls one after the other.
+  Four more lines read an entry of a bank into such a name, and one calls a
+  function that names its results, and both are as before.
 
 ## 0.1.96
 
