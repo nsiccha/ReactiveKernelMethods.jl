@@ -369,6 +369,16 @@ def two_fits(directory):
             assert "bind(data=prepare_data(data))" in str(error), error
         else:
             raise AssertionError("a round ran without its data")
+
+    # The data are bound under `data`, and another name for them is refused with that name.
+    try:
+        density.bind(dataset=density.prepare_data(datasets[0]))
+    except TypeError as error:
+        message = str(error)
+        assert message.startswith("bind() got 'dataset', which this module does not take. It takes "), message
+        assert "'data'" in message.split("It takes ")[1], message
+    else:
+        raise AssertionError("bind took data under a name that the module does not ask for")
     print(f"{len(carried)} carried values agree after three rounds for {len(datasets)} datasets")
 
 

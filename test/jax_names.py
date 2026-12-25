@@ -12,6 +12,15 @@ import jax.numpy as jnp
 import numpy as np
 
 
+def refused(bind, **bindings):
+    """The message of the `TypeError` that `bind` raises for `bindings`."""
+    try:
+        bind(**bindings)
+    except TypeError as error:
+        return str(error)
+    raise AssertionError(f"bind took {sorted(bindings)}")
+
+
 def main(directory):
     sys.path.insert(0, str(directory))
     package = ModuleType("class")
@@ -34,6 +43,21 @@ def main(directory):
         np.testing.assert_array_equal(bound.run(state)[0][1], x + 1)
         np.testing.assert_array_equal(state[0][0], x)
         np.testing.assert_array_equal(state[0][1], jnp.zeros_like(x))
+        # A name that the module does not take is refused with the names it takes, whatever else is bound.
+        for wrong in (dict(negat=jnp.negative), dict(negate=jnp.negative, other=jnp.negative)):
+            message = refused(module.bind, **wrong)
+            unknown = sorted(set(wrong) - {"negate"})
+            assert message == (f"bind() got {unknown[0]!r}, which this module does not take. "
+                               "It takes 'negate'"), message
+
+    # A module that calls no black box takes none, and says so.
+    closed = importlib.import_module("closed")
+    x = jnp.array(2.0)
+    np.testing.assert_array_equal(closed.run(closed.initialize(x=x, y=jnp.zeros_like(x)))[0][1], x + 1)
+    assert closed.bind().QUANTITIES == closed.QUANTITIES
+    message = refused(closed.bind, negate=jnp.negative)
+    assert message == ("bind() got 'negate', which this module does not take. "
+                       "It takes nothing: what it calls is inside it"), message
 
     exports = importlib.import_module("exports")
     for name, wanted in (("_kernel_2", 4), ("ordinary", 2),
@@ -41,7 +65,8 @@ def main(directory):
                          ("case", 4), ("type", 2)):
         assert float(getattr(exports, name)(3.0)) == wanted, name
     importlib.import_module("empty")
-    print("JAX name fixtures: 4 callback modules, binding overrides, 6 exports, empty module passed")
+    print("JAX name fixtures: 4 callback modules, binding overrides and refusals, a module without a callback, "
+          "6 exports, empty module passed")
 
 
 if __name__ == "__main__":

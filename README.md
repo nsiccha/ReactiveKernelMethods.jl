@@ -509,7 +509,9 @@ derived caches invalid. Supplying explicit prototypes avoids those setup calls.
 For example, pass `next=0.0` with the three sources in the method above.
 `jax.jit(module.run)` returns a new state without changing the input state.
 `module.bind(name=callable)` replaces a declared black-box implementation before
-compilation. Cache structures, shapes and dtypes must remain fixed during a run.
+compilation. It raises a `TypeError` for a name that the module does not take,
+and says which names it takes. Cache structures, shapes and dtypes must remain
+fixed during a run.
 
 ## Fixed-metric NUTS
 

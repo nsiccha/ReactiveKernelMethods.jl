@@ -40,6 +40,16 @@ def main(directory):
     spec = json.loads((directory / "spec.json").read_text())
     kernel, black_box = (load_module(directory / f"{name}.py") for name in ("kernel", "black_box"))
     assert kernel.TARGET_BINDING is None and not hasattr(black_box, "TARGET_BINDING")
+    # The module with its target inside refuses a target, and the one that takes a target refuses a misspelt name.
+    for module, wrong in ((kernel, "value_and_gradient"), (black_box, "value_and_gradent")):
+        try:
+            module.bind(**{wrong: lambda q, control: (-jnp.dot(q, q) / 2, -q)})
+        except TypeError as error:
+            message = str(error)
+            assert message.startswith(f"bind() got {wrong!r}, which this module does not take. It takes "), message
+            assert ("'value_and_gradient'" in message.split("It takes ")[1]) == (module is black_box), message
+        else:
+            raise AssertionError(f"bind took {wrong}")
     bound = black_box.bind(value_and_gradient=lambda q, control: (-jnp.dot(q, q) / 2, -q))
     assert kernel.QUANTITIES == bound.QUANTITIES
     got, want = rounds(kernel, spec), rounds(bound, spec)

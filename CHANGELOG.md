@@ -145,6 +145,34 @@ this file. An entry that breaks something a dependant relies on says
   number, and its first evaluation fails. Of one array of numbers it takes the
   first two entries as the log density and the gradient.
 
+### `bind` of a JAX module refuses a name that the module does not take
+
+- **Breaking: `module.bind(name=...)` raises a `TypeError` for a name that
+  the module does not ask for.** Every module that this package writes for a
+  method or a program has `bind`, and up to 0.1.96 it left such a name out
+  without a word. A target under a misspelt name, as in
+  `bind(value_and_gradent=f)`, gave a module that still lacked its target,
+  and only the first call of the target said so. A module with its target
+  inside, as a warm-up has whose target is a kernel, took any function and
+  sampled its own target. The error names what `bind` got and what the
+  module takes: `bind() got 'value_and_gradent', which this module does not
+  take. It takes 'data', 'value_and_gradient'`. For a module that calls
+  nothing from outside it ends in `It takes nothing: what it calls is inside
+  it`. `bind` asks before it builds anything.
+- **The names that a module takes** are those of the black boxes that its
+  text calls, also of one that brings a JAX function of its own, which `bind`
+  replaces, and `data` where the method has data. A black box that the method
+  declares and that no program of the module calls is not among them.
+- **What to change:** bind the names that the module calls. A caller that
+  hands one set of functions to several modules gives each module its own.
+  `rkm_bundle` and `bind_nuts` bind a target under the name that the module
+  says (`TARGET_BINDING`), as before.
+- A module that an earlier version wrote keeps its `bind` until it is
+  exported again, so `rkm_bundle` goes on refusing a `method.py` that does
+  not ask for the bundle's model.
+- Compiled Julia answers the same question since 0.1.96: `transition!`
+  refuses a target where the workspace calls none.
+
 ### The warm-up and the states it holds: what a text of 0.1.96 meets
 
 The four entries after this one are the warm-up's. This one names in one

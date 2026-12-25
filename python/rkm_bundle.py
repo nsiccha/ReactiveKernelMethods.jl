@@ -65,8 +65,10 @@ class _ExportedModel:
     def _target_name(self):
         """The name under which method.py takes its target.
 
-        `bind` ignores a name that the module does not ask for, and a fit would
-        then sample what the module has inside, so such a module is refused.
+        A module that does not ask for the bundle's model is refused here. Its
+        own `bind` refuses a name that it does not take, but one that an earlier
+        version exported leaves such a name out, and a fit would then sample
+        what the module has inside.
         """
         text = (self.directory / "method.py").read_text(encoding="utf-8")
         name = getattr(self.module, "TARGET_BINDING", "value_and_gradient")
