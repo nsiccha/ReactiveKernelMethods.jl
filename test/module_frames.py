@@ -6,6 +6,7 @@ statements that convert a value. A kernel whose text the module keeps as a
 function of its own stands inside ``_build_kernel_<name>``, so the function
 that holds a frame's statement names that kernel.
 """
+import ast
 import traceback
 from pathlib import Path
 
@@ -13,17 +14,22 @@ from pathlib import Path
 def module_frames(error, file):
     """The frames of ``error``'s traceback in the module of ``file``, the outermost first, one line of words each.
 
-    A line gives the file's name with the number of the line, the function of
-    the module's top level that holds the statement, and the statement.
+    A line gives the file's name with the number of the line, the function or
+    class of the module's top level that holds the statement, and the statement.
+    A statement that stands in none of them is at the module's top level, also
+    where it stands below one.
     """
     file = Path(file).resolve()
-    text = file.read_text().splitlines()
+    # An emitted module is UTF-8 whatever the process's locale is.
+    source = file.read_text(encoding="utf-8")
+    text = source.splitlines()
+    holders = [(node.lineno, node.end_lineno, node.name) for node in ast.parse(source).body
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     frames = []
     for frame in traceback.extract_tb(error.__traceback__):
         if frame.lineno is None or not 1 <= frame.lineno <= len(text) or Path(frame.filename).resolve() != file:
             continue
-        holder = next((text[i][4:].split("(")[0] for i in range(frame.lineno - 1, -1, -1) if text[i].startswith("def ")),
-                      "the module's top level")
+        holder = next((name for first, last, name in holders if first <= frame.lineno <= last), "the module's top level")
         frames.append(f"{file.name}:{frame.lineno} in {holder}: {text[frame.lineno - 1].strip()}")
     return frames
 
