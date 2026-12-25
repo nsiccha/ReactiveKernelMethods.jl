@@ -3864,7 +3864,9 @@ const ARGUMENT_TEXTS = (;
         end
     end)))
 # A keyword and a splat among the arguments, each with a name and with an expression. ReactiveKernels gives no
-# argument of such a call a recipe, and refuses the call where the text is defined.
+# argument of such a call a recipe, and this package refuses the call where the text is defined, in words that name
+# the kernel and the argument and say what to write. The call that the words give for `keyword_of_expression` is the
+# statement of `alone`, and the one for `splatted_expression` and for `keyword_beside` is that of `turned`.
 const REFUSED_ARGUMENT_TEXTS = (;
     keyword=argument_text(:(@kernel keyword(x) = begin
         go!() = begin
@@ -3883,7 +3885,23 @@ const REFUSED_ARGUMENT_TEXTS = (;
     end)),
     splatted_expression=argument_text(:(@kernel splatted_expression(x, y) = begin
         go!() = begin
-            total = weighs((2 .* x, y)...)
+            total = weighs((transpose(x), y)...)
+        end
+    end)),
+    # The call stands inside an expression; the keyword names no input of the kernel; one argument of two is a keyword.
+    keyword_inside=argument_text(:(@kernel keyword_inside(x, y) = begin
+        go!() = begin
+            total = y .+ times_sum(v=x) ./ 2
+        end
+    end)),
+    keyword_of_no_input=argument_text(:(@kernel keyword_of_no_input(x) = begin
+        go!() = begin
+            total = times_sum(w=x)
+        end
+    end)),
+    keyword_beside=argument_text(:(@kernel keyword_beside(x, y) = begin
+        go!() = begin
+            total = weighs(transpose(x), y=y)
         end
     end)))
 
@@ -5228,10 +5246,46 @@ end
     @testset "the text `$name` is defined" for name in keys(ARGUMENT_TEXTS)
         @test ARGUMENT_TEXTS[name] == "defined"
     end
-    # With a keyword or a splat among the arguments the call is refused where the text is defined, in the words of
-    # ReactiveKernels, also where every argument is a name.
+    # With a keyword or a splat among the arguments the call is refused where the text is defined, also where every
+    # argument is a name. The first line has the statement, the kernel, the argument and its kind, and the last says
+    # what to write: the value by position for a keyword, the arguments written out for a splat. The words give the
+    # call itself where the text says which value each input takes, and the inputs in their order where it does not.
+    by_position(statement, argument) = "`total = $statement` calls the kernel $argument, and a kernel takes its " *
+        "arguments by position\n"
+    refusals = (;
+        keyword=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_of_expression=(by_position("times_sum(v = 2 .* x)", "`times_sum` with the keyword `v = 2 .* x`"),
+            "\nWrite the value by position, as in `times_sum(2 .* x)`."),
+        splatted=(by_position("weighs(both...)", "`weighs` with the splat `both...`"),
+            "\nWrite each argument out. `weighs` takes its arguments in the order `r` and `y`."),
+        splatted_expression=(by_position("weighs((transpose(x), y)...)", "`weighs` with the splat `(transpose(x), y)...`"),
+            "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
+        keyword_inside=(by_position("y .+ times_sum(v = x) ./ 2", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_of_no_input=(by_position("times_sum(w = x)", "`times_sum` with the keyword `w = x`"),
+            "\n`times_sum` has no input `w`. Write each value by position. `times_sum` takes one argument, `v`."),
+        keyword_beside=(by_position("weighs(transpose(x), y = y)", "`weighs` with the keyword `y = y`"),
+            "\nWrite the value by position, as in `weighs(transpose(x), y)`."))
+    @test keys(refusals) == keys(REFUSED_ARGUMENT_TEXTS)
     @testset "the text `$name` is refused where it is defined" for name in keys(REFUSED_ARGUMENT_TEXTS)
-        @test occursin("nested KernelSpec call arguments must be declared graph ports", REFUSED_ARGUMENT_TEXTS[name])
+        said, (first_line, advice) = REFUSED_ARGUMENT_TEXTS[name], refusals[name]
+        @test occursin(first_line, said)
+        @test occursin(advice, said)
+        @test !occursin("graph ports", said)
+    end
+    # Only a call that ReactiveKernels takes out of its statement as a recipe of its own is refused so: one in the
+    # condition of a choice, among the arguments of another call, in a tuple. A call in an arm that may not run, in a
+    # loop or in a function of the text is left as it was, and so is a dotted call and a call of a function of Julia.
+    unplaced(text) = ReactiveKernelMethods._kr_unplaced_call(text, K)
+    for text in (:(times_sum(v=x) > 0 ? x : y), :(weighs(times_sum(v=x), y)), :((times_sum(v=x), y)),
+            :(sort(x; by=times_sum(v=x))))
+        @test first(unplaced(text)) == :(times_sum(v=x))
+    end
+    for text in (:(c ? times_sum(v=x) : y), :(c && times_sum(v=x)), :(c || weighs(both...)),
+            :(sum(times_sum(v=z) for z in zs)), :(map(z -> times_sum(v=z), zs)), :(begin times_sum(v=x) end),
+            :(times_sum.(v=x)), :(sort(x; rev=true)), :(vcat(both...)), :(times_sum(2 .* x)))
+        @test isnothing(unplaced(text))
     end
     built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
     x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]

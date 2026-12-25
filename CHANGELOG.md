@@ -169,9 +169,21 @@ this file. An entry that breaks something a dependant relies on says
     For `mine(transpose(x), y)` they are asked with a transposed vector, as
     an equation that has `transpose(x)` in it is, and where they have no
     shape for it the call is refused with `cannot infer sampler layout for`.
-  - A call with a keyword or a splat among its arguments is refused where
-    the text is defined, in the words of ReactiveKernels: give the arguments
-    by position. The page says so, and tests hold the refusal.
+- **New words: a keyword or a splat among the arguments of a kernel's
+  call,** as in `y = mine(v=x)` and `y = mine(both...)`. Such a call was
+  refused where the text is defined, in the words of ReactiveKernels:
+  `nested KernelSpec call arguments must be declared graph ports; assign an
+  expression to a port before passing it to the nested kernel`. The refusal
+  now names the statement, the kernel, the argument and its kind, and says
+  what to write: the value by position for a keyword, the arguments written
+  out for a splat. Where the text says which value each input takes, it
+  gives the call, as in `mine(x)`; where it does not, it gives the kernel's
+  inputs in their order. The same texts are refused as before, so nothing
+  that was built is refused now. A call in an arm of `?:`, `&&` or `||`, in
+  a loop or in a function of the statement is not refused where the text is
+  defined, as before, and neither is a kernel that is defined below the
+  text. A kernel without methods is a text of ReactiveKernels and keeps its
+  words.
 
 ## 0.1.96
 
