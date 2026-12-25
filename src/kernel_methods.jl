@@ -747,7 +747,10 @@ Base.@nospecializeinfer function _default_names(s, @nospecialize(f), formals::Di
     scope = _kernel_subscope(s, formals, nothing)
     x = _kernel_ref(scope, root)
     for field in default.path
-        x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
+        of, x = x, peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
+        # A field of a quantity of which the build knows nothing, and that no line has read yet: what is written there is
+        # written to the quantity.
+        x === () && of isa Symbol && (x = _Part(of, Any))
     end
     x
 end
@@ -943,10 +946,11 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             end
             callers[name] = slot
             name in f.locals && continue # its private binding is initialized below
-            told = !isnothing(_whole_type(s.source,slot; spare=true)) ? slot :
-                _unknown_value(s.source,slot) ? _Part(slot,_Unheld) : nothing
+            # What the value is, is asked only where the method changes it: an answer by the example of an input has to
+            # be true at the end of the build (`_check_told`).
             if !_kernel_told_affected(s.source,slot,writes,whole) ||
-                    (!isnothing(told) && _writes_told(s,f,formals,handed,name,told))
+                    (!isnothing(_whole_type(s.source,slot; spare=true)) ? _writes_told(s,f,formals,handed,name,slot) :
+                    _unknown_value(s.source,slot) && _writes_told(s,f,formals,handed,name,_Part(slot,_Unheld)))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))

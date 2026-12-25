@@ -1059,9 +1059,9 @@ function _whole_type(ctx, x::Symbol; spare::Bool=false)
     isnothing(found) ? nothing : _whole_type(typeof(something(found)))
 end
 _whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing
-# `x` as a record of its fields, also where its type is known by an example alone. `spare` is that of `_whole_type`.
-function _parts!(ctx, x::Symbol; spare::Bool=false)
-    T = _whole_type(ctx, x; spare)
+# `x` as a record of its fields, also where its type is known by an example alone.
+function _parts!(ctx, x::Symbol)
+    T = _whole_type(ctx, x)
     isnothing(T) && return x
     get!(ctx.types, x, T)
     _unpack!(ctx, x)

@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1324 texts in `src`, `ext` and `test`
+    without it, and for each of the 1329 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1409 texts under `@kernel` in this repository, with
-1843 methods of states and 240 free updates. Outside the tests these are
+Julia's parser finds 1414 texts under `@kernel` in this repository, with
+1850 methods of states and 242 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2014,7 +2014,7 @@ text had two results, by whether `hints` named the caller's quantity.
     argument, where `hints` does not name the value.
   - No text has the form. Outside the tests Julia's parser finds no update
     with an argument whose default is a name. In the tests it finds six
-    beside the eight of this section, and two of them write a field: one of a
+    beside the nine of this section, and two of them write a field: one of a
     stream and one of a phase point, both of which the build knows.
 - **Breaking: the same line in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
@@ -2455,11 +2455,18 @@ the write, and `var` is gone without a word. The same for a spread, as in
   own, which was refused in the words "has no field var".
   - An example that `hints` give for a name says the fields of each value of
     that name, as before. That holds for one that a free update or a method
-    without `!` has to itself, also where the state assigns the name too.
-  - A stream that a function of `bindings` returned keeps its fields in a
-    draw. By reading its source, 0.1.96 gave it those of an input that shares
-    its name, and one that it had beside `key` and `counter` was gone after
-    the draw.
+    without `!` has to itself, also where the state assigns the name too. Two
+    values of one name can have different fields. The hint is right for one
+    of them then, and a field that it lacks is gone from the other after a
+    write, without a word, as in 0.1.96 by reading its source: give the two
+    different names. A value that a method returned under the name of an input,
+    as `result`, has that example too. Where the two differ the text is
+    refused, with the advice to give the value a name that no input has.
+  - A draw does not give a stream that a function of `bindings` returned the
+    fields of an input that shares its name. By reading its source, 0.1.96
+    did, and a field that the stream had beside `key` and `counter` was gone
+    after the draw. A draw writes `counter`, so the next point holds for a
+    read of the whole stream after it.
 - **Breaking: where no line of the text says the fields, such a value is not
   read whole after a write of one of them.** That is what a function of
   `bindings` returned, and what a function of the module returned that takes
