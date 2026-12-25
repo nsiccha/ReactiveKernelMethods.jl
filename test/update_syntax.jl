@@ -5953,6 +5953,64 @@ end
         nest = (; part=(; mu=0.0), n=1.0)
         out = c
     end
+    # One value in the place of a named tuple.
+    number_inside!() = begin
+        nest = (; part=1.0, n=1.0)
+        out = c
+    end
+end
+# A function of `bindings` gives the named tuple inside, which the build does not ask.
+@kernel follows_opaque_part(x, out) = begin
+    nest = nest_of(x)
+    c = mean_of_part(nest)
+    inside!() = begin
+        nest = (; part=opaque(x), n=1.0)
+        out = c
+    end
+    inside_named!() = begin
+        drawn = opaque(x)
+        nest = (; part=drawn, n=1.0)
+        out = c
+    end
+end
+# A named tuple in the place of a number, a number of another type, and an array of another length.
+@kernel follows_mean_alone(x, out) = begin
+    a = moments_of(x)
+    b = mean_of(a)
+    named_inside!() = begin
+        a = (; mu=(; lo=1.0), n=a.n)
+        out = b
+    end
+    integer!() = begin
+        a = (; mu=0, n=a.n)
+        out = b
+    end
+end
+# A tuple with named tuples inside, which an update is told and gives to a name that an equation makes.
+@traceable two_of(x) = (moments_of(x), moments_of(2 * x))
+@traceable first_mean(pair) = pair[1].mu
+@kernel follows_pair(x, left, right, out) = begin
+    pair = two_of(x)
+    b = first_mean(pair)
+    take!(p) = begin
+        pair = p
+    end
+    from_call!() = begin
+        left.mu = 5.0
+        right.mu = 6.0
+        take!((left, right))
+        out = b
+    end
+    # What the words advise.
+    take_own!(p) = begin
+        made = p
+        first_made = made[1]
+        out = first_made.mu + b
+    end
+    own_name!() = begin
+        left.mu = 5.0
+        take_own!((left, right))
+    end
 end
 # The same fields, one of them of another length.
 @traceable three_of(x) = [x, x, x]
@@ -9471,7 +9529,7 @@ end))
     @testset "two such names, and a named tuple inside another: $update" for (state, update, expected) in (
             (S.follows_twice, :by_field!, 0.0), (S.follows_twice, :chain!, 0.0), (S.follows_twice, :chain_turned!, 1.0),
             (S.follows_twice, :chain_and_field!, 10.0), (S.follows_nest, :deep!, 1.0), (S.follows_nest, :deep_moved!, 221.0),
-            (S.follows_nest, :literal!, 0.0), (S.follows_two_means, :longer_own!, 6.0))
+            (S.follows_nest, :literal!, 0.0), (S.follows_two_means, :longer_own!, 6.0), (S.follows_mean_alone, :integer!, 0.0))
         s = following(update; state)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
@@ -9527,8 +9585,43 @@ end))
             "tuple. An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot " *
             "come to stand for one. Give the named tuple a name of its own" following(update)
     end
-    # A field keeps its type and its size, as every value that a line writes.
-    @test_throws "must agree in type and array axes" following(:longer!; state=S.follows_two_means)
+    # The same inside the named tuple: the words name the field.
+    decided = "Which of the two it holds is decided when the method is built. Give the new named tuple a name of its own"
+    @test_throws "`nest = ...` in `number_inside!` gives one value to `nest.part`, which holds a named tuple with the " *
+        "fields (:mu, :n). $decided" following(:number_inside!; state=S.follows_nest)
+    @test_throws "`a = ...` in `named_inside!` gives a named tuple with the fields (:lo,) to `a.mu`, which holds one " *
+        "value. $decided" following(:named_inside!; state=S.follows_mean_alone)
+    drawn_inside(update; kw...) = following(update; state=S.follows_opaque_part, bindings=(; opaque=u -> (; mu=3 * u, n=u)),
+        kw...)
+    unknown_inside(update) = "`nest = ...` in `$update` gives one value to `nest.part`, which holds a named tuple with the " *
+        "fields (:mu, :n). The build does not know the fields of that value, so it cannot write them there. "
+    @test_throws unknown_inside("inside!") * "Give the value a name that no input has, as in `drawn = f(x)`, also where a " *
+        "method returns it, and give its example by that name, `hints=(; drawn=...)`" drawn_inside(:inside!)
+    @test_throws unknown_inside("inside_named!") * "Say which fields `drawn` has with `hints`, as in " *
+        "`hints=(; drawn=(; field=0.0))`" drawn_inside(:inside_named!)
+    @testset "the named tuple inside has a name, and `hints` say its fields" begin
+        s = drawn_inside(:inside_named!; hints=(; drawn=(; mu=0.0, n=0.0)))
+        @test values(run!(s)) == (3.0,)
+        @test values(transition!(prepare_julia(s))) == (3.0,)
+    end
+    # An array of another length is Julia's value at `run!`. Compiled Julia has an array of the length of before for it.
+    @testset "a field takes an array of another length" begin
+        s = following(:longer!; state=S.follows_two_means)
+        @test values(run!(s)) == (3.0,)
+        @test_throws DimensionMismatch transition!(prepare_julia(s))
+    end
+    # A tuple with a named tuple inside is no value that the build writes into the one place. By reading its source, 0.1.96
+    # gave the mean of before the call, 2.0, where Julia gives 5.0.
+    with_pair(update) = compile_state_transition(S.follows_pair, update,
+        (; x=1.0, left=(; mu=0.0, n=1.0), right=(; mu=0.0, n=1.0), out=0.0); outputs=(:out,))
+    @test_throws "`pair = p` in `take!` gives `pair` a tuple with a named tuple inside. An equation of the state makes or " *
+        "reads `pair`, or a state that it holds reads it, so `pair` cannot come to stand for one. Give the tuple a name of " *
+        "its own" with_pair(:from_call!)
+    @testset "the tuple has a name of its own" begin
+        s = with_pair(:own_name!)
+        @test values(run!(s)) == (7.0,)
+        @test values(transition!(prepare_julia(s))) == (7.0,)
+    end
     # The build does not ask a function of `bindings`, and a name that an equation or a held state only reads has nothing
     # to ask.
     @testset "a name of which the build finds no fields: $line" for (line, name, fields, build, hints, expected) in (
