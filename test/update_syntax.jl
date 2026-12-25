@@ -4063,6 +4063,116 @@ end
         out = m.seen
     end
 end
+# A name that holds a named tuple and then takes one value: what a function returned, a name, a number, an entry of an
+# array. `less_of` returns a named tuple with the one field `mu`, and `moments_of` one with `mu` and `n`.
+@traceable less_of(x) = (; mu=-2 * x)
+@kernel puts_one_free!(x) = begin
+    t = (; mu=2 * x)
+    t = less_of(x)
+    return t.mu
+end
+@kernel puts_one(x, v, out) = begin
+    one_field!() = begin
+        t = (; mu=2 * x)
+        t = less_of(x)
+        out = t.mu
+    end
+    two_fields!() = begin
+        t = (; mu=0.0, n=0.0)
+        t = moments_of(x)
+        out = t.mu
+    end
+    # `t` is the state's and keeps the named tuple, so the second call begins with it.
+    result_first!() = begin
+        t = less_of(x)
+        t = (; mu=t.mu + 1.0)
+        out += t.mu
+    end
+    again!() = begin
+        result_first!()
+        result_first!()
+    end
+    by_name!() = begin
+        t = (; mu=2 * x)
+        made = less_of(x)
+        t = made
+        out = t.mu
+    end
+    number!() = begin
+        t = (; mu=2 * x)
+        t = -x
+        out = t.mu
+    end
+    literal!() = begin
+        t = (; mu=2 * x)
+        t = 1.0
+        out = t.mu
+    end
+    entry!() = begin
+        t = (; mu=2 * x)
+        t = v[1]
+        out = t.mu
+    end
+    one_of_two!() = begin
+        t = (; mu=2 * x)
+        t, k = less_of(x), 1.0
+        out = t.mu + k
+    end
+    with_dot!() = begin
+        pair = (; low=(; mu=2 * x), n=x)
+        pair.low = less_of(x)
+        out = pair.low.mu
+    end
+    in_free!() = begin
+        out = puts_one_free!(x)
+    end
+    # What the refusal advises.
+    made_first!() = begin
+        t = (; mu=2 * x)
+        t_made = less_of(x)
+        t = (; mu=t_made.mu)
+        out += t.mu
+    end
+    made_twice!() = begin
+        made_first!()
+        made_first!()
+    end
+    made_with_dot!() = begin
+        pair = (; low=(; mu=2 * x), n=x)
+        low_made = less_of(x)
+        pair.low = (; mu=low_made.mu)
+        out = pair.low.mu + pair.n
+    end
+end
+# An input is held field by field too, where an update of the state writes one of its fields, as `nudge!` does.
+@kernel puts_one_in_input(x, stats, out) = begin
+    nudge!() = begin
+        stats.mu += 1.0
+    end
+    replaced!() = begin
+        stats = moments_of(x)
+        out = stats.mu
+    end
+    made_first!() = begin
+        stats_made = moments_of(x)
+        stats = (; mu=stats_made.mu, n=stats_made.n)
+        out = stats.mu
+    end
+end
+# A function of `bindings` that names its results gives them to the fields with these names. One that gives a number
+# does not.
+@kernel puts_results(x, rate, out) = begin
+    results_again!() = begin
+        r = curve(x, rate)
+        r = curve(2 * x, rate)
+        out = r.value
+    end
+    number!() = begin
+        r = (; value=x)
+        r = curve(x, rate)
+        out = r.value
+    end
+end
 # A named tuple inside a named tuple: `box.inner` has `x` and `y`, and the new value gives it `x` alone.
 @kernel nests(box, out) = begin
     fewer!() = begin
@@ -5659,6 +5769,42 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws "`twice = ...` in `blank_number!` gives a named tuple with the fields (:mu,) to `twice`, which holds no " *
         "named tuple. The state that holds this one would read the old value. Give the named tuple a name of its own" remade(
             :number!)
+    # A name that holds a named tuple takes no one value: with one field, that field would take the value whole, and with
+    # more the run would stop in words that name no line of the text.
+    puts_one(update) = owned(S.puts_one, update, (; x=1.0, v=[4.0, 5.0], out=0.0), (:out,))
+    puts_in_input(update) = owned(S.puts_one_in_input, update, (; x=1.0, stats=(; mu=6.0, n=3.0), out=0.0), (:out, :stats))
+    puts_results(update, want) = compile_state_transition(S.puts_results, update, (; x=0.5, rate=1.5, out=0.0);
+        bindings=(; curve=PureKernel(S.exponential; have=(:x, :rate), want)), outputs=(:out,))
+    one_value(line, name, fields, made, advised) = "$line gives one value to `$name`, which holds a named tuple with the " *
+        "fields $fields. The build does not know the fields of that value, so it cannot write them there. Give the value " *
+        "a name of its own, as `$made`, and where it is a named tuple with these fields, write `$name = $advised`"
+    @testset "a name that holds a named tuple takes no one value: $update" for (update, line) in (
+            (:one_field!, "`t = less_of(x)` in `one_field!`"), (:again!, "`t = less_of(x)` in `result_first!`"),
+            (:by_name!, "`t = made` in `by_name!`"), (:number!, "`t = -x` in `number!`"),
+            (:literal!, "`t = 1.0` in `literal!`"), (:entry!, "`t = v[1]` in `entry!`"),
+            (:one_of_two!, "`(t, k) = (less_of(x), 1.0)` in `one_of_two!`"),
+            (:in_free!, "`t = less_of(x)` in `puts_one_free!`"))
+        @test_throws one_value(line, "t", "(:mu,)", "t_made", "(; mu=t_made.mu)") puts_one(update)
+    end
+    @test_throws one_value("`t = moments_of(x)` in `two_fields!`", "t", "(:mu, :n)", "t_made",
+        "(; mu=t_made.mu, n=t_made.n)") puts_one(:two_fields!)
+    @test_throws one_value("`pair.low = less_of(x)` in `with_dot!`", "pair.low", "(:mu,)", "low_made",
+        "(; mu=low_made.mu)") puts_one(:with_dot!)
+    @test_throws one_value("`stats = moments_of(x)` in `replaced!`", "stats", "(:mu, :n)", "stats_made",
+        "(; mu=stats_made.mu, n=stats_made.n)") puts_in_input(:replaced!)
+    @test_throws one_value("`r = curve(x, rate)` in `number!`", "r", "(:value,)", "r_made",
+        "(; value=r_made.value)") puts_results(:number!, :value)
+    # What the words advise is built, also in an update that a method calls twice. So is the update that begins with the
+    # one value, where it runs once, and the call that names its results.
+    @testset "the one value has another name than the named tuple: $(first(case))" for case in (
+            ("local", puts_one(:made_first!), (-2.0,)), ("twice", puts_one(:made_twice!), (-4.0,)),
+            ("with a dot", puts_one(:made_with_dot!), (-1.0,)), ("first value", puts_one(:result_first!), (-1.0,)),
+            ("input", puts_in_input(:made_first!), (2.0, (; mu=2.0, n=1.0))),
+            ("named results", puts_results(:results_again!, (; value=:value, slope=:slope)), (exp(1.5),)))
+        _, s, expected = case
+        @test values(run!(s)) == expected
+        @test values(transition!(prepare_julia(s))) == expected
+    end
     # And for a named tuple inside the one that is given: the words name the place.
     @test_throws part("box", "fewer!", "(:x,)", "`y` would stay as it is"; place="box.inner", has="(:x, :y)") owned(
         S.nests, :fewer!, (; box=(; inner=(; x=1.0, y=2.0), n=3.0), out=0.0), (:out, :box))
