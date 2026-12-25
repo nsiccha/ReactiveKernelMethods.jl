@@ -6912,6 +6912,14 @@ end
     copy!(a, (; mu=0.0, n=1.0))
     t.out = a.mu
 end
+@kernel moves_free!(t, a) = begin
+    a = moments_of(a.mu)
+    t.out = a.mu
+end
+@kernel moves_free_left_out!(t; a=t.made) = begin
+    a = moments_of(a.mu)
+    t.out = a.mu
+end
 # A number, of which a free update has a copy.
 @kernel doubles_free_left_out!(t; a=t.size_made) = begin
     a = 2 * a
@@ -6936,6 +6944,16 @@ end
     second_alone!() = begin
         made = moments_of(x)
         renames_free_second!(__self__)
+    end
+    moved!() = begin
+        made = moments_of(x)
+        moves_free!(__self__, made)
+        out += made.mu
+    end
+    moved_left_out!() = begin
+        made = moments_of(x)
+        moves_free_left_out!(__self__)
+        out += made.mu
     end
     refilled!() = begin
         made = moments_of(x)
@@ -6963,6 +6981,107 @@ end
         made = opaque(x)
         spare = moments_of(y)
         keeps_like!(made, spare)
+    end
+end
+# An update that gives its argument another value as a whole. `moments_of` returns a named tuple, and `made` is one: the
+# line is for a number and an array, of which an update has a copy.
+@kernel gives_anew(stats, v, x, out) = begin
+    moved!(r) = begin
+        r = moments_of(r.mu)
+        out = r.mu
+    end
+    moved_if!(r) = begin
+        if x > 0.0
+            r = moments_of(r.mu)
+        end
+        out = r.mu
+    end
+    # The first line finds the fields of what the update was told.
+    adopts!(a, b) = begin
+        copy!(stats, a)
+        a = b
+        out = a.mu
+    end
+    replaces!(r, other) = begin
+        r = other
+        out = r.mu
+    end
+    # The build leaves the arm out.
+    skips!(r) = begin
+        rule = (; on=false)
+        if rule.on
+            r = moments_of(r.mu)
+        end
+        out = r.mu
+    end
+    moved_default!(; r=made) = begin
+        r = moments_of(r.mu)
+        out = r.mu
+    end
+    pass_on!(a) = begin
+        moved!(a)
+        out += a.mu
+    end
+    named!(r) = begin
+        mine = moments_of(r.mu)
+        out = mine.mu
+    end
+    halved!(r) = begin
+        r = 0.5 * r
+        out = sum(r)
+    end
+    told!() = begin
+        made = moments_of(x)
+        moved!(made)
+        out += made.mu
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        moved_default!()
+        out += made.mu
+    end
+    passed!() = begin
+        made = moments_of(x)
+        pass_on!(made)
+        out += made.mu
+    end
+    # The build cannot ask `opaque`. That `made` is a named tuple it knows at its end, by `spare`.
+    opaque_told!() = begin
+        made = opaque(x)
+        spare = moments_of(3 * x)
+        replaces!(made, spare)
+        out += made.mu
+    end
+    told_if!() = begin
+        made = moments_of(x)
+        moved_if!(made)
+        out += made.mu
+    end
+    adopted!() = begin
+        made = moments_of(x)
+        spare = moments_of(3 * x)
+        adopts!(made, spare)
+        out += made.mu
+    end
+    skipped!() = begin
+        made = moments_of(x)
+        skips!(made)
+        out += made.mu
+    end
+    by_name!() = begin
+        made = moments_of(x)
+        named!(made)
+        out += made.mu
+    end
+    halves_array!() = begin
+        made = v .+ x
+        halved!(made)
+        out += sum(made)
+    end
+    halves_number!() = begin
+        size_made = counted(x)
+        halved!(size_made)
+        out += size_made
     end
 end
 # `opened` returns its value as `result`, and the input of that name lends `made` its example.
@@ -10363,6 +10482,34 @@ end))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
+    # `r = moments_of(r.mu)` writes the caller's named tuple where the build knows its fields. Where it did not know them
+    # at the call, the update would have written a copy, and the text is refused. `made.mu` is 2.0 before the call,
+    # `moments_of(2.0).mu` is 4.0, and `spare.mu` is 6.0.
+    giving(update; kw...) = compile_state_transition(S.gives_anew, update,
+        (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, out=0.0); outputs=(:out,),
+        bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), kw...)
+    not_known = ", which was told `made`. That is a named tuple with the fields (:mu, :n), and the build did not know them " *
+        "where the update was called"
+    @testset "another value for an argument that was told a named tuple of unknown fields: $update" for
+            (update, name, argument, expected) in ((:told!, "moved!", :r, 8.0), (:left_out!, "moved_default!", :r, 8.0),
+                (:passed!, "moved!", :r, 12.0), (:told_if!, "moved_if!", :r, 8.0),
+                (:opaque_told!, "replaces!", :r, 12.0), (:adopted!, "adopts!", :a, 12.0))
+        @test_throws "`$name` gives another value to its argument `$argument`$not_known, so `$argument` would be a copy, " *
+            "and the caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
+            "`hints=(; made=(; field=0.0))`, or give the new value a name of its own" giving(update)
+        s = giving(update; (update in (:opaque_told!, :adopted!) ? both : known)...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # The other way that the words advise, an arm that the build leaves out, and what an update has a copy of:
+    # 4.0 + 2.0, 2.0 + 2.0, 0.5 * (2 + 3) + 5, 1.5 + 3.
+    @testset "built with `hints` and without: $update" for (update, hints, expected) in ((:by_name!, known.hints, 6.0),
+            (:skipped!, known.hints, 4.0), (:halves_array!, (; made=[0.0, 0.0]), 7.5),
+            (:halves_number!, (; size_made=0.0), 4.5)), kw in ((;), (; hints))
+        s = giving(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
     # A method without `!` changes nothing that it is given, and nothing that the default of an argument names.
     @testset "a method without `!` writes no named tuple by its argument: $name" for (update, name, hinted) in (
             (:peek_default!, "peeks_default", known), (:peek_given!, "peeks_given", known),
@@ -10415,6 +10562,12 @@ end))
             "fields. $advised" freed(update)
         @test_throws "`a = ...` in `$line` gives another value to `a`, an argument whose default names " *
             "a named tuple or a stream" freed(update; known...)
+    end
+    @testset "a free update that gives its argument another value: $line" for (update, line, whose) in
+            ((:moved!, "moves_free!", "that was told"), (:moved_left_out!, "moves_free_left_out!", "whose default names"))
+        @test_throws "`$line` gives another value to its argument `a`$not_known. $advised" freed(update)
+        @test_throws "`a = ...` in `$line` gives another value to `a`, an argument $whose a named tuple or a stream. A " *
+            "free update has every name that it assigns to itself" freed(update; known...)
     end
     # 0.0 + 0.0, and 2 * 3 + 3.
     @testset "built in a free update: $update" for (update, expected, hints) in ((:refilled!, 0.0, known.hints),
