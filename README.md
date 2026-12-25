@@ -285,7 +285,11 @@ decides the branch for that example and builds only the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
-method for each case, or test a number the method is given as an input.
+method for each case, or test a number the method is given as an input. A
+method of NUTS asks the range of its depth limit in the same places
+(`holds at entry: max_depth in 1:62`). JAX asks a number only where it knows it
+while it traces: a limit among the arguments of `jax.jit(module.transition)` is
+not asked.
 
 Every other `if` is a branch on every target, and under `jax.vmap` a branch
 runs both arms for every chain. Where statements change no result when a
@@ -1652,7 +1656,15 @@ Changing the batch width can change floating-point rounding during calibration,
 so a seeded fit can produce different trajectories and admission outcomes.
 Each replica's local HMC transitions use
 its frozen metric, step size and centring controls. Exchanges move positions in
-the model frame. The runner streams one
+the model frame. An exchange can put a chain where its gradient is not finite,
+since the prior goes there and the exchange asks the log likelihood alone. The
+chain then sits out its local steps, each counted as a divergence, until an
+exchange takes the position away. The quorum leaves out a cold chain with
+divergences at more than a tenth of its draws. A step that would take the chain
+to such a point counts too, so their share is larger than the share of the
+posterior there. If your posterior has such a region, raise the limit;
+`thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,
