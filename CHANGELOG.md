@@ -1667,9 +1667,12 @@ this file. An entry that breaks something a dependant relies on says
   the draw's type where it builds the draw, and there it knows the type of an
   input and not yet that of a vector which the method computes.
   `docs/src/draws.md` now names the limit and says what to write: the length
-  of an input of that length. `test/random_draws.jl` draws as long as a
-  computed vector, which no test did, holds the numbers in the type they come
-  in, and counts the form as broken where the draws are not `Float32`.
+  of an input of that length.
+  - **Broken in this version: a vector of draws as long as a `Float32` vector
+    that the method computes is `Float64`.** `test/random_draws.jl` draws as
+    long as a computed vector, which no test did, and prints
+    `(T = Float64, same = true)`: the numbers are the stream's, as 64-bit
+    numbers. The test counts the form as broken.
 - **The page's advice for a single uniform number was wrong.**
   `docs/src/draws.md` advised `oftype(x, randn(rng))` for a single draw in a
   `Float32` method. The same conversion of `rand(rng)` gives 1 once in 2^25
@@ -1684,8 +1687,9 @@ this file. An entry that breaks something a dependant relies on says
   always beyond 32 bits, and no test passed one. The page now says how the
   typed key is made from the key's two words, and
   `test/random_draws_float32.py` gives the `hmc` module two such streams
-  against compiled Julia. The form counts as broken in the test where the
-  module does not take the key.
+  against compiled Julia. **Broken in this version:** the module does not
+  take the key. The test prints "refused. ValueError: Cannot
+  convert_element_type from key<fry> to int32" and counts the form as broken.
 - **The halo of a `Float32` chain compares a rounded number.** The page and
   the docstring of `warmuphmc_randomness` said that a `Float32` chain in
   Julia "compares the 64-bit uniform numbers". The choices of a leaf and of
@@ -1693,12 +1697,20 @@ this file. An entry that breaks something a dependant relies on says
   the nearest `Float32`, and a 32-bit JAX module compares it cut to
   `Float32`, so the two can take another leaf for the halo, at most once in
   2^25 leaves. Both texts now say so. No code changes, and no draw.
-- **A `Float32` warm-up with a stream as a JAX module is tried by a test,
-  for the first time.** `test/warmup_draws.jl` writes the case and Python
-  runs it from the state that its builder gives, with the chain's keys as
-  64-bit integers and as typed JAX keys. The test prints what happened and
-  counts the form as broken where the builder's state does not agree with
-  the interpreter. The case is not among those that must agree.
+- **Broken in this version: a `Float32` warm-up with a stream as a JAX
+  module, from the state that Python's builder gives.** `test/warmup_draws.jl`
+  writes the case, which no test has run before, and Python runs it from the
+  builder's state with the chain's keys as 64-bit integers, as the builder
+  gives them, and as typed JAX keys.
+  - With the keys as integers JAX refuses the module: "TypeError: cond
+    branches must have equal output types but they differ". One branch gives
+    a typed key where the other gives an `int64`. The test counts the form as
+    broken.
+  - With the keys as typed JAX keys the module agrees with the interpreter.
+    The test prints "0 of 145 carried values differ after 3 rounds; largest
+    scaled deviation 2.7e-06".
+
+  The case is not among those that must agree.
   `docs/src/samplers/warmup.md` says that no test has run the form before.
 
 ### `transition!` binds a function that it is handed
