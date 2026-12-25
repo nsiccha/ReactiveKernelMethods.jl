@@ -5436,7 +5436,7 @@ end
     t = less_of(x)
     return t.mu
 end
-@kernel puts_one(x, v, out) = begin
+@kernel puts_one(x, v, k0, out) = begin
     one_field!() = begin
         t = (; mu=2 * x)
         t = less_of(x)
@@ -5491,7 +5491,40 @@ end
     in_free!() = begin
         out = puts_one_free!(x)
     end
+    in_arm!() = begin
+        t = (; mu=2 * x)
+        t = k0 ? less_of(x) : moments_of(x)
+        out = t.mu
+    end
+    # Two returns, of which one gives a named tuple and the other one value. Neither has a name in the text.
+    picked(u) = begin
+        if u > 0
+            return (; mu=2 * u)
+        end
+        return less_of(u)
+    end
+    two_returns!() = begin
+        p = picked(x)
+        out = p.mu
+    end
     # What the refusal advises.
+    picked_made(u) = begin
+        if u > 0
+            return (; mu=2 * u)
+        end
+        other = less_of(u)
+        return (; mu=other.mu)
+    end
+    two_returns_made!() = begin
+        p = picked_made(x)
+        out = p.mu
+    end
+    by_its_name!() = begin
+        t = (; mu=2 * x)
+        made = less_of(x)
+        t = (; mu=made.mu)
+        out = t.mu
+    end
     made_first!() = begin
         t = (; mu=2 * x)
         t_made = less_of(x)
@@ -5522,6 +5555,19 @@ end
         stats_made = moments_of(x)
         stats = (; mu=stats_made.mu, n=stats_made.n)
         out = stats.mu
+    end
+end
+# A state that another state holds takes no one value either.
+@kernel puts_one_in_state(x, sum_a, out) = begin
+    a = noted(sum_a)
+    whole!() = begin
+        a = less_of(x)
+        out = a.total
+    end
+    by_field!() = begin
+        made = less_of(x)
+        a.total = made.mu
+        out = a.total
     end
 end
 # A function of `bindings` that names its results gives them to the fields with these names. One that gives a number
@@ -7673,21 +7719,33 @@ end))
             :number!)
     # A name that holds a named tuple takes no one value: with one field, that field would take the value whole, and with
     # more the run would stop in words that name no line of the text.
-    puts_one(update) = owned(S.puts_one, update, (; x=1.0, v=[4.0, 5.0], out=0.0), (:out,))
+    puts_one(update; x=1.0) = owned(S.puts_one, update, (; x, v=[4.0, 5.0], k0=true, out=0.0), (:out,))
     puts_in_input(update) = owned(S.puts_one_in_input, update, (; x=1.0, stats=(; mu=6.0, n=3.0), out=0.0), (:out, :stats))
     puts_results(update, want) = compile_state_transition(S.puts_results, update, (; x=0.5, rate=1.5, out=0.0);
         bindings=(; curve=PureKernel(S.exponential; have=(:x, :rate), want)), outputs=(:out,))
+    unknown_there = "The build does not know the fields of that value, so it cannot write them there."
     one_value(line, name, fields, made, advised) = "$line gives one value to `$name`, which holds a named tuple with the " *
-        "fields $fields. The build does not know the fields of that value, so it cannot write them there. Give the value " *
-        "a name of its own, as `$made`, and where it is a named tuple with these fields, write `$name = $advised`"
+        "fields $fields. $unknown_there Give the value a name of its own, as `$made`, and where it is a named tuple with " *
+        "these fields, write `$name = $advised`"
     @testset "a name that holds a named tuple takes no one value: $update" for (update, line) in (
             (:one_field!, "`t = less_of(x)` in `one_field!`"), (:again!, "`t = less_of(x)` in `result_first!`"),
-            (:by_name!, "`t = made` in `by_name!`"), (:number!, "`t = -x` in `number!`"),
+            (:number!, "`t = -x` in `number!`"), (:in_arm!, "`t = k0 ? less_of(x) : moments_of(x)` in `in_arm!`"),
             (:literal!, "`t = 1.0` in `literal!`"), (:entry!, "`t = v[1]` in `entry!`"),
             (:one_of_two!, "`(t, k) = (less_of(x), 1.0)` in `one_of_two!`"),
             (:in_free!, "`t = less_of(x)` in `puts_one_free!`"))
         @test_throws one_value(line, "t", "(:mu,)", "t_made", "(; mu=t_made.mu)") puts_one(update)
     end
+    # Where the build decides the choice, the words name its arm.
+    @test_throws one_value("the arm `less_of(x)` of `t = k0 ? less_of(x) : moments_of(x)` in `in_arm!`", "t", "(:mu,)",
+        "t_made", "(; mu=t_made.mu)") compile_state_transition(S.puts_one, :in_arm!, (; x=1.0, v=[4.0, 5.0], out=0.0);
+        outputs=(:out,), constants=(; k0=true))
+    @test_throws "`t = made` in `by_name!` gives one value to `t`, which holds a named tuple with the fields (:mu,). " *
+        "$unknown_there Where `made` is a named tuple with these fields, write `t = (; mu=made.mu)`" puts_one(:by_name!)
+    @test_throws "`less_of(u)` in `picked` is one value, in a place that holds a named tuple with the fields (:mu,). " *
+        "$unknown_there Give the value a name of its own, as `made = less_of(u)`, and where it is a named tuple with " *
+        "these fields, write `(; mu=made.mu)` in its place" puts_one(:two_returns!)
+    puts_in_state(update) = owned(S.puts_one_in_state, update, (; x=1.0, sum_a=0.0, out=0.0), (:out,))
+    @test_throws "`a = less_of(x)` in `whole!` gives one value to `a`, a state with the fields (:total" puts_in_state(:whole!)
     @test_throws one_value("`t = moments_of(x)` in `two_fields!`", "t", "(:mu, :n)", "t_made",
         "(; mu=t_made.mu, n=t_made.n)") puts_one(:two_fields!)
     @test_throws one_value("`pair.low = less_of(x)` in `with_dot!`", "pair.low", "(:mu,)", "low_made",
@@ -7700,6 +7758,9 @@ end))
     # one value, where it runs once, and the call that names its results.
     @testset "the one value has another name than the named tuple: $(first(case))" for case in (
             ("local", puts_one(:made_first!), (-2.0,)), ("twice", puts_one(:made_twice!), (-4.0,)),
+            ("by the name that it has", puts_one(:by_its_name!), (-2.0,)),
+            ("returned", puts_one(:two_returns_made!), (2.0,)), ("returned, the other", puts_one(:two_returns_made!; x=-1.0), (2.0,)),
+            ("a field of a state", puts_in_state(:by_field!), (-2.0,)),
             ("with a dot", puts_one(:made_with_dot!), (-1.0,)), ("first value", puts_one(:result_first!), (-1.0,)),
             ("input", puts_in_input(:made_first!), (2.0, (; mu=2.0, n=1.0))),
             ("named results", puts_results(:results_again!, (; value=:value, slope=:slope)), (exp(1.5),)))
