@@ -271,9 +271,13 @@ and a method's name says what the method does:
   as in Julia: from the line on it stands for the new one, and a read of a
   field that the new one lacks is refused. Under a condition or in a loop
   that the run decides it takes the same fields only. So does a name that a
-  method with `!` assigns, which is the state's. A name that holds one value
-  there, as what a function returned, takes no named tuple under such a
-  condition.
+  method with `!` assigns, which is the state's. A name that holds one value,
+  as what a function returned, takes no named tuple under such a condition.
+  And a name that holds a named tuple takes no one value: give what the
+  function returned a name of its own, and write the fields, as in
+  `t_made = moments_of(x)` and `t = (; mu=t_made.mu, n=t_made.n)`.
+  The fields of what a function of `bindings` returned are known from `hints`
+  alone, and an input that shares the value's name does not say them.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build

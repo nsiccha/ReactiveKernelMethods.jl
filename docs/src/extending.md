@@ -175,7 +175,7 @@ code("test/extensions.jl"; from=r"^\s*build\(step_size, n_steps; kwargs\.\.\.\) 
 
 The test builds the method with `build(0.125, 3; bindings=(; generalized_leapfrog! = half_step!))`, and its result is that of the standard method at half the step size.
 
-In a routine that is bound so, `next` is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text `next` is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes.
+In a routine that is bound so, `next` is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text `next` is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes. An assignment to the name of an argument, as `step_size = step_size / 2`, changes the routine's own copy, so a routine that then reads the name nowhere is refused when the method is built.
 
 ## Another step-size rule for the warm-up
 
@@ -189,7 +189,7 @@ The chain of `warmuphmc_method` holds its step-size rule as a state. `step_size_
 | the values `step` and `average` | the step size of the next transition, and the one to keep |
 
 ```@eval kernels
-code("test/extensions.jl"; from=r"^@kernel kept_step", to=r"^end$", limit=12)
+code("test/extensions.jl"; from=r"^@kernel kept_step\(", to=r"^end$", limit=12)
 ```
 
 The rule's other inputs are its own. The prototype carries them as `da_<name>`, so the prototype is built with the same rule and with their start:
