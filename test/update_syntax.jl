@@ -6336,8 +6336,9 @@ VALUE_BLOCKS_STATE = defined_alone(:(@kernel values_in_blocks(a, b) = begin
         b = grow!(1.0)
     end
 end))
-# A method without `!` whose body ends in the call of an update that returns no value. The call is the method's
-# value, with the block and without it, and an update without a result has none to give.
+# A method without `!` whose body ends in the call of an update. The call is the method's value, with the block
+# and without it. `bump!` writes the state's `a`, and a method without `!` changes nothing, also not through a
+# routine that it calls: that is asked before the method's body is built, so it is what the build says first.
 BUMP_BLOCK = quote
     bump!()
 end
@@ -6354,6 +6355,30 @@ ENDS_IN_AN_UPDATE_STATE = defined_alone(:(@kernel ends_in_an_update(a) = begin
     end
     go_plainly!() = begin
         moved_plainly()
+    end
+end))
+# The same where the update that is called only draws, which a method without `!` may do through a routine that it
+# calls. The call is the method's value, and an update without a result has none to give. So it is in a method with
+# `!` that assigns the value of such a call.
+SPIN_BLOCK = quote
+    spin!(r)
+end
+ENDS_IN_A_DRAW_STATE = defined_alone(:(@kernel ends_in_a_draw(a, rng) = begin
+    spin!(r) = begin
+        rand(r)
+    end
+    spun(r) = $SPIN_BLOCK
+    spun_plainly(r) = begin
+        spin!(r)
+    end
+    go!() = begin
+        a += spun(rng)
+    end
+    go_plainly!() = begin
+        a += spun_plainly(rng)
+    end
+    taken!() = begin
+        a = spin!(rng)
     end
 end))
 
@@ -6449,14 +6474,27 @@ end))
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(prepare_julia(s))), expected)
     end
-    # Where the block ends in the call of an update without a result, the method's value is one that the update
-    # does not have. Up to 0.1.96 the call in the block was a statement and the text was built. It is refused now
-    # where the method is built, in the words that the text without the block meets. They name the update that is
-    # called; what to change is the end of the method that calls it, an assignment or a `return`.
+    # Where the block of a method without `!` ends in the call of an update that writes a value of the state, the
+    # build says that the method writes, with the block and without it. That is the cause, and it is asked before
+    # the body is built; "end it with `return value`" would leave the method writing. Up to 0.1.96 the call in the
+    # block was a statement and the text was built.
     @test ENDS_IN_AN_UPDATE_STATE isa ReactiveKernelMethods._KernelState
-    @testset "$update: the call of an update without a result is no value" for update in (:go!, :go_plainly!)
-        @test_throws "bump! returns no value; end it with `return value`" compile_state_transition(
+    @testset "$update: a method without `!` that ends in the call of an update which writes" for (update, method) in (
+            (:go!, :moved), (:go_plainly!, :moved_plainly))
+        @test_throws "the method `$method` writes `a`. A method without `!` assigns names of its own, one set for each " *
+            "call, may draw from a stream, and returns values. It changes nothing else: it writes no field of the state, " *
+            "no part of one and no argument, also not through a routine that it calls. Name it `$method!` if it is to " *
+            "change `a`, or return the new value and let its caller assign it" compile_state_transition(
             ENDS_IN_AN_UPDATE_STATE, update, (; a=1.0); outputs=(:a,))
+    end
+    # Where the update that is called writes nothing which the method may not write, the method's value is one that
+    # the update does not have, with the block and without it, and so is the value that a method with `!` assigns
+    # from such a call. The words name the update that is called, and the way out is its end: `pull!` of
+    # `own_draws` is `spin!` with a `return`, and is built.
+    @test ENDS_IN_A_DRAW_STATE isa ReactiveKernelMethods._KernelState
+    @testset "$update: the call of an update without a result is no value" for update in (:go!, :go_plainly!, :taken!)
+        @test_throws "spin! returns no value; end it with `return value`" compile_state_transition(
+            ENDS_IN_A_DRAW_STATE, update, (; a=1.0, rng=random_stream(3)); outputs=(:a,))
     end
 end
 

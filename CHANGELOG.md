@@ -186,7 +186,11 @@ refusal of this version meets a text of PreWarmupHMC.
     that it is given, through a routine that it calls, as in `restart!(r)`.
     Up to 0.1.96 the write was made, and one into an array that the method
     was given changed the call's copy. Such a method may hand a record that
-    it made to a routine with `!`.
+    it made to a routine with `!`. What a call can write is asked before the
+    body of the method is built, so these words come first, also for a text
+    that another refusal of this version would meet in its body, as a
+    method that ends in the call of an update without a result (see the
+    section on a `begin ... end`).
     - **Met:** no text that a version builds. None of the 8 methods of
       `src/nuts.jl` writes or calls a routine with `!`. In the SVI source 14
       methods write into an entry, 29 times, each into a name that the method
@@ -454,9 +458,14 @@ refusal of this version meets a text of PreWarmupHMC.
       expression of the block where it is a number, or, in a method without
       `!`, a name, a read with a dot or the call of an update that returns
       a value. It was read as a statement, without a word. An example is
-      `moved() = $BLOCK` with a block of `step!(z)` and `z.position`: it
-      returns `z.position` now. A call that read the value of such a method
-      was refused, "returns no value", so no text that was built read one.
+      `moved() = $BLOCK` with a block of `step!(z)` and `z.position`, where
+      `z` is a record that `moved` made: it returns `z.position` now. Where
+      `step!` writes a value of the state, a method without `!` that calls
+      it is refused in this version with any body, in the words of the
+      section above on a method's own names ("the method `moved` writes
+      ..."), and that item's count covers it. A call that read the value of
+      such a method was refused, "returns no value", so no text that was
+      built read one.
     - **Refused before, and built now:** a block that ends in arithmetic,
       as `a - k * b` in `gap(k) = $BLOCK`. Its last expression was read as
       the call of an update, and the build stopped with "is an ordinary
@@ -464,10 +473,15 @@ refusal of this version meets a text of PreWarmupHMC.
     - **Built before, and refused now,** each as the text without the
       block is:
       - a method without `!` whose block ends in the call of an update that
-        returns no value. The call is read as the method's value, and the
-        build stops with "returns no value; end it with `return value`".
-        These words name the update that is called; the way out is in the
-        method that calls it, as below;
+        returns no value. Where that update writes a value of the state,
+        the build says so first, "the method `moved` writes `a`", as it
+        does of the text without the block: see the section above on a
+        method's own names. Where it writes nothing that the method may not
+        write, as an update that only draws, the call is read as the
+        method's value, and the build stops with "returns no value; end it
+        with `return value`". These words name the update that is called,
+        and a `return` at its end builds; a method that is to return
+        nothing ends as below;
       - a method without `!` whose block ends in an `if` with a value at
         the end of one arm and none at the end of another, "returns a
         value on some paths only".
