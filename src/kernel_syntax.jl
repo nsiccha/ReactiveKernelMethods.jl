@@ -967,9 +967,12 @@ function _implicit_return(s, xs, named_update)
     end
     value ? Any[xs[1:i-1]..., Expr(:return, x)] : xs
 end
-_has_statement(s, x) = x isa Expr && (x.head in (:return, :break, :continue, :(=)) || haskey(_kr_updates, x.head) ||
+# Whether `x` is a statement, or `&&`, `||`, a block or an `if` with one in a part of it: `flag && begin n += 1; x = n end`
+# as the last line of an update is no value of it.
+_has_statement(s, x) = x isa Expr && (x.head in (:return, :break, :continue, :for, :while) || _is_assignment(x) ||
     (x.head === :call && (_is_method(s, first(x.args)) || _is_statement_call(s, x) || first(x.args) in _COPIES)) ||
-    (x.head in (:&&, :||) && any(a -> _has_statement(s, a), x.args)))
+    (x.head === :macrocall && _has_statement(s, last(x.args))) ||
+    (x.head in (:&&, :||, :block, :if, :elseif) && any(a -> _has_statement(s, a), x.args)))
 
 # ---- Loops ---------------------------------------------------------------
 
@@ -1124,7 +1127,17 @@ end
 # the build decides.
 
 # `=`, `+=`, `.=` and every other operator with `=`, except the short form of a function, `f(a) = ...`.
-_is_assignment(x) = x isa Expr && endswith(String(x.head), "=") && !Meta.isexpr(first(x.args), (:call, :where))
+_is_assignment(x) = x isa Expr && endswith(String(x.head), "=") && !_is_function(x)
+_is_function(x) = x isa Expr && (x.head in (:->, :function) ||
+    Meta.isexpr(x, :(=), 2) && Meta.isexpr(_kr_signature_call(first(x.args)), :call))
+# The defaults of the arguments in the header of a function.
+function _header_defaults(header)
+    found = Any[]
+    for a in (header isa Expr ? header.args : ())
+        Meta.isexpr(a, :parameters) ? append!(found, _header_defaults(a)) : Meta.isexpr(a, (:kw, :(=)), 2) && push!(found, last(a.args))
+    end
+    found
+end
 # The first that is found in one of the parts `xs`, or `nothing`.
 function _first_found(find, xs)
     for x in xs
@@ -1157,8 +1170,10 @@ _loop_ranges(x) = filter(a -> Meta.isexpr(a, :(=), 2), Meta.isexpr(first(x.args)
 function _assignment_in(x, own=Symbol[])
     x isa Expr && x.head !== :quote || return nothing
     within(part, names=own) = _assignment_in(part, names)
-    if x.head === :->
-        return within(x.args[2], _bound_names!(copy(own), first(x.args)))
+    if _is_function(x)
+        header = _kr_signature_call(first(x.args))
+        names = _bound_names!(copy(own), Meta.isexpr(header, :call) ? Expr(:tuple, header.args...) : header)
+        return _first_found(part -> within(part, names), Any[_header_defaults(header); last(x.args)])
     elseif x.head === :generator
         term, condition, _, ranges = _generator_parts(x)
         found = _first_found(within, ranges)
@@ -1184,8 +1199,6 @@ function _assignment_in(x, own=Symbol[])
         return _first_found(a -> within(Meta.isexpr(a, :(=), 2) ? last(a.args) : a), x.args)
     elseif x.head === :kr_record
         return _first_found(field -> within(last(field)), x.args)
-    elseif endswith(String(x.head), "=") && !_is_assignment(x)
-        return nothing
     end
     _is_assignment(x) && !_assigns_own(first(x.args), own) && return x
     _first_found(within, x.args)

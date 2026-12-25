@@ -198,8 +198,8 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking: an update or an equation of a state is refused where it is
   defined if an assignment stands inside an expression,** as in
   `x = flag ? (n += 1.0; 2.0) : 3.0` or `x = 1.0 + (n = 5.0)`. In Julia both
-  give `n` a value too. Up to 0.1.96 `x` had its value and `n` kept the one
-  that it had, without a word.
+  give `n` a value too. In 0.1.96 the first gave `x` its value and left `n`
+  as it was, without a word.
   - Write the assignment as a statement before the line that uses the value,
     and one in an arm of `c ? a : b` in an arm of `if c ... else ... end`.
     One in the condition of a `while` goes before the loop and to the end of
@@ -210,12 +210,14 @@ this file. An entry that breaks something a dependant relies on says
     `n = 5.0`.
   - A name that only the expression uses is refused as well, as `t` in
     `x = (t = 2u; t + 1.0)`. Write `t = 2u` as a statement and then
-    `x = t + 1.0`. The build stopped at such a text before, since it had no
-    shape for `t`.
-  - What Julia runs as a statement is built as before: `flag && (n += 1.0)`,
+    `x = t + 1.0`.
+  - What Julia runs as a statement is built: `flag && (n += 1.0)`,
     `a = b = 1.0`, and the arms of a choice that the build decides, as in
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
     function or a generator in the expression binds itself.
+  - The last line of an update is such a statement too, also with a block or
+    `.=` after the `&&`, as in `flag && (w .= 2.0)`. Up to now such a line was
+    read as the value of the update.
   - A kernel without methods is as before: there such a name is the
     expression's own.
   - No update and no equation of a state of this package that is built has

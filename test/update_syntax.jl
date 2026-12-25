@@ -6287,6 +6287,14 @@ const ASSIGNED_WITHIN = (
     end))),
     ("in the default of an argument", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(go!(a = (n = 5.0) + 1.0) = (x = a)),)),
     ("in an anonymous function", "n += a", (6.0, 6.0, [1.0, 2.0]), (:(go!() = (x = sum(a -> (n += a; 2a), w))),)),
+    ("in the short form of a function", "n += a", (6.0, 6.0, [1.0, 2.0]), (:(go!() = (x = begin
+        g(a) = (n += a; 2a)
+        sum(map(g, w))
+    end)),)),
+    ("in the default of a function's argument", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(go!() = (x = begin
+        g(a, b=(n = 5.0; b = 1.0)) = a + b
+        g(n + 2.0)
+    end)),)),
     ("of the value of a step", "n = tick!()", (9.0, 8.0, [1.0, 2.0]), (:(go!() = (x = (n = tick!(); n + 1.0))),)),
     ("into an entry", "w[1] = 4.0", (6.0, 3.0, [4.0, 2.0]), (:(go!() = (x = (w[1] = 4.0; sum(w)))),)),
     ("into a whole array", "w .= 2.0", (4.0, 3.0, [2.0, 2.0]), (:(go!() = (x = sum(w .= 2.0))),)),
@@ -6296,12 +6304,32 @@ const ASSIGNED_WITHIN = (
 )
 # The same places without a write that is lost: Julia runs the assignment as a statement, or the build decides the choice.
 const ASSIGNED_BESIDE = (
-    ("in an arm of a choice that the build decides", (2.0, 4.0), :(go!() = (x = isnothing(part) ? (n += 1.0; 2.0) : 3.0))),
-    ("after `&&`", (8.0, 4.0), :(go!() = begin
+    ("in an arm of a choice that the build decides", (2.0, 4.0), (:(go!() = (x = isnothing(part) ? (n += 1.0; 2.0) : 3.0)),)),
+    ("after `&&`", (8.0, 4.0), (:(go!() = begin
         u > 0 && (n += 1.0)
         x = 2n
-    end)),
-    ("of one value to two names", (2.0, 2.0), :(go!() = (x = n = 2u))),
+    end),)),
+    ("in a block after `&&`, as the last line", (8.0, 4.0), (:(go!() = begin
+        x = 1.0
+        flag && begin
+            n += 1.0
+            x = 2n
+        end
+    end),)),
+    ("in an `if` after `||`, as the last line", (8.0, 4.0), (:(go!() = begin
+        x = 1.0
+        u < 0 || if flag
+            n += 1.0
+            x = 2n
+        end
+    end),)),
+    ("into a whole array after `&&`, as the last line", (4.0, 3.0), (:(fills!() = begin
+        flag && (w .= 2.0)
+    end), :(go!() = begin
+        fills!()
+        x = sum(w)
+    end))),
+    ("of one value to two names", (2.0, 2.0), (:(go!() = (x = n = 2u)),)),
 )
 # Here `n` is a name of the `let`, of the function, of the generator or of the named tuple, and the method's `n` stays.
 const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
@@ -6329,9 +6357,9 @@ const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = sum(n -> (n = 
         @test_throws "cannot use the assignment `$said` inside an expression; write it before the line that uses the value" macroexpand(
             UpdateSyntax, kernel(parts))
     end
-    @testset "$name" for (name, expected, part) in ASSIGNED_BESIDE
-        @test first(julia((part,)), 2) == expected
-        state = Core.eval(UpdateSyntax, kernel((part,)))
+    @testset "$name" for (name, expected, parts) in ASSIGNED_BESIDE
+        @test first(julia(parts), 2) == expected
+        state = Core.eval(UpdateSyntax, kernel(parts))
         s = Base.invokelatest(compile_state_transition, state, :go!, (; n=3.0, u=1.0, w=[1.0, 2.0], flag=true, part=nothing, x=0.0);
             outputs=(:x, :n))
         @test values(Base.invokelatest(run!, s)) == expected
