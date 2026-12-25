@@ -1029,24 +1029,8 @@ end
 
 # Every input in the header of an extension is an input of the method: one the
 # method has, or one that the builder was given an example of for the extension.
-# The two names that the lowering gives the value of a routine. A method's
-# layouts are kept by name, so an input of either name would meet a routine's
-# value there and be refused with a text about layouts. Until the layouts keep
-# the two apart, the header says it.
-const _ROUTINE_VALUE_NAMES = (:result, :value)
 function _check_header(s, reader::_KernelReader)
     state = reader.owner
-    for name in _julia_names(state.inputs)
-        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
-            "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header: the method's own text uses " *
-            "`result` and `value` for a routine's value; choose another name for the input"))
-    end
-    # A field meets the same layouts as an input does.
-    for name in _own_fields(state)
-        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
-            "the $(_extension_kind(state)) `$(state.name)` keeps a field named `$name`: the method's own text uses " *
-            "`result` and `value` for a routine's value; choose another name for the field"))
-    end
     for name in _julia_names(state.inputs)
         name in s.source.entries && continue
         name in reader.offered && haskey(reader.theirs, name) && continue
@@ -1140,7 +1124,7 @@ end
 # An extension has no such name: it gives the state what the state keeps.
 # A state that is itself held (`_is_held`) has in its header what its holder gives it and what the method
 # carries for it, and gives the state that it holds one of those names or a field of its own.
-_held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
+_held_lacks(s, name::String, state::_KernelState, n::Symbol) =
     "$name has no value for its input $n; pass it, or give it a default: $(_reader_said(s.reader)) gives a state " *
     "that it holds every value which the state keeps. " * (_is_held(s.reader) ?
     "That is a name of its own header or a field that its own text assigns, as in `$name = $(state.name)(; $n)`" :
@@ -1388,8 +1372,10 @@ end
 # fields and inputs of that state.
 function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
     state = reader.owner
-    own = "an extension may assign only its own fields, so give this one another name"
     for name in _julia_names(state.fields)
+        # `(; energy) = z` assigns `energy` too, and in that form a name cannot be changed alone.
+        own = "an extension may assign only its own fields, so give this one another name. Where `(; $name) = record` " *
+            "takes it out of a record, write `own_$name = record.$name`"
         for j in 1:i-1
             other = getfield(states, j)
             other isa _KernelState || continue
@@ -1537,13 +1523,12 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
         !isnothing(held) ?
         "`$name` is what `$held`, a state that `$(state.name)` holds, was given to keep a value in, and no text of " *
             "`$(state.name)` assigns it. A field of an extension is a name that its own text assigns, and that " *
-            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" :
-        "If the text takes `$name` out of a record as `(; $name) = record`: that form is not " *
-            "taken in an extension's text yet. Write `$name = record.$name`, or take a tuple apart, `a, b = pair`"
+            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" : ""
     throw(ArgumentError(
         "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$name`, which is not its own; " *
         "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
-        "What the method computes changes through a routine that it opens, which a layer replaces. " * hint))
+        "What the method computes changes through a routine that it opens, which a layer replaces." *
+        (isempty(hint) ? "" : " " * hint)))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
@@ -1558,6 +1543,7 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
     length(parts) == 1 ? only(parts) : Sequence(parts...)
 end
 Base.@nospecializeinfer function _kernel_writes!(writes, s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
+    writes isa _Changes && (writes.any = true)      # also where nothing listens in this build
     for listener in p.listeners
         _kernel_writes!(writes, _kernel_reading(s, listener.reader), listener.routine,
             _listener_arguments(p, listener, args, kws)...)
@@ -1601,6 +1587,25 @@ Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecial
 end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))
+# What the extensions of the method that is being built write as their own: the fields of each state that
+# brings a layer or a listener. A method without `!` writes no field of its state
+# (`_check_changes_nothing`, kernel_methods.jl). A layer in place of a routine that it calls, and a listener
+# at a point that it opens, write there what `_check_layer` and `_check_listener` let them write, and that
+# is no change of the method's state. A layer stands in the routine table, or among `bindings` where a
+# builder bound a free routine in place of one; a free routine has no fields.
+function _extensions_own(s)
+    own = Set{Symbol}()
+    theirs(reader) = !isnothing(reader) && reader.owner isa _KernelState && union!(own, _extension_own(s, reader.owner))
+    for table in (s.methods, s.bindings), i in 1:nfields(table)
+        entry = getfield(table, i)
+        entry isa _KernelPoint && foreach(listener -> theirs(listener.reader), entry.listeners)
+        while entry isa _KernelLayer
+            theirs(entry.reader)
+            entry = entry.next
+        end
+    end
+    own
+end
 Base.@nospecializeinfer _kernel_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     _layer_active(() -> _kernel_writes!(writes, _kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
 _kernel_routine(layer::_KernelLayer) = layer.routine

@@ -19,8 +19,8 @@ function _nuts_entry_checks(d, cached, specific)
 end
 
 _tree_depth_check() = quote
-    if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
-        throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    if max_depth < $(first(_NUTS_DEPTHS)) || max_depth > $(last(_NUTS_DEPTHS))
+        throw(ArgumentError($_NUTS_DEPTH_REFUSAL))
     end
 end
 
@@ -136,19 +136,19 @@ _cached_entry(names, cached) = filter(n -> cached || n ∉ (:logdensity, :gradie
 # the resolved `kernel` called with every program input, the entry's own by
 # name and the others from `defaults` (workspaces built inside the call).
 function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks; wrap=identity)
-    arguments = merge(defaults, Dict{Symbol,Any}(n => n for n in entry))
+    # The record of the entry's results is `result` on every target. An input
+    # that an extension added under that name is an argument `v_result`, as it
+    # is in a kernel of the method (`resolved_kernel`).
+    names, _ = _procedure_names(entry; reserved=(:result,))
+    argument(n) = n === :result ? names[n] : n
+    arguments = merge(defaults, Dict{Symbol,Any}(n => argument(n) for n in entry))
     unset = filter(n -> !haskey(arguments, n), collect(inputs))
     isempty(unset) || throw(ArgumentError("the portable entry $name has no value for $unset"))
-    # The entry's record of results has this name on every target, so an
-    # argument cannot have it. No builder makes a method with such an input
-    # today: the lowering names a routine's value `result` and refuses the
-    # input by its layout first.
-    :result in entry && throw(ArgumentError("the portable entry $name cannot take an input named `result`: " *
-        "the record of its results has that name on every target. Give the input of the extension another name"))
     scope = Module(:RKMPortableEntry)
     resolved = _entry_own(:resolved, entry)
     Core.eval(scope, :(const $resolved = $(QuoteNode(kernel))))
-    args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
+    Core.eval(scope, :(const _momentum_errors = $_momentum_errors))      # for `_lowrank_checks`
+    args = map(n -> Expr(:(::), argument(n), typeof(values[n])), entry)
     call = Expr(:call, resolved, (arguments[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),
         Expr(:block, Expr(:(=), :result, Expr(:block, checks, wrap(call)))))

@@ -411,7 +411,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         known = _known_origin(ctx, field)
         field = _known_quantity(s, field)
         isnothing(known) || (_declared(ctx, field) && isnothing(_known_name(ctx, field))) || throw(ArgumentError(
-            "an entry of the bank $name holds numbers and arrays; $(_local_name(field)) is $(repr(_known_value(ctx, known))), " *
+            "an entry of the bank $name holds numbers and arrays; $(_said_bare(ctx, field)) is $(repr(_known_value(ctx, known))), " *
             "fixed when the method is built, so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
             "an entry of the bank $name must hold values; $field is computed from other fields, " *

@@ -35,11 +35,19 @@ end
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
+    # The example of an input whose name a value of a routine has too, as `result` or `value`, which the lowering gives:
+    # the input and its example as given, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
+    # each other, so the example is asked only where no equation gives the value a layout: that of an opaque result, say.
+    spares::Dict{Symbol,Pair{Symbol,Any}}
+    # The layouts that the build was told by such an example while the bodies were built (`_layout_found`), each with
+    # the input that the example is of. At the end the quantity must have that layout.
+    told::Dict{Symbol,Pair{Symbol,Any}}
     rows::Dict{Symbol,Any}      # the names that are given a transposed vector, with Julia's own row (`_Row`)
     asked::Vector{_LayoutRule}  # the rules that have been asked, for other examples (`_layouts_at`)
     handed::Vector{Any}         # the names that took an example without a rule, each `name => function` (`_hand_example!`)
 end
-_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Any}(), _LayoutRule[], Any[])
+_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
+    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[])
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -118,6 +126,105 @@ function _hand_example!(s, name::Symbol, @nospecialize(example))
     _record_layout!(s, name, example(s.layouts))
 end
 
+# The type of the quantity `x` as far as it is known while the bodies are built. For a quantity with a spare example it is
+# that of the layout which the equations written so far give, and where none gives one, that of the example. With
+# `spare=false` the example is not asked: the fields of the value are not those of an input that shares its name.
+function _type_so_far(s, x::Symbol; spare::Bool=true)
+    haskey(s.types, x) && return s.types[x]
+    isnothing(s.layouts) || !haskey(s.layouts.spares, x) && return Any
+    found = _layout_found(s, x; spare)
+    isnothing(found) ? Any : typeof(something(found))
+end
+# `to` is a copy of `from`: it has its type where that is known, and else its spare example.
+function _same_type!(s, to::Symbol, from::Symbol)
+    if haskey(s.types, from)
+        s.types[to] = s.types[from]
+    elseif !isnothing(s.layouts) && haskey(s.layouts.spares, from)
+        s.layouts.spares[to] = s.layouts.spares[from]
+    end
+    nothing
+end
+# The next of the names `among` that takes its spare example, where no rule can go on. It has no layout in `found`, and
+# none of the `waiting` rules can still say what its value is (`_can_still_come`). Both the build, which decides by such
+# an example while the bodies are built (`_layout_found`), and the end (`_resolve_layouts!`) choose here.
+function _next_spare(s, among, found::Dict{Symbol,Any}, waiting)
+    spares = s.layouts.spares
+    isempty(spares) && return nothing
+    left = Symbol[n for n in keys(spares) if n in among && !haskey(found, n)]
+    isempty(left) && return nothing
+    sort!(left; by=n -> (get(s.index, n, typemax(Int)), n))
+    rules = collect(_LayoutRule, waiting)
+    for n in left
+        names = _names_of_value(s, n, found)
+        _can_still_come(names, rules, found) && continue
+        _check_one_example(s, n, (m for m in left if m in names))
+        return n
+    end
+    nothing
+end
+# Whether one of the waiting `rules` can still give the value with these `names` a layout: what it waits for comes with a
+# later equation, or from such a rule. A rule that waits for the value itself never can, as that of the second line in
+# `noise = f(x); noise = 2 .* noise`, also where other values stand between the two.
+function _can_still_come(names::Set{Symbol}, rules::Vector{_LayoutRule}, found::Dict{Symbol,Any})
+    given, reached = Set{Symbol}(n for rule in rules for n in rule.outputs), Set{Symbol}()
+    comes(n) = haskey(found, n) || (n ∉ names && (n ∉ given || n in reached))
+    while true
+        before = length(reached)
+        for rule in rules
+            all(comes, rule.inputs) || continue
+            isdisjoint(rule.outputs, names) || return true
+            union!(reached, rule.outputs)
+        end
+        length(reached) == before && return false
+    end
+end
+# Whether the spare example of `name` is one that the author gave with `hints`, for a name that a routine has to itself
+# while the state assigns it too. That one says what the routine's value is. An example of an input does not, nor does the
+# one that the state's value of the name has from a function that gave it (`_hand_example!`).
+function _spare_hinted(s, name::Symbol)
+    haskey(s.layouts.spares, name) || return false
+    from = first(s.layouts.spares[name])
+    from ∉ s.entries && all(taken -> first(taken) !== from, s.layouts.handed)
+end
+# The names that the value of `name` has by the copies of the text (`_source_copy`), as far as they have no layout yet.
+function _names_of_value(s, name::Symbol, found::Dict{Symbol,Any})
+    names, pending = Set{Symbol}((name,)), [name]
+    while !isempty(pending)
+        at = pop!(pending)
+        for rule in s.layouts.rules
+            rule.infer === only || continue
+            ends = (only(rule.inputs), only(rule.outputs))
+            at in ends || continue
+            for n in ends
+                n in names || haskey(found, n) || (push!(names, n); push!(pending, n))
+            end
+        end
+    end
+    names
+end
+const _NAME_THE_VALUE = "Give the value a name that no input has, as in `drawn = f(x)`, also where a method returns it, " *
+    "and give its example by that name, `hints=(; drawn=...)`"
+# `others` are names of the value of `name`, each with the example of an input. Where these differ, none says what the
+# value is.
+function _check_one_example(s, name::Symbol, others)
+    input, example = s.layouts.spares[name]
+    for n in others
+        other, differs = s.layouts.spares[n]
+        _same_layout(example, differs) || throw(ArgumentError("the build finds no layout for a value of the text, as that " *
+            "of a call which it cannot look into, and the names of the value are those of the inputs `$input` and `$other`, " *
+            "whose examples differ: `$(summary(example))` and `$(summary(differs))`. $_NAME_THE_VALUE"))
+    end
+end
+# `value` is the layout that the equations give the quantity `name`. What the build was told of it before, by an example,
+# decided how a line is read, so it has to be the same.
+function _check_told(s, name::Symbol, @nospecialize(value))
+    haskey(s.layouts.told, name) || return
+    input, example = s.layouts.told[name]
+    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of the input `$input`, " *
+        "`$(summary(example))`, since a value that it reads has that name and no layout of its own there, and another line " *
+        "says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
+end
+
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
     isnothing(s.layouts) || push!(s.layouts.rules, _LayoutRule(inputs, outputs, infer))
     nothing
@@ -157,17 +264,20 @@ function _resolve_layouts!(s)
         end
         iszero(missing[i]) && push!(ready, i)
     end
+    foreach(n -> haskey(layouts.values,n) && _check_told(s,n,layouts.values[n]), keys(layouts.told))
     _follow_layouts!(s, waiting, missing, ready)
     absent = [q.name for q in s.quantities if !haskey(layouts.values,q.name)]
     if !isempty(absent)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
-    isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
-    _find_rows!(layouts)
-    isempty(layouts.rows) || _check_rows(layouts)
+    isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
+    _find_rows!(s)
+    isempty(layouts.rows) || _check_rows(s)
     append!(layouts.asked, layouts.rules)
     empty!(layouts.rules)
+    empty!(layouts.spares)
+    empty!(layouts.told)
     nothing
 end
 
@@ -176,29 +286,84 @@ end
 _equation_text(@nospecialize(infer), inputs, outputs) = nothing
 _equation_text(c::_CallLayout, inputs, outputs) = isnothing(c.name) ? nothing :
     _equation_text(outputs, "$(c.name)($(all(_plain_name, inputs) ? join(inputs, ", ") : "..."))")
-# A result with a name of the build's own is shown without it.
-_equation_text(outputs, right::String) = all(_plain_name, outputs) ? "$(join(outputs, ", ")) = $right" : right
+# A result with a name of the build's own is shown without it. `_` is no name of a quantity: a refusal gives it for a
+# result that the text drops (`_text_name`).
+_equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), outputs) ? "$(join(outputs, ", ")) = $right" : right
 
 # The one refusal of a name without a layout, for every function that builds a
 # method. It shows an equation that the build has every operand of and no answer
 # for. The first way out works in every update; `hints` is not taken by each
 # of those functions, and a builder of a sampler that takes observers has none.
-function _refuse_absent(rules, missing::Vector{Int}, absent::Vector{Symbol})
+# - The names are shown as the text has them, and a value without a name in the text by its words (`_said_bare`).
+# - The ways out are written for one of the names, with what the author can type (`_ways_out`).
+# - The name of a type is no name to start from a value, and has words of its own (`_type_read`).
+function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
+    typed = _type_read(s, rules, absent)
+    isnothing(typed) || throw(ArgumentError("`$(first(typed))` is the name of a type, and $(last(typed)) reads it as a value. " *
+        "An equation reads every name in it as a value of the run, beside those of the functions that it calls, and nothing " *
+        "gives a value to the name of a type. Write the number itself, as `0.0` for `zero(Float64)`, make it from a value " *
+        "that has the type, as `zero(x)` does for a number `x`, or call a function of your own that names the type, as " *
+        "`whole(x) = round(Int, x)` does"))
     name, shown = first(absent), "any of these names"
     length(absent) == 1 && (shown = "this name")
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
-        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, rule.outputs)
+        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         break
     end
-    given = _plain_name(name) ? name : :name
-    throw(ArgumentError(
-        "cannot infer sampler layout for $(join(absent, ", ")): the build knows no shape for $shown. In an " *
-        "update, an earlier line can start the name from a value whose shape is known, as `$given = zero(x)` does. Where " *
-        "the function that builds the method takes `hints`, an example of the value does it too: `hints=(; $given=value)`"))
+    # Two calls of one update keep an argument each, and the words for both are the same: they are said once.
+    listed = join(unique!(map(n -> _said_bare(s, n), absent)), ", ")
+    throw(ArgumentError("cannot infer sampler layout for $listed: the build knows no shape for $shown. $(_ways_out(s, name))"))
+end
+# The first of the `absent` names that is a type in the module of an equation which reads it, and that equation as its
+# text has it; or nothing. The front end makes a quantity of every name in an equation beside those of the functions that
+# it calls (`_src_operands`), so `zero(Float64)` waits for a value of `Float64`. A name that another line gives, or that
+# another text of the state assigns, is a value of the text, whatever its module has under the name.
+function _type_read(s, rules, absent::Vector{Symbol})
+    for rule in rules
+        math = rule.infer
+        math isa _MathLayout || continue
+        for n in rule.inputs
+            n in absent && !any(other -> n in other.outputs, rules) || continue
+            name = _text_name(s, n)
+            name in s.build.assigned && continue
+            isdefined(math.author, name) && getglobal(math.author, name) isa Type || continue
+            text = _equation_text(math, rule.inputs, map(out -> _text_name(s, out), rule.outputs))
+            return name, isnothing(text) ? "an equation" : "`$text`"
+        end
+    end
+    nothing
+end
+# The ways out of that refusal for the quantity `name`. Each is written with a name that the author can type at the
+# place that the words say.
+# - A quantity that no call of an update named is the state's or the built method's: an earlier line of an update
+#   starts it, and an example in `hints` under its name is its own.
+# - A name that the author wrote in an update which the method calls is a name of that update's text, so the words
+#   say in whose text the earlier line goes. An example in `hints` under the name reaches the value
+#   (`_kernel_expand`), unless an input of the build has that name: the example under it is then the input's.
+# - Any other value of a called update has no name in the text: a kept argument, a value of an expression. No key
+#   of `hints` that the author could know reaches it, so the words give the first way alone, for a name that the
+#   author gives the value.
+function _ways_out(s, name::Symbol)
+    update = _said_update(s, name)
+    hinted(given) = "Where the function that builds the method takes `hints`, an example of the value does it too: " *
+        "`hints=(; $given=value)`"
+    if isnothing(update)
+        given = _plain_name(name) ? name : :name
+        return "In an update, an earlier line can start the name from a value whose shape is known, as " *
+            "`$given = zero(x)` does. " * hinted(given)
+    end
+    said = get(s.build.said, name, nothing)
+    if said isa Symbol && said !== :_
+        earlier = "In the text of `$update`, an earlier line can start the name from a value whose shape is known, as " *
+            "`$said = zero(x)` does"
+        return said in s.entries ? earlier : earlier * ". " * hinted(said)
+    end
+    "In the text of `$update`, the value can have a name, which an earlier line starts from a value whose shape is " *
+        "known, as `name = zero(x)` does"
 end
 
 # Record the layouts that `rule` gives, and wake the rules that waited for them.
@@ -209,20 +374,27 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
         throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
-        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s.layouts,n)
-        _record_layout!(s,n,value) || continue
-        for i in get(waiting,n,())
-            missing[i] -= 1
-            iszero(missing[i]) && push!(ready,i)
-        end
+        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s,n)
+        _give_layout!(s, n, value, waiting, missing, ready)
+    end
+end
+# A layout that is new wakes the rules that waited for it. Where the build was told the layout of `n` before, by an
+# example, it is that one (`_check_told`).
+function _give_layout!(s, n::Symbol, @nospecialize(value), waiting, missing, ready)
+    _check_told(s,n,value)
+    _record_layout!(s,n,value) || return
+    for i in get(waiting,n,())
+        missing[i] -= 1
+        iszero(missing[i]) && push!(ready,i)
     end
 end
 
 # Two examples of `n` do not agree. Of `e = zero(c)` and `e = r * y` with a transposed vector `r`, the second one is
 # at fault, whichever is read first, and its refusal says what to write.
-function _name_row(layouts::_SourceLayouts, n::Symbol)
+function _name_row(s, n::Symbol)
+    layouts = s.layouts::_SourceLayouts
     for rule in layouts.rules
-        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(layouts, rule)
+        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(s, rule)
     end
 end
 
@@ -237,33 +409,86 @@ end
 
 # The second pass: an equation whose operands have a layout and whose result has
 # none is asked again. What one of them gives is followed by the rules of the
-# first pass before the next one is asked.
+# first pass before the next one is asked. Where none is left to ask, a value
+# that has the name of an input takes that input's example (`_next_spare`), and
+# the rules go on from there. So an equation of the value comes before the
+# example of an input that has nothing to do with it.
 function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
-    by_name = nothing
+    by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
     while true
         k = findfirst(eachindex(rules)) do i
             !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
                 any(n -> !haskey(values, n), rules[i].outputs)
         end
-        isnothing(k) && break
+        if isnothing(k)
+            n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
+            isnothing(n) && break
+            # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+            # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
+            input, example = s.layouts.spares[n]
+            # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
+            # before any rule (`_layouts_at`).
+            push!(s.layouts.handed, n => x -> _given_example(x, input))
+            _give_layout!(s, n, example, waiting, missing, ready)
+            _follow_layouts!(s, waiting, missing, ready)
+            continue
+        end
         asked[k] = true
         result = _ask_again(rules[k], _operands(rules[k], values))
         if result isa NamedTuple && length(rules[k].outputs) > 1
-            by_name = (rules[k], fieldnames(typeof(result)))
+            push!(by_name, (rules[k], fieldnames(typeof(result))))
             continue
         end
         _take_layouts!(s, rules[k], result, waiting, missing, ready)
         _follow_layouts!(s, waiting, missing, ready)
     end
-    isnothing(by_name) && return
-    # `a, b = f(x)` takes a plain tuple apart, and numbers under names have no shape there.
-    rule, names = by_name
-    all(n -> haskey(values, n), rule.outputs) && return
-    text = something(_equation_text(rule.infer, rule.inputs, rule.outputs), "($(join(rule.outputs, ", "))) = ...")
-    throw(ArgumentError("cannot infer sampler layout for $(join(rule.outputs, ", ")): the function in `$text` returns its " *
-        "numbers under the names $(join(names, ", ")); take them by name, as in `(; $(join(names, ", "))) = f(x)`"))
+    # `a, b = f(x)` takes a plain tuple apart, and values under names have no shape there. Where each name on the
+    # left has its shape from another line, nothing is asked of such a result, and the text is built as up to 0.1.95.
+    for (rule, names) in by_name
+        lacking = Symbol[n for n in rule.outputs if !haskey(values, n)]
+        isempty(lacking) || _refuse_by_place(s, rule, names, lacking)
+    end
+end
+
+# `lacking` are the names on the left that have no shape, shown as the text has them (`_text_name`): a name of an
+# update has a name of the build's, with a `!` in the update's name and without one, and a `_` on the left has the
+# name `dropped` from the lowering, with a number where the update has several (`_lower_assignment!`). A name
+# `dropped` that the author wrote is shown as it is. A value on the left that has no name in the text is said in
+# words, and the line is then shown without its left side.
+# The words name two forms. `r = f(x)` with `r.low` is built wherever the line stands. `(; low, high) = f(x)`
+# assigns the names `low` and `high`:
+# - where a name on the left is the state's, the line stands in a method with `!`, and the form writes the state's
+#   field of such a name, which the words say;
+# - where the names on the left are those of an update that the method calls and that owns its names, the form
+#   assigns names of that update and writes no field of the state, so the words do not say that it does. In a
+#   method without `!` it is refused where the state is defined if the state carries one of the names
+#   (`_kr_check_carried`). So the words leave the form out where a state of the build has one of them
+#   (`_states_have`).
+function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
+    text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
+    listed = join(names, ", ")
+    by_name = ". `(; $listed) = f(x)` takes them by name too"
+    more = any(n -> isnothing(_said_update(s, n)), rule.outputs) ?
+        by_name * ", and where the state has a field of one of these names, it writes that field" :
+        _states_have(s, names) ? "" : by_name
+    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
+        "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
+        "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
+        "`r.$(first(names))`$more"))
+end
+# Whether a state of the build has one of `names`, as an input or as a name that its texts assign: a state that
+# the method is built from, or one that such a state holds, whose methods are built with it. That is every name
+# which such a state carries, and with them the names that only its methods with `!` give.
+function _states_have(s, names)
+    has(state) = state isa _KernelState &&
+        any(n -> n in getfield(state, :inputs) || n in getfield(state, :fields), names)
+    states = s.build.states
+    for i in 1:nfields(states)
+        has(getfield(states, i)) && return true
+    end
+    any(held -> has(last(held).state), s.build.held_states)
 end
 
 # An equation that has a shape in the second pass alone is not asked for it where
@@ -271,7 +496,8 @@ end
 # example is a matrix of one row, the equation may give the name a transposed
 # vector all the same, as `r = x'` does after `r = zero(M)`. No other
 # example goes with one: compiled Julia stops at a result of another shape.
-function _find_rows!(layouts::_SourceLayouts)
+function _find_rows!(s)
+    layouts = s.layouts::_SourceLayouts
     values, rows = layouts.values, layouts.rows
     for rule in layouts.rules
         rule.infer isa _EquationLayout && all(n -> haskey(values, n), rule.inputs) &&
@@ -289,14 +515,15 @@ end
 # entry for the matrix, nor for `transpose(r)`. Such an equation is refused, and
 # so is one that has a shape for one of the two alone, or for neither: its result
 # has an example from elsewhere, and nothing says that the targets agree on it.
-function _check_rows(layouts::_SourceLayouts)
+function _check_rows(s)
+    layouts = s.layouts::_SourceLayouts
     rules, values, rows = layouts.rules, layouts.values, layouts.rows
     asked = falses(length(rules))
     while true
         k = findfirst(i -> !asked[i] && _reads_row(layouts, rules[i]) && all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
         isnothing(k) && return
         asked[k] = true
-        for (n, value) in zip(rules[k].outputs, _row_shapes(layouts, rules[k]))
+        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k]))
             _has_row(value) && !haskey(rows, n) || continue
             rows[n] = _row_sized(value, values[n])
             # What reads this name too is asked with both.
@@ -307,8 +534,8 @@ end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
     rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
-function _row_shapes(layouts::_SourceLayouts, rule::_LayoutRule)
-    values, rows = layouts.values, layouts.rows
+function _row_shapes(s, rule::_LayoutRule)
+    values, rows = s.layouts.values, s.layouts.rows
     flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
     row = try
         _shapes_asked(rule, Any[get(rows, n, values[n]) for n in rule.inputs])
@@ -319,7 +546,7 @@ function _row_shapes(layouts::_SourceLayouts, rule::_LayoutRule)
     for (value, other) in zip(row, flat)
         # Where one of the two has no shape, nothing says that Julia gives them another.
         known = _layout_known(value) && _layout_known(other)
-        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(rule, rows, known)
+        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known)
     end
     row
 end
@@ -365,16 +592,19 @@ function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
     length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
 end
 # With `known`, Julia gives the two another shape. Without it the build does not know both shapes.
-function _refuse_row(rule::_LayoutRule, rows, known::Bool)
+function _refuse_row(s, rule::_LayoutRule, rows, known::Bool)
     name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
-    text = _equation_text(rule.infer, rule.inputs, rule.outputs)
+    text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
     said = text isa String ? "`$text`" : "an equation that reads it"
     why = known ? "Julia gives $said another shape for the transposed vector than for that matrix, so the targets of this " *
         "method would disagree" : "the build knows no shape for $said, so it cannot tell whether the targets of this method agree there"
     called = rule.infer isa _CallLayout ? rule.infer.name : nothing
     instead = called isa Symbol ? "Give `$called` the vector itself, and transpose it in that function" :
         "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as in `transpose(x) * y`"
-    throw(ArgumentError("$(_plain_name(name) ? "`$name`" : "a value of this method") is given a transposed vector. A name keeps " *
+    # A value that the build made for itself has neither a name in the text nor words.
+    given = get(s.build.said, name, nothing) isa String || _plain_name(_text_name(s, name)) ? _said_name(s, name) :
+        "a value of this method"
+    throw(ArgumentError("$given is given a transposed vector. A name keeps " *
         "one as a matrix of one row, and $why. $instead"))
 end
 # The rule from the result of a copy back to what is copied. What is copied is
@@ -383,16 +613,22 @@ _layout_back(args) = _kept_example(only(args))
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
-# is one index or a vector of them (`_source_read`). Nothing is recorded. An
-# index that the first pass has no layout for is asked again, as above: read as
-# one index, a vector of them would give a number.
+# is one index or a vector of them (`_source_read`). An answer by a spare
+# example is kept in `told`; nothing else is recorded. An index that the first
+# pass has no layout for is asked again, as above: read as one index, a vector
+# of them would give a number.
 function _layout_so_far(s, name::Symbol)
     found = _layout_found(s, name; again=true)
     isnothing(found) ? nothing : something(found)
 end
 # The same in `Some`, since the example of a part that is not there is `nothing`,
-# and by the rules of the first pass alone unless `again` says otherwise.
-function _layout_found(s, name::Symbol; again::Bool=false)
+# and by the rules of the first pass alone unless `again` says otherwise. A value
+# that no rule gives a layout takes its spare example after that (`_next_spare`).
+# Before one is taken the equations are asked again, as at the end
+# (`_more_layouts!`): what a line is read by has to be true there (`_check_told`).
+# With `spare=false` the example of an input is not taken, and only what the
+# equations and `hints` say is an answer (`_spare_hinted`).
+function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
     layouts = s.layouts
     isnothing(layouts) && return nothing
     haskey(layouts.values, name) && return Some(layouts.values[name])
@@ -408,20 +644,27 @@ function _layout_found(s, name::Symbol; again::Bool=false)
             append!(pending, rule.inputs)
         end
     end
-    found, unanswered = copy(layouts.values), _LayoutRule[]
+    among = Symbol[n for n in seen if haskey(layouts.spares, n) && (spare || _spare_hinted(s, n))]
+    found, unanswered, input = copy(layouts.values), _LayoutRule[], nothing
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
         if !isnothing(k)
             rule = popat!(rules, k)
             result = rule.infer(_operands(rule, found))
             _layout_known(result) || !(rule.infer isa _EquationLayout) || push!(unanswered, rule)
-        elseif again && !isempty(unanswered)
+        elseif !isempty(unanswered) && (again || any(n -> !haskey(found, n), among))
             rule = popfirst!(unanswered)
             # Another equation may have given its results by now, as in `_more_layouts!`.
             all(n -> haskey(found, n), rule.outputs) && continue
             result = _ask_again(rule, _operands(rule, found))
         else
-            return nothing
+            # No rule can go on, and no equation is left that `again` asks once more: the example of an input whose
+            # name the value has, as at the end (`_more_layouts!`).
+            n = _next_spare(s, among, found, rules)
+            isnothing(n) && return nothing
+            input, example = layouts.spares[n]
+            found[n] = _kept_example(example)
+            continue
         end
         result === _unknown_layout && continue
         values = length(rule.outputs) == 1 ? (result,) : result
@@ -430,6 +673,7 @@ function _layout_found(s, name::Symbol; again::Bool=false)
             _layout_known(value) && get!(found, n, _kept_example(value))
         end
     end
+    isnothing(input) || get!(layouts.told, name, input => found[name])
     Some(found[name])
 end
 
@@ -503,14 +747,15 @@ function _shapes_or_nothing(rule::_LayoutRule, values::Dict{Symbol,Any})
     end
 end
 # The first equation of `rules` that does not fit the examples `values`, as its text has it; nothing where none shows it.
-function _unfit_equation(rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
+# `ctx` is the source that the rules were made with, which knows the names of the text.
+function _unfit_equation(ctx, rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
     for rule in rules
         all(n -> haskey(values, n), rule.inputs) || continue
         result = _shapes_or_nothing(rule, values)
         fits = !isnothing(result) && all(zip(rule.outputs, result)) do (n, value)
             !_layout_known(value) || !haskey(values, n) || _same_layout(_kept_example(value), values[n])
         end
-        fits || return _equation_text(rule.infer, rule.inputs, rule.outputs)
+        fits || return _equation_text(rule.infer, rule.inputs, map(n -> _text_name(ctx, n), rule.outputs))
     end
     nothing
 end
@@ -916,8 +1161,14 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
     # Over an empty range the sum is `init` itself.
     start === nothing || typeof(from) === T || throw(ArgumentError(
         "the sum over a generator starts from an `init` of type $(typeof(from)) and has the type $T where its range is not empty; " *
-        "give `init` that type, as in `init=zero($T)`"))
+        "give `init` that type, as $(_typed_starts(T)) for a number `x` of that type"))
     zero(T)
+end
+# The forms of an `init` of the type `T` that are built, for the words above. `zero(Float64)` is none: an equation reads
+# `Float64` as a value of the run (`_type_read`).
+function _typed_starts(@nospecialize(T))
+    written = T === Float64 ? "0.0" : T === Float32 ? "0.0f0" : T === Int64 ? "0" : nothing
+    isnothing(written) ? "`init=zero(x)` does" : "`init=$written` does, and `init=zero(x)`"
 end
 
 # In the second pass the names of an equation hold this one too, which no text

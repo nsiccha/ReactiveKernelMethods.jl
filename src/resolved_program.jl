@@ -290,8 +290,10 @@ In a method of a state, the author's word that `statements` change no result
 of the method when `condition` is false: skipping them only saves work.
 
 - Compiled Julia (`prepare_julia`) tests the condition and skips the statements.
-- Emitted JAX does not test it and runs the statements always. A branch there
-  costs more than these statements, above all with many chains.
+- Emitted JAX does not test it and runs the statements always. Under
+  `jax.vmap` a branch computes both of its sides where every chain has its own
+  condition, so a test would save nothing there. The emitted text is the same
+  for one chain and for many.
 - C, C++ and WebAssembly run the statements always as well.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
   rule the model), or that write what its value depends on, are the

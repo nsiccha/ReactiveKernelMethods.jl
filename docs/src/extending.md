@@ -113,7 +113,7 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
-In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record. A field that an initialiser of the record leaves out is 0, as C has it, and the call runs with 0. A record that is declared without an initialiser holds whatever its memory held, so its caller sets every field.
+In the emitted JAX module an integer input has the integer type of JAX's mode, 32 bits unless `jax_enable_x64` is set. The C++ entry takes the added inputs in a typed record. A field that an initialiser of the record leaves out is 0, as C has it, and the call runs with 0. A record that is declared without an initialiser holds whatever its memory held, so its caller sets every field. The field of an input is its name behind `rk_`, as in `rk_limit`. The record of the results is `rk_result`, so an input named `result` has the field `rk_v_result`.
 
 ## Keep a running statistic
 
@@ -127,7 +127,7 @@ code("test/extensions.jl"; from=r"^@kernel leaf_sums\(", to=r"^end$", limit=14)
 - **A value that the accumulator only reads is an input in the observer's header,** given where the accumulator is held, as `aim` is in `leaf_averaging` below.
 - **`shifted_sums` reads how many values its sums hold, as `count`.** Whoever holds the sums counts them, so the observer keeps the count in a field of its own: 0 where it starts the sums, and one more with each value it adds. Without `count=` the state is refused where it is held ("has no value for its input count"). With the count the sums give `sums.mean` and `sums.sd`, the mean and the corrected standard deviation of each coordinate; `sd` is NaN below two values.
 - **Each accumulator keeps its values in fields of its own.** Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as `sums.delta` is: an update that assigns it is refused, whether the accumulator was given the value where it is held (`other = resets(sums.delta)`), or its update is told the value or handed the other accumulator at the call. It may read such a value.
-- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update's copy of what it was told, and not the caller's value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for `x[i] = v` and `copy!(x, v)`. A named tuple or a random stream that is handed whole to an update of a state, with `!`, is no copy: `r = (; r..., counter=0)` and `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its field, and a random stream moves with each draw. (A name that a free update assigns is its own.) An accumulator writes a field of the observer only where it was given that field where it is held.
+- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update's copy of what it was told, and not the caller's value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for `x[i] = v` and `copy!(x, v)`. A named tuple or a random stream that is handed whole to an update of a state, with `!`, is no copy: `r = (; r..., counter=0)` and `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its field, and a random stream moves with each draw. The new value has the fields of the named tuple that was told: one with other fields is refused when the method is built. A free update has every name that it assigns to itself, so there an assignment to the name of an argument that holds a named tuple or a random stream is refused: write `copy!(r, q)`, assign the fields, or give the new value a name of its own. An accumulator writes a field of the observer only where it was given that field where it is held.
 - **What is handed whole is no copy.** An update that is handed the phase point `z` or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method's, as every field of `z` is, and where the other accumulator keeps the field as its own. Where the field is one of the observer's own, the text is built and the write arrives. A second name for a record, as an equation `again = kept` gives one, is the same record and no copy, so a write through one name shows through the other.
 
 A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator's name: `averaging.step` is `averaging_step`. This observer tells `dual_averaging` the acceptance probability of each state of a transition, `exp(min(energy_error, 0))`:
@@ -165,7 +165,7 @@ code("test/extensions.jl"; from=r"^@kernel chain_moments", to=r"^end$", limit=12
 - The warm-up does not call the point when it restarts. An observer that begins again there names `restarts` in its header and compares it with the number it saw last.
 - A builder that takes examples refuses an observer that defines this point.
 
-The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps the same fields, also one that no text reads, if it is a real number or an array of them.
+The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps each field that a routine writes, also one that no text reads, if it is a real number or an array of them. A name that an equation of the observer gives, as `doubled = 2 * limit`, is no value of the module: Julia computes it when it is read.
 
 `welford` reads `eye` beside its matrix, so `chain_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
@@ -183,7 +183,7 @@ code("test/extensions.jl"; from=r"^\s*build\(step_size, n_steps; kwargs\.\.\.\) 
 
 The test builds the method with `build(0.125, 3; bindings=(; generalized_leapfrog! = half_step!))`, and its result is that of the standard method at half the step size.
 
-In a routine that is bound so, `next` is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text `next` is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes.
+In a routine that is bound so, `next` is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text `next` is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes. An assignment to the name of an argument, as `step_size = step_size / 2`, changes the routine's own copy, so a routine that then reads the name nowhere is refused when the method is built.
 
 ## Another step-size rule for the warm-up
 
@@ -197,7 +197,7 @@ The chain of `warmuphmc_method` holds its step-size rule as a state. `step_size_
 | the values `step` and `average` | the step size of the next transition, and the one to keep |
 
 ```@eval kernels
-code("test/extensions.jl"; from=r"^@kernel kept_step", to=r"^end$", limit=12)
+code("test/extensions.jl"; from=r"^@kernel kept_step\(", to=r"^end$", limit=12)
 ```
 
 The rule's other inputs are its own. The prototype carries them as `da_<name>`, so the prototype is built with the same rule and with their start:

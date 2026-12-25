@@ -36,7 +36,7 @@ precompile workload, once for each version: 428 CPU seconds on one core and an
 image of 209 MB (strato2, 23 December 2026). A fresh session then loads the
 package in 2.6 s, makes a first NUTS transition 3.1 s later and writes a first
 JAX text of NUTS in 1.9 s. Without the workload these take 1.7 s, 15.8 s and
-69 s.
+69 s. `benchmark/nuts/receipts/precompile-workload` has these runs.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -181,11 +181,28 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
-- **A method named with a final `!` changes the state.** A method without
-  changes nothing and returns its value; it can hold a loop and can be the
-  entry of `compile_state_transition`. Where an argument of it holds a stream
-  or another named tuple, it does not assign that name and writes no field of
-  it: a new value takes a name of its own, as in `mine = (; r..., counter=0)`.
+- **A method named with a final `!` changes the state.** A name that it
+  assigns and that is none of its arguments is a field of the state.
+- **A method without `!` returns its value and changes nothing but a stream
+  that it draws from.** It can hold a loop. The names it assigns are its own,
+  as in a function of Julia: one set for each call, for the whole body. None
+  of them is an input of the state or a name that one of its equations gives:
+  the state's value would stay as it is, so such a definition is refused, in
+  words that name both ways out. A name that only methods with `!` give may
+  be the method's own too, and the state's value of it stays. A read of such
+  a name before its first assignment is refused. So is a method that writes a
+  field of the state, an entry of an argument (`v[1] = x`) or a field of a
+  stream (`rng.counter = 0`), also through a routine it calls, and one that
+  assigns the name of an argument that holds a stream or another named tuple:
+  a new value takes a name of its own, as in `mine = (; r..., counter=0)`. It
+  may draw, `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call
+  of such a method that stands alone as a statement and changes nothing, no
+  stream either, is refused: use what it returns, or give the method a name
+  with `!`. So is one that stands alone while the method assigns a name that
+  the state has.
+- A method without `!` can be the entry of `compile_state_transition`. Its
+  outputs are what it returns and the values that the state has. A name that
+  it assigns and does not return is no output.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is
@@ -194,6 +211,22 @@ and a method's name says what the method does:
   inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
   state as a function, or giving it to `PureKernel`, `invoke_kernel` or
   `bindings`, is refused with this rule.
+- A `begin ... end` among the statements of a body is read as its
+  statements, as in Julia, where a block opens no scope. A method or an
+  equation in one stands in the body, and a method whose body ends in one
+  has the value of the block's last expression. A body that is filled with a
+  quoted block of methods, as in `@eval @kernel name(x) = $BLOCK`, defines a
+  state.
+- A method stands among the statements of the body. One under an `if`, in a
+  `let`, in a loop or behind a macro is not looked for, and the definition
+  is refused with the method and the place. A docstring before a method is
+  allowed, also one written with `@doc`: the method is read without it, and
+  its text is dropped. A body of one statement may define a function for
+  that statement's own use, as a helper that an arm of an `if` calls; a
+  function there that nothing in the statement reads is refused. A
+  `@node(...)` that is the last statement of a body of several statements
+  has the same rule where no method stands among those statements. In a
+  state a function behind `@node` is refused, read or not.
 - Every name that a method calls is defined by the time the method is built:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
@@ -209,10 +242,42 @@ and a method's name says what the method does:
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
-  field, and a random stream moves with each draw. Where the caller's value
-  is to stay, give the new one a name of its own, as in
-  `moved = (; r..., counter=0)`. A name that a free update assigns is its
-  own.
+  field, and a random stream moves with each draw. The new value has the
+  fields of the named tuple that was told: one with other fields is refused
+  when the method is built. Where the caller's value is to stay, give the
+  new one a name of its own, as in `moved = (; r..., counter=0)`. A free
+  update has every name that it assigns to itself, so there an assignment
+  to the name of an argument that holds a named tuple or a random stream is
+  refused: write `copy!(r, q)`, assign the fields, or give the new value a
+  name of its own.
+- `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
+  named tuples of values take the same fields: with other fields the copy is
+  refused when the method is built. Where one of the two is a state, the copy
+  takes the fields that both have: what an equation of `to` gives follows the
+  copy, the other inputs of `to` stay as they are, and a field that `to`
+  lacks is not copied. A state is here a state that the text holds, as in
+  `gate = switched(...)`, a phase point, for which the method is given a
+  kernel, a group that names results of such a kernel, and a named tuple of
+  which the equations of the state give a field. A named tuple that an
+  update makes with `(; ...)` is one of values, and so is a copy of it under
+  another name: a field of it that an equation of a state gave keeps its
+  value where another field is written. A copy of a state, as in
+  `y = copy(x)`, is a state of the update's own: a field of it that has an
+  equation follows a write to the copy's inputs, and `x` stays as it is. An
+  assignment gives a name the whole of the other value, so
+  `to = from` between a state and a value with other fields is refused, in
+  words that name the copy. A name that a free update assigns is its own,
+  as is one that a method without `!` assigns, and takes another named tuple
+  as in Julia: from the line on it stands for the new one, and a read of a
+  field that the new one lacks is refused. Under a condition or in a loop
+  that the run decides it takes the same fields only. So does a name that a
+  method with `!` assigns, which is the state's. A name that holds one value,
+  as what a function returned, takes no named tuple under such a condition.
+  And a name that holds a named tuple takes no one value: give what the
+  function returned a name of its own, and write the fields, as in
+  `t_made = moments_of(x)` and `t = (; mu=t_made.mu, n=t_made.n)`.
+  The fields of what a function of `bindings` returned are known from `hints`
+  alone, and an input that shares the value's name does not say them.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
@@ -423,7 +488,8 @@ loop that is one evaluation more for every outer round (NUTS computes
 `velocity` so at two places). And a method with a loop that no copy sets apart
 is scheduled with copies alone, which computes a pure field at every read
 that finds it current on some paths only (the Riemannian sampler, at twelve
-places, ten of them in loops). The third is rare: where the strict check
+places, ten of them in loops). `test/sampler_programs.jl` holds both counts.
+The third is rare: where the strict check
 reports a computation that the scheduler made on purpose, the scheduler takes
 it back, and if the method cannot be scheduled without it, the program keeps
 that one evaluation in place of a refusal. The check also reports a
@@ -577,13 +643,14 @@ by Enzyme. That was measured for 0.1.7
 A warm transition allocates nothing for arguments of the prepared array types.
 An array of another type, a view for one, is copied on each call, and the
 target is handed the copy. A call with another function than the last allocates
-once, 16 bytes for a closure over one value. The workspace keeps the function
-that it was last handed alive, and two tasks never share a workspace.
+once, 16 bytes for a closure over one value (`test/julia.jl`). The workspace
+keeps the function that it was last handed alive, and two tasks never share a
+workspace.
 
 `specialize_julia_oracle(oracle!)` in the function's place has Julia compile
 the transition for that function, as it did for every function up to 0.1.95.
 Julia can then inline the target, and each new function costs the compilation
-of the transition, 1.12 to 1.22 s for NUTS at 0.1.94.
+of the transition.
 
 [`examples/samplers/nuts.jl`](examples/samplers/nuts.jl) is this first use
 from the method to the result. From 0.1.95 the image of an installed package
@@ -659,12 +726,12 @@ emit it the same way. `resolved_procedure(program, prototypes)` gives the same
 method as ReactiveKernels' structured method form, with every unbound black
 box left as an open call, for ReactiveKernels to cut, batch and print. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
-checks that path. Initialization and warm-up are not emitted yet. From 0.1.38
-(ReactiveKernels 0.1.536), the portable runtime frees each loop iteration's
-dead arrays. Peak memory of one call therefore grows with the tree depth, by
-12 (DynamicHMC) or 8 (BlackJAX) position-length vectors per doubling, and no
-longer with the number of visited leaves. Each leaf still makes 34 to 40
-short-lived allocations.
+checks that path. Initialization and warm-up are not emitted yet. The portable
+runtime frees each loop iteration's dead arrays, so the peak memory of one call
+grows with the tree depth and not with the number of visited leaves. By a probe
+with ReactiveKernels 0.1.536 it grew by 12 (DynamicHMC) or 8 (BlackJAX)
+position-length vectors per doubling, and each leaf made 34 to 40 short-lived
+allocations ([its numbers](benchmark/c_emission/README.md)).
 
 ## Convergence diagnostics and PSIS
 
@@ -750,11 +817,10 @@ effective = kish_effective_size(log_weights, n)
     below the whole number at 55 of the 100 such totals up to 2001, 41 and
     61 among them, and its value is then mostly just below the draw.
     The lower tail is the same in both.
-    The tail ESS is then that of another indicator. By a calculation over
-    many series of normal draws the two lie a few percent apart in the
-    median, and further in single series. Recorded with the library under
-    Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one chain of 41
-    draws; 558 and 540, and 554 and 568, for three chains of 187.
+    The tail ESS is then that of another indicator. Recorded with the
+    library under Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one
+    chain of 41 draws; 558 and 540, and 554 and 568, for three chains of 187
+    (`test/diagnostics_reference_values_more.jl`).
     The difference is that of Julia 1.10. A later `quantile` (Statistics
     1.11.5) takes the position in one rounding, which gives the whole
     number, so the library marks the draw there as this package does; that
@@ -1001,12 +1067,12 @@ exports BRM models with or without centring cells, and `run_fits` runs a
 
 WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
 leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 and
-47 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
+49 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
 stores no rows. It keeps running sums of the leaves picked in the current
 window, restarted at every window end, which picks the same leaves and differs
 from WarmupHMC only when a window picks more or fewer than `recording_target`
-of them. A chain's state then stays O(d): 5.1 MB at d = 3,075 with 128-draw
-trace segments, so the card's memory does not set a batch's lane count.
+of them. A chain's state then stays O(d), so the card's memory does not set a
+batch's lane count.
 `halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
 selects by default.
 
@@ -1076,7 +1142,8 @@ warm-up runs, and 4880 to 5120 bytes more with the block's score (one block
 of two cells, Float64, the first window's six rounds); without a frame the
 same rounds allocated nothing in four of six and 29440 bytes in two. The leaf
 score has gone from 5,248 to 336 bytes since (2 cells, 11 candidates, the
-kernel prepared alone; see the changelog of 0.1.95), so a framed round
+kernel prepared alone; see the changelog of 0.1.95, and
+`test/claims_samplers.jl`, which holds the 336), so a framed round
 allocates far less today than these numbers say.
 `benchmark/centering/round_bytes.jl` measures all three.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
@@ -1300,12 +1367,6 @@ R-hat threshold, and marks the batch complete in one atomic write. A retry
 skips completed batches. `run_fits` does both stages in one call and can
 compute one batch's report while it samples the next.
 
-In a replica-exchange pilot with 10,000 draws per admitted chain and 3,075
-coordinates, the original GPU jobs spent 192 seconds on diagnostics for
-three held-out fits and 42 seconds for one full-data fit. A CPU-only replay
-from those traces took 160 and 37 seconds respectively on one core and
-reproduced all four reports exactly.
-
 `inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as
 the BRM export's `export.json["inputs"]`; study preprocessing and predictive
 policy remain with the consumer. Preparation runs once per fit. Compatible
@@ -1412,11 +1473,8 @@ the last commit, and the resume runs them again. A commit replaces the
 previous checkpoint block, and the sampling commit removes the last one. The
 run commits after a round once the time since the last commit is at least 20
 times what that commit took, so checkpoints take at most about a twentieth of
-the run. The 24-patient Float32 Friberg export (112 coordinates, ring halo)
-holds 0.95 MiB per lane. On 16 lanes, its 15 MiB checkpoint took 0.03 to
-0.04 s to write and commit on gordito's disk, so it commits after every GPU
-round of about 6 s. On a CPU, the resumed
-batch writes the same trace blocks and outcomes as an uninterrupted one. On a
+the run. On a CPU, the resumed batch writes the same trace blocks and
+outcomes as an uninterrupted one. On a
 GPU, the WarmupHMC lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
 round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
@@ -1722,8 +1780,7 @@ WarmupHMC's own on the same Gaussians: where each starts and how far its first
 diagonal metric is from the true variances. The ODE bundle pair exports a
 small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
-and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
-solve returned float64 there and the density failed. Put `python/` (and
+and agree with the Float64 ones. Put `python/` (and
 Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
@@ -1746,11 +1803,11 @@ The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
 use the fleet compute token; GPU runs also require its GPU slot.
 
 The `cdar` case of `test/brm_centering.jl` needs Enzyme's `dogfood` line in the
-resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay). On
-registered Enzyme 0.13.220, BRM's native gradient preparation for a `cdar`
-model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
-written non-atomically")` before any centring kernel runs. The same holds for
-`export_brm_method` on such a model.
+resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay), as
+`test/environment.jl` takes it. On registered Enzyme 0.13.220, BRM's native
+gradient preparation for a `cdar` model raised `ConcurrencyViolationError`
+before any centring kernel ran (November 2026). `export_brm_method` on such a
+model prepares the same gradient.
 
 The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
 and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which

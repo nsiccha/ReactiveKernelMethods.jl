@@ -13,10 +13,10 @@ ReactiveKernels has the same helper.
 _field(::Type{T}, x) where {T} = x isa T ? x : Base.inferencebarrier(convert)(T, x)::T
 
 # The builder is ordinary Julia code that handles values and kernels of as many
-# types as the method has kernels. Compiled once per type, it took a hundred
-# times its own work in a fresh process (snag prepare-julia-re-708d9545), so a
+# types as the method has kernels. Julia would compile it once per type, so a
 # builder function takes such a value as `@nospecialize` and never lets its type
-# into another signature: no closure captures it, no tuple or dictionary key
+# into another signature (`test/builder_specializations.jl`): no closure
+# captures it, no tuple or dictionary key
 # holds it (`_JuliaKey`), and `getfield` reads it. Names are walked as vectors
 # (`_julia_names`), because a tuple's type holds its length. The equations
 # `@kernel` emits hold their kernels as constants, so the functions they call

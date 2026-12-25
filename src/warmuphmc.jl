@@ -843,12 +843,10 @@ that no restart refits it does not. That of the search is a start for
 adaptation: where the search doubles, it is the first step size to fail its
 test. Give 2 or more to adapt.
 
-WarmupHMC did the same up to 0.3.60. There, with such a metric, a limit of 1
-gave only divergent draws in three runs of three, and chains from its default
-start that were kept at the step size of the search were stuck in 8 runs of 12.
-From 0.3.61 it samples at these limits with a step size that passed the test of
-its search, half of the first to fail where the search doubled, and it searches
-again after each restart.
+WarmupHMC did the same up to 0.3.60. From 0.3.61 (its commit `52db9d9`) it
+samples at these limits with a step size that passed the test of its search,
+half of the first to fail where the search doubled, and it searches again after
+each restart.
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the
