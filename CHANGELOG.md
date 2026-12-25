@@ -941,8 +941,8 @@ this file. An entry that breaks something a dependant relies on says
     caller's named tuple stays as it was; told a record in the call, it is
     refused, as before, in the words that it "would name another record".
   - **What to change:** where the caller's value is to stay, give the new one
-    a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number or
-    an array is handed over in a copy, as before.
+    a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number is
+    handed over in a copy, as before. An array is handed over in a copy.
 - **Breaking: such an assignment has to have the fields of the named tuple
   that was told, where the build holds the caller's as one value.**
   `r = (; mu=0.0)` in an update that was told one with `mu` and `n` is
