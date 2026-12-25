@@ -55,8 +55,10 @@ function _python()
 end
 
 # `run_fits` records its packages' versions before it samples, but after the
-# export was written. Asked here, a package that is missing shows at once. The
-# rest of the runner's environment is read from the bundle, which is not there yet.
+# export was written. Asked here, a package that is missing shows at once. Two
+# parts of the runner's environment are read from the bundle, which is not there
+# yet: a model's own packages and its ODE solver. No other part can name a
+# missing package.
 function _check_packages(fits)
     try
         fits._runner_packages()

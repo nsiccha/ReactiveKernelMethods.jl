@@ -9,6 +9,47 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### A fit's diagnostics judge the chain that the quorum left out
+
+- **Breaking: a fit's `diagnostics.status` can read `disagree` or `unchecked`
+  where it read `ok`.** A fit with `min_completed` below its number of chains
+  (3 of 4 by default) ends while a chain still runs. If that chain was in
+  another mode, the kept chains agreed and the status read `ok`. Now the draws
+  of an `unfinished` chain are compared with the kept ones. The status reads
+  `disagree` if they clearly differ and `unchecked` if they neither clearly
+  agree nor clearly disagree, mostly for want of draws. Code that tests
+  `status == "disagree"` has to decide what `unchecked` means for it; code
+  that tests `status == "ok"` needs no change. A fit that keeps every chain
+  reads as before.
+  - New: `diagnostics.left_out` lists every chain that was not kept, with its
+    status, its draws, its own `divergent_percent` and the result of the
+    comparison. The fit's `divergent_percent` counts the kept chains alone, as
+    before.
+  - The README says what each status rests on and what it does not say. A
+    chain that spent only the first tenth of its draws in another mode still
+    counts as agreeing.
+- **Breaking: a fit that an earlier version began is not resumed.**
+  `python/rkm_diagnostics.py`, `python/rkm_trace.py` and `python/rkm_fits.py`
+  change, and a fit's restart identity holds a digest of each of them:
+  `run_fits(..., resume=True)` on an output that an earlier version began is
+  refused with "restart identity mismatch (sources, data, starts, settings,
+  environment or batching)". Finish a running fit before the pin moves, or
+  start it anew. A finished output is refused in the same words; `fit_ledger`
+  and `admitted_draws` still read it.
+- **New: `WarmupHMCGPU` warns when a fit's diagnostics do not read `ok`.**
+  Until now the GPU sampler called from Julia returned the draws and said
+  nothing of the diagnostics. The warning names the reason: the kept chains
+  disagree, the chain that was left out disagrees with them or could not be
+  judged, or there is no R-hat. The whole report is in
+  `fit.execution.diagnostics`, with chains counted from 1. The new keyword
+  `rhat_threshold` sets the R-hat above which the kept chains disagree. Its
+  default is the runner's, 1.02, and short chains can need a looser one.
+- If PythonCall's Python lacks BlackJAX or a package of
+  `python/requirements-fits.txt`, the GPU sampler says so before it writes the
+  export, and names the command that installs them.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
