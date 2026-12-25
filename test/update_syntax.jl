@@ -1910,6 +1910,35 @@ end
     step_after_record!()
     (x, m.n)
 end
+# An update that is given a record and an array of it, and hands the record on before a later step. What is written
+# through the record there is written to the caller's, and the array that the update was given is the one of before.
+const BESIDE_THROUGH = quote
+    two!() = begin
+        x += 1
+        return 2.0
+    end
+    scale_w!(p, c) = begin
+        p.w = c .* p.w
+        return c
+    end
+    total_after!(p, u) = begin
+        scale_w!(p, two!())
+        x = sum(u)
+    end
+    total_after_default!(p, u, c=scale_w!(p, two!())) = begin
+        x = sum(u) + c
+    end
+    in_the_body!() = total_after!(m, m.w)
+    in_a_default!() = total_after_default!(m, m.w)
+end
+@eval @kernel beside_through(m, x) = begin
+    $(BESIDE_THROUGH.args...)
+end
+@eval function julia_beside_through(update, m, x)
+    $(BESIDE_THROUGH.args...)
+    (; in_the_body!, in_a_default!)[update]()
+    (x, m.w)
+end
 # An array before a later step, handed to an update that writes into it. An array is handed to an update in a copy, so
 # the write is not the caller's, with a step beside the name or without one.
 @kernel beside_put(w, n) = begin
@@ -6268,6 +6297,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         s = owned(S.beside_a_record, :step_after_record!, (; m=(; n=1.0), x=0.0), (:x, :m))
         for out in (run!(s), transition!(prepare_julia(s)))
             @test (out.x, out.m.n) == expected
+        end
+    end
+    @testset "a write through a record that is held before a later step counts for an array of the record: $update" for (update, x) in (
+            (:in_the_body!, 3.0), (:in_a_default!, 5.0))
+        @test S.julia_beside_through(update, S.BesideFields(3.0, copy(old), [3.0, 4.0]), 0.0) == (x, [2.0, 4.0])
+        s = owned(S.beside_through, update, (; m=(; n=3.0, w=old, v=[3.0, 4.0]), x=0.0), (:x, :m))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.m.w) == (x, [2.0, 4.0])
         end
     end
     @testset "an array before a later step, handed to an update that writes into it, is refused as without the step" begin
