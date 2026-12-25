@@ -633,6 +633,7 @@ Base.push!(writes::_BesideDraws, slot::Symbol) = (push!(writes.slots, slot); wri
 # - a draw or the call of a routine in an arm that this build leaves out, as that of `if noise ... end` with `noise=false`
 #   in `constants` (`_kernel_may_change!`). What such a call would change is not asked: the arm may name what this build
 #   does not have. Where the build does not know the test, both arms are collected, and each call in them is asked;
+# - a call of an update among the state's inputs that this build was given as `nothing` (`_NoUpdate`);
 # - a call of a function given in `bindings` (`_kernel_calls!`).
 mutable struct _Changes
     any::Bool
@@ -793,7 +794,8 @@ Base.@nospecializeinfer _kernel_expand(s, @nospecialize(f::_GivenMethod), @nospe
     _kernel_expand(f.scope, f.routine, _kernel_handed(s, args), _kernel_handed(s, kws))
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_GivenMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, _kernel_handed(s, args), _kernel_handed(s, kws))
-Base.@nospecializeinfer _kernel_writes!(writes, s, f::_NoUpdate, @nospecialize(args), @nospecialize(kws)) = nothing
+Base.@nospecializeinfer _kernel_writes!(writes, s, f::_NoUpdate, @nospecialize(args), @nospecialize(kws)) =
+    _kernel_may_change!(writes)
 # The arguments of a call of a held state's update, as that state's text takes them, the inputs that a
 # state is given where it is held, and the arguments of a call of an update that a holder gave to the state
 # that makes the call. `s` is the scope of the text that makes the call or holds the state.

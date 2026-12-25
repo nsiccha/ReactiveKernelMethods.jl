@@ -3164,6 +3164,20 @@ end
         y = look()
     end
 end
+# What the call of `told` changes is said by the update that the state is given: with none it changes nothing.
+@kernel hears_of(y, rng; stir! = nothing) = begin
+    told(r) = begin
+        stir!(r)
+        return y
+    end
+    go!() = begin
+        told(rng)
+        y += 1
+    end
+end
+@kernel stirs!(r) = begin
+    coin = rand(r)
+end
 
 # ---- a kernel at every slice of an axis ----------------------------------
 @kernel projection(x, w) = begin
@@ -6947,6 +6961,16 @@ end))
         @testset "$update with noise=$noise" for (update, noise, drawn) in ((:noisy!, true, 1), (:noisy!, false, 0),
                 (:noisy_above!, true, 1), (:noisy_above!, false, 0))
             s = alone(update; noise, outputs=(:y, :rng))
+            for out in (run!(s), transition!(prepare_julia(s)))
+                @test out.y == 2.0
+                @test out.rng == random_stream(3, 2 + drawn)
+            end
+        end
+        # Nor does an update among the state's inputs that is given as `nothing`: with one that draws the call moves the
+        # stream.
+        @testset "an input that is an update, $given" for (given, bindings, drawn) in (("given none", (;), 0),
+                ("given one that draws", (; stir! = S.stirs!), 1))
+            s = compile_state_transition(S.hears_of, :go!, (; y=1.0, rng=random_stream(3, 2)); outputs=(:y, :rng), bindings)
             for out in (run!(s), transition!(prepare_julia(s)))
                 @test out.y == 2.0
                 @test out.rng == random_stream(3, 2 + drawn)

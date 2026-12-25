@@ -199,7 +199,9 @@ built for a count. No refusal of the first five meets a text of PreWarmupHMC.
       text that draws for one value of the constant is refused for none. The
       call of a method in such a part counts too, whatever the method does,
       since the build does not read a part that it leaves out. Where the part
-      is built, the call is asked like any other.
+      is built, the call is asked like any other. The call of an update among
+      the state's inputs counts too where the state is given none, as with
+      `observe! = nothing`.
     - **Built too:** a call of a method that calls a function given in
       `bindings`. It is called each time the line runs, and it may do more than
       return a value. A kernel is pure, also one given in `bindings`, and a
@@ -545,7 +547,7 @@ built for a count. No refusal of the first five meets a text of PreWarmupHMC.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1240 texts in `src`, `ext` and `test`
+    without it, and for each of the 1242 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
