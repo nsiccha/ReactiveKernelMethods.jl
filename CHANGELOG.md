@@ -35,20 +35,39 @@ this file. An entry that breaks something a dependant relies on says
     tuple, got" and its header. It is a method of the state now. Equations
     in a block were read as equations before, where the body had a method.
   - **The value of a method. This is what changes for a text that was
-    built.** A method whose body ended in a block had no result, also where
-    the block's last expression is a value, as `a - k * b` in
-    `gap(k) = $BLOCK`. It now returns the block's last expression where a
-    body without the block returns its last expression. **What to change:**
-    a method that is to return nothing ends in an assignment, or in
-    `return`.
+    built.** A method whose body ended in a block had no result. It now
+    returns the block's last expression where a body without the block
+    returns its last expression. What follows is by reading the source of
+    0.1.96; no such text was run.
+    - **Built before, and read as the method's value now:** the last
+      expression of the block where it is a number, or, in a method without
+      `!`, a name, a read with a dot or the call of an update. It was read
+      as a statement, without a word. An example is `moved() = $BLOCK` with
+      a block of `step!(z)` and `z.position`: it returns `z.position` now.
+      A call that read the value of such a method was refused, "returns no
+      value", so no text that was built read one.
+    - **Refused before, and built now:** a block that ends in arithmetic,
+      as `a - k * b` in `gap(k) = $BLOCK`. Its last expression was read as
+      the call of an update, and the build stopped with "is an ordinary
+      Julia function, which cannot write a field".
+    - **Built before, and refused now:** a method without `!` whose block
+      ends in an `if` with a value at the end of one arm and none at the
+      end of another, "returns a value on some paths only", as for the
+      text without the block.
+    - **What to change:** a method that is to return nothing ends in an
+      assignment, or in `return`.
+    - No text of this package or of PreWarmupHMC has a method whose body
+      ends in a block.
   - A method without `!` whose last `if` has an arm that ends in a block was
-    refused with "returns a value on some paths only". It is read as the
-    text without the block.
+    refused with "returns a value on some paths only" where another arm
+    ends in a value. Where no arm did, the method had no result. It is read
+    as the text without the block.
   - `if c; return a; end` at the end of a block, with statements after the
     block, was read with a mark that the `return` sets. It is read as the
     text without the block is, with those statements as the other arm.
   - No text of this package or of PreWarmupHMC writes a `begin ... end` as
-    a statement. One test text of this package gets blocks there by
+    a statement, or behind `&&` or `||`, where it is the arm of an `if` for
+    the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it as in 0.1.96, and for each of the
     1003 texts in `src`, `ext` and `test` that hold no interpolation.
