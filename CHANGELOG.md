@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1317 texts in `src`, `ext` and `test`
+    without it, and for each of the 1318 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1402 texts under `@kernel` in this repository, with
-1817 methods of states and 235 free updates. Outside the tests these are
+Julia's parser finds 1403 texts under `@kernel` in this repository, with
+1832 methods of states and 235 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -1982,6 +1982,34 @@ text had two results, by whether `hints` named the caller's quantity.
     that gives such an argument a number has a copy of its own, as before.
   - What to change: give `hints` for the quantity that the words name, or
     give the new value a name of its own, as in `mine = (; mu=0.0, n=r.n)`.
+- **Fixed: a line that writes one field of an argument which the call
+  leaves out writes the value that the default names.** With
+
+  ```julia
+  reset!(r=made) = begin
+      r.mu = 0.0
+      out = r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `reset!()` sets `made.mu` to 0.0, as
+  `reset!(made)` does and as in plain Julia. By reading its source, 0.1.96
+  gave the argument a copy where the build knows no fields of `made`: the
+  line wrote the copy, and `made` stayed as it was without a word. With
+  `hints` for `made` the same text wrote `made`.
+  - The same where the update hands the argument to another one, which
+    writes the field.
+  - A line that writes the whole of the argument is no such line. A named
+    tuple is refused there as above, also after a line that writes a field,
+    and `r = 2 * r` for a number changes the copy, as before.
+  - **Breaking: a method without `!` that calls such an update is refused,**
+    as it is with `hints`: "the method `peeks` writes `made`".
+  - **What to make again:** results of a method that leaves out such an
+    argument, where `hints` does not name the value.
+  - No text has the form. Outside the tests Julia's parser finds no update
+    with an argument whose default is a name. In the tests it finds six
+    beside the nine of this section, and two of them write a field: one of a
+    stream and one of a phase point, both of which the build knows.
 - **Breaking: the same line in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's

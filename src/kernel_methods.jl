@@ -505,6 +505,10 @@ struct _Part
     of::Symbol
     type::Any
 end
+# The type of the mark for the whole of a value of which the build knows nothing and that the default of an argument
+# names. An update that is told none has a copy of it under the argument's name, so a write to the whole is its own. A
+# write to a field is one to the value, which has fields then (`_unknown_default`).
+abstract type _Unheld end
 _part_type(@nospecialize(T), field::Symbol) =
     T <: NamedTuple && isconcretetype(T) && field in fieldnames(T) ? fieldtype(T, field) : Any
 _part_type(@nospecialize(T), i::Int) = T <: Tuple && isconcretetype(T) && 1 <= i <= fieldcount(T) ? fieldtype(T, i) : Any
@@ -625,7 +629,7 @@ _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
 _kernel_write!(writes, ::_Built) = nothing
 # A write is through a field of it (`_kernel_field`); whole, it is refused where the statement is built.
 _kernel_write!(writes, ::_KernelWhole) = nothing
-_kernel_write!(writes, x::_Part) = push!(writes, x.of)
+_kernel_write!(writes, x::_Part) = x.type === _Unheld ? writes : push!(writes, x.of)
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
@@ -688,10 +692,12 @@ Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), fo
     for n in _julia_names(f.locals)
         formals[n] = ()
     end
-    # An argument left out stands for no field, unless its default names a named tuple (`_named_default`).
+    # An argument left out stands for no field, unless its default names a named tuple (`_named_default`) or a value of
+    # which the build knows nothing (`_unknown_default`).
     for n in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, n) && continue
         named = _named_default(s, f, formals, n, true)
+        isnothing(named) && (named = _unknown_default(s, f, formals, n, true))
         formals[n] = isnothing(named) ? () : named
     end
     _kernel_enter!(s, f)
@@ -741,7 +747,9 @@ Base.@nospecializeinfer function _default_names(s, @nospecialize(f), formals::Di
     scope = _kernel_subscope(s, formals, nothing)
     x = _kernel_ref(scope, root)
     for field in default.path
-        x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
+        of, x = x, peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
+        # A field of a quantity of which the build knows nothing: what is written there is written to the quantity.
+        x === () && of isa Symbol && (x = _Part(of, Any))
     end
     x
 end
@@ -751,21 +759,27 @@ Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Di
     x isa NamedTuple && return isnothing(_kernel_held(s, x)) ? x : nothing
     x isa Union{Symbol,_Part} && x !== :self && !isnothing(_whole_type(s.source, x; spare=true)) ? x : nothing
 end
-# The quantity among these of which the build knows nothing, for an update of a state that changes it. With `hints` for it
-# a line that gives the argument a named tuple writes it, and without them the argument has a copy. A free update has the
-# names that it assigns to itself in both cases.
-Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol)
+# The quantity among these of which the build knows nothing, for an update, whose name ends in `!`, or `nothing`. Where the
+# update writes a field of it under the argument's name, the argument is that quantity, as where the call gives it. Where
+# it writes none, the argument has a copy, and a line that gives it a named tuple is refused (`_check_told_unknown`):
+# with `hints` for the quantity the same line writes it. A free update has the names that it assigns to itself in both
+# cases. With `peek`, while what an update can write is collected, it is the mark of such a value (`_Unheld`).
+Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
     endswith(String(f.name), '!') && name ∉ f.locals || return nothing
-    x = _default_names(s, f, formals, name, false)
-    x isa Symbol && x !== :self && _declared(s.source, x) && _unknown_value(s.source, x) ? x : nothing
+    x = _default_names(s, f, formals, name, peek)
+    x isa _Part && return isconcretetype(x.type) ? nothing : _Part(x.of, _Unheld)
+    x isa Symbol && x !== :self && _declared(s.source, x) && _unknown_value(s.source, x) || return nothing
+    peek ? _Part(x, _Unheld) : x
 end
 # Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
 # whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
-# more, with parts of a name in the place of `value` that nothing else has.
+# more, with parts of a name in the place of `value` that nothing else has. Of a value of which the build knows nothing,
+# given as its mark (`_Unheld`), only a write to a field counts.
 Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, @nospecialize(value))
     told, writes, own = copy(formals), Set{Symbol}(), Symbol("#told")
-    stand(@nospecialize(x)) = _Part(own, something(_whole_type(s.source, x; spare=true), Any))
+    stand(@nospecialize(x)) = _Part(own, x isa _Part && x.type === _Unheld ? _Unheld :
+        something(_whole_type(s.source, x; spare=true), Any))
     told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
     _formal_writes!(writes, s, f, told, handed)
     own in writes
@@ -876,16 +890,19 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # A method without `!` that assigns the name is given it too, and is refused as with the argument written out
     # (`_check_own_argument`): the name is the method's own, which stands for nothing where its writes are collected
     # (`_formal_writes!`), so `_writes_told` does not see a draw from it.
-    # Where the build knows nothing of what the default names, the update is told it as with the argument written out
-    # (`_check_told_unknown`), also where the example of an input that shares its name had it handed over here.
+    # The same where the build knows nothing of what the default names, and the update writes a field of it. Else the
+    # update is told it as with the argument written out (`_check_told_unknown`), also where the example of an input that
+    # shares its name had it handed over here.
     unknown = Dict{Symbol,Symbol}()
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
-        value = _unknown_default(s, f, formals, name)
+        value = _unknown_default(s, f, formals, name, false)
         isnothing(value) || (unknown[name] = value)
         named = _named_default(s, f, formals, name, true)
         isnothing(named) || !(name in f.assigned || _writes_told(s, f, formals, handed, name, named)) ||
             (formals[name] = _named_default(s, f, formals, name, false))
+        haskey(formals, name) || isnothing(value) || !_writes_told(s, f, formals, handed, name, _Part(value, _Unheld)) ||
+            (formals[name] = value)
     end
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     # What stands behind the prefix is a name of the update's text, for the words of a refusal (`_text_name`).
