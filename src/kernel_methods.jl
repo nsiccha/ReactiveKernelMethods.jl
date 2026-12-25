@@ -1370,7 +1370,21 @@ Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(
     isnothing(outer) && throw(ArgumentError(something(missed,
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument")))
-    throw(ArgumentError("`$name` is an ordinary Julia function, which cannot write a field; assign the value it returns"))
+    throw(ArgumentError(_ordinary_function_text(name)))
+end
+# What to write in place of the statement `name(x)` of an ordinary Julia function. A function whose name ends
+# in `!` writes its argument: `x = name(x)` would write the array that the method was given, and so would
+# `x = name(copy(x))` in ReactiveKernels' reading, which takes the copy as a value of its own. The name
+# without `!` is no advice by itself: `sort` does the work of `sort!` on a copy, `fill` and `rand` do not do
+# that of `fill!` and `rand!`.
+function _ordinary_function_text(name::Symbol)
+    text = "`$name` is an ordinary Julia function, which cannot write a field. Assign the value of a function " *
+        "that returns a new value and leaves its argument as it is"
+    endswith(String(name), "!") || return text
+    text * ": a function of your own that calls `$name` on a copy, as in `g(x) = $name(copy(x))` with " *
+        "`x = g(x)`, or a function of Julia that does the same work on a copy, as `sort` does for `sort!`. " *
+        "The name without `!` is not always that function: `fill(x)` and `rand(x)` do other work than " *
+        "`fill!` and `rand!`. `x = $name(x)` is no such form: it writes the array that the method was given"
 end
 Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize(outer))
     actual = _kernel_ref(s, name)
@@ -2427,7 +2441,8 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     taken = length(results) == 1 ? only(results) : Expr(:tuple,results...)
     definition = Expr(:(=),Expr(:call,f,inputs...),Expr(:block,Expr(:(=),taken,Expr(:call,call...))))
     spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; named...))
-    filled = PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results))
+    # The kernel hands back what `f` returns, and `f` may return the same array at every call.
+    filled = _filled_kernel(PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results)))
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
 

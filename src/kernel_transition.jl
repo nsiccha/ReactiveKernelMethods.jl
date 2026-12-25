@@ -247,8 +247,11 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
     end
     # An `@recipe` declares a second producer of a field. The plan reads the
     # field from a joint result; a read that needs no other part of it can take
-    # the second producer instead (`_choose_producers`).
+    # the second producer instead (`_choose_producers`). A recipe marked
+    # `effectful = true` is no such producer: ReactiveKernels' planner never
+    # chooses one, so the plan above holds none, and neither does this loop.
     for recipe in graph.recipes
+        recipe.effectful && continue
         (length(recipe.outputs) != 1 || any(r -> r === recipe, plan.recipes)) && continue
         v = only(recipe.outputs)
         producer = get(plan.producer, id(v), nothing)
