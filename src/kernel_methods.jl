@@ -291,7 +291,7 @@ mutable struct _BuildFacts
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     extension_fields::Vector{Symbol} # the quantities that hold what the texts of the builder's caller keep (`_extension_fields!`)
-    scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
+    scratch::Dict{Symbol,Vector{Symbol}} # a name that the lowering of an equation made => its slots so far, the last one its own now (`_kernel_scratch!`)
     lengths::Vector{_BankLength}     # the banks declared by a name (`_check_bank_lengths`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
     constants::Dict{Symbol,Any}      # the names of `constants` that give one value => the value (`_known_name`)
@@ -309,7 +309,7 @@ mutable struct _BuildFacts
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
-    Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
+    Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
     Any[], (), nothing, Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Pair{String,Symbol}[])
 
@@ -388,7 +388,7 @@ function _kernel_named(s, n::Symbol)
         return record isa _NamedQuantities ? record.fields : record
     end
     haskey(s.members, n) && return _member_record(s.members[n])
-    _record_get(s.groups, n, n === :__self__ ? :self : n)
+    _record_get(s.groups, n, n === :__self__ ? :self : _scratch_slot(s, n))
 end
 # What a holder reads of a state inside it: its inputs and fields, and the
 # records that its equations and its updates have made so far, as in
@@ -1728,24 +1728,32 @@ function _kr_name_entries!(eqs, x; whole=false)
     Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
 end
 
+# How the name begins that such an equation makes for the whole value; the names on the left follow (`_said_holder`).
+const _WHOLE_VALUE = "#record#"
 # `(; a, b) = pair` among a state's equations is an equation for each name, `a = pair.a` and `b = pair.b`. A value that
 # has no name, as in `(; a, b) = f(x)`, is taken once, under a name that the build makes of the names on the left: the
-# same in every session, and one for each such line, since a state gives a name its value in one equation. With these
-# equations comes that name, in a tuple, or none (`_kernel_scratch!`). `nothing` for every other line. A named tuple that
-# stands on the right as it is written has words of its own (`_kr_assign_leaf`).
+# same in every session, and one for each such line of a state, since a state gives a name its value in one equation.
+# With these equations comes that name, in a tuple, or none (`_kernel_scratch!`). `nothing` for every other line. A named
+# tuple that stands on the right as it is written has words of its own (`_kr_assign_leaf`).
 function _kr_field_equations(lhs, rhs)
     Meta.isexpr(lhs,:tuple,1) && Meta.isexpr(only(lhs.args),:parameters) && !_is_record(rhs) || return nothing
     names = only(lhs.args).args
     !isempty(names) && all(n -> n isa Symbol,names) || throw(ArgumentError(
         "`$lhs = $(_kr_written(rhs))` stands among the equations of a state, where such a line gives names their values: " *
         "write plain names between the `;` and the `)`, as in `(; low, high) = ends`"))
-    whole = _is_dotted_name(rhs) ? rhs : Symbol("#record#",join(names,'#'))
+    whole = _is_dotted_name(rhs) ? rhs : Symbol(_WHOLE_VALUE,join(names,'#'))
     made = whole === rhs ? () : (whole,)
     # A refusal of the equation that takes the value shows the author's line (`_kr_written`).
     table = get(task_local_storage(),_AS_WRITTEN,nothing)
     isnothing(table) || foreach(n -> table[Expr(:(=),n,rhs)] = Expr(:(=),lhs,_kr_written(rhs)),made)
     made, Expr(:block,(Expr(:(=),n,rhs) for n in made)...,
         (Expr(:(=),n,Expr(:.,whole,QuoteNode(n))) for n in names)...)
+end
+
+# How a refusal shows the name `n` of a state or of a phase point: `(; a, b)` where such a line made it.
+function _said_holder(n::Symbol)
+    text = String(n)
+    startswith(text,_WHOLE_VALUE) ? "(; $(replace(chopprefix(text,_WHOLE_VALUE),'#' => ", ")))" : text
 end
 
 # `own` are the names that belong to the anonymous functions and the generators
@@ -2057,11 +2065,19 @@ end
 # stand under such a name, so they are arguments of no scope, unlike the names
 # of a block (`_kernel_temps`). The build keeps the names: a scope that asks of
 # every name a text reads whose it is can tell them from the names of another text.
+#
+# The text has such a name once, and a method can have the text more than once: two held states of one text, or two
+# texts with one left side `(; a, b) = ...` (`_kr_field_equations`). So the name gets a slot of its own each time its
+# equations are built, and stands for that one until it is made again. Nothing but those equations reads it. The slot
+# is kept also where it becomes no quantity, as the stem of the slots of a held state.
 Base.@nospecializeinfer function _kernel_scratch!(s,@nospecialize(names::Tuple))
-    union!(s.source.build.scratch,_julia_names(names))
-    nothing
+    for n in _julia_names(names)
+        slots = get!(() -> Symbol[],s.source.build.scratch,n)
+        push!(slots,_free_slot(s.source,isempty(slots) ? n : Symbol(n,'#',length(slots)+1)))
+    end
 end
-_kernel_is_scratch(s,name::Symbol) = name in s.source.build.scratch
+_kernel_is_scratch(s,name::Symbol) = haskey(s.source.build.scratch,name)
+_scratch_slot(s,name::Symbol) = _kernel_is_scratch(s,name) ? last(s.source.build.scratch[name]) : name
 
 Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(names::Tuple),@nospecialize(callees::Tuple))
     prefix = Symbol("#call_",length(s.source.index)+1,"_")
@@ -2161,9 +2177,9 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
             equations = _kr_block(Expr(:block,Expr(:(=),t,rhs),
                 (Expr(:(=),a,Expr(:ref,t,i)) for (i,a) in enumerate(lhs.args))...),env,line,caller,true)
             return quote
-                $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
-                    QuoteNode((t,)),_src_name(l)))
                 $(_kr_call(:_kernel_scratch!,env,QuoteNode((t,))))
+                $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
+                    Expr(:tuple,_kr_call(:_kernel_ref,env,QuoteNode(t))),_src_name(l)))
                 $equations
             end
         end

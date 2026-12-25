@@ -6062,6 +6062,52 @@ end
         mu = mu + low
     end
 end
+# Two states of that text in one method, and a holder that has three of its lines for values of its own.
+@kernel holds_two_takers(pair, other, x, seen) = begin
+    one = takes_fields(pair, x, seen)
+    two = takes_fields(other, x, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+    end
+end
+@kernel holds_and_takes(pair, other, x, seen, total) = begin
+    (; low, high) = other
+    (; mu, n) = moments_of(low)
+    held = takes_fields(pair, x, seen)
+    (; wide) = keeps_span(x, high)
+    go!() = begin
+        look!(held)
+        total = total + low + 10 * high + 100 * mu + 1000 * n + 10000 * wide
+    end
+end
+# The same with an equation that takes a tuple apart.
+@kernel splits_count(k, seen) = begin
+    half, rest = divrem(k, 2)
+    look!() = begin
+        seen = seen + 10 * half + rest
+    end
+end
+@kernel holds_two_splits(k, n, seen) = begin
+    one = splits_count(k, seen)
+    two = splits_count(n, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+        k = k + 1
+        n = n + 3
+    end
+end
+@kernel holds_and_splits(k, n, seen, total) = begin
+    half, rest = divrem(n, 2)
+    held = splits_count(k, seen)
+    go!() = begin
+        look!(held)
+        total = total + 100 * half + rest
+        k = k + 1
+        n = n + 3
+    end
+end
 # Lines that take a tuple or a named tuple apart with a named tuple among the values. The fields of `s` stand in another
 # order than those of `r`, which the state holds as a record.
 @kernel takes_apart(r, u, v, low, high, rest) = begin
@@ -9922,6 +9968,27 @@ end
     go(x, seen, low, mu) = (look(x, seen)..., low + 1, mu + low + 1)
     @test two_calls(S.holds_takes_fields, :go!, (; pair, x=7.0, seen=0.0, low=30.0, mu=40.0), (:x, :seen, :low, :mu)) ==
         two_plain_calls(go, 7.0, 0.0, 30.0, 40.0)
+    # A method can have one such line more than once: each has the whole value under a name of its own.
+    other = (; high=8.0, low=3.0)
+    look_at((; low, high), x, seen) =
+        (x + 1, seen + low + 10 * x + 100 * (x - low) + 1000 * 2 * high + 10000 * high + 100000 * (x - low))
+    @test look_at(pair, 7.0, 0.0) == look(7.0, 0.0)
+    both(x, seen) = look_at(other, look_at(pair, x, seen)...)
+    @test two_calls(S.holds_two_takers, :go!, (; pair, other, x=7.0, seen=0.0), (:x, :seen)) == two_plain_calls(both, 7.0, 0.0)
+    function beside(x, seen, total)
+        x, seen = look_at(pair, x, seen)
+        (; low, high) = other
+        (x, seen, total + low + 10 * high + 100 * 2 * low + 1000 * low + 10000 * (high - x))
+    end
+    @test two_calls(S.holds_and_takes, :go!, (; pair, other, x=7.0, seen=0.0, total=0.0), (:x, :seen, :total)) ==
+        two_plain_calls(beside, 7.0, 0.0, 0.0)
+    split_count(k, seen) = seen + 10 * div(k, 2) + rem(k, 2)
+    two_splits(k, n, seen) = (k + 1, n + 3, split_count(n, split_count(k, seen)))
+    @test two_calls(S.holds_two_splits, :go!, (; k=7, n=10, seen=0), (:k, :n, :seen)) == two_plain_calls(two_splits, 7, 10, 0) ==
+        ((8, 13, 81), (9, 16, 182))
+    beside_split(k, n, seen, total) = (k + 1, n + 3, split_count(k, seen), total + 100 * div(n, 2) + rem(n, 2))
+    @test two_calls(S.holds_and_splits, :go!, (; k=7, n=10, seen=0, total=0), (:k, :n, :seen, :total)) ==
+        two_plain_calls(beside_split, 7, 10, 0, 0)
     # The names are fields of the state, and the name that the build makes for the whole value is none.
     @test getfield(S.takes_fields, :fields) == (:low, :high, :hi, :width, :mu, :n, :wide)
     @test_throws "`(; low, x[1]) = pair` stands among the equations of a state, where such a line gives names their values: " *
@@ -9948,6 +10015,16 @@ end
         end
     end))
     @test_throws "(; low, high) = no_such_function(x)" compile_state_transition(missing_function, :go!, (; x=1.0); outputs=(:x,))
+    # So does one of the state on the right. A value that the method carries for it needs a name of the text.
+    lacks_an_input = Core.eval(S, :(@kernel takes_of_lacking(x) = begin
+        (; wide) = keeps_span(x)
+        go!() = begin
+            x = wide
+        end
+    end))
+    @test_throws "(; wide) has no value for its input b; pass it, give it a default, or name the state, as in " *
+        "`part = keeps_span(...)`, and carry it as `part_b`. A carried value that no update writes stays what it was at entry." compile_state_transition(
+        lacks_an_input, :go!, (; x=1.0); outputs=(:x,))
 end
 
 @testset "a line that takes a value apart gives a named tuple by the names of its fields" begin

@@ -1090,7 +1090,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem isa Symbol && _check_read_above(s, name, stem, false, inline, Symbol[])
     have = getfield(spec, :have_names)
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
-        throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
+        throw(ArgumentError("$(_said_holder(name)) needs the inputs $(Tuple(have)) of its phase point"))
     actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))
     for (port, value) in zip(filter(n -> !haskey(actual, n), have), args)
         actual[port] = value
@@ -1178,9 +1178,9 @@ value of the name.
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
     ctx = s.source
-    stem = _kernel_ref(s, name)
+    stem, said = _kernel_ref(s, name), _said_holder(name)
     stem isa Symbol && !haskey(s.arguments, name) ||
-        throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+        throw(ArgumentError("$said already names a record or an argument here; give the state another name"))
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
@@ -1189,7 +1189,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     inputs = _julia_names(state.inputs)
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
-        throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
+        throw(ArgumentError("$said takes the inputs $(state.inputs) of its state, each at most once"))
     # The holder itself, given whole as an input, is the holder in the held state's text, as where it hands
     # itself to an update (`_kernel_handed`). It stands in the state's record as the value that carries the
     # holder's scope, and not as the marker `:self`. The record is read in other scopes too, by an update of
@@ -1207,17 +1207,17 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             # `observe! = nothing` where the state is held: the holder repeats the default of the state's header,
             # or names `nothing` where an update is required. `nothing` comes here as a plain name.
             given === :nothing && throw(ArgumentError(isdefined(state.defaults, n) ?
-                "the input $n of $name is an update, and `nothing` is none: $name is given no update by leaving " *
+                "the input $n of $said is an update, and `nothing` is none: $said is given no update by leaving " *
                 "`$n` out" :
-                "$name has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
+                "$said has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
             _given_update(s, given)
         elseif isdefined(state.defaults, n)
             _NoUpdate(n)
         else
-            throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
+            throw(ArgumentError("$said has no update for its input $n; give it one, as in `$n = see!`"))
         end
         update isa Union{_GivenMethod,_NoUpdate} || throw(ArgumentError(
-            "the input $n of $name is an update; give it one by its name, as in `$n = see!`"))
+            "the input $n of $said is an update; give it one by its name, as in `$n = see!`"))
         methods = merge(methods, NamedTuple{(n,)}((update,)))
     end
     filter!(!_names_update, inputs)
@@ -1256,10 +1256,10 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
-        isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`. A carried value " *
-                "that no update writes stays what it was at entry. $_CHANGING_INPUT" :
-            _held_lacks(s, name, state, n)))
+        isdefined(state.defaults, n) || throw(ArgumentError(!isnothing(s.reader) ? _held_lacks(s, said, state, n) :
+            "$said has no value for its input $n; pass it, give it a default, or " * (_kernel_is_scratch(s, name) ?
+                "name the state, as in `part = $(state.name)(...)`, and carry it as `part_$n`" : "carry it as `$slot`") *
+            ". A carried value that no update writes stays what it was at entry. $_CHANGING_INPUT"))
         getfield(state.defaults, n)(scope)
     end
     # A named tuple that the instance carries and writes is held as a record, as at the top.
