@@ -5984,6 +5984,77 @@ end
         out = pair.low.mu + pair.n
     end
 end
+# Lines that the build makes of a part of a statement: with a field that `constants` names, of an arm that is only a
+# name, of the names of a named tuple, and of a `return`. `family` is fixed by `constants`.
+@traceable two_of(x) = (; t=less_of(x), k=x)
+@kernel says_the_statement(x, k0, values, family, part, out) = begin
+    fixed_field!() = begin
+        t = (; mu=2 * x)
+        t = less_of(values[family.scale])
+        out = t.mu
+    end
+    name_in_arm!() = begin
+        t = (; mu=2 * x)
+        made = less_of(x)
+        t = k0 ? less_of(x) : made
+        out = t.mu
+    end
+    name_if_absent!() = begin
+        t = (; mu=2 * x)
+        made = less_of(x)
+        t = isnothing(part) ? made : less_of(x)
+        out = t.mu
+    end
+    fields!() = begin
+        t = (; mu=2 * x)
+        (; t, k) = two_of(x)
+        out = t.mu + k
+    end
+    # Two returns, of which the second gives a named tuple where the first one gives one value, or other fields.
+    late(u) = begin
+        if u > 0
+            return less_of(u)
+        end
+        return (; mu=2 * u)
+    end
+    late!() = begin
+        p = late(x)
+        out = p.mu
+    end
+    apart(u) = begin
+        if u > 0
+            return (; mu=2 * u)
+        end
+        return (; mu=2 * u, n=u)
+    end
+    apart!() = begin
+        p = apart(x)
+        out = p.mu
+    end
+    # What the refusal of `late` advises.
+    late_made(u) = begin
+        if u > 0
+            made = less_of(u)
+            return (; mu=made.mu)
+        end
+        return (; mu=2 * u)
+    end
+    late_made!() = begin
+        p = late_made(x)
+        out = p.mu
+    end
+end
+# A method without `!` that writes entries of a value of its own at a vector of indices.
+@kernel replaces_entries(x, rows, w, out) = begin
+    replaced(u) = begin
+        mine = copy(u)
+        mine[rows] = w
+        return mine
+    end
+    go!() = begin
+        out = replaced(x)
+    end
+end
 # An input is held field by field too, where an update of the state writes one of its fields, as `nudge!` does.
 @kernel puts_one_in_input(x, stats, out) = begin
     nudge!() = begin
@@ -8814,12 +8885,41 @@ end))
         "(; mu=stats_made.mu, n=stats_made.n)") puts_in_input(:replaced!)
     @test_throws one_value("`r = curve(x, rate)` in `number!`", "r", "(:value,)", "r_made",
         "(; value=r_made.value)") puts_results(:number!, :value)
+    # Where the build makes the line of a part of the author's statement, the words say the statement.
+    says(update; x=1.0, constants=(; k0=false, family=(; scale=:low))) = compile_state_transition(S.says_the_statement, update,
+        (; x, values=(; low=3.0, high=4.0), part=nothing, out=0.0); outputs=(:out,), constants)
+    @testset "the words say the author's statement: $update" for (update, words) in (
+            (:fixed_field!, one_value("`t = less_of(values[family.scale])` in `fixed_field!`", "t", "(:mu,)", "t_made",
+                "(; mu=t_made.mu)")),
+            (:name_in_arm!, "the arm `made` of `t = k0 ? less_of(x) : made` in `name_in_arm!` gives one value to `t`, which " *
+                "holds a named tuple with the fields (:mu,). $unknown_there Where `made` is a named tuple with these fields, " *
+                "write `t = (; mu=made.mu)`"),
+            (:name_if_absent!, "the arm `made` of `t = isnothing(part) ? made : less_of(x)` in `name_if_absent!` gives one " *
+                "value to `t`, which holds a named tuple with the fields (:mu,). $unknown_there Where `made` is a named tuple " *
+                "with these fields, write `t = (; mu=made.mu)`"),
+            (:fields!, one_value("`(; t, k) = two_of(x)` in `fields!`", "t", "(:mu,)", "t_made", "(; mu=t_made.mu)")),
+            (:late!, "`return (; mu = 2u)` in `late` gives a named tuple with the fields (:mu,) under a condition or in a " *
+                "loop that the run decides, in a place that holds one value. Which of the two stands there is decided when " *
+                "the method is built. Give the one value a name of its own, as `made`, and where it is a named tuple with " *
+                "these fields, write `(; mu=made.mu)` in its place"),
+            (:apart!, "`return (; mu = 2u, n = u)` in `apart` gives a value with the fields (:mu, :n) under a condition or in " *
+                "a loop that the run decides, in a place that holds one with the fields (:mu,). Which fields the value there " *
+                "has is decided when the method is built. Give that place values with the same fields alone"))
+        said = try
+            says(update)
+            "a method was built"
+        catch err
+            err isa ArgumentError ? err.msg : rethrow()
+        end
+        @test said == words
+    end
     # What the words advise is built, also in an update that a method calls twice. So is the update that begins with the
     # one value, where it runs once, and the call that names its results.
     @testset "the one value has another name than the named tuple: $(first(case))" for case in (
             ("local", puts_one(:made_first!), (-2.0,)), ("twice", puts_one(:made_twice!), (-4.0,)),
             ("by the name that it has", puts_one(:by_its_name!), (-2.0,)),
             ("returned", puts_one(:two_returns_made!), (2.0,)), ("returned, the other", puts_one(:two_returns_made!; x=-1.0), (2.0,)),
+            ("returned first", says(:late_made!), (-2.0,)), ("returned second", says(:late_made!; x=-1.0), (-2.0,)),
             ("a field of a state", puts_in_state(:by_field!), (-2.0,)),
             ("with a dot", puts_one(:made_with_dot!), (-1.0,)), ("first value", puts_one(:result_first!), (-1.0,)),
             ("input", puts_in_input(:made_first!), (2.0, (; mu=2.0, n=1.0))),
@@ -9882,6 +9982,8 @@ end))
             @test_throws "the method `$method` reads `$name` (at own_paths.jl:$(S.own_paths_line(read))), and a path to that " *
                 "read does not assign it. A method without `!` owns every name that it assigns" built(update)
         end
+        # The state's `factor`, which none of these reads, takes the value that its own update gives.
+        @test only(values(run!(owned(S.own_paths, :hold!, entry(0.5), (:factor,))))) == 3.0
         # Built: the build decides the branch, or the name is an argument's. The state's `scale` stays.
         @testset "$update at $y" for (update, y, expected) in ((:size!, 0.5, 4.0), (:cap!, 0.5, 1.5), (:cap!, 5.0, 2.0))
             s = built(update; y)
@@ -10124,6 +10226,10 @@ end))
             S.cube, :planes!, (; T=zeros(2, 2, 2), picked=[1], V=zeros(1, 2, 2)), (:T,))
         @test_throws "point is written with 1 index, which is not its number of axes" run!(owned(S.placed, :place!,
             (; point=[1.0 2.0; 3.0 4.0], entries=[4, 2], values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)))
+        # The same of a value that a method without `!` has to itself, by the name that its text has.
+        entries_of(x, w) = owned(S.replaces_entries, :go!, (; x, rows=[1, 3], w, out=[0.0, 0.0, 0.0]), (:out,))
+        @test_throws "mine at 2 indices takes an array of size (2,); w has size (1,)" entries_of([1.0, 2.0, 3.0], [5.0])
+        @test only(values(run!(entries_of([1.0, 2.0, 3.0], [5.0, 6.0])))) == [5.0, 2.0, 6.0]
     end
 
     python = get(ENV, "RK_JAX_PYTHON", "")
@@ -11495,6 +11601,57 @@ end
     @test startswith(R._no_parts_said(ctx, slot(:kept), Float64), "the method writes a field of `kept`, and `kept` is read whole")
     @test startswith(R._no_parts_said(ctx, slot(:arg_k), Float64), "the method writes a field of the argument `k` of `gap`, and " *
         "the argument `k` of `gap` is read whole")
+    # Each of the places that name a quantity, asked by itself: with a name of a called method, and with a value that has
+    # none in the text.
+    entry = R._ReadSlice{1}(1)
+    s = (; source=(; ctx..., index=Dict(slot(:kept) => 1), quantities=[R.Quantity(slot(:kept), (), entry)], groups=(;),
+            layouts=nothing, types=Dict{Symbol,Any}(slot(:kept) => @NamedTuple{low::Float64}, slot(:value) => Nothing,
+            slot(:arg_k) => Float64)), records=Dict{Symbol,Any}(), constants=(; flag=true), groups=(;), active=Any[])
+    said_of(f, args...) = words(() -> f(args...))
+    @test said_of(R._kernel_item, s, slot(:kept), 1) == "kept[1] is one entry of an array, and only a whole quantity can be " *
+        "named here; assign the entry to a name first"
+    @test startswith(said_of(R._kernel_item, s, slot(:value), 2), "entry 2 of the value of `a - k * b` in `gap` is one entry")
+    @test said_of(R._kernel_item, s, R._Built(nothing), 1) == "`[1]` is read of nothing, a value fixed when the method is " *
+        "built, which has no entries"
+    @test said_of(R._kernel_copy_fields!, ctx, Symbol[], Symbol[], slot(:kept), (; low=slot(:kept_low))) ==
+        "incompatible reactive copy fields: kept and a named tuple with the fields (:low,)"
+    @test said_of(R._kernel_copy_fields!, ctx, Symbol[], Symbol[], (:a, :b), slot(:value)) == "incompatible reactive copy " *
+        "fields: a tuple with 2 entries and the value of `a - k * b` in `gap`"
+    pairs_of = (; ctx..., index=Dict(slot(:kept) => 1, :a => 2, :b => 3))
+    @test said_of(R._record_lanes, pairs_of, [slot(:kept), slot(:kept)], [:a, :b]) == "a record copy writes kept twice"
+    @test said_of(R._project!, s.source, slot(:kept), :far) == "kept has no field far; available fields: (:low,)"
+    @test said_of(R._project!, s.source, slot(:value), :far) == "`.far` is read of the value of `a - k * b` in `gap`, which " *
+        "is `nothing` here; read it under `if !isnothing(...)`, which the build decides"
+    @test said_of(R._project!, s.source, slot(:arg_k), :far) == "no reactive fields declared for the argument `k` of `gap` " *
+        "(accessed .far)"
+    @test said_of(R._kernel_unfixed, s, slot(:kept), R._Built(3)) == "`kept` is 3, fixed when the method is built, and takes " *
+        "a value of the run here; give the value of the run another name"
+    @test startswith(said_of(R._kernel_unfixed, s, slot(:kept), :flag), "`kept` takes a value of the run here, and " *
+        "`constants` gives `flag`, which it stands for here, as true, fixed when the method is built: ")
+    @test said_of(R._source_recipe, s.source, true, slot(:kept), entry, ()) == "duplicate recipe for kept"
+    @test R._capacity_said(ctx, slot(:kept)) == "kept" && R._capacity_said(ctx, 4) == "4"
+    @test R._capacity_said(ctx, R._BankPower(2, slot(:arg_k))) == "2^the argument `k` of `gap`"
+    # A name that comes to stand for another named tuple has a quantity of its own from there on, `#mine_2`, and so has
+    # each field of it. The words are those of the name, as for any other name of the text.
+    anew = R._said_anew!((; s..., source=(; s.source..., build=(; facts.said, facts.starts, default=nothing))),
+        R._anew_name(s, :mine), :mine)
+    R._say_fields!(ctx, (; low=Symbol(anew, :_low), pair=(Symbol(anew, :_pair_1),)), facts.said[anew])
+    @test anew === Symbol("#mine_2") && R._said_name(ctx, anew) == "`mine`"
+    @test R._said_name(ctx, Symbol(anew, :_low)) == "`mine_low`" && R._said_bare(ctx, Symbol(anew, :_pair_1)) == "mine_pair_1"
+    R._say_fields!(ctx, (; low=slot(:value_low), pair=(slot(:value_pair_1),)), facts.said[slot(:value)])
+    @test R._said_name(ctx, slot(:value_low)) == "the field `low` of the value of `a - k * b` in `gap`"
+    @test R._said_name(ctx, slot(:value_pair_1)) == "entry 1 of the field `pair` of the value of `a - k * b` in `gap`"
+    # What the author wrote stands in front of a statement and is none: an argument that the first statement alone reads
+    # is found behind it, so the caller's value is not copied for the call.
+    low = R._lower_method(@__MODULE__, :noisy, [:x, :r], :(begin; return x + rand(r); end); methods=Set{Symbol}())
+    @test any(x -> x isa R._Authored, low[1].args) && R._kr_read_first(low[1], [:x, :r], low[2], ()) == (:x,)
+    # The syntax pass itself shows a draw as the author wrote it.
+    @test words(() -> made(:go!, [:s, :rng], "for v in ordered(randn(rng))\nx = v\nend")) == "a kernel update cannot use the " *
+        "loop `v in ordered(randn(rng))`; loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, " *
+        "`eachrow(X)`, `enumerate(...)` or a vector"
+    @test words(() -> made(:go!, [:s, :rng], "x = [h.(y[:, j] .+ randn(rng)) for j in axes(y, 2)]")) == "a kernel update " *
+        "cannot use the comprehension `[h.(y[:, j] .+ randn(rng)) for j = axes(y, 2)]`; call one kernel in its cell, with its " *
+        "inputs by position, as in `[cell(A[:, j], b) for j in axes(A, 2)]`"
     # Emitted code does not ask these words. Its names are the build's with the start of a call of an update with `!`
     # taken off, and the build's whole for a method without `!`, as before.
     @test R._local_name(Symbol("#gap!_3_arg_k")) === :arg_k && R._julia_identifier(Symbol("#gap!_3_arg_k")) === :arg_k

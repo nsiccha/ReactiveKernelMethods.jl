@@ -604,7 +604,7 @@ end
 # is one of several that a single statement makes (`_kernel_copy_asked`).
 Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(held), more::String="")
     held isa _Built && throw(ArgumentError(
-        "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
+        "$(_said_name(s.source, name)) is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
         "give the value of the run another name" * more))
     held isa Symbol || return held
     fixed = _kernel_fixed_at(s, held)
@@ -612,8 +612,9 @@ Base.@nospecializeinfer function _kernel_unfixed(s, name::Symbol, @nospecialize(
     value = _constant_value(s, held)
     value === _not_built && return held
     throw(ArgumentError(
-        "`$name` takes a value of the run here, and `constants` gives " *
-        (held === name ? "it" : "`$held`, which it stands for here,") * " as $(repr(value)), fixed when the method is built: " *
+        "$(_said_name(s.source, name)) takes a value of the run here, and `constants` gives " *
+        (held === name ? "it" : "$(_said_name(s.source, held)), which it stands for here,") *
+        " as $(repr(value)), fixed when the method is built: " *
         "the build decides by that value, so no update assigns the name. Give the value of the run another name" * more))
 end
 
@@ -818,7 +819,7 @@ function _kernel_target(s, name::Symbol)
         # A field of the state, which held `nothing` in this update only.
         delete!(s.arguments, name)
     else
-        s.arguments[name] = _free_slot(s.source, Symbol("#", name, "_", length(s.source.index) + 1))
+        s.arguments[name] = _said_anew!(s, _free_slot(s.source, _anew_name(s, name)), name)
     end
     slots = _kernel_slots(_kernel_ref(s, name))
     slots isa Symbol && push!(facts.rebound, slots)

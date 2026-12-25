@@ -106,7 +106,7 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     if derived
         name = only(outputs)
         i = s.index[name]
-        isnothing(s.quantities[i].kernel) || throw(ArgumentError("duplicate recipe for $name"))
+        isnothing(s.quantities[i].kernel) || throw(ArgumentError("duplicate recipe for $(_said_bare(s, name))"))
         s.quantities[i] = Quantity(name,deps,kernel)
         return Sequence()
     end
@@ -415,10 +415,11 @@ Base.@nospecializeinfer function _source_write(s, @nospecialize(dest), kernel::_
         _layout_rule!(s, _source_names(s, dest), operands) do layouts
             x, i, v = layouts
             x isa AbstractArray && ndims(x) == rank || throw(ArgumentError(
-                "$array is written with $rank $(rank == 1 ? "index" : "indices"), which is not its number of axes"))
+                "$(_said_bare(s, array)) is written with $rank $(rank == 1 ? "index" : "indices"), which is not its number of axes"))
             expected = ntuple(k -> k == D ? axes(i, 1) : axes(x, k), rank)
             v isa AbstractArray && axes(v) == expected || throw(DimensionMismatch(
-                "$array at $(length(i)) indices takes an array of size $(map(length, expected)); $value has $(v isa AbstractArray ? "size $(size(v))" : "no axes")"))
+                "$(_said_bare(s, array)) at $(length(i)) indices takes an array of size $(map(length, expected)); " *
+                "$(_said_bare(s, value)) has $(v isa AbstractArray ? "size $(size(v))" : "no axes")"))
             x
         end
         ports = [:x, :i, :v]

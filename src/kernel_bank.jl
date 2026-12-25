@@ -22,6 +22,10 @@ struct _BankPower
     base::Int
     exponent::Symbol
 end
+# The number of entries as a refusal says it.
+_capacity_said(ctx, n::Symbol) = _said_bare(ctx, n)
+_capacity_said(ctx, n::_BankPower) = "$(n.base)^$(_said_bare(ctx, n.exponent))"
+_capacity_said(ctx, n) = string(n)
 # An entry in an expression, `2 .* rows[i]`: the bank has no array of its own.
 _kernel_slots(::_KernelBank) = _kernel_nested_entry("an entry of a bank")
 
@@ -399,7 +403,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         # A method that is called at two places declares its bank at both.
         stem.like == like || throw(ArgumentError("the bank $name is declared twice, with different entries"))
         stem.capacity == capacity || throw(ArgumentError(
-            "the bank $name is declared twice, with $(stem.capacity) and with $capacity entries"))
+            "the bank $name is declared twice, with $(_capacity_said(ctx, stem.capacity)) and with " *
+            "$(_capacity_said(ctx, capacity)) entries"))
         return stem
     end
     stem isa Symbol && stem !== :self ||
@@ -414,7 +419,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             "an entry of the bank $name holds numbers and arrays; $(_said_bare(ctx, field)) is $(repr(_known_value(ctx, known))), " *
             "fixed when the method is built, so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
-            "an entry of the bank $name must hold values; $field is computed from other fields, " *
+            "an entry of the bank $name must hold values; $(_said_bare(ctx, field)) is computed from other fields, " *
             "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         slot = _source_slot(ctx, _free_slot(ctx, slot))
         if isnothing(ctx.layouts)
@@ -428,7 +433,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 x, n = args[1], max(Int(n), 1)
                 x isa AbstractArray && return zeros(eltype(typeof(x)), n, size(x)...)
                 x isa Number && isbits(x) || throw(ArgumentError(
-                    "an entry of the bank $name must hold numbers and arrays; $field is a $(typeof(x))"))
+                    "an entry of the bank $name must hold numbers and arrays; $(_said_bare(ctx, field)) is a $(typeof(x))"))
                 zeros(typeof(x), n)
             end
         end
@@ -501,7 +506,7 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
     steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
-            "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
+            "cannot assign an entry of $name to $target: its field $(_said_bare(ctx, to)) is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
     end
     _kernel_returned(ctx, asked, Sequence(steps...))

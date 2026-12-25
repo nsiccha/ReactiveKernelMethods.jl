@@ -532,10 +532,16 @@ Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kern
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
     x isa _Part && return _Part(x.of, _part_type(x.type, i))
-    x isa Union{Tuple,NamedTuple} || throw(ArgumentError(
-        "$x[$i] is one entry of an array, and only a whole quantity can be named here; assign the entry to a name first"))
+    x isa _KernelBank && _kernel_slots(x)
+    x isa _Built && throw(ArgumentError("`[$i]` is read of $(repr(x.value)), a value fixed when the method is built, which has no entries"))
+    x isa Union{Tuple,NamedTuple} || throw(ArgumentError("$(_entry_said(s.source, x, i)) is one entry of an array, and only " *
+        "a whole quantity can be named here; assign the entry to a name first"))
     1 <= i <= nfields(x) || throw(ArgumentError("a record of $(nfields(x)) has no entry $i"))
     getfield(x, i)
+end
+function _entry_said(ctx, @nospecialize(x), i::Int)
+    whole = x isa Symbol ? _said_bare(ctx, x) : "a value"
+    occursin(' ', whole) ? "entry $i of $whole" : "$whole[$i]"
 end
 _kernel_slots(x::Symbol) = x
 _kernel_slots(::_KernelWhole) = throw(ArgumentError(
@@ -549,7 +555,8 @@ _kernel_slots(s, x::_Built) = _built_quantity(s, x.value)
 Base.@nospecializeinfer _kernel_slots(s, @nospecialize(x)) = x isa Union{Tuple,NamedTuple} ?
     Tuple(Any[_kernel_slots(s, getfield(x,i)) for i in 1:nfields(x)]) : _kernel_slots(x)
 
-Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecialize(dest), @nospecialize(src))
+# `ctx` is the build, for the words of a refusal.
+Base.@nospecializeinfer function _kernel_copy_fields!(ctx, outputs, inputs, @nospecialize(dest), @nospecialize(src))
     if dest isa _KernelWhole && src isa _KernelWhole
         # Each of the two was given its holder whole in this field (`_KernelWhole`). That is no value of the run, so a
         # copy of the values leaves each with the holder it has.
@@ -565,18 +572,25 @@ Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecia
         length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
         for k in fields
-            _kernel_copy_fields!(outputs,inputs,getfield(dest,k),getfield(src,k))
+            _kernel_copy_fields!(ctx,outputs,inputs,getfield(dest,k),getfield(src,k))
         end
     elseif dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} && nfields(dest) == nfields(src)
         for i in 1:nfields(dest)
-            _kernel_copy_fields!(outputs,inputs,getfield(dest,i),getfield(src,i))
+            _kernel_copy_fields!(ctx,outputs,inputs,getfield(dest,i),getfield(src,i))
         end
     elseif dest isa Symbol && src isa Symbol
         push!(outputs,dest)
         push!(inputs,src)
     else
-        throw(ArgumentError("incompatible reactive copy fields $dest and $src"))
+        throw(ArgumentError("incompatible reactive copy fields: $(_side_said(ctx, dest)) and $(_side_said(ctx, src))"))
     end
+end
+# One side of a copy, by what the text has for it, and a value of several fields by these.
+Base.@nospecializeinfer function _side_said(ctx, @nospecialize(x))
+    x isa Symbol && return _said_bare(ctx, x)
+    x isa NamedTuple && return "a named tuple with the fields $(fieldnames(typeof(x)))"
+    x isa Tuple && return "a tuple with $(nfields(x)) $(nfields(x) == 1 ? "entry" : "entries")"
+    x isa _KernelWhole ? "a state that was handed whole" : "a value that is no quantity"
 end
 
 Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
@@ -594,7 +608,7 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
     # Two named tuples of values are copied with the same fields, and with no others.
     _check_copied_fields(s, dest, src, said)
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs,inputs,to,from)
+    _kernel_copy_fields!(s.source,outputs,inputs,to,from)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
 end
 
@@ -2588,6 +2602,8 @@ _choice_mark(i::Int) = Expr(:call,Symbol("#choice#"),i)
 function _said_choices!(choices::Vector{String}, @nospecialize(x), bare::Bool)
     x isa Expr || return x
     x.head in (:quote,:inert) && return x
+    # `values[family.scale]`, where the build knows which field that is (`_kr_chosen`).
+    x.head === :kr_at && (x = Expr(:ref,x.args...))
     if x.head === :if && length(x.args) == 3 && !Meta.isexpr(x.args[2],:block) && !Meta.isexpr(x.args[3],:block)
         # An assignment in a part of a choice is written in parentheses.
         part(a, open) = (said = _one_line(_said_choices!(choices,a,open));
@@ -3150,7 +3166,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     if Meta.isexpr(rhs,:kr_record)
         entries = (_kr_call(:Pair,isnothing(k) ? nothing : QuoteNode(k),_kr_member(v,env)) for (k,v) in rhs.args)
         # The left side as the text has it, for the words of a refusal: a dotted target reaches the store as what it names.
-        return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...),string(lhs))
+        words = Meta.isexpr(said,:kr_arm) ? (_said_where(_kr_written(said)),) : ()
+        return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...),string(lhs),words...)
     end
     targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
     given = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
@@ -3182,15 +3199,23 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     records = isempty(items) ?
         _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env)) :
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
-    # The two sides of the line as the text has them, for the words of a refusal.
     :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
-        Expr(:tuple,(_kr_member(v,env) for v in values)...),"",string(lhs),string(rhs))) : $plain)
+        Expr(:tuple,(_kr_member(v,env) for v in values)...),"",_kr_line_words(lhs,rhs,said)...)) : $plain)
+end
+# The words of a refusal for a line between names: its two sides as the text has them, and the whole line where these
+# two do not say it, since the build made the line of a part of the author's statement (`_kr_said`): an arm of a choice,
+# the names of `(; a, b) = r`, an entry that takes one of several results.
+function _kr_line_words(lhs, rhs, said)
+    one(x) = Meta.isexpr(x,:tuple,1) && !_is_record(x) ? only(x.args) : x
+    line = _said_where(_kr_written(said))
+    left, right = string(one(lhs)), _statement_said(_said_written(one(rhs),said))
+    line == "`$left = $right`" ? (left,right) : (left,right,line)
 end
 # `r, c = pair` and `a, (r, c) = p, (s, q)`, where the left side has no value for each of its names beside it. What `pair`
 # is, the build knows: where a named tuple is among the names or the values, each name takes the value that Julia gives
 # it, and a named tuple goes by the names of its fields (`_kernel_apart`). Elsewhere the line is `plain`, the assignment
 # of plain values as it is written, which takes all values of both sides in a row and knows no fields.
-function _kr_apart(plain, lhs, rhs, env)
+function _kr_apart(plain, lhs, rhs, env, said=Expr(:(=),lhs,rhs))
     items = Any[]
     several(x) = Meta.isexpr(x,:tuple) && !_is_record(x)
     function places(t)
@@ -3213,11 +3238,12 @@ function _kr_apart(plain, lhs, rhs, env)
     left, right = places(lhs), value(rhs)
     (isnothing(left) || isnothing(right)) && return plain
     found = gensym(:apart)
-    apart = _kr_call(:_kernel_apart,env,left,right,string(lhs),string(rhs))
+    words = _kr_line_words(lhs,rhs,said)
+    apart = _kr_call(:_kernel_apart,env,left,right,words...)
     for v in items
         apart = :($(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env))) ? $apart : nothing)
     end
-    store = _kr_call(:_kernel_store!,env,_kr_call(:first,found),_kr_call(:last,found),"",string(lhs),string(rhs))
+    store = _kr_call(:_kernel_store!,env,_kr_call(:first,found),_kr_call(:last,found),"",words...)
     :(let $found = $apart
         $(_kr_call(:isnothing,found)) ? $plain : $store
     end)
@@ -3448,7 +3474,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
                 instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
                 isnothing(instance) || return instance
                 assigned = _kr_assign(x.args...,env,line,caller,derived,said)
-                derived ? assigned : _kr_apart(assigned,x.args...,env)
+                derived ? assigned : _kr_apart(assigned,x.args...,env,said)
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
@@ -4368,9 +4394,10 @@ end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,
 # when nothing else mentions it: no later statement, no default and no return.
-# A caller then need not hold its value across the call (`_kernel_expand`).
+# A caller then need not hold its value across the call (`_kernel_expand`). What the author wrote for a statement
+# (`_Authored`) is none.
 function _kr_read_first(body, arguments, returns, defaults)
-    statements = filter(x -> !(x isa LineNumberNode), Meta.isexpr(body,:block) ? body.args : Any[body])
+    statements = filter(x -> !(x isa Union{LineNumberNode,_Authored}), Meta.isexpr(body,:block) ? body.args : Any[body])
     isempty(statements) && return ()
     store = first(statements)
     Meta.isexpr(store,:(=),2) || return ()

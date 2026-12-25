@@ -702,10 +702,44 @@ What each of the last nine of the same list meets is counted in its section.
   field of a record under a name of the method (`r_low`), except in the stop
   of a name without a shape where a line reads the field or a function that
   names its results gives it; and a name that this package made inside the
-  right side of a line that a stop shows. Two kinds of value keep the
-  build's name, `#name_<number>`, which has no method in it: an argument
-  that was `nothing` when the method was built and is assigned, and a name
-  that takes a record with other fields.
+  right side of a line that a stop shows.
+- **Words: more refusals say a quantity as the text has it.** They showed
+  the build's name for a value of a called method, as `#gap_3_kept`, and say
+  `kept`, or the words above for a value that has no name. An author's own
+  name is shown as before. These are the refusals of: a write at a vector of
+  indices whose sizes do not fit; an entry of an array where a whole
+  quantity is named; a copy between two values that do not fit, or that
+  writes one twice; a record that is given to a field with one value or to
+  an input; the read of a field that a value does not have; a write to a
+  name that is fixed when the method is built; a bank that is declared
+  twice, or whose entry holds what it cannot; and a second equation for one
+  name.
+  - A bank that is declared twice with a power as its length showed
+    `ReactiveKernelMethods._BankPower(2, :depth)`, and says `2^depth`.
+  - A copy that does not fit listed the quantities of a named tuple, and
+    says its fields.
+- **Words: a name that comes to stand for another value keeps its name.** An
+  argument that was `nothing` when the method was built and is assigned, and
+  a name that takes a named tuple with other fields, were shown as
+  `#mine_15`. They are `mine`, and a field of the second is `mine_low`. A
+  field of a value that has no name in the text is "the field `low` of the
+  value of `f(x)` in `gap`", where it was `value_low`.
+- **Words: a refusal says the author's statement where the build makes a
+  line of a part of it.** Four forms were left:
+  - with a field that `constants` names, `x = f(values[family.scale])` was
+    shown as `x = f($(Expr(:kr_at, :values, :(family.scale))))`;
+  - of an arm that is only a name, as `y` in `x = c ? f(x) : y`, it showed
+    the line `x = y`, and says "the arm `y` of `x = c ? f(x) : y`";
+  - `(; a, b) = f(x)` was shown as `(a, b) = (record.a, record.b)`. So were
+    lines such as `value = y` for the `y` of `y += step!(x)`, and `result =
+    r` for `return r`;
+  - a draw in the refusal of a loop or of a comprehension was shown as
+    `var"randn(rng)"(rng)`, and is `randn(rng)`.
+- **Words: two `return`s of a method that do not fit.** Where one gives a
+  named tuple and an earlier one a single value, or a named tuple with other
+  fields, under a condition of the run, the words were about a name `result`
+  that the text does not have, and advised a line that assigns it. They show
+  the `return`, and say what to write there.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.
@@ -724,7 +758,11 @@ What each of the last nine of the same list meets is counted in its section.
   those names. For the last three: an own name of a method without `!` that
   is given a transposed vector, a result of two `return`s that is one, and
   the function that finds the equation which does not fit other sizes, asked
-  by itself.
+  by itself. The refusals that were added to these are tested by themselves,
+  with names made by hand, and one of them by a build; each of the four forms
+  of a statement and the two `return`s by the whole message of a refusal; and
+  what the words advise for the `return`s is built. The two places of a bank
+  that name a field of an entry have no test of their own.
 
 ### A function that names one result, and two results that an equation takes by their place
 

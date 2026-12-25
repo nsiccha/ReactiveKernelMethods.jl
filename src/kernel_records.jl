@@ -79,6 +79,41 @@ _said_update(ctx, n::Symbol) = (start = _said_start(ctx, n); isnothing(start) ? 
 _said_bare(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : String(_text_name(ctx, n)))
 _said_name(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : "`$(_text_name(ctx, n))`")
 
+# Whether `name` is one that the syntax pass gave a value of the update that is built, as that of what a method returns:
+# no line of the text has it.
+function _is_made_name(s, name::Symbol)
+    update = _kernel_update(s)
+    !isnothing(update) && _said_local(update.name, update.made, name) !== name
+end
+# A name of an update that comes to stand for another value has a quantity of its own from there on, `#name_12`. A
+# refusal says it, and the fields of a record under it (`_say_fields!`), as the name itself.
+_anew_name(s, name::Symbol) = Symbol("#", name, "_", length(s.source.index) + 1)
+function _said_anew!(s, slot::Symbol, name::Symbol)
+    update = _kernel_update(s)
+    s.source.build.said[slot] = isnothing(update) ? name : _said_local(update.name, update.made, name)
+    slot
+end
+# The words for the quantities of the record `x`, whose name has the words `said`: `kept_low` for the field `low` of
+# `kept`, as the build names the field of a record, and a field of the value where the text has no name for that.
+_say_fields!(ctx, @nospecialize(x), ::Nothing) = nothing
+Base.@nospecializeinfer function _say_fields!(ctx, @nospecialize(x), said::Union{Symbol,String})
+    x isa Symbol && (get!(ctx.build.said, x, said); return)
+    x isa Union{Tuple,NamedTuple} || return
+    for i in 1:nfields(x)
+        k = x isa NamedTuple ? fieldname(typeof(x), i) : i
+        _say_fields!(ctx, getfield(x, i), said isa Symbol ? Symbol(said, :_, k) :
+            x isa NamedTuple ? "the field `$k` of $said" : "entry $k of $said")
+    end
+end
+# A line of an update between names, as a refusal says it: its two sides as the text has them, `right` empty where the
+# line itself makes the named tuple, or `whole`, the words for a line that the front end made of a part of the author's
+# statement (`_kr_line_words`).
+function _line_said(s, left::String, right::String, whole::String="")
+    update = _kernel_update(s)
+    (isempty(whole) ? "`$left = $(isempty(right) ? "..." : right)`" : whole) *
+        (isnothing(update) ? "" : " in `$(update.name)`")
+end
+
 # A name for a quantity that the build makes. It is none that `constants` gives, whatever the spelling: where an
 # equation reads a name of `constants`, the run has that value and no other (`_read_quantity`). Nor is it one that the
 # build knows of a held state or of a copy, which can have no quantity (`_known_origin`).
@@ -185,7 +220,9 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
-    _copied_holders(s, record, place(record, stem), Any[])
+    copied = _copied_holders(s, record, place(record, stem), Any[])
+    _say_fields!(ctx, copied, get(ctx.build.said, stem, nothing))
+    copied
 end
 
 # A state that gave itself whole to a state it holds, `inner = part(__self__)` in the text of the state held as `m`, is
@@ -246,7 +283,7 @@ function _record_lanes(ctx, outputs, inputs)
     pairs = Dict{Symbol,Symbol}()
     for (d, n) in zip(outputs, inputs)
         _declared(ctx, n) && _declared(ctx, d) && d !== n || continue
-        get(pairs, d, n) === n || throw(ArgumentError("a record copy writes $d twice"))
+        get(pairs, d, n) === n || throw(ArgumentError("a record copy writes $(_said_bare(ctx, d)) twice"))
         haskey(pairs, d) || push!(lanes, d => n)
         pairs[d] = n
     end
@@ -285,7 +322,7 @@ Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @no
     # No field of a state that another state holds which the build knows takes a value of the run.
     _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs, inputs, to, from)
+    _kernel_copy_fields!(s.source, outputs, inputs, to, from)
     # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
     _kernel_copy_known!(s, outputs, inputs, 1)
     _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs))
@@ -367,19 +404,25 @@ end
 # (`_check_copied_fields`). Between two named tuples of values the new one gets a name of its own. A name that others
 # hold, and a named tuple that the line makes for a value of the state, are refused before this in words of their own
 # (`_check_other_record`, `_check_fields_given`), and an argument that the call itself made takes any named tuple
-# (`_made_anew`). `left` and `right` are the two sides of the line as the text has them. Where the line itself makes
-# the named tuple, `made`, `right` is empty, and the value is one of values, whatever its fields were read from.
+# (`_made_anew`). `left` and `right` are the two sides of the line as the text has them, and `whole` the words for the
+# line where they do not say it (`_line_said`). Where the line itself makes the named tuple, `made`, `right` is empty,
+# and the value is one of values, whatever its fields were read from.
 Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target), @nospecialize(dest), @nospecialize(value),
-        left::String, right::String, made::Bool)
+        left::String, right::String, whole::String, made::Bool)
     dest isa NamedTuple && value isa NamedTuple || return
     apart = _fields_apart(s.source, dest, value)
     isnothing(apart) && return
     path, held, given = apart
     isempty(left) && target isa _Name && (left = String(target.name))
     isempty(left) && (left = "...")
-    update = _kernel_update(s)
-    line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    line = _line_said(s, left, right, whole)
     there = "`" * join(Any[left; path], ".") * "`"
+    inside = isempty(path) ? "" : " in `" * join(path, ".") * "`"
+    # What two `return`s of a method give, one of them under a condition of the run (`_own_anew`): no line has the name.
+    target isa _Name && _is_made_name(s, target.name) && throw(ArgumentError("$line gives a value with the fields " *
+        "$given$inside under a condition or in a loop that the run decides, in a place that holds one with the fields " *
+        "$held$inside. Which fields the value there has is decided when the method is built. Give that place values with " *
+        "the same fields alone"))
     if _holds_state(s, dest) || !made && _holds_state(s, value)
         # The words name a copy only in a form that a test builds: between two names, or from a name of its own.
         name(x) = !isempty(x) && all(c -> isletter(c) || isdigit(c) || c == '_', x)
@@ -390,7 +433,6 @@ Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target)
         throw(ArgumentError("$line is between a state and a value with other fields: $there has the fields $held and " *
             "$other has $given. An assignment gives a name the whole of the other value.$advice"))
     end
-    inside = isempty(path) ? "" : " in `" * join(path, ".") * "`"
     # A name that the update owns comes here under a condition or in a loop of the run alone (`_own_anew`).
     target isa _Name && _own_name(s, target.name) && throw(ArgumentError("$line gives `$left` a named tuple with the " *
         "fields $given$inside under a condition or in a loop that the run decides, and $there holds a named tuple with " *
@@ -410,23 +452,28 @@ end
 # refused with the others, since nothing here knows what comes after the line: a stopgap, until the name keeps what it
 # held where the run does not take the line. Not met: a first value under a condition, where the name stands for
 # nothing before the line; and a name that holds a record, whose fields are written where the run takes the line. For
-# an argument that the call itself made the same is refused before this, in words of its own (`_made_anew`). `left` and
-# `right` are the two sides of the line as the text has them, `right` empty where the line itself makes the named
-# tuple.
+# an argument that the call itself made the same is refused before this, in words of its own (`_made_anew`). `left`,
+# `right` and `whole` are as in `_check_assigned_fields`.
 Base.@nospecializeinfer function _check_tuple_under_condition(s, name::Symbol, dest::Symbol, @nospecialize(value),
-        left::String, right::String)
+        left::String, right::String, whole::String)
     value isa NamedTuple || return
     facts = s.source.build
     facts.depth > facts.frame.floor || return
     isempty(left) && (left = String(name))
-    update = _kernel_update(s)
-    line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    line = _line_said(s, left, right, whole)
     # The one value takes another name, and the name named tuples alone. That is built wherever the value is given: before
     # the condition, inside a loop, in an arm, and in an update that is built once for each of its calls. The name itself
     # cannot take the named tuple first: inside a loop that line would be refused here as well. The line reads every
     # field of the value, so it is not advised where the build knows that these are others.
     held, fields = _whole_type(s.source, dest), fieldnames(typeof(value))
-    advice = if isnothing(held) || issetequal(fieldnames(held), fields)
+    same = isnothing(held) || issetequal(fieldnames(held), fields)
+    # What two `return`s of a method give: no line of the text has the name, so none can give it another.
+    _is_made_name(s, name) && throw(ArgumentError("$line gives a named tuple with the fields $fields under a condition or " *
+        "in a loop that the run decides, in a place that holds one value. Which of the two stands there is decided when " *
+        "the method is built. " * (same ? "Give the one value a name of its own, as `made`, and where it is a named tuple " *
+        "with these fields, write `(; $(join(("$k=made.$k" for k in fields), ", ")))` in its place" :
+        "Give that place named tuples with the same fields alone")))
+    advice = if same
         "Let `$name` hold named tuples alone: give the one value another name, as `$(name)_made`, and write `$name = (; " *
             "$(join(("$k=$(name)_made.$k" for k in fields), ", ")))`. Or give the new value a name of its own"
     else
@@ -743,8 +790,7 @@ end
 Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @nospecialize(dest), @nospecialize(value), said::String)
     value isa NamedTuple || return
     ctx = s.source
-    update = _kernel_update(s)
-    line = "`$said = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    line = _line_said(s, said, "")
     # Whether the fields of the value itself are asked, and not only those of a named tuple inside it.
     whole = true
     if target isa _Name
@@ -795,8 +841,10 @@ end
 
 # The names of a left side and their values, one beside the other, for a line that takes a value apart (`_kr_apart`):
 # Julia goes by the order of the entries, and a named tuple that a name takes keeps its fields. `nothing` where neither a
-# name nor a value is a named tuple. `left` and `right` are the two sides as the text has them.
-Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize(value), left::String, right::String)
+# name nor a value is a named tuple. `left` and `right` are the two sides as the text has them, and `line` the words for
+# the line where these two do not say it.
+Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize(value), left::String, right::String,
+        line::String="")
     targets, values = Any[], Any[]
     _beside!(targets, values, places, value, nothing)
     records = any(_holds_record, values)
@@ -807,9 +855,9 @@ Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize
     empty!(targets)
     empty!(values)
     _beside!(targets, values, places, value, s) || throw(ArgumentError(
-        "`$left = $right` takes a value apart, and a named tuple is among the names or the values. The build does not find " *
-        "one value for each name there: the two sides differ in their number of entries, or one value of the run holds " *
-        "them all. Write a line for each name"))
+        "$(isempty(line) ? "`$left = $right`" : line) takes a value apart, and a named tuple is among the names or the " *
+        "values. The build does not find one value for each name there: the two sides differ in their number of entries, " *
+        "or one value of the run holds them all. Write a line for each name"))
     Tuple(targets), Tuple(values)
 end
 # Whether every name of `place` has its value. With a scope `s`, a quantity that holds a named tuple as one value is
@@ -840,9 +888,9 @@ end
 # Not met: a first value, for which there is no quantity yet, unless an equation of the state reads the name and has made
 # its quantity when the state was set up; an input that the state was given (`_check_other_record`); a name of a method
 # without `!`, which owns it; and a state that no other holds, whose method returns what the name stands for
-# (`_kernel_bodies`). `left`, `right` and `made` are as in `_check_assigned_fields`.
+# (`_kernel_bodies`). `left`, `right`, `whole` and `made` are as in `_check_assigned_fields`.
 Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbol, @nospecialize(value), left::String,
-        right::String, made::Bool)
+        right::String, whole::String, made::Bool)
     name, ctx = target.name, s.source
     value isa NamedTuple && !haskey(s.arguments, name) && _declared(ctx, dest) || return
     member = _held_here(s)
@@ -851,12 +899,11 @@ Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbo
     if !isnothing(_whole_type(ctx, dest))
         # The same words as where the build holds the value as a record.
         held = _parts!(ctx, dest)
-        _check_assigned_fields(s, target, held, value, left, right, made)
+        _check_assigned_fields(s, target, held, value, left, right, whole, made)
         fixed = _fixed_apart(held, value)
     end
     isempty(left) && (left = String(name))
-    update = _kernel_update(s)
-    line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    line = _line_said(s, left, right, whole)
     isempty(fixed) || throw(ArgumentError("$line gives `$name` a named tuple in which " *
         "$(join(("`$f`" for f in fixed), ", ")) $(length(fixed) == 1 ? "is" : "are") fixed when the method is built. The " *
         "state that holds this one reads `$name` as a value of the run, and would read the old one. Give the new value a " *
@@ -890,7 +937,7 @@ Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTup
     unknown = "The build does not know the fields of that value, so it cannot write them there."
     taken(x) = "(; " * join(("$f=$x.$f" for f in fields), ", ") * ")"
     # A name of the syntax pass, as that of what a method returns, is none of the author's, and has no line to write.
-    if !isnothing(update) && _said_local(update.name, update.made, Symbol(name)) !== Symbol(name)
+    if _is_made_name(s, Symbol(name))
         advice = named ? "Where `$value` is a named tuple with these fields, write `$(taken(value))` in its place" :
             "Give the value a name of its own, as `made = $value`, and where it is a named tuple with these fields, " *
             "write `$(taken("made"))` in its place"
@@ -905,9 +952,10 @@ end
 
 # Assign records and ordinary values together, from the values held before. `said` is the left side as the text has
 # it where the line itself makes the named tuple (`_kernel_literal!`), and empty for every other store. `left` and
-# `right` are the two sides of a line between names as the text has them, for the words of a refusal.
+# `right` are the two sides of a line between names as the text has them, for the words of a refusal, and `line` the
+# words for the whole line where these two do not say it (`_kr_line_words`).
 Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple), @nospecialize(values::Tuple), said::String="",
-        left::String="", right::String="")
+        left::String="", right::String="", line::String="")
     nfields(targets) == nfields(values) ||
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
     outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
@@ -961,32 +1009,33 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # the line (`_kernel_unread`): they speak here as they do for other fields (`_made_anew`).
                 waits = get(facts.frame.ofcall, target.name, nothing)
                 isnothing(waits) || throw(ArgumentError(waits))
-                dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
+                dest = _said_anew!(s, _anew_name(s, target.name), target.name)
             elseif target isa _Name && _made_anew(s, target.name, dest, value)
                 # An argument that the call itself made takes any named tuple: its name stands for another record
                 # from here on.
-                dest isa Symbol || (dest = Symbol("#", target.name, "_", length(s.source.index) + 1))
+                dest isa Symbol || (dest = _said_anew!(s, _anew_name(s, target.name), target.name))
             elseif target isa _Name && _own_anew(s, target.name, dest, value, !isempty(said))
                 # A name that the update owns takes any named tuple, as in Julia: it stands for another record from
                 # here on.
                 before = dest
-                dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
+                dest = _said_anew!(s, _anew_name(s, target.name), target.name)
             end
             if dest isa Symbol
                 target isa _Name && dest !== :self ||
-                    throw(ArgumentError("cannot store a record in the field $dest, which holds one value"))
+                    throw(ArgumentError("cannot store a record in the field $(_said_bare(s.source, dest)), which holds one value"))
                 # The state's equations read an input as it was declared.
                 dest in s.source.entries && throw(ArgumentError(
-                    "cannot assign a record to the input $dest here; assign its fields, or a named tuple `(; ...)`"))
+                    "cannot assign a record to the input $(_said_bare(s.source, dest)) here; assign its fields, or a named " *
+                    "tuple `(; ...)`"))
                 # Nor does the name of an argument stand for one of the update's own where the caller's may be a named
                 # tuple that the build knows no fields of.
                 _check_told_unknown(s, target.name, value)
                 # Nor does a value of a held state that the state which holds it reads.
                 of = !isempty(said) ? said : one ? left : ""
                 from = isempty(said) && one ? right : ""
-                _check_held_value(s, target, dest, value, of, from, !isempty(said))
+                _check_held_value(s, target, dest, value, of, from, line, !isempty(said))
                 # Nor does a name that holds one value come to stand for a named tuple under a condition of the run.
-                had && _check_tuple_under_condition(s, target.name, dest, value, of, from)
+                had && _check_tuple_under_condition(s, target.name, dest, value, of, from, line)
                 written = !isempty(said) && !isnothing(_kernel_update(s))
                 marked = written || value in s.source.build.tuples
                 # A named tuple that an update writes with `(; ...)` takes no equation of the fields it was made of.
@@ -1007,19 +1056,17 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # (`_check_dropped_field`).
                 if !isnothing(before)
                     wrote = !isempty(said) ? said : one && !isempty(left) ? left : String(target.name)
-                    given = isempty(said) && one && !isempty(right) ? right : "..."
-                    update = _kernel_update(s)
                     s.source.build.dropped[dest] = (target.name,
-                        "`$wrote = $given`" * (isnothing(update) ? "" : " in `$(update.name)`"), fieldnames(typeof(before)))
+                        _line_said(s, wrote, isempty(said) && one ? right : "", line), fieldnames(typeof(before)))
                 end
             end
             # A record that was there before the line takes the same fields, and no others.
             fresh || _check_assigned_fields(s, target, dest, value, !isempty(said) ? said : one ? left : "",
-                isempty(said) && one ? right : "", !isempty(said))
+                isempty(said) && one ? right : "", line, !isempty(said))
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)
             paired = length(inputs)
-            _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, value), _kernel_paired(s, value, dest))
+            _kernel_copy_fields!(s.source, outputs, inputs, _kernel_paired(s, dest, value), _kernel_paired(s, value, dest))
             # A field of the record whose value the build knows gives that value, as in `copy!`.
             _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self
@@ -1032,8 +1079,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             # The right side is a name for that value only where the line has one name on each side. In
             # `r, rest = (u, v), w` the build knows that the value for `r` is a tuple, and no name for it would help.
             dest isa NamedTuple && target isa _Name && value isa Symbol && value !== :self && !isempty(left) &&
-                throw(ArgumentError(_one_value_said(s, dest, "`$left = $right`", right, String(target.name),
-                    one && Base.isidentifier(right))))
+                throw(ArgumentError(_one_value_said(s, dest, isempty(line) ? "`$left = $right`" : line, right,
+                    String(target.name), one && Base.isidentifier(right))))
             throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
         end
     end
@@ -1044,8 +1091,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, forced))
 end
 
-# `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are. `said` is the left side of the line.
-Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple), said::String="")
+# `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are. `said` is the left side of the line,
+# and `line` the words for the whole of it where the author wrote no such left side, as in `return (; a, b=x)`.
+Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple), said::String="", line::String="")
     names, values = Symbol[], Any[]
     for i in 1:nfields(entries)
         entry = getfield(entries, i)
@@ -1059,7 +1107,7 @@ Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entri
             _set_field!(names, values, name, value)
         end
     end
-    _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),), said)
+    _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),), said, "", "", line)
 end
 function _set_field!(names, values, name, @nospecialize(value))
     i = findfirst(==(name), names)
@@ -1080,11 +1128,12 @@ function _project!(ctx, x::Symbol, field::Symbol)
     get!(ctx.projections, x => field) do
         T = _type_so_far(ctx, x; spare=false)
         T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
-            "$x has no field $field; available fields: $(fieldnames(T))"))
+            "$(_said_bare(ctx, x)) has no field $field; available fields: $(fieldnames(T))"))
         T === Nothing && throw(ArgumentError(
-            "`.$field` is read of `$x`, which is `nothing` here; read it under `if !isnothing($x)`, which the build decides"))
+            "`.$field` is read of $(_said_name(ctx, x)), which is `nothing` here; read it under " *
+            "`if !isnothing($(_plain_name(_text_name(ctx, x)) ? _text_name(ctx, x) : "..."))`, which the build decides"))
         isconcretetype(T) && !(T <: NamedTuple) &&
-            throw(ArgumentError("no reactive fields declared for $x (accessed .$field)"))
+            throw(ArgumentError("no reactive fields declared for $(_said_bare(ctx, x)) (accessed .$field)"))
         _source_slot(ctx, x)
         name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, field)))
         value = Expr(:., :x, QuoteNode(field))
