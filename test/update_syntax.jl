@@ -2836,9 +2836,12 @@ end
         add!(gate)
     end
 end
-# A state with an equation: `twice` follows `x`, and `scale` is another input.
+# A state with an equation: `twice` follows `x`, and `scale` is another input. A text without a method is no state.
 @kernel doubles_scaled(x, scale) = begin
     twice = 2 * scale * x
+    grow!() = begin
+        x += 1
+    end
 end
 # A copy between a state and a named tuple with fewer fields takes the fields that both have.
 @kernel holds_scaled(a, k, out) = begin
