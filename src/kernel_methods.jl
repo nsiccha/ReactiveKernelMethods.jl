@@ -856,8 +856,8 @@ Base.@nospecializeinfer function _hands_unknown!(s, @nospecialize(f), formals::D
     how in (:copied, :drawn) || return how === :field
     # A copy onto a part of it can be one onto an array, so it is asked again with the fields.
     _ask_fields!(s.source, slot) && return _writes_told(s, f, formals, handed, name, slot)
-    # Nobody else holds what the call itself made.
-    how === :drawn || isnothing(s.source.layouts) || _made_by_call(s.source.build.frame, slot) ||
+    # Nobody else holds what the call itself made, but for a default that names the argument which was given it.
+    how === :drawn || isnothing(s.source.layouts) || haskey(formals, name) && _made_by_call(s.source.build.frame, slot) ||
         push!(s.source.layouts.copied, (slot, f.name, name))
     false
 end
@@ -976,7 +976,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # What stands behind the prefix is a name of the update's text, for the words of a refusal (`_text_name`).
     push!(s.source.build.starts, String(prefix) => f.name)
     for (name, value) in unknown
-        haskey(formals, name) || _keep_unsure!(s, Symbol(prefix, name), value)
+        haskey(formals, name) || _keep_unsure!(s, Symbol(prefix, name), value, true)
     end
     prelude = MethodInstruction[]
     # Passing a structured receiver preserves its reactive fields. For every
@@ -1083,11 +1083,25 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     built
 end
 # Notes that `held` is the copy that an update has of the caller's `slot`, of which the build knows nothing at the call
-# (`_check_unsure`). Nobody else holds what the call itself made.
-function _keep_unsure!(s, held::Symbol, slot::Symbol)
+# (`_check_unsure`, `_check_unsure_draw`). Nobody else holds what the call itself made, but for a `default` that names the
+# argument which was given it: the update has two names for the value then.
+function _keep_unsure!(s, held::Symbol, slot::Symbol, default::Bool=false)
     layouts = s.source.layouts
-    isnothing(layouts) || _made_by_call(s.source.build.frame, slot) ||
+    isnothing(layouts) || !default && _made_by_call(s.source.build.frame, slot) ||
         (layouts.unsure[held] = get(layouts.unsure, slot, slot))
+    nothing
+end
+# The same for a default that names a named tuple which the build holds field by field (`_named_default`). Where the
+# routine writes no field of it, as far as the build knows them at the call (`_writes_told`), the argument has a copy of
+# each: `held` are the copies, and `named` is what the default names.
+Base.@nospecializeinfer function _keep_unsure_fields!(s, @nospecialize(held), @nospecialize(named))
+    if held isa Symbol && named isa Symbol
+        _unknown_value(s.source, named) && _keep_unsure!(s, held, named, true)
+    elseif held isa Union{NamedTuple,Tuple} && named isa Union{NamedTuple,Tuple}
+        for i in 1:min(nfields(held), nfields(named))
+            _keep_unsure_fields!(s, getfield(held, i), getfield(named, i))
+        end
+    end
     nothing
 end
 # A method of a state without `!` changes nothing but the streams that it draws from, and that is checked by
@@ -1286,6 +1300,8 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             scope.arguments[name] = Symbol(prefix, name)
             s.source.build.said[Symbol(prefix, name)] = _said_argument(f.name, name)
             push!(prelude, getfield(f.defaults, name)(scope))
+            named = _named_default(s, f, formals, name, false)
+            named isa NamedTuple && _keep_unsure_fields!(s, _kernel_ref(scope, name), named)
         end
     finally
         facts.default = around

@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1349 texts in `src`, `ext` and `test`
+    without it, and for each of the 1351 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1434 texts under `@kernel` in this repository, with
-1944 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1436 texts under `@kernel` in this repository, with
+1954 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2014,7 +2014,7 @@ text had two results, by whether `hints` named the caller's quantity.
     argument, where `hints` does not name the value.
   - No text has the form. Outside the tests Julia's parser finds no update
     with an argument whose default is a name. In the tests it finds six
-    beside the 26 of this section, and two of them write a field: one of a
+    beside the 31 of this section, and two of them write a field: one of a
     stream and one of a phase point, both of which the build knows.
 - **Fixed: an update keeps what it was told where it writes the value by
   another name.** With `made.mu = 0.0` and `out = a.mu` in `keeps!(a)`, and
@@ -2052,6 +2052,17 @@ text had two results, by whether `hints` named the caller's quantity.
     not know the fields of `made` where the update was called, so the caller's
     stream would stay where it is. Say which fields `made` has with `hints`".
     With `hints` for `made` it is built.
+  - The same for a field of a named tuple that a default names. With
+    `x += randn(p.rng)` in `kick!(; p=pair)` and `pair = (; rng=made, n)` the
+    draw moves `pair.rng` where the equation of `made` says its fields. Where
+    only a later line of the text says them, the draw is refused, with
+    `pair_rng` for the field, the name by which `hints` takes it. By reading
+    its source, 0.1.96 moved a copy in both, and `pair.rng` stayed where it
+    was without a word.
+  - A default can name another argument, as in `kick!(q; r=q)`. `r` and `q` are
+    two names of one value then, also where the call made the value, as in
+    `kick!(copy(made))`. So a draw from a copy is refused there too, and
+    `copy!(r, other)` as in the next entry.
   - An arm that the build leaves out can draw from an argument that holds a
     number. The update has a copy of the number, as before.
   - No text has the form. Outside the tests Julia's parser finds 11 draws from
