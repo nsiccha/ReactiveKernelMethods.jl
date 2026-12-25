@@ -124,16 +124,14 @@ Base.@nospecializeinfer function _check_chain_types(keyword, @nospecialize(spec)
 end
 
 # A caller of the warm-up `builder` gives its target by one of two keywords, and with a log density the backend that
-# differentiates it.
+# differentiates it. `_BACKEND_LOADED` is the text of `src/warmuphmc.jl` that every such message of the warm-ups has.
 Base.@nospecializeinfer function _check_target_given(builder, @nospecialize(value_and_gradient),
         @nospecialize(logdensity), @nospecialize(ad_backend))
     isnothing(value_and_gradient) == isnothing(logdensity) && throw(ArgumentError(
         "give `$builder` its target as `value_and_gradient` or as `logdensity`, " *
         (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
     isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
-        "name the backend that differentiates `logdensity`, as in `ad_backend=AutoEnzyme()` after " *
-        "`using DifferentiationInterface, Enzyme` " *
-        "(a DifferentiationInterface backend)"))
+        "name the backend that differentiates `logdensity`, $_BACKEND_LOADED (a DifferentiationInterface backend)"))
 end
 # The target as a chain of `prototype` calls it, from either keyword. `to_model` is the map of a centring frame.
 Base.@nospecializeinfer function _chain_target(@nospecialize(value_and_gradient), @nospecialize(logdensity),
