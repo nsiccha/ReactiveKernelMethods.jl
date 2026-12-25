@@ -3773,6 +3773,89 @@ _python(::Nothing) = "None"
 _python_output(x) = _python(x)
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
+# ---- An argument of a kernel's call that is no name --------------------------
+#
+# A kernel of the module with one result is called in an update, and its argument is an expression, as in
+# `total = shares_of(2 .* x)`. Such a statement stays one equation of ReactiveKernels (`_kernel_calls_named`), and
+# ReactiveKernels gives every argument that is no name a recipe of its own before it puts the kernel's equations
+# in the place of the call (`_kernel_constructed_endpoint` in its `src/authoring.jl`).
+#
+# The kernels are in a module of their own, with a function that counts its calls. The texts that call them are
+# defined one by one, and what a definition throws is kept for the test below: a text that is refused where it is
+# defined costs its own assertions and not this file.
+module KernelArguments
+using ReactiveKernelMethods: @kernel
+using LinearAlgebra
+const TALLY = Ref(0)
+tallied(x) = (TALLY[] += 1; 3 * x)
+# Each of the two reads its argument twice.
+@kernel shares_of(v) = begin
+    whole = sum(v)
+    shares = v ./ whole
+end
+@kernel more_than_square(v) = begin
+    both = v * v + v
+end
+# An equation that has a number for a transposed vector and a vector, and one that the build has no shape for.
+@kernel weighs(r, y) = begin
+    weight = r * y
+end
+@kernel orders(r) = begin
+    ordered = sort(r)
+end
+end
+argument_text(text::Expr) = try
+    Core.eval(KernelArguments, text)
+    "defined"
+catch err
+    sprint(showerror, err)
+end
+const ARGUMENT_TEXTS = (;
+    # The argument is an expression. Beside it the two lines that name the argument first.
+    alone=argument_text(:(@kernel alone(x) = begin
+        go!() = begin
+            total = shares_of(2 .* x)
+        end
+    end)),
+    named=argument_text(:(@kernel named(x) = begin
+        go!() = begin
+            doubled = 2 .* x
+            total = shares_of(doubled)
+        end
+    end)),
+    # The call stands inside an expression, and its argument is one too.
+    inside=argument_text(:(@kernel inside(x, y) = begin
+        go!() = begin
+            total = y .+ shares_of(2 .* x) ./ 2
+        end
+    end)),
+    named_inside=argument_text(:(@kernel named_inside(x, y) = begin
+        go!() = begin
+            doubled = 2 .* x
+            part = shares_of(doubled)
+            total = y .+ part ./ 2
+        end
+    end)),
+    # A function that counts its calls computes the argument. The build has no shape for what such a function
+    # returns, so the line before starts the name.
+    tallies=argument_text(:(@kernel tallies(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = more_than_square(tallied(x))
+        end
+    end)),
+    # A transposed vector in the place of an argument.
+    turned=argument_text(:(@kernel turned(x, y) = begin
+        go!() = begin
+            total = weighs(transpose(x), y)
+        end
+    end)),
+    unordered=argument_text(:(@kernel unordered(x) = begin
+        go!() = begin
+            total = orders(transpose(x))
+        end
+    end)))
+
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
     q, p, h = [0.25, -0.5], [1.0, 0.5], 0.125
@@ -5093,6 +5176,101 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             for name in ("break", "stale_before_loop")
                 @test !occursin("when_more", read(joinpath(dir, "case_$name.py"), String))
             end
+        end
+    end
+end
+
+@testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin
+    K = KernelArguments
+    # What `f` gives, and what it throws in words. One of the two is empty.
+    attempt(f) = try
+        (f(), "")
+    catch err
+        (nothing, sprint(showerror, err))
+    end
+    # For a probe: what `f` gives, or the first words of what it throws.
+    probed(f) = try
+        string(f())
+    catch err
+        first(sprint(showerror, err), 300)
+    end
+    @testset "the text `$name` is defined" for name in keys(ARGUMENT_TEXTS)
+        @test ARGUMENT_TEXTS[name] == "defined"
+    end
+    built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
+    x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]
+
+    # The shape of such a statement is the kernel's own for the shape of the argument. A kernel is asked in the
+    # second pass (`_layout_call_more`), so the first pass has none, as for a name in that place.
+    example(text, again) = ReactiveKernelMethods._kept_example(
+        ReactiveKernelMethods._MathLayout([:x, :y], Any[text], K)(Any[x, y]; again))
+    for text in (:(shares_of(2 .* x)), :(y .+ shares_of(2 .* x) ./ 2))
+        @test example(text, false) === ReactiveKernelMethods._unknown_layout
+        @test example(text, true) isa Vector{Float64} && size(example(text, true)) == (3,)
+    end
+    @test example(:(weighs(transpose(x), y)), true) isa Float64
+    @test example(:(orders(transpose(x))), true) === ReactiveKernelMethods._unknown_layout
+
+    # Twice x is [2, 4, 10], and `shares_of` gives its parts of the sum, 16. Inside the expression half of them
+    # are added to y. The last one is x'y, a number: the kernel's own equation has a transposed vector there, as
+    # `transpose(x) * y` in one equation has.
+    shares = [0.125, 0.25, 0.625]
+    cases = [("alone", (; x), shares), ("named", (; x), shares), ("inside", (; x, y), y .+ shares ./ 2),
+        ("named_inside", (; x, y), y .+ shares ./ 2), ("turned", (; x, y), 6.5)]
+    transitions = Tuple{String,Any,Any}[]
+    @testset "`$name` on the interpreter and as compiled Julia" for (name, inputs, expected) in cases
+        s, why = built(Symbol(name), inputs)
+        @test why == ""
+        isnothing(s) && continue
+        push!(transitions, (name, s, expected))
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+        # A probe, nothing asserted: the one kernel of ReactiveKernels that C++ is written from, and the text of the
+        # C++. This file runs neither for a text in which an update assigns a name of its own.
+        one_kernel() = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(
+            (s.inputs[n] for n in s.program.inputs)...)
+        as_one_kernel = probed(() -> (r = one_kernel(); only(r isa NamedTuple ? values(r) : (r,)) ≈ expected))
+        as_cpp = probed(() -> cpp_source(s; name=Symbol(:argument_, name)) isa String)
+        @info "probe: an update whose kernel takes an expression" name as_one_kernel as_cpp
+    end
+
+    # The argument is computed once where the kernel reads it twice: `tallied` counts its calls. Three times 2 is
+    # 6, and 6 * 6 + 6 is 42. The count starts behind the builds.
+    counted, why_counted = built(:tallies, (; x=2.0))
+    @test why_counted == ""
+    if !isnothing(counted)
+        native, why_native = attempt(() -> prepare_julia(counted))
+        @test why_native == ""
+        K.TALLY[] = 0
+        @test only(values(run!(counted))) == 42.0
+        @test K.TALLY[] == 1
+        isnothing(native) || @test only(values(transition!(native))) == 42.0
+        isnothing(native) || @test K.TALLY[] == 2
+    end
+
+    # A kernel whose own equation has no shape for the transposed vector is refused at the line that calls it,
+    # in the words for a name in that place.
+    unordered, said = built(:unordered, (; x))
+    @test isnothing(unordered) && occursin("cannot infer sampler layout for total: the build knows no shape for the " *
+        "result of `total = orders(transpose(x))`", said)
+
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run these updates under JAX"
+    else
+        mktempdir() do dir
+            open(joinpath(dir, "cases.py"), "w") do io
+                println(io, "import numpy as np\nCASES = (")
+                for (name, s, expected) in transitions
+                    source, why_source = attempt(() -> jax_source(s))
+                    @test why_source == ""
+                    isnothing(source) && continue
+                    write(joinpath(dir, "case_$name.py"), source)
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", )),")
+                end
+                println(io, ")")
+            end
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
         end
     end
 end

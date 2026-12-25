@@ -701,6 +701,17 @@ end
 @kernel turns_on_emptied() = begin
     nuts.turns(u, v, rho) = next(u, v, emptied(rho))
 end
+# The same with an expression for the kernel's argument. A layer on `nuts.turns` assigns no name, so it has no
+# line that could name the sum first. What the definition throws is kept for the test, so that a text which is
+# refused where it is defined costs its own assertions and not this file.
+const TURNS_ON_EMPTIED_SUM = try
+    @eval @kernel turns_on_emptied_sum() = begin
+        nuts.turns(u, v, rho) = next(u, v, emptied(rho .+ rho))
+    end
+    "defined"
+catch err
+    sprint(showerror, err)
+end
 
 @testset "a layer replaces an open routine and calls the one it replaces" begin
     target = ext_target()
@@ -787,6 +798,21 @@ end
         @test values["total"] == values["visited"] + 7
         @test 0 < values["exceeded"] == values["tape_exceeded"]
         @test values["bound_same"] == 1
+    end
+end
+
+@testset "a layer hands `next` the result of a kernel whose argument is an expression" begin
+    @test TURNS_ON_EMPTIED_SUM == "defined"
+    if TURNS_ON_EMPTIED_SUM == "defined"
+        target = ext_target()
+        run_once(method) = (state = reactive_nuts_state(method; EXT_ARGS...); run!(state, method); state)
+        # The kernel gives zero for the sum as for the value, so this trajectory never turns either.
+        @test isempty(getfield(turns_on_emptied_sum, :fields))
+        endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
+        summed = reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_emptied_sum,))
+        summed_run = run_once(summed)
+        @test read!(summed_run, :n_states) == 2^EXT_ARGS.max_depth - 1
+        @test all(name -> isequal(read!(endless, name), read!(summed_run, name)), nuts_outputs(summed))
     end
 end
 

@@ -154,6 +154,21 @@ this file. An entry that breaks something a dependant relies on says
   `hints` gave its shape. The build asks for them only where a value would be
   left without one, as for the three forms of 0.1.96. `map` over several
   transposed vectors of one kind is a transposed vector, as in Julia.
+- **Corrected: a kernel of the module takes an expression for an argument,**
+  as in `y = mine(2 .* x)`, alone and inside an expression. The entry of
+  0.1.96 and the page on extensions said that such a call is refused where
+  the text is defined, and asked for a line that names the argument first.
+  That was read from one line of ReactiveKernels and never run. The pinned
+  ReactiveKernels gives every argument that is no name a recipe of its own
+  before it puts the kernel's equations in the place of the call, so the
+  argument is computed once, also where the kernel reads it twice. Nothing
+  of the source changed. Tests hold it now, for an update and for a layer on
+  `nuts.turns`, which can assign no name and so had no line for the
+  argument.
+  - The kernel's equations give the shape for the argument as it is written.
+    For `mine(transpose(x), y)` they are asked with a transposed vector, as
+    an equation that has `transpose(x)` in it is, and where they have no
+    shape for it the call is refused with `cannot infer sampler layout for`.
 
 ## 0.1.96
 
