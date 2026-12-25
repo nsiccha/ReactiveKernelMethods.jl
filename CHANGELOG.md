@@ -475,7 +475,9 @@ What each of the last nine of the same list meets is counted in its section.
 
 - **Breaking, and a result differs from 0.1.96: `r, c = pair` and
   `a, (r, c) = p, (s, q)` in an update copy a named tuple by the names of its
-  fields.** They copied it by the order of the fields, without a word:
+  fields.** Where the state holds `r` by its fields, they copied it by the
+  order of the fields, without a word. It does so where an update writes a
+  field of `r`, as here, or gives `r` a named tuple in another line:
 
   ```julia
   swap_fields!() = begin
@@ -487,11 +489,16 @@ What each of the last nine of the same list meets is counted in its section.
   end
   ```
 
-  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of such
-  a line has run. The fault stood since 0.1.85, the first version in which an
+  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of this
+  update has run. The fault stood since 0.1.85, the first version in which an
   update can hold a named tuple.
+  - **Where the updates only read the fields of `r`, both lines stopped the
+    build.** A run of 0.1.96 gave a `TypeError` for `r, c = pair` and a
+    `DimensionMismatch` for `a, (r, c) = p, (s, q)`, and neither names the
+    line. Both are built now.
   - **What was right:** `a, r = p, s`, where each name has its value beside
-    it, and every line where the fields stand in the same order on both sides.
+    it, and, with `r` held by its fields, every line where the fields stand in
+    the same order on both sides.
   - **Newly refused:** a line in which a name does not find one value, as
     `r, c = three` where the name `three` has three numbers. They went into
     `r.x`, `r.y` and `c` in a row. The words say to write a line for each
@@ -515,8 +522,9 @@ What each of the last nine of the same list meets is counted in its section.
   no one value"): `r, c = f(x)`, `a, r = p + 1, s`, and `r = f(x)` of a
   function that does not name its results, where the state holds `r` with the
   fields `x` and `y`. A kernel with the results `x` and `y` still gives them
-  to `r` by their names. What the three lines did in 0.1.96 is read in its
-  source, except for `r = f(x)`, which has a run in that section.
+  to `r` by their names. What `r, c = f(x)` did in 0.1.96 is read in its
+  source. `r = f(x)` has a run in that section, and `a, r = p + 1, s` one of
+  25 December 2026.
   - **In a method that copies a named tuple, or has a loop that can end
     early, the build stopped,** with a `BoundsError` that names no line. The
     points below are of the other methods.
@@ -527,7 +535,8 @@ What each of the last nine of the same list meets is counted in its section.
   - `r = f(x)`, where `f` returns a named tuple, stopped in Julia when the
     update ran, in any order of the fields. Generated C++ took the fields by
     their order.
-  - `a, r = p + 1, s` stopped too: the line has two values for three places.
+  - `a, r = p + 1, s` stopped the build, with a `TypeError` that names no
+    line.
   - What to write: `made = f(x)`, and then `r = (; x=made.x, y=made.y)`, or
     a line for each field, as `r.x = made.x`.
   - **Met:** no text outside the tests, and none of the 74 of PreWarmupHMC.
@@ -775,7 +784,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1454 texts in `src`, `ext` and `test`
+    without it, and for each of the 1455 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1901,8 +1910,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1539 texts under `@kernel` in this repository, with
-2022 methods of states and 260 free updates. Outside the tests these are
+Julia's parser finds 1540 texts under `@kernel` in this repository, with
+2024 methods of states and 260 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
