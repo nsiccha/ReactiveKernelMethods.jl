@@ -3472,6 +3472,43 @@ end
         widen_if!(copy(stats))
     end
 end
+# A named tuple that the call itself made takes one with the same fields under a condition that the run decides: the
+# fields are written where the run takes the line. `same_told_if!` is the free update, and `same_if!` the update of a
+# state. No method of `settles_copy` hands `stats` on by its name, writes a field of it or assigns it a named tuple, so
+# the build holds `stats`, and a copy of it, as one value.
+@kernel same_told_if!(s, r) = begin
+    if s.out > 0.0
+        r = (; mu=0.0, n=r.n)
+    end
+    s.out = r.mu + r.n
+end
+@kernel settles_copy(stats, out) = begin
+    same_if!(r) = begin
+        if out > 0.0
+            r = (; mu=0.0, n=r.n)
+        end
+        out = r.mu + r.n
+    end
+    of_copy!() = begin
+        same_if!(copy(stats))
+    end
+    of_literal!() = begin
+        same_if!((; mu=5.0, n=3.0))
+    end
+    free_of_copy!() = begin
+        same_told_if!(__self__, copy(stats))
+    end
+    free_of_literal!() = begin
+        same_told_if!(__self__, (; mu=5.0, n=3.0))
+    end
+    # A named tuple with a field that is fixed when the method is built, and a line that nothing reads the name after.
+    switch_off!(r) = begin
+        r = (; mu=0.0, on=false)
+    end
+    unread_of_fixed!() = begin
+        switch_off!((; mu=5.0, on=true))
+    end
+end
 # The same two updates in a state that holds `stats` as a record: `settled!` hands it to an update by its name.
 @kernel clears_mean(stats, out) = begin
     clear!(r) = begin
@@ -5120,6 +5157,25 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "that the run decides, and which fields `r` has is decided when the method is built; assign it before the " *
             "condition or the loop, or give the new value a name of its own" build(update)
     end
+    # With the same fields the line is no other named tuple for the name: the fields are written where the run takes
+    # the line, as they are outside a condition, however the build holds what the call made. `out` is `mu + n` of what
+    # the name holds after the `if`: 0 + 3 where the run takes the line, and 1 + 3 for the copy or 5 + 3 for the
+    # literal where it does not. By reading, the commit before this test refuses the copy in the free update, in the
+    # words of a named tuple with other fields, and builds the other three. None of this was run.
+    of_settled(update, out) = owned(S.settles_copy, update, (; stats=(; mu=1.0, n=3.0), out), (:out, :stats))
+    @testset "the same fields under a condition of the run, for a named tuple that the call made: $update" for (update, kept) in
+            ((:of_copy!, 4.0), (:free_of_copy!, 4.0), (:of_literal!, 8.0), (:free_of_literal!, 8.0))
+        for (out, expected) in ((1.0, 3.0), (0.0, kept))
+            s = of_settled(update, out)
+            @test values(run!(s)) == (expected, (; mu=1.0, n=3.0))
+            @test values(transition!(prepare_julia(s))) == (expected, (; mu=1.0, n=3.0))
+        end
+    end
+    # A named tuple that the call made and that differs from the new one in what is fixed when the method is built:
+    # the name comes to stand for another named tuple, and where nothing reads it after, the older refusal speaks as it
+    # does for other fields. By reading, the commit before this test builds the text, with a line that does nothing.
+    @test_throws "`switch_off!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, on = false)`, and " *
+        "nothing else in it reads `r` after that" of_settled(:unread_of_fixed!, 0.0)
     # An update that is told a named tuple of which the build knows no fields: an equation of the state makes `stats`.
     # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
     # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
