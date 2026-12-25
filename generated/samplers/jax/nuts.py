@@ -15,6 +15,8 @@ def bind(**bindings):
         key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
         pending_first, pending_sum, half_weight, half_accept, logdensity, gradient,
     ):
+        if not isinstance(max_depth, jax.core.Tracer) and not 1 <= max_depth <= 62:
+            raise ValueError("max_depth must be in 1:62")
         (momentum0, tree_key) = _outputs(callbacks.momentum_and_tree(key, position, inverse_mass), 2)
         momentum = momentum0
         momentum0 = momentum

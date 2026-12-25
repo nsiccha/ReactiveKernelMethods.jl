@@ -94,11 +94,11 @@ struct ResolvedMethod
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
-# The place among the program's inputs of an entry whose size or type decided a branch.
+# The place among the program's inputs of an entry that a condition of the build names.
 function _entry_index(program::ResolvedMethod, name::Symbol)
     i = findfirst(==(name), program.inputs)
     isnothing(i) && throw(ArgumentError(
-        "a size or the type of $name decided a branch when the method was built, and $name is no input of this program"))
+        "$(_entry_reason(program.graph.conditions, name)), and $name is no input of this program"))
     i
 end
 

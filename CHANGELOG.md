@@ -97,8 +97,8 @@ In the warm-up:
 In NUTS:
 
 - **A depth limit of 0 is refused** among the prototypes with which a method is
-  built, also where they only fix types, and by the C++ and JAX entries. A call
-  of a prepared transition or segment is not asked.
+  built, also where they only fix types, by the C++ and JAX entries, and where a
+  call gives it or a state holds it.
 - **Low-rank `metric_directions` that are not orthonormal are refused** among
   these prototypes too, and by the C++ entries of a segment and of a search. A
   column that is not used is zero, as before.
@@ -2889,12 +2889,28 @@ the write, and `var` is gone without a word. The same for a spread, as in
   - The examples from which a kernel or a C++ source is built only fix types,
     and a limit of 0 among them is refused too. This is the one class of texts
     that ran right and is refused.
-  - Not asked, as before: the inputs of a call of a prepared transition or
-    segment, and `assign!(state, :max_depth, 0)`. Both still give `NaN`.
+  - **Each call asks the limit too,** of a method of `reactive_nuts_method`,
+    `nuts_segment_method` or `nuts_advance_method`: `run!` on a state, also
+    after `assign!(state, :max_depth, 0)`, `run_resolved`, `transition!` of a
+    prepared program, the emitted JAX module and `resolved_kernel`. They refuse
+    it with the same words before the first step. `program_text` prints
+    `holds at entry: max_depth in 1:62`. A resolve of such a method needs an
+    entry value of `max_depth`, also for outputs that do not depend on it.
+  - JAX asks a limit that is known while it traces. A traced one is not asked.
+  - Not asked: a `max_depth` that `assign!` puts into the state of one of the
+    two warm-ups. Their constructors ask it.
+  - **Met at a call:** one text, a test of this package that ran a transition
+    with a limit of 0. No text of its examples or benchmarks gives such a limit,
+    and PreWarmupHMC gives none.
   - What to change: a depth limit of at least 1. A chain that is not to move
     needs no transition.
   - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
-    step-size search, which has no tree.
+    step-size search, which has no tree. Its refusal says so: "max_depth must be
+    in 0:62, and 0 draws the momentum of a step-size search alone".
+  - Tests: `test/nuts_reference.jl`, "a depth limit of 0 is refused, and 1 is
+    not" and "a depth limit out of range is refused at a call",
+    `test/reactive_nuts.jl`, and `test/resolve_method.jl`, "a number out of the
+    range that its method has is refused at entry".
 
 ### Low-rank directions have to be orthonormal
 

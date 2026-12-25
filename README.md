@@ -285,7 +285,9 @@ decides the branch for that example and builds only the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
-method for each case, or test a number the method is given as an input.
+method for each case, or test a number the method is given as an input. A
+method of NUTS asks the range of its depth limit in the same places
+(`holds at entry: max_depth in 1:62`).
 
 Every other `if` is a branch on every target, and under `jax.vmap` a branch
 runs both arms for every chain. Where statements change no result when a

@@ -209,15 +209,18 @@ _nuts_built(b::_NUTSBuild, source::MethodSource) = only(_pieces_method(source, b
 _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize(observers), @nospecialize(added)) =
     !isnothing(pieces) || layers !== () || observers !== () || added !== (;) || _rule_of_another_package(rule)
 
-# The method of a NUTS builder. The package's own texts keep arrays of the
-# method's sizes alone, and one number says which. With another text the build's
-# shapes are asked a second time, at the second example (`_layouts_at`), and the
-# graph keeps what each axis follows. `declared` is what the caller says of the
-# axes of the added arrays (`_declared_axes`), and the graph keeps it for the
-# values that are given later (`_said_sizes`).
+# The method of a NUTS builder. It asks its depth limit at entry, so a limit
+# out of range is refused also where a call gives it or a state holds it.
+# The package's own texts keep arrays of the method's sizes alone, and one
+# number says which. With another text the build's shapes are asked a second
+# time, at the second example (`_layouts_at`), and the graph keeps what each
+# axis follows. `declared` is what the caller says of the axes of the added
+# arrays (`_declared_axes`), and the graph keeps it for the values that are
+# given later (`_said_sizes`).
 Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool,
         @nospecialize(declared::NamedTuple))
     source, method, here, words = _first_built(b, added, declared)
+    push!(method.graph.conditions, _EntryRange(_EntryPath(:max_depth, (), ()), _NUTS_DEPTHS))
     extended || return method
     others, pairs, held = _second_layouts(b, source, here, words)
     foreach(name -> method.graph.entry_axes[name] = declared[name], keys(declared))
@@ -856,9 +859,9 @@ function _nuts_entry_schedule(method::MethodSpec, outputs, cached)
     found = _resolve_schedule(method, every, outputs)
     flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
     live = _live_in(flow, Set{Symbol}(outputs))
-    # An entry whose size or type decided a branch when the method was built is
-    # asked at every call (`_check_entry`), though no step may read it, and
-    # `resolve_method` refuses a resolve that leaves it out.
+    # An entry that a condition names, as the depth limit, is asked at every
+    # call (`_check_entry`), though no step may read it, and `resolve_method`
+    # refuses a resolve that leaves it out.
     union!(live, _condition_entries(method.graph))
     Tuple(n for n in every if n in live), _KeptSchedule(found.code, found.repeated, found.copies_alone)
 end
