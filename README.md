@@ -36,7 +36,7 @@ precompile workload, once for each version: 428 CPU seconds on one core and an
 image of 209 MB (strato2, 23 December 2026). A fresh session then loads the
 package in 2.6 s, makes a first NUTS transition 3.1 s later and writes a first
 JAX text of NUTS in 1.9 s. Without the workload these take 1.7 s, 15.8 s and
-69 s.
+69 s. `benchmark/nuts/receipts/precompile-workload` has these runs.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -568,13 +568,14 @@ by Enzyme. That was measured for 0.1.7
 A warm transition allocates nothing for arguments of the prepared array types.
 An array of another type, a view for one, is copied on each call, and the
 target is handed the copy. A call with another function than the last allocates
-once, 16 bytes for a closure over one value. The workspace keeps the function
-that it was last handed alive, and two tasks never share a workspace.
+once, 16 bytes for a closure over one value (`test/julia.jl`). The workspace
+keeps the function that it was last handed alive, and two tasks never share a
+workspace.
 
 `specialize_julia_oracle(oracle!)` in the function's place has Julia compile
 the transition for that function, as it did for every function up to 0.1.95.
 Julia can then inline the target, and each new function costs the compilation
-of the transition, 1.12 to 1.22 s for NUTS at 0.1.94.
+of the transition.
 
 [`examples/samplers/nuts.jl`](examples/samplers/nuts.jl) is this first use
 from the method to the result. From 0.1.95 the image of an installed package
@@ -741,11 +742,10 @@ effective = kish_effective_size(log_weights, n)
     below the whole number at 55 of the 100 such totals up to 2001, 41 and
     61 among them, and its value is then mostly just below the draw.
     The lower tail is the same in both.
-    The tail ESS is then that of another indicator. By a calculation over
-    many series of normal draws the two lie a few percent apart in the
-    median, and further in single series. Recorded with the library under
-    Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one chain of 41
-    draws; 558 and 540, and 554 and 568, for three chains of 187.
+    The tail ESS is then that of another indicator. Recorded with the
+    library under Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one
+    chain of 41 draws; 558 and 540, and 554 and 568, for three chains of 187
+    (`test/diagnostics_reference_values_more.jl`).
     The difference is that of Julia 1.10. A later `quantile` (Statistics
     1.11.5) takes the position in one rounding, which gives the whole
     number, so the library marks the draw there as this package does; that
@@ -1045,7 +1045,8 @@ warm-up runs, and 4880 to 5120 bytes more with the block's score (one block
 of two cells, Float64, the first window's six rounds); without a frame the
 same rounds allocated nothing in four of six and 29440 bytes in two. The leaf
 score has gone from 5,248 to 336 bytes since (2 cells, 11 candidates, the
-kernel prepared alone; see the changelog of 0.1.95), so a framed round
+kernel prepared alone; see the changelog of 0.1.95, and
+`test/claims_samplers.jl`, which holds the 336), so a framed round
 allocates far less today than these numbers say.
 `benchmark/centering/round_bytes.jl` measures all three.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
@@ -1268,12 +1269,6 @@ R-hat threshold, and marks the batch complete in one atomic write. A retry
 skips completed batches. `run_fits` does both stages in one call and can
 compute one batch's report while it samples the next.
 
-In a replica-exchange pilot with 10,000 draws per admitted chain and 3,075
-coordinates, the original GPU jobs spent 192 seconds on diagnostics for
-three held-out fits and 42 seconds for one full-data fit. A CPU-only replay
-from those traces took 160 and 37 seconds respectively on one core and
-reproduced all four reports exactly.
-
 `inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as
 the BRM export's `export.json["inputs"]`; study preprocessing and predictive
 policy remain with the consumer. Preparation runs once per fit. Compatible
@@ -1379,11 +1374,8 @@ the last commit, and the resume runs them again. A commit replaces the
 previous checkpoint block, and the sampling commit removes the last one. The
 run commits after a round once the time since the last commit is at least 20
 times what that commit took, so checkpoints take at most about a twentieth of
-the run. The 24-patient Float32 Friberg export (112 coordinates, ring halo)
-holds 0.95 MiB per lane. On 16 lanes, its 15 MiB checkpoint took 0.03 to
-0.04 s to write and commit on gordito's disk, so it commits after every GPU
-round of about 6 s. On a CPU, the resumed
-batch writes the same trace blocks and outcomes as an uninterrupted one. On a
+the run. On a CPU, the resumed batch writes the same trace blocks and
+outcomes as an uninterrupted one. On a
 GPU, the WarmupHMC lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
 round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
@@ -1683,8 +1675,7 @@ WarmupHMC's own on the same Gaussians: where each starts and how far its first
 diagonal metric is from the true variances. The ODE bundle pair exports a
 small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
-and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
-solve returned float64 there and the density failed. Put `python/` (and
+and agree with the Float64 ones. Put `python/` (and
 Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
@@ -1706,12 +1697,9 @@ The native tests write the method fixture used by the Python agreement test.
 The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
 use the fleet compute token; GPU runs also require its GPU slot.
 
-The `cdar` case of `test/brm_centering.jl` needs Enzyme's `dogfood` line in the
-resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay). On
-registered Enzyme 0.13.220, BRM's native gradient preparation for a `cdar`
-model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
-written non-atomically")` before any centring kernel runs. The same holds for
-`export_brm_method` on such a model.
+The `cdar` case of `test/brm_centering.jl` is run with Enzyme's `dogfood` line in
+the resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay).
+`export_brm_method` on a `cdar` model prepares the same native gradient.
 
 The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
 and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which
