@@ -5345,7 +5345,7 @@ end
     end
 end
 # A named tuple inside a named tuple: `box.inner` has `x` and `y`, and the new value gives it `x` alone.
-@kernel nests(box, out) = begin
+@kernel tuple_in_a_tuple(box, out) = begin
     fewer!() = begin
         box = (; inner=(; x=0.0), n=box.n)
         out = box.n
@@ -7441,7 +7441,7 @@ end))
     end
     # And for a named tuple inside the one that is given: the words name the place.
     @test_throws part("box", "fewer!", "(:x,)", "`y` would stay as it is"; place="box.inner", has="(:x, :y)") owned(
-        S.nests, :fewer!, (; box=(; inner=(; x=1.0, y=2.0), n=3.0), out=0.0), (:out, :box))
+        S.tuple_in_a_tuple, :fewer!, (; box=(; inner=(; x=1.0, y=2.0), n=3.0), out=0.0), (:out, :box))
     # The same state held twice, the second given the value that the first has as its own. The two have the same
     # names in their records, and each is asked by its own: `a` is given in `lent`.
     @test_throws "`a = ...` in `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input that the state was " *
