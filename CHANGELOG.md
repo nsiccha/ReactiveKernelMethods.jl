@@ -65,6 +65,29 @@ this file. An entry that breaks something a dependant relies on says
     had written the typed keys itself.
   - A `float64` export gets the state it got before.
 
+### A vector of draws as long as a computed `Float32` vector is `Float32`
+
+- **Breaking: a vector of draws as long as a `Float32` vector that the
+  method computes is `Float32`.** 0.1.96 lists the form under "Broken in
+  this version": `rand(rng, length(y))` and `randn(rng, length(y))` gave
+  64-bit numbers where `y` was computed, as in `y = 2f0 .* x`, and `Float32`
+  ones only where `y` was an input of the method. Now the draws have the
+  vector's type in both places: the stream's normal numbers rounded, and its
+  uniform numbers rounded toward zero.
+  - What to change: nothing where the `Float32` numbers are wanted. A method
+    that relied on the 64-bit numbers writes the type,
+    `randn(rng, Float64, length(y))`, which gives them for every `y`.
+  - The build chooses a draw's type where it builds the draw. It has the type
+    of an input by then, and for a computed vector it now asks the lines
+    before the draw. Where they do not give the type, the draw is 64-bit
+    numbers as before.
+  - A draw as long as an input, or as long as a `Float64` vector, is built
+    as before, with the same numbers. Every vector of draws in the package's
+    own samplers is as long as `position`, an input of its method.
+  - `test/random_draws.jl` asks for the vector's type without `broken=`, for
+    uniform and normal numbers, from the interpreter and from compiled Julia,
+    and runs the same lines for a `Float64` vector.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
