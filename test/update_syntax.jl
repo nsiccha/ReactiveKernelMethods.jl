@@ -1025,6 +1025,17 @@ end
         scale = width
     end
 end
+# The fields are named like no quantity of the state, so the value tells how the text is read: up to 0.1.95 `low` and
+# `high` were names that it assigns.
+@kernel record_other_names(a, b, s) = begin
+    width = gap_of((low=a, high=b), s)
+    gap!() = begin
+        s = gap_of((low=a, high=b), s)
+    end
+    take!() = begin
+        s = width
+    end
+end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
@@ -5239,8 +5250,32 @@ end
             (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
+    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation.
+    @testset "fields named like no quantity: $name" for name in (:gap!, :take!)
+        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,))
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
+    end
+    @test isempty(intersect(UpdateSyntax.record_other_names.fields, (:low, :high)))
     # What is no equation of a state.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
+    # The refusal shows the statement as its author wrote it, with the `;` or without.
+    for (ends, written) in (:((; low, high)) => "`ends = (; low, high)`: a state cannot declare",
+            :((low=low, high=high)) => "`ends = (low = low, high = high)`: a state cannot declare")
+        refused(written, :(@kernel holder(low, high) = begin
+                ends = $ends
+                go!() = begin
+                    low = ends.high
+                end
+            end))
+    end
+    # The default of a state's input has words of its own.
+    refused("`ends = (low = 1.0, high = 2.0)` in the signature of a state: the default of an input cannot be a named " *
+        "tuple. Leave the default out and give `ends` its value where the method is built, or declare the fields as " *
+        "inputs with defaults of their own", :(@kernel holder(x; ends=(low=1.0, high=2.0)) = begin
+            go!() = begin
+                x = ends.high
+            end
+        end))
     for ends in (:((; low, high)), :((low=low, high=high)))
         refused(": a state cannot declare a named tuple as an equation; declare its fields, and write the named tuple where it " *
             "is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
@@ -5287,6 +5322,27 @@ end
     # The arguments of an anonymous function with defaults have the same form, and stay arguments.
     plain = Base.remove_linenums!
     @test plain(ReactiveKernelMethods._kr_semicolons(:((a=1, b=2) -> (c=a, d=b)))) == plain(:((a=1, b=2) -> (; c=a, d=b)))
+    # What the rewrite changed is kept for the words of a refusal: every part that holds a rewritten named tuple,
+    # with the same part as it was written. A part that it left alone has no entry.
+    given = :(begin
+        y = f((low=a, high=b), s)
+        z = g((; low=a, high=b))
+        w = (h((r=1,)), 2)
+    end)
+    def = ReactiveKernelMethods._kr_semicolons(given)
+    table = ReactiveKernelMethods._kr_written!(Dict{Any,Any}(), given, def)
+    @test table[:(y = f((; low=a, high=b), s))] == :(y = f((low=a, high=b), s))
+    @test table[:(f((; low=a, high=b), s))] == :(f((low=a, high=b), s))
+    @test table[:((; low=a, high=b))] == :((low=a, high=b))
+    @test table[:(w = (h((; r=1)), 2))] == :(w = (h((r=1,)), 2))
+    @test !haskey(table, :(z = g((; low=a, high=b)))) && length(table) == 8
+    # The text of a call that comes from ReactiveKernels' record of a kernel passes the rewrite before its names are
+    # looked up. A field named like an argument of the kernel, like a value that the kernel captured or like a name of
+    # the module stays the name of a field, as with the `;`.
+    recorded(text) = ReactiveKernelMethods._field_call_text(text, (:low, :s), Dict{Symbol,Any}(:high => 2.0), UpdateSyntax)
+    with, without = recorded(:(told((; low=low, high=s, gap_of=1.0), s))), recorded(:(told((low=low, high=s, gap_of=1.0), s)))
+    @test with == without
+    @test [field.args[1] for field in without.args[2].args[1].args] == [:low, :high, :gap_of]
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin

@@ -147,13 +147,18 @@ function _field_call_source(x, params, captures, author)
     Expr(x.head, (_field_call_source(a, params, captures, author) for a in x.args)...)
 end
 
+# The text of a call as ReactiveKernels recorded it of a kernel. No `@kernel` of this package has read it, so it passes
+# the rewrite of a named tuple without a `;` here (`_kr_semicolons`), before its names are looked up: the names of the
+# fields are no names of the kernel.
+_field_call_text(source, params, captures, author) = _field_call_source(_kr_semicolons(source), params, captures, author)
+
 function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     rk = ReactiveKernels
     op = recipe.op
     params = _recipe_parameters(recipe)
     # RK can wrap the whole call in split metadata for its argument expressions.
     captures = rk._source_captures(rk._source_record(op.f))
-    rhs = _field_call_source(recipe.source, params, captures, op.mod)
+    rhs = _field_call_text(recipe.source, params, captures, op.mod)
     output = gensym(:result)
     scope = gensym(:scope)
     arguments = _kernel_arguments(params, inputs)

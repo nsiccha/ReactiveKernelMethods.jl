@@ -1775,7 +1775,7 @@ function _kr_asked(x, said, line, caller)
     names = _kr_unbound!(Any[],x,caller)
     isempty(names) && return ()
     flags = (f isa Symbol ? Expr(:isdefined,f) : Expr(:call,GlobalRef(Core,:isdefined),f.args...) for f in names)
-    (QuoteNode(Tuple(names)),Expr(:tuple,flags...),QuoteNode(said),QuoteNode(line))
+    (QuoteNode(Tuple(names)),Expr(:tuple,flags...),QuoteNode(_kr_written(said)),QuoteNode(line))
 end
 _kr_when_defined(code, asked, env, caller) = isempty(asked) ? code :
     Expr(:block,_kr_call(:_kernel_defined,env,caller,asked...),code)
@@ -1904,8 +1904,13 @@ end
 
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
-    derived && _is_record(rhs) && throw(ArgumentError("`$said`: a state cannot declare a named tuple as an equation; declare " *
-        "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
+    if derived && _is_record(rhs)
+        # A condition has a name of the build's making, which is none of the text (`_kr_test`).
+        lhs isa Symbol && startswith(String(lhs),'#') && throw(ArgumentError(
+            "`$(_kr_written(rhs))` is a named tuple, and a condition is `true` or `false`"))
+        throw(ArgumentError("`$(_kr_written(said))`: a state cannot declare a named tuple as an equation; declare " *
+            "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
+    end
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -2547,6 +2552,12 @@ function _kr_signature(args, what)
     positional, keywords, defaults
 end
 function _kr_defaults(defaults, env, line, caller, derived)
+    for (n,x) in defaults
+        # The default of a state's input is built as an equation, which declares no named tuple (`_kr_assign_leaf`).
+        derived && _is_record(x) && throw(ArgumentError("`$n = $(_kr_written(x))` in the signature of a state: the " *
+            "default of an input cannot be a named tuple. Leave the default out and give `$n` its value where the " *
+            "method is built, or declare the fields as inputs with defaults of their own"))
+    end
     Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
         _kr_block(Expr(:(=),n,x),env,line,caller,derived))) for (n,x) in defaults)...))
 end
@@ -2770,8 +2781,14 @@ is called as a function, or given to `PureKernel`, `invoke_kernel` or
 `bindings`, the error says so.
 """
 macro kernel(given)
-    pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
     def = _kr_semicolons(given)
+    # While the definition is read, a refusal can ask how its author wrote a part that the rewrite changed.
+    task_local_storage(_AS_WRITTEN,_kr_written!(Dict{Any,Any}(),given,def)) do
+        _kr_kernel(given,def,__source__,__module__)
+    end
+end
+function _kr_kernel(given, def, __source__, __module__)
+    pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
     _kr_method(def) || return pure()
     sig,body = def.args
     # The definition itself is `name(inputs) = ...`. A signature with a return
@@ -2846,6 +2863,28 @@ function _kr_semicolons(x)
     args = Any[anonymous && i == 1 ? a : _kr_semicolons(a) for (i,a) in enumerate(x.args)]
     x.head === :tuple && !isempty(args) && all(a -> Meta.isexpr(a,:(=),2),args) || return Expr(x.head,args...)
     Expr(:tuple,Expr(:parameters,(Expr(:kw,a.args...) for a in args)...))
+end
+
+# What the rewrite changed, for the words of a refusal: each part of the definition that holds a rewritten named
+# tuple, as it is after the rewrite, with the same part as its author wrote it. Two parts that are the same after the
+# rewrite share one entry, so a refusal of one can show the spelling of the other.
+const _AS_WRITTEN = :ReactiveKernelMethods_as_written
+function _kr_written!(table, given, def)
+    given isa Expr && def isa Expr && given != def || return table
+    table[def] = given
+    rewritten = Meta.isexpr(def,:tuple) && !isempty(def.args) && Meta.isexpr(first(def.args),:parameters) &&
+        !(Meta.isexpr(given,:tuple) && !isempty(given.args) && Meta.isexpr(first(given.args),:parameters))
+    rewritten || length(given.args) != length(def.args) ||
+        foreach((a,b) -> _kr_written!(table,a,b),given.args,def.args)
+    table
+end
+# `x` as its author wrote it, where the definition that is being read has it. A statement that the build put together
+# of two parts of the text is asked part by part.
+function _kr_written(x)
+    table = get(task_local_storage(),_AS_WRITTEN,nothing)
+    isnothing(table) && return x
+    haskey(table,x) && return table[x]
+    Meta.isexpr(x,:(=),2) ? Expr(:(=),get(table,x.args[1],x.args[1]),get(table,x.args[2],x.args[2])) : x
 end
 
 # `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.

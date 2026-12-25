@@ -125,6 +125,13 @@ end
         z = y
     end
 end
+# The same with a named tuple that is written without a `;`.
+@kernel asks_with_parts(x) = begin
+    y = nowhere((low=x, high=2x), x)
+    read_it!() = begin
+        z = y
+    end
+end
 # An equation that calls a function of the state's own text, which only the statements of its updates call.
 @kernel own_in_equation(x) = begin
     raised(v) = v + 1
@@ -299,6 +306,10 @@ end
     @testset "among the equations of a state" begin
         text = something(refused(() -> compile_state_transition(asks_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`, " *
+            "and nothing in its reach defines `nowhere`"
+        # The front end reads a named tuple without a `;` as one with it. The refusal shows the statement as it is written.
+        text = something(refused(() -> compile_state_transition(asks_with_parts, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere((low = x, high = 2x), x)`, " *
             "and nothing in its reach defines `nowhere`"
         text = something(refused(() -> compile_state_transition(own_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `raised` in `y = raised(x)`, " *

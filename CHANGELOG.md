@@ -45,6 +45,24 @@ this file. An entry that breaks something a dependant relies on says
   - Where several lines of one update take such a result by place, each is
     asked for the names without a shape. Only the last was asked.
 
+### A named tuple without a `;`, in two more places
+
+- **The text of a call that ReactiveKernels recorded of a kernel passes the
+  rewrite too.** A kernel that is given a function and calls it,
+  `given((low=a, high=b), s)`, has the call's text from ReactiveKernels'
+  record, and this package lowers it without `@kernel`. So the names of the
+  fields were still looked up as names of the kernel, as everywhere up to
+  0.1.95. Tested on the function that prepares that text. No kernel with
+  such a call is built in the tests.
+- **Words: a refusal shows a named tuple as it is written.** Two refusals
+  showed `(; low=a, high=b)` where the text has `(low=a, high=b)`: a named
+  tuple as an equation of a state, and a called name that nothing defines.
+- **Words: the default of a state's input that is a named tuple** was refused
+  as an equation of the state. The refusal now says that it is a default, and
+  what to write: leave the default out and give the input its value where the
+  method is built, or declare the fields as inputs with defaults of their
+  own. No text that was built up to 0.1.95 is refused by it.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
@@ -2001,7 +2019,8 @@ this file. An entry that breaks something a dependant relies on says
   `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
   wherever it stands in a definition. Up to 0.1.95 the front end took `low`
   and `high` for names that the text assigns. A state counted them among its
-  fields.
+  fields. An equation read them as quantities of the method too, so such a
+  text was built only where the method has quantities of these names.
 
 ### More than eight results of a kernel under one name
 
