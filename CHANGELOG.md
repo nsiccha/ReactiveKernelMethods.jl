@@ -2892,9 +2892,9 @@ it.
 - **A copy of the `inverse_mass` of a low-rank metric is refused.** It is one
   value with the metric's three parts, for which the build knows no shape.
 - **A function of Julia with two results, in a JAX module:** `divrem` is
-  written. For `sincos`, which ReactiveKernels has no translation of,
-  `jax_source` stops with an error that shows the call. No test holds the
-  second.
+  written. For `sincos`, `jax_source` stops with ReactiveKernels 0.2.267, at
+  a call in the function's own code that has no translation. The error shows
+  the call of `sincos`. No test holds the second.
 
 ### NUTS refuses a depth limit of 0
 

@@ -1815,7 +1815,7 @@ end
     @test only(values(run!(splits_five))) == 210
     turns = compile_state_transition(turns_inside, :go!, (; x=0.3); outputs=(:up, :along))
     @test all(isapprox.(Tuple(values(run!(turns))), (sin(0.3), cos(0.3))))
-    # ReactiveKernels has a translation of `divrem` for JAX, so the module is written.
+    # ReactiveKernels writes `divrem` for JAX from its own code, so the module is written.
     @test jax_source(splits_five) isa String
 end
 
