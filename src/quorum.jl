@@ -266,6 +266,9 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         first_index = get!(seen, state, i)
         first_index == i || throw(ArgumentError("chains $first_index and $i share the same MethodState"))
     end
+    # `isequal` here, and `==` in the text that a module is emitted with (`_emit_quorum_common`). The two differ for
+    # a floating-point quantity alone: a batch whose chains all hold NaN is taken here and refused there, and one
+    # with 0.0 beside -0.0 the other way round. A count, which is what the warm-up names, meets neither.
     for name in q.common
         value = read!(first(states), name)
         all(state -> isequal(read!(state, name), value), states) ||

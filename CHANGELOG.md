@@ -272,19 +272,28 @@ each with what to write. No default of a keyword changes.
   given for it is refused ("is an update; give it one by its name"), a state
   that is compiled alone asks `bindings` for the update, and a default other
   than `nothing` is refused where the state is defined. Give the value a
-  name without `!`.
+  name without `!`. No state of the package or of its tests has such an
+  input, and none of PreWarmupHMC.
 - **Breaking: an input and an update of a state have two names.** A state
   with an input `rate` and an update `rate(v)` is refused where it is
   defined: "`rate` is an input of `...` and one of its updates; give one of
   the two another name". 0.1.96 took it, with the value where the name was
-  read and the update where it was called. An input can be an update now, so
-  a call of such a name would have two answers. Rename the input or the
-  update.
+  read and the update where it was called. Handed on to another update, the
+  name was the update in a state compiled alone and the value in a state
+  that another holds. And an input whose name ends in `!` is an update now,
+  so a call of such a name would have two answers. Rename the input or the
+  update. No state of the package or of its tests has an input and an update
+  of one name, and none of PreWarmupHMC.
 - **Not refused, and the draws differ: a warm-up that changes its
   centring.** The retained gradients come into the new frame by
   differentiation and no longer by an evaluation of the target at every
   row. They agree within rounding, so the distribution of outcomes is the
-  same, and the draws for a given key are not those of 0.1.96.
+  same, and the draws for a given key are not those of 0.1.96. That holds
+  for a target that is the model's log density through the frame's map with
+  the map's log Jacobian added. A `value_and_gradient` of the caller's own
+  that is another function of the position and the controls gets moved
+  gradients that are not its own, and nothing says so (the entry "a change
+  of centring moves the retained rows by differentiation", below).
 - **Not refused, and the emitted text differs: a JAX module of the
   warm-up.** It gives a batch one count of evaluations and stores a row and
   a draw after their branches. Its numbers are the same. A module that
@@ -305,6 +314,9 @@ each with what to write. No default of a keyword changes.
   Enzyme`. To change: add the keyword where `centering=k` is passed. The
   backend's package must be loaded when the method is built, also where only
   JAX is emitted. A prototype with fixed controls does not read the keyword.
+  What is given for it is a backend wherever it is given: a name or a module,
+  as `ad_backend=:enzyme` or `ad_backend=Enzyme`, is refused by
+  `warmuphmc_method` and by `fixed_dense_method` with what was given.
 - When a chain changes its centring controls, each retained halo row's
   gradient is taken into the new frame through the derivative of the frame's
   two maps, as WarmupHMC does, and the target is evaluated once, for the
@@ -314,7 +326,13 @@ each with what to write. No default of a keyword changes.
   level walks. Those evaluations were not counted in `evaluations`. The moved
   gradients agree with the re-evaluated ones within rounding, so a warm-up
   that changes its centring has the same distribution of outcomes and not the
-  same draws as in 0.1.96. Emitted JAX differentiates the maps with
+  same draws as in 0.1.96. They agree where the target is the model's log
+  density at the first result of `k.map(position, control)` plus the log
+  Jacobian that `k.map` returns second. A target given as `logdensity` is
+  built so, and a `value_and_gradient` of the caller's own has to be that
+  function of the position and the controls: nothing checks it, and 0.1.96,
+  which evaluated the target at every moved row, did not need it. Emitted
+  JAX differentiates the maps with
   `jax.value_and_grad`; an exported module has the new transport after a new
   export.
 
@@ -386,6 +404,9 @@ each with what to write. No default of a keyword changes.
   a common quantity is one that no text of the method writes". A quantity
   named in `data` is refused the same way, as in "the step between rounds
   writes rows, and data stays the same for a whole run".
+- `fixed_dense_method` names no common quantity. The emitted rounds of its
+  module keep a count for each chain, as they did, and a batch of its chains
+  that were built with different `segment_evaluations` is not refused.
 - The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
   common quantity from the first chain and give it to every chain as one
   value. The warm-up's evaluation loop then has one test for the batch. With
