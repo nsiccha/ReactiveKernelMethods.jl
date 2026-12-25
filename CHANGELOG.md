@@ -150,6 +150,38 @@ The points, each with the point of 0.1.96 that it answers:
   named tuple. The copy `t = (; t..., r=spare)` after which a result of a
   kernel is still the old one is built as in 0.1.96.
 
+### A field of a held state that is read above the line which makes the state is refused
+
+A state that holds two states can give the second a value of the first with
+a dot, as in `lent = shrinks_mean(kept.a)` below `kept = shrinks_mean()`.
+The dot reads the quantity that the name `kept_a` names, so the text means
+what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
+`a` other fields is refused in the same words for both.
+
+- **Breaking: with the dot above the line that makes `kept` a state, the
+  text is refused.** By the name, the order of the two lines does not
+  matter. With the dot it did: above its line `kept` is no state yet, and
+  the dot read a field of another value under the name `kept`. The words:
+  "`kept.a` is read above the line `kept = ...` that makes `kept` a state
+  held here. There `kept` is no state yet, so the dot would read a field of
+  another value under the name `kept`, and not the state's. Write
+  `kept = ...` above the first line that reads a field of it, or name the
+  state's value itself, as in `kept_a`". The same for a field that an
+  equation of the holder reads above that line.
+  - What 0.1.96 gave, by reading its source; no run of it is recorded for
+    such a text. `lent` was given a field of a value `kept` of the method,
+    and not the first state's value. Where the call that builds the method
+    gave no value under the name `kept`, a build from example inputs knew
+    no shape for it and stopped for that, in words that name `kept` and a
+    quantity of the build's own as values without a shape. Where the call
+    gave a named tuple under that name, the text was built, and `lent` had
+    the field of that named tuple.
+  - What to change: write the line that makes the state above the lines
+    that read its fields, or name the state's value itself.
+  - Julia's parser finds no text under `@kernel` in this repository that
+    reads a field of a name above the equation which gives that name a
+    call, beside the one of the tests that asks for these words.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

@@ -676,6 +676,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    _check_read_above(s, name, stem)
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
@@ -757,6 +758,27 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # build knows of a field (`_kernel_held`).
     push!(ctx.build.held_states, name => s.members[name])
     Sequence()
+end
+
+# `name.field` was read above the line `name = state(...)` that makes `name` a state which this one holds. There the
+# name was no state yet, so the dot read a field of the quantity `stem` (`_kernel_field`, `_project!`): another value
+# under the same name, which nothing has unless the call that builds the method gives one. Whoever was given
+# `name.field`, as the state `lent` in `lent = part(name.a)`, was given that and not the held state's value. By the
+# name of the value, `name_field`, the order of the two lines does not matter. With the dot it would, so the text is
+# refused and not built as something else. `projections` has every field that was read of a quantity, and the state's
+# stem is the name of none after the state is set up.
+function _check_read_above(s, name::Symbol, stem::Symbol)
+    fields = Symbol[]
+    for key in keys(s.source.projections)
+        first(key) === stem && push!(fields, last(key))
+    end
+    isempty(fields) && return
+    sort!(fields)
+    read = join(("`$name.$f`" for f in fields), ", ")
+    throw(ArgumentError("$read $(length(fields) == 1 ? "is" : "are") read above the line `$name = ...` that makes " *
+        "`$name` a state held here. There `$name` is no state yet, so the dot would read a field of another value " *
+        "under the name `$name`, and not the state's. Write `$name = ...` above the first line that reads a field of " *
+        "it, or name the state's value itself, as in `$(name)_$(first(fields))`"))
 end
 
 # What the text that holds a state has under the name `n` of that state, whose record has `slot` there.
