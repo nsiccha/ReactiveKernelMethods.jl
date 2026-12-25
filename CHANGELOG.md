@@ -309,6 +309,21 @@ this file. An entry that breaks something a dependant relies on says
     statements that the pass which reads the updates makes of these lines:
     the pass of 0.1.96 was run alone, and no method was built. No text of
     this package or of PreWarmupHMC has an assignment in such an arm.
+  - **Fixed: a choice that the build decides, inside a `let`, reads the names
+    of the `let`.** It read the state's where both have the name. With
+    `n = 3.0`, `u = 1.0`, a `w` of two entries and a `p` that is not there,
+    `x = let n = 2u; isnothing(p) ? n + 1.0 : 0.0 end` is 3.0, and
+    `x = let w = 2u; length(w) == 2 ? 1.0 : w end` is 2.0. 0.1.96 gives 4.0
+    and 1.0, by its pass run alone as above.
+  - **Breaking: an assignment in such an arm inside a `let` is refused if its
+    name is outside the `let`,** as in
+    `x = let w = 2u; w + (isnothing(p) ? (n += 1.0; 2.0) : 3.0) end`. 0.1.96
+    has Julia's value for this one, and with `w = n` in the head it gives 6.0
+    where Julia gives 5.0. Write the lines of the `let` as statements under
+    names that the state does not have, and the line without the `let`:
+    `m = 2u` and then `x = m + (isnothing(p) ? (n += 1.0; 2.0) : 3.0)`. The
+    refusal names the line and says so. By Julia's parser, no text of a state
+    or of an update that was looked through has a `let`, of 1,248.
   - The last line of an update is such a statement too, also with a block or
     `.=` after the `&&`, as in `flag && (w .= 2.0)`. 0.1.96 read such a line
     as the value of the update, and refused it where the method is built, in

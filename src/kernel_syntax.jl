@@ -217,12 +217,26 @@ _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_nam
 _is_build_choice(x) = Meta.isexpr(x, (:if, :elseif), 3) && _is_build_condition(x.args[1])
 const _KEEPS_CHOICES = (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map)
 # The first such choice of `x` that is evaluated whenever `x` is: not one
-# inside a function, a comprehension, or a branch of another choice.
-function _build_choice(x)
+# inside a function, a comprehension, or a branch of another choice. It is
+# found with the names that a `let` around it binds, `own`, and with the
+# outermost `let` that it stands in, or `nothing`. A condition that reads one
+# of these names is no question for the build.
+function _build_choice(x, own=Symbol[], outer=nothing)
     x isa Expr && x.head ∉ _KEEPS_CHOICES || return nothing
-    x.head in (:if, :elseif) && return _is_build_choice(x) ? x : nothing
+    if x.head in (:if, :elseif)
+        _is_build_choice(x) && isdisjoint(own, _syntax_names!(Set{Symbol}(), x.args[1])) || return nothing
+        return (; choice=x, own, outer)
+    elseif x.head === :let
+        outer, own = something(outer, x), copy(own)
+        for line in _let_lines(x)
+            found = Meta.isexpr(line, :(=), 2) && !_is_function(line) ? _build_choice(last(line.args), own, outer) : nothing
+            isnothing(found) || return found
+            append!(own, _let_targets(line))
+        end
+        return _build_choice(x.args[2], append!(own, _let_locals(x)), outer)
+    end
     for a in (x.head in (:&&, :||) ? x.args[1:1] : x.args)
-        found = _build_choice(a)
+        found = _build_choice(a, own, outer)
         isnothing(found) || return found
     end
     nothing
@@ -234,11 +248,17 @@ _replace_node(x, node, value) = x === node ? value :
 # build decides is `if c; x = a; else; x = b; end`: only the chosen branch is
 # built, so the two can differ in shape, be `nothing` or a named tuple, and
 # read a part that the other does not have. Inside a larger expression the
-# choice takes a name first.
+# choice takes a name first. One inside a `let` goes around the whole right
+# side: in front of the `let`, its arms could not read what the `let` binds,
+# and a name for the `let` would have no shape (`_layout_expr` reads none).
 function _lower_choices!(s, out, lhs, rhs)
-    choice = _build_choice(rhs)
-    isnothing(choice) && return push!(out, Expr(:(=), lhs, rhs))
-    if choice !== rhs
+    found = _build_choice(rhs)
+    isnothing(found) && return push!(out, Expr(:(=), lhs, rhs))
+    choice = found.choice
+    if !isnothing(found.outer)
+        _check_let_choice(s, found, lhs, rhs)
+        choice = Expr(:if, choice.args[1], (_replace_node(rhs, choice, arm) for arm in choice.args[2:3])...)
+    elseif choice !== rhs
         name = _fresh!(s, :choice)
         s.written[name] = choice
         _lower_choices!(s, out, name, choice)
@@ -252,6 +272,20 @@ function _lower_choices!(s, out, lhs, rhs)
         _block(body)
     end
     push!(out, Expr(:if, _strip_block(choice.args[1]), arms...))
+end
+
+# An assignment to a name outside the `let` cannot be a statement of an arm: it can read what the `let` binds, and a line
+# of the `let` can read what it assigns. The words have the line up to the head of the `let`.
+function _check_let_choice(s, found, lhs, rhs)
+    inner = _first_found(arm -> _assignment_in(arm, found.own), found.choice.args[2:3])
+    isnothing(inner) && return nothing
+    heads = String[_text_said(a) for a in _let_lines(found.outer) if Meta.isexpr(a, :(=), 2)]
+    ours = rhs !== found.outer || lhs isa Symbol && (lhs in s.fresh || lhs in s.results)
+    line = string(ours ? "" : "$(_text_said(lhs)) = ", "let ", join(heads, ", "), isempty(heads) ? "" : " ", "... end")
+    before = isempty(heads) ? "" : "$(join(("`$h`" for h in heads), ", ", " and ")) before the line, under " *
+        "$(length(heads) == 1 ? "a name" : "names") that the state does not have, and "
+    _refuse("the assignment `$(_text_said(inner))` inside the `let` of `$line`",
+        "write $(before)the line without the `let`")
 end
 
 # The field's array has the entries along its first axis, so the read is a step

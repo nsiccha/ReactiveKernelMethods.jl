@@ -1652,6 +1652,7 @@ beside_names(made, double, near, under) = quote
         return r.b
     end
     let_w!() = begin
+        c = zero(x)       # the build knows no shape for a `let`
         c = let w = 3.0
             w + 1.0
         end
@@ -7492,9 +7493,32 @@ const ASSIGNED_BESIDE = (
     end),)),
     ("in an arm that calls a method", (8.0, 4.0),
         (:(twice_u() = 2u), :(go!() = (x = 2n + (flag ? (n += 1.0; twice_u()) : 3.0))))),
+    # A `let` around the choice. Its name is one of the state's too, and the arm and the condition read the `let`'s.
+    ("in no arm, which reads a name of a `let`", (3.0, 3.0), (:(go!() = (x = let n = 2u; isnothing(part) ? n + 1.0 : 0.0 end)),)),
+    ("in no arm, under a condition on a name of a `let`", (2.0, 3.0), (:(go!() = (x = let w = 2u; length(w) == 2 ? 1.0 : w end)),)),
+    ("after what stood in a `let`", (4.0, 4.0), (:(go!() = begin
+        m = 2u
+        x = m + (isnothing(part) ? (n += 1.0; 2.0) : 3.0)
+    end),)),
+)
+# In an arm inside a `let`, to a name outside it: the line, Julia's `x` and `n`, and the whole message. In the second one
+# the `let` reads `n` before the assignment does. The last of the list above is the first text as the message advises it.
+const ASSIGNED_IN_LET = (
+    (:(x = let w = 2u; w + (isnothing(part) ? (n += 1.0; 2.0) : 3.0) end), (4.0, 4.0),
+        "a kernel update cannot use the assignment `n += 1.0` inside the `let` of `x = let w = 2u ... end`; " *
+        "write `w = 2u` before the line, under a name that the state does not have, and the line without the `let`"),
+    (:(x = let w = n; w + (isnothing(part) ? (n += 1.0; 2.0) : 3.0) end), (5.0, 4.0),
+        "a kernel update cannot use the assignment `n += 1.0` inside the `let` of `x = let w = n ... end`; " *
+        "write `w = n` before the line, under a name that the state does not have, and the line without the `let`"),
+    (:(x = 2u + let w = 2u, part = w; isnothing(flag) ? 1.0 : (n = w; part) end), (4.0, 2.0),
+        "a kernel update cannot use the assignment `n = w` inside the `let` of `let w = 2u, part = w ... end`; " *
+        "write `w = 2u` and `part = w` before the line, under names that the state does not have, and the line without the `let`"),
+    (:(x = let; isnothing(part) ? (n = 5.0; 2.0) : 3.0 end), (2.0, 5.0),
+        "a kernel update cannot use the assignment `n = 5.0` inside the `let` of `x = let ... end`; write the line without the `let`"),
 )
 # Here `n` is a name of the `let`, of the function, of the generator or of the named tuple, and the method's `n` stays.
-const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
+const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = let n = 2u; isnothing(part) ? (n += 1.0; n) : 0.0 end),
+    :(x = let n = 2u, w = (isnothing(part) ? n : 0.0); n + w end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
     :(x = sum((n = 2n; n) for n in w)), :(x = sum((n=u, m=2u))))
 @testset "an assignment inside an expression is refused where the text is defined" begin
     julia(parts) = Base.invokelatest(Core.eval(UpdateSyntax, :(function (n, u, w, flag, part, x)
@@ -7526,6 +7550,15 @@ const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = sum(n -> (n = 
             outputs=(:x, :n))
         @test values(Base.invokelatest(run!, s)) == expected
         @test values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))) == expected
+    end
+    @testset "$statement" for (statement, expected, said) in ASSIGNED_IN_LET
+        @test first(julia((:(go!() = $statement),)), 2) == expected
+        refusal = try
+            macroexpand(UpdateSyntax, kernel((:(go!() = $statement),)))
+        catch e
+            e
+        end
+        @test refusal isa ArgumentError && refusal.msg == said
     end
     @testset "$statement" for statement in ASSIGNED_ELSEWHERE
         @test julia((:(go!() = $statement),))[2] == 3.0
