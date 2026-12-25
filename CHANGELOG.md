@@ -155,6 +155,18 @@ this file. An entry that breaks something a dependant relies on says
   - No text of the package or of PreWarmupHMC has a dotted call with a keyword
     before the `;`: Julia's parser finds the form only in the tests of this
     entry.
+- **Breaking: a dotted call with a keyword and no `;`, as `f.(x, a=1)`, is
+  refused where the text is defined.** The refusal names the function and its
+  keywords, and says to write them after a `;`: `f.(x; a=1)` is the same call
+  in Julia. 0.1.96 built such a text, and its run stopped at a `MethodError`
+  that named nothing of it: ReactiveKernels writes a dotted call as a call of
+  a function of its own, which takes no keywords.
+  - A dotted call that has something after its `;` is built, with all that
+    stands in it: ReactiveKernels leaves it to Julia.
+  - A kernel without methods is handed to ReactiveKernels as it is written,
+    so nothing is refused there.
+  - No text of the package or of PreWarmupHMC has the form, by Julia's
+    parser.
 - **What the name before the step is.** A number or an array is copied before
   the step. A stream, a named tuple that the state holds, a state and a
   function are handed on as themselves, as Julia hands on the same object: in

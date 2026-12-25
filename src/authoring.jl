@@ -304,7 +304,28 @@ function _src_operands(x, names, ports, used, caller, own=())
     Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end
 
+# A dotted call with a keyword written with a comma and nothing after a `;`, as `f.(x, by=n)`, is refused where the
+# text is defined. ReactiveKernels writes a dotted call as a call of a function of its own, which takes no keywords,
+# so the text would be built and its run would stop at a `MethodError` that names nothing of it. A dotted call that
+# has something after its `;` it leaves to Julia, with all that stands in it. For Julia `f.(x, by=n)` is
+# `f.(x; by=n)`. The syntax pass has given some arguments names of its own by now, so the words say the function and
+# the keywords, which are the author's.
+function _src_dotted_keywords(x)
+    x isa Expr && !_src_splice(x) || return
+    if x.head === :. && Meta.isexpr(last(x.args),:tuple)
+        args = last(x.args).args
+        any(a -> Meta.isexpr(a,:parameters),args) && return
+        names = Any[first(a.args) for a in args if Meta.isexpr(a,:kw)]
+        isempty(names) || throw(ArgumentError("the dotted call `$(first(x.args)).(...)` is given the " *
+            "$(length(names) == 1 ? "keyword" : "keywords") $(join(("`$n`" for n in names),", "," and ")) without a `;`, " *
+            "which the text of a kernel cannot do; write its keywords after a `;`, as in " *
+            "`$(first(x.args)).(...; $(join(("$n=..." for n in names),", ")))`, which is the same call in Julia"))
+    end
+    foreach(_src_dotted_keywords,x.args)
+end
+
 function _src_math(ctx,dest,rhs,derived,line,caller)
+    _src_dotted_keywords(rhs)
     names,ports = Any[], Symbol[]
     # `a, b` is a result for each of its parts. `(; a, b)` is a `:tuple` too, and one value.
     values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]

@@ -5796,9 +5796,84 @@ end
     @test isapprox_values(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))), (12.0, 4.0))
 end
 
+# A dotted call with a keyword written with a comma and nothing after a `;`. For Julia `f.(x, by=n)` is `f.(x; by=n)`.
+# ReactiveKernels, 0.2.330 too, writes the first as a call of a function of its own that takes no keywords. So 0.1.96
+# defined and built such a text, and its run stopped at a `MethodError` that named nothing of the text. It is refused
+# where the text is defined. The words name the function and its keywords, and the same call with a `;`, which the
+# next testset builds.
+@testset "a dotted call with a keyword written with a comma is refused where the text is defined" begin
+    words(keywords, advised) = "the dotted call `shifted.(...)` is given $keywords without a `;`, which the text of a kernel " *
+        "cannot do; write its keywords after a `;`, as in `shifted.(...; $advised)`, which is the same call in Julia"
+    one, two = words("the keyword `scale`", "scale=..."), words("the keywords `by` and `scale`", "by=..., scale=...")
+    @testset "$name" for (name, said, parts) in (
+            ("alone on the right side", one, (:(go!() = (v = shifted.(v, scale=2.0))),)),
+            ("beside a step", two, (:(go!() = (x = shifted.(by=n, tick!(), scale=1.0))),)),
+            ("with a name that the pass made for the keyword", two, (:(go!() = (x = shifted.(1.0, by=n, scale=tick!()))),)),
+            ("inside a larger expression", one, (:(go!() = (x = 1 + sum(shifted.(v, scale=n)))),)),
+            ("inside an anonymous function", one, (:(go!() = (x = sum(map(a -> sum(shifted.(a, scale=2.0)), v)))),)),
+            ("inside a dotted call without a keyword", one, (:(go!() = (v = exp.(shifted.(v, scale=2.0)))),)),
+            ("in a condition", one, (:(go!() = begin
+                if sum(shifted.(v, scale=n)) > 0
+                    x = 1.0
+                end
+            end),)),
+            ("in the argument of an update", one, (:(take!(a) = (x = a)), :(go!() = take!(shifted.(n, scale=2.0))))),
+            ("in the default of an argument", one, (:(go!(a = shifted.(n, scale=2.0)) = (x = a)),)),
+            ("under `@.`", one, (:(go!() = begin
+                @. v = shifted(v, scale=2.0)
+            end),)),
+            ("in an equation of the state", one, (:(total = sum(shifted.(v, scale=2.0))), :(go!() = (x = total)))))
+        @test_throws said macroexpand(UpdateSyntax, :(@kernel dotted_comma(n, v, x) = begin
+            tick!() = begin
+                n += 1
+                return 2n
+            end
+            $(parts...)
+        end))
+    end
+    @testset "in a free update" begin
+        @test_throws one macroexpand(UpdateSyntax, :(@kernel dotted_comma!(z) = begin
+            z.x = shifted.(z.x, scale=2.0)
+        end))
+    end
+end
+
+# The form that the refusal advises, for two of the refused texts: each has the value that Julia gives for the text
+# as it was refused. And the texts beside the refused ones, which are built as before: a keyword written with a comma
+# in a call without a dot, and one in a dotted call that stands inside a dotted call with something after its `;`,
+# which ReactiveKernels leaves to Julia with all that stands in it.
+@testset "`$call` has Julia's value" for (call, refused, expected) in (
+        (:(shifted.(tick!(); by=n, scale=1.0)), :(shifted.(by=n, tick!(), scale=1.0)), 12.0),
+        (:(shifted.(1.0; by=n, scale=tick!())), :(shifted.(1.0, by=n, scale=tick!())), 11.0),
+        (:(shifted(n, scale=2.0)), nothing, 6.0),
+        (:(sum(shifted.(shifted.(v, scale=2.0); scale=3.0))), nothing, 18.0))
+    text(call) = quote
+        tick!() = begin
+            n += 1
+            return 2n
+        end
+        read_it!() = begin
+            x = $call
+        end
+    end
+    julia(call) = Base.invokelatest(Core.eval(UpdateSyntax, :(function (n, v, x)
+        $(text(call).args...)
+        read_it!()
+        x
+    end)), 3.0, [1.0, 2.0], 0.0)
+    @test julia(call) == expected
+    isnothing(refused) || @test julia(refused) == expected
+    state = Core.eval(UpdateSyntax, :(@kernel dotted_semicolon(n, v, x) = begin
+        $(text(call).args...)
+    end))
+    s = Base.invokelatest(compile_state_transition, state, :read_it!, (; n=3.0, v=[1.0, 2.0], x=0.0); outputs=(:x,))
+    @test only(values(Base.invokelatest(run!, s))) == expected
+    @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == expected
+end
+
 # What the syntax pass writes for a call of a Julia function that has a keyword written with a comma, without the
-# build. The build takes the calls without a dot and the dotted one with a keyword on each side of the `;`. The run
-# of a dotted call without a `;` stops at a `MethodError` in ReactiveKernels, so its order is held here alone. The
+# build. The build takes the calls without a dot and the dotted one with a keyword on each side of the `;`. A dotted
+# call without a `;` is refused behind the pass, so its order is held here alone, for the day that it is built. The
 # statements that the pass writes are plain Julia but for the call of a method, which is written out as a call here,
 # and they run as the body of a Julia function. `tick!` adds one to `n`, which is 3, and returns twice the new value,
 # and `shifted(x; scale, by)` is `scale * x + by`. Each value is that of the text as written in plain Julia, 1.10.12
