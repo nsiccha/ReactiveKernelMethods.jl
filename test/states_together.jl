@@ -169,6 +169,14 @@ end
     beside_known_arm!() = begin
         y = (x isa Real ? x : 2 * x) + nowhere(x)
     end
+    # The call stands in the second arm of a choice on a name, inside a larger right side: alone, and beside a step that
+    # the syntax pass takes out of the statement.
+    second_arm!() = begin
+        y = 2 + (fast ? x : nowhere(x))
+    end
+    second_arm_beside_step!() = begin
+        y = given!() + (fast ? x : nowhere(x))
+    end
     # An arm of several statements has its value on a line of its own.
     long_arm!() = begin
         y = if x isa Real
@@ -423,6 +431,14 @@ end
                 constants=(; fast=true, least=1))), "")
             @test first_line(text) == "ArgumentError: `$update` calls `nowhere` in the arm `nowhere(x)` of " *
                 "`$statement`, and nothing in its reach defines `nowhere`"
+        end
+        # Each arm is said by itself, also the second one inside a larger right side, for which the build makes that side
+        # anew twice.
+        for (update, statement) in (:second_arm! => "y = 2 + (fast ? x : nowhere(x))",
+                :second_arm_beside_step! => "y = given!() + (fast ? x : nowhere(x))")
+            @test first_line(chosen(update; fast=false)) == "ArgumentError: `$update` calls `nowhere` in the arm " *
+                "`nowhere(x)` of `$statement`, and nothing in its reach defines `nowhere`"
+            @test chosen(update; fast=true) == ""
         end
         # Beside a choice that the syntax pass takes out of the statement the call is of the statement too.
         @test first_line(asked(:beside_known_arm!)) ==
