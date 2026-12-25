@@ -117,7 +117,7 @@ end
     @test_throws "kernel or `nothing`" build(adapt; centering=(; k.map, k.from_model, k.geometry, score=1))
     # The four keywords the frame replaced are answered with the new spelling, and each kind of prototype with
     # the call that builds a method for it. A prototype with fixed controls is not shown `centering=k`, which the
-    # method refuses for it (the last case of this set).
+    # method refuses for it (the case of `fixed` with `centering=k`, further down in this set).
     for old in (:from_model, :geometry, :level, :score)
         given = NamedTuple{(old,)}((nothing,))
         @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, given...)
