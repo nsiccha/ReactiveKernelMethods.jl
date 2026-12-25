@@ -266,8 +266,9 @@ function _src_globals!(used, x)
 end
 
 # The names in `x` that stand in the head of a call: `f`, the `M` of `M.f(a)` and the `kernels` of `kernels[1](a)`; the
-# function that `sum(f, a)` hands on; and the operators of `a < b < c`. `own` are the names that a function or a generator around `x` binds. They are
-# none of the block's, and `_` cannot be read at all. `head` says that `x` stands in such a head itself.
+# function that `sum(f, a)` hands on; and the operators of `a < b < c`. `own` are the names that a function or a
+# generator around `x` binds. They are none of the block's, and `_` cannot be read at all. `head` says that `x` stands in
+# such a head itself.
 function _src_called!(called, x, own=(), head=false)
     x isa Symbol && head && x ∉ own && push!(called, x)
     x isa Expr && !_src_splice(x) && x.head !== :quote || return

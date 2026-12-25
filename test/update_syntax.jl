@@ -1716,10 +1716,14 @@ end
         arm_not_built!, named_in_call!, argument_of_that_name!)[update]()
     (x, m.n, q.n)
 end
-# Expressions that hand on the array itself, and no copy of it: one of two in a choice, an entry of a tuple beside a
-# value, `vec`, `'` and a view. Each has its own state, so that a refusal costs one text.
+# Expressions that hand on the array itself, and no copy of it: one of two in a choice or in `ifelse`, an entry of a tuple
+# beside a value, `vec`, `'` and a view, and the array that `identity`, `something`, `dropdims` and `selectdim` are given.
+# Each has its own state, so that a refusal costs one text.
 const BESIDE_HANDED = (; chosen=:(x = total_with(flag ? w : v, STEP)), entry=:(x = total_first((w, 2.0), STEP)),
     as_vector=:(x = total_with(vec(w), STEP)), turned=:(x = total_with(w', STEP)), viewed=:(x = total_with(view(w, 1:1), STEP)),
+    either=:(x = total_with(ifelse(flag, w, v), STEP)), itself=:(x = total_with(identity(w), STEP)),
+    first_given=:(x = total_with(something(w, v), STEP)), slice=:(x = total_with(selectdim(w, 1, 1:1), STEP)),
+    without_axis=:(x = total_with(dropdims(reshape(w, (1, 2)); dims=1), STEP)),
     chosen_by_update=:(read_total!(flag ? w : v, STEP)), chosen_in_tuple=quote
         r = (; a=(flag ? w : v), b=STEP)
         x = sum(r.a) + r.b
@@ -1750,6 +1754,57 @@ for (name, text) in pairs(BESIDE_HANDED), (ending, step) in (:in_place => :(poke
         go!()
         x
     end
+end
+# A step that is an update handed in as an argument. The text of `call_it!` is read with the update that the call gives
+# it. In `with_step!` the step is the method's own argument, which only the build knows.
+const BESIDE_CALLED = quote
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 1.0
+    end
+    count_up!() = begin
+        n += 1
+        return 1.0
+    end
+    read_total!(v, c) = begin
+        x = sum(v) + c
+    end
+    call_it!(f!) = begin
+        c = f!()
+        return c
+    end
+    call_named!(; f!) = begin
+        c = f!()
+        return c
+    end
+    with_step!(; f!) = begin
+        x = total_with(w, f!())
+    end
+    in_place!() = begin
+        x = total_with(w, call_it!(poke!))
+    end
+    anew!() = begin
+        x = total_with(w, call_it!(renew!))
+    end
+    by_keyword!() = begin
+        x = total_with(w, call_named!(; f! = poke!))
+    end
+    in_update!() = read_total!(w, call_it!(poke!))
+    given_other!() = with_step!(; f! = count_up!)
+    given_in_place!() = with_step!(; f! = poke!)
+    given_anew!() = with_step!(; f! = renew!)
+end
+@eval @kernel beside_called(w, n, x) = begin
+    $(BESIDE_CALLED.args...)
+end
+@eval function julia_beside_called(update, w, n, x)
+    $(BESIDE_CALLED.args...)
+    (; in_place!, anew!, by_keyword!, in_update!, given_other!)[update]()
+    (x, w)
 end
 # An array that an update is given is a copy of its own, so `read_after!` does not see what the step writes into the
 # caller's. In Julia it is the caller's array.
@@ -4558,6 +4613,23 @@ end
         out = mean_of(stats)
     end
 end
+# Before a step that changes `x`, Julia hands on the `stats` of before it, and `stats` is computed anew.
+@kernel hands_computed(x, out) = begin
+    stats = moments_of(x)
+    read_mean!(p, c) = begin
+        out = p.mu + c
+    end
+    move!() = begin
+        x += 1
+        return 1.0
+    end
+    look!() = begin
+        c = x
+        return c
+    end
+    step_changes_it!() = read_mean!(stats, move!())
+    step_leaves_it!() = read_mean!(stats, look!())
+end
 # A state with a field that only an update gives a value, `seen`. A copy that is built above the first `note!` of its
 # source finds no value for the field and leaves it out.
 @kernel noted(total) = begin
@@ -4688,6 +4760,27 @@ end
     by_other_field!() = begin
         rescale!(m)
         out = 1.0 + F.info
+    end
+    # Built. The update writes a field of the caller's factor, as it does without the step beside it.
+    rescale_by!(r, k) = begin
+        r.factors = k * r.factors
+    end
+    note!() = begin
+        out = 1.0
+        return 3.0
+    end
+    beside_a_step!() = begin
+        rescale_by!(F, note!())
+        out = sum(diag(F.factors))
+    end
+    # The step gives the factor another value, and the update writes into the one of before it.
+    grow!() = begin
+        A = 4 * A
+        return 3.0
+    end
+    beside_its_step!() = begin
+        rescale_by!(F, grow!())
+        out = sum(diag(F.factors))
     end
     # `L` is no field. It is computed from `factors`.
     by_property!() = begin
@@ -5971,8 +6064,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end
     end
     # A name before a step that writes into what it holds, or that gives the name another value. The values are those of
-    # the same text in plain Julia, 1.10.12 to 1.14.0-beta2: `x`, and what the state holds after the call. 0.1.96 held
-    # every such name before the step, by reading.
+    # the same text in plain Julia, 1.10.12 to 1.14.0-beta2: `x`, and what the state holds after the call.
     built(expected, s) = for out in (run!(s), transition!(prepare_julia(s)))
         @test isapprox_values(values(out), expected)
     end
@@ -6042,10 +6134,33 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @testset "beside_handed_$(name)_$ending" for (name, in_place, anew) in ((:chosen, 8.0, 4.0), (:entry, 10.0, 6.0),
             (:as_vector, 8.0, 4.0), (:turned, 8.0, 4.0), (:viewed, 6.0, 2.0), (:chosen_by_update, 8.0, 4.0),
-            (:chosen_in_tuple, 8.0, 4.0)), (ending, x) in ((:in_place, in_place), (:anew, anew))
+            (:chosen_in_tuple, 8.0, 4.0), (:either, 8.0, 4.0), (:itself, 8.0, 4.0), (:first_given, 8.0, 4.0),
+            (:slice, 6.0, 2.0), (:without_axis, 8.0, 4.0)), (ending, x) in ((:in_place, in_place), (:anew, anew))
         kernel, julia = Symbol(name, :_, ending), Symbol(:julia_, name, :_, ending)
         @test getfield(S, julia)(copy(old), [3.0, 4.0], 0.0, true) == x
+        # The build holds the value of before the step and knows no shape for these four calls of an array.
+        ending === :anew && name in (:itself, :first_given, :slice, :without_axis) && continue
         built((x,), owned(getfield(S, kernel), :go!, (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,)))
+    end
+    called(update) = owned(S.beside_called, update, (; w=old, n=3.0, x=0.0), (:x, :w))
+    @testset "beside_called_$(chop(string(update)))" for (update, expected) in ((:in_place!, (8.0, poked)), (:anew!, (4.0, zeroed)),
+            (:by_keyword!, (8.0, poked)), (:in_update!, (8.0, poked)), (:given_other!, (4.0, old)))
+        @test S.julia_beside_called(update, copy(old), 3.0, 0.0) == expected
+        built(expected, called(update))
+    end
+    @testset "what an expression hands on, and what each part of it reads" begin
+        handed(x) = ReactiveKernelMethods._handed_on(S, x)
+        for x in (:(vec(w)), :(view(w, 1:n)), :(selectdim(w, 1, n)), :(dropdims(w; dims=n)), :(dropdims(w, dims=(n,))), :(identity(w)),
+                :(Symmetric(w)), :(Symmetric(w, :L)), :(LowerTriangular(w)), :(@view w[n:end]), :(vec(w')))
+            @test handed(x) == [:w]
+        end
+        @test handed(:(ifelse(flag, w, v))) == handed(:(something(w, v))) == handed(:(flag ? w : v)) == [:w, :v]
+        # What copies, and a function of the module.
+        @test all(x -> isempty(handed(x)), (:(Diagonal(w)), :(copy(w)), :(w .+ 1), :(total_with(w, 1.0)), :(vec(w...))))
+        # What stands beside the array is held where a step can change it. `end` belongs to the array.
+        parts = []
+        ReactiveKernelMethods._each_handed(identity, y -> (push!(parts, y); y), S, :(@view w[at[1]:2, n, end]))
+        @test parts == [:(at[1]), :n]
     end
     @testset "a step writes into the caller's array, and an update that was given it has a copy" begin
         @test S.julia_beside_copy(copy(old), 0.0) == 8.0
@@ -6066,6 +6181,32 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:own!, beside("m", "reset!", "gives the name another value, and `m` holds a named tuple, a stream or a state here")),
             (:given_array!, beside("m.w", "poke_given!", "can write into it or give the name another value")))
         @test_throws words owned(S.beside_refused, update, (; m=fields, q=fields, x=0.0, flag=true), (:x, :m))
+    end
+    # The step is an argument of the method, so what it does to `w` is known where the method is built, and there not
+    # whether it writes into `w` or gives the name another array.
+    @testset "beside_called_$(chop(string(update)))" for update in (:given_in_place!, :given_anew!)
+        @test_throws beside("w", "f!", "can write into it or give the name another value") called(update)
+    end
+    # `stats` is computed from `x`, which the step changes: the call would get the new one.
+    @test_throws beside("stats", "move!", "can write into it or give the name another value") computed_mean(:step_changes_it!;
+        state=S.hands_computed)
+    @test_throws beside("F", "grow!", "can write into it or give the name another value") factor(:beside_its_step!)
+    # A choice with a step in one arm has a name of its own here, which holds a copy.
+    @testset "a choice with a step in one arm before a step that writes into the other is refused" begin
+        text = :(@kernel chosen_beside_a_step(w, x, flag) = begin
+            poke!() = begin
+                w[1] = 5.0
+                return 1.0
+            end
+            two!() = begin
+                return 2.0
+            end
+            go!() = begin
+                x = total_with(flag ? w : [two!(), 1.0], poke!())
+            end
+        end)
+        @test_throws "that writes into `w`; write the choice as an `if` around the statement, or write the step in a " *
+            "statement before it" macroexpand(S, text)
     end
     # The step is the held state's, whatever the holder has under that name, and it writes into `w`.
     @test_throws beside("w", "poke!", "can write into it or give the name another value") owned(S.beside_holder,
@@ -6187,7 +6328,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     spans(update) = owned(S.holds_spans, update, (; a=1.0, b=3.0, x=2.0, out=0.0), (:out,))
     mean_inputs = (; stats=(; mu=1.0, n=3), spare=(; mu=9.0, n=8), out=0.0)
     means(update; state=S.holds_mean) = owned(state, update, mean_inputs, (:out, :stats, :spare))
-    computed_mean(update) = compile_state_transition(S.holds_computed, update, (; x=1.0, out=0.0); outputs=(:out, :stats),
+    computed_mean(update; state=S.holds_computed) = compile_state_transition(state, update, (; x=1.0, out=0.0); outputs=(:out, :stats),
         hints=(; stats=(; mu=0.0, n=0.0)))
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
@@ -6354,6 +6495,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 (1.0, 2.0, (; mu=2.0, n=3))),
             ("carried_computed", () -> computed_mean(:by_field!), (3.0, (; mu=3.0, n=1.0))),
             ("carried_computed_whole", () -> computed_mean(:whole!), (4.0, (; mu=4.0, n=1.0))),
+            ("computed_beside_a_step", () -> computed_mean(:step_leaves_it!; state=S.hands_computed), (3.0, (; mu=2.0, n=1.0))),
             # A field that a copy leaves out, and that the method does not read as it was left. `b.total` is copied.
             ("left_out_not_read", () -> left_out(:returned!), (7.0,)),
             ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
@@ -6361,6 +6503,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("left_out_nowhere", () -> left_out(:first_values!), (4.0,)),
             # A field of a value that is no named tuple is written, and the whole is not read after that: as in 0.1.95.
             ("factor_told", () -> factor(:told!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("factor_beside_a_step", () -> factor(:beside_a_step!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
             ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),

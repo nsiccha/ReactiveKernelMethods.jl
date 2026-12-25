@@ -195,10 +195,14 @@ this file. An entry that breaks something a dependant relies on says
     total of the old `w`. What a step does after it gave the name another
     value is done to the new one.
   - An expression that hands on the array itself is computed after such a
-    step as well: `flag ? w : v`, `(w, 2.0)`, `vec(w)`, `w'` and
-    `view(w, 1:2)`. What is computed from the array, as `sum(w)`, `w[1]` or
-    `w .+ 1`, is computed where it stands. A function of your own that
-    returns its argument is taken to compute a value.
+    step as well: `flag ? w : v`, `ifelse(flag, w, v)`, `something(w, v)`,
+    `(w, 2.0)`, `vec(w)`, `w'`, `transpose(w)`, `reshape(w, 2, 1)`,
+    `view(w, 1:2)`, `selectdim(w, 1, 2)`, `dropdims(w; dims=1)`,
+    `identity(w)`, and the matrix in `Symmetric`, `Hermitian` and the four
+    triangular types. What is computed from the array, as `sum(w)`, `w[1]` or
+    `w .+ 1`, is computed where it stands. Every other function is taken to
+    compute a value: one of your own that returns its argument, `eachrow`,
+    and `Diagonal`. So is an update, which returns a copy.
   - Two names of one value are followed: `__self__.w` is `w`, and with the
     equation `near = m` a step that writes `m.w[1]` writes into `near.w`.
   - A step that the state has no text of, such as an update defined outside
@@ -207,6 +211,12 @@ this file. An entry that breaks something a dependant relies on says
     where the name is a number. It is built too where the call and the step
     are given the same record, as in `update!(m, poke!(m))`, and where the
     call is given a record of which the step leaves a field alone.
+  - A step that is given an update, as `call_it!(poke!)`, is read with the
+    text of `poke!`. Where the step is an argument of the method itself, as
+    `f!()` in `with_step!(; f!)`, the build asks what it can write.
+  - A value with fields that is no named tuple, as a Cholesky factor, is
+    handed on as itself. In `rescale!(F, step!())` the update writes into the
+    field of `F`, as in `rescale!(F, 2.0)`.
   - An array that an update is given is still a copy of its own, unlike in
     Julia. With `go!(v) = read!(v, poke!())`, the call `go!(w)` reads the
     `w` of before `poke!`.
@@ -219,10 +229,19 @@ this file. An entry that breaks something a dependant relies on says
     one arm of an `if` and `w = 0 .* w` in the other. Julia's call has the
     old array with the write in it, which no name of the state holds any
     more.
+  - Where it is defined, if a choice has a step in one arm, and a later step
+    writes into the array of the other: `total(flag ? w : renewed!(), poke!())`.
+    Write the choice as an `if` around the statement.
   - Where the method is built, if an update that writes into a record is
     given its name before a step that gives the name another value under a
     condition: `put!(m, renew_if!())`. The write is the caller's on one path
     and on the other it is not.
+  - Where the method is built, if an equation computes the record or the
+    factor from what the step writes: `read!(stats, move!())`, where
+    `stats = moments(x)` and `move!` gives `x` another value. Julia's call has
+    the `stats` of before the step.
+  - Where the method is built, if an update writes a field of a value of which
+    the build does not know that it has fields, and a step stands after it.
   - Where the method is built, if one step is given the record and assigns
     its argument, and a later one gives the name another value, as in
     `f(m, reset!(m), renew!())`.

@@ -1534,12 +1534,22 @@ Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple), 
 end
 # What a name of `kept` stands for, held before a later step from a name that stood for `value`. Julia hands on the same
 # object where the name is a record, a stream, a state or a function, so the held name stands for that itself: a draw
-# or a write between the hold and the call is seen through it, as through the name. A value fixed at build is itself
-# (`_kernel_bind!`). A name that the method has no quantity for has no value to copy: a function of `bindings`, or an
-# update that is handed on. A number or an array of the run is copied, as every other held value is: `false`.
+# or a write between the hold and the call is seen through it, as through the name. So it is with another value that has
+# fields, as a Cholesky factor: a write of the call into a field is the caller's (`_kernel_told_affected`). A value fixed
+# at build is itself (`_kernel_bind!`). A name that the method has no quantity for has no value to copy: a function of
+# `bindings`, or an update that is handed on. A number or an array of the run is copied, as every other held value is:
+# `false`.
 Base.@nospecializeinfer function _kernel_keeps(s, @nospecialize(value))
     value isa Symbol || return _holds_record(value) || value isa Union{_Built,_KernelWhole}
-    value === :self || !_declared(s.source, value) || !isnothing(_whole_type(s.source, value))
+    value === :self || !_declared(s.source, value) || !isnothing(_whole_type(s.source, value)) || _has_fields(s.source, value)
+end
+# Whether the quantity `x` holds a value with fields that is no named tuple, number, array or tuple. It is known by an
+# example alone: `false` where the equations written so far give none.
+function _has_fields(ctx, x::Symbol)
+    found = _layout_found(ctx, x)
+    isnothing(found) && return false
+    T = typeof(something(found))
+    isstructtype(T) && fieldcount(T) > 0 && !(T <: Union{NamedTuple,Number,AbstractArray,Tuple})
 end
 
 """
@@ -1557,8 +1567,8 @@ that the step can write. The rest is what the syntax pass found (`_asked_beside`
 
 What counts can be a write into the value, which Julia's call sees, or a new value, which it does not. A held copy
 (`held`) has neither. That is right for a number, and for an array or a record that is only computed anew by an
-equation. A record that the call has as itself is right where the step leaves one of its fields alone, and a state
-always. Anything else is refused.
+equation. A record that the call has as itself is right where the step leaves one of its fields alone and no equation
+computes another anew from what the step writes, and a state always. Anything else is refused.
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String)
@@ -1580,12 +1590,17 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
     copied = held === :copy || held === :name && of_run
     partly = _partly_written(whole, counts)
-    written = any(slot -> slot in partly || any(in(counts), _slot_and_holders(whole, slot)), slots)
-    # `through`: an equation can hand another value on as it is, so a write into that one is a write into this one.
-    written || (!copied || through) && any(slot -> _kernel_affected(s.source, slot, counts, whole), slots) || return nothing
+    assigned_anew(slot) = any(in(counts), _slot_and_holders(whole, slot))
+    written(slot) = slot in partly || assigned_anew(slot)
+    # An equation computes the name anew from what the step writes: in Julia that is another value, and the call has the
+    # old one, as a copy does. `through`: an equation can hand another value on as it is, so a write into that one is a
+    # write into this one.
+    computed = (!copied || through) &&
+        any(slot -> !written(slot) && _kernel_affected(s.source, slot, counts, whole), slots)
+    computed || any(written, slots) || return nothing
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.
-    !copied && _kernel_keeps(s, value) && !all(slot -> any(in(counts), _slot_and_holders(whole, slot)), slots) && return nothing
+    !computed && !copied && _kernel_keeps(s, value) && !all(assigned_anew, slots) && return nothing
     words *= "can write into it or give the name another value; " * _say_which(name)
     copied && of_run || throw(ArgumentError(words))
     # Whether it is a number is known with the layouts.
@@ -1602,9 +1617,11 @@ function _slot_and_holders(whole::Dict{Symbol,Symbol}, slot::Symbol)
 end
 # What the name `root.field` stands for that a step writes or hands on, for `others` above. The pass reads every arm of
 # the step's text, so the name can be one that this build does not have: `()`. The text of the step is asked for what it
-# reads where it is built, and not here.
+# reads where it is built, and not here. An update that the name holds can be a method of the state, which writes any of
+# the state's fields.
 function _kernel_other(s, root::Symbol, fields::Symbol...)
     x = haskey(s.arguments, root) ? s.arguments[root] : _kernel_named(s, root)
+    x isa Union{_KernelRoutine,_KernelLayer,_MemberMethod} && return :self
     for field in fields
         x = x === :self ? _kernel_named(s, field) : x isa _KernelWhole ? _kernel_named(x.scope, field) :
             x isa NamedTuple ? (isdefined(x, field) ? getfield(x, field) : ()) :

@@ -178,10 +178,11 @@ mutable struct _BuildFrame
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
     told::Set{Symbol}                # the arguments that the call gives or whose default names a named tuple (`_kernel_taking`)
     kept::Set{Symbol}                # those of `early` that hold a name where the text keeps a name (`_hold_name!`, `_kernel_keeps`)
+    copies::Set{Symbol}              # the quantities of those among `kept` that hold a copy (`_check_held_copy`)
     written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_as_written`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
-    Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Any}())
+    Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -650,6 +651,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         for name in byvalue
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
+            _check_held_copy(s, f, name, slot, writes, whole)
             if isdefined(s.constants,slot)
                 value = getfield(s.constants,slot)
                 # A number of `constants` is not set here: the call can stand in a branch that the run does not take.
@@ -689,6 +691,16 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     finally
         facts.frame = outer
     end
+end
+# The call gives the update `f` a value that Julia reads before a later step of the same statement, and the build holds
+# it in the copy `slot`: a number, an array, or a value of which it does not know what it is. If `f` writes a field of the
+# argument, the write is the caller's, as it is without the step (`_kernel_told_affected`), and the copy would take it
+# away. A named tuple is no copy here (`_kernel_keeps`).
+function _check_held_copy(s, f::_KernelRoutine, name::Symbol, slot::Symbol, writes::Set{Symbol}, whole::Dict{Symbol,Symbol})
+    slot in s.source.build.frame.copies && slot in _partly_written(whole, writes) && isnothing(_whole_type(s.source, slot)) || return
+    throw(ArgumentError("the update `$(f.name)` writes a field of its argument `$name`, and the call gives it a value " *
+        "that is read before a later step of the same statement. The build holds such a value in a copy, which the write " *
+        "would change instead of yours. Write the step in a statement before the call"))
 end
 # A method of a state without `!` assigns `name`, the name of an argument that is `told` in this call. A number or
 # an array is handed over in a copy, which the line changes. For a stream the line would be wrong without a word: a
@@ -2155,7 +2167,11 @@ Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), 
         # run (`_kernel_keeps`): `_kernel_store!` gives it that.
         if !isempty(kept)
             held = getfield(targets, i)
-            held isa _Name && held.name in kept && _kernel_keeps(s, value) && return true
+            if held isa _Name && held.name in kept
+                _kernel_keeps(s, value) && return true
+                copy = _kernel_ref(s, held.name)
+                copy isa Symbol && push!(s.source.build.frame.copies, copy)
+            end
         end
         # `r = p`, where `r` is a record and the quantity `p` holds a named tuple as one value.
         value isa Symbol && value !== :self || continue
@@ -2406,13 +2422,15 @@ function _kr_beside(step, asked, said, made, env, caller)
             a.unread,a.as_own,a.through,a.assigned,
             Expr(:tuple,(_kr_call(:_kernel_other,env,QuoteNode.(_name_parts(o))...) for o in a.others)...),said))
     end
-    :(let $writes = Set{Symbol}()
+    :(let $writes = $(_kr_call(:_no_writes))
         $(_kr_effects(step,env,writes,caller))
         $(questions...)
         $made
     end)
 end
 
+# The set in which what a text writes is collected.
+_no_writes() = Set{Symbol}()
 # Capture the fields an update may write. Looking through helper calls and
 # construction-time policy branches keeps an invariant argument a direct
 # read. A run-time branch conservatively includes both arms.
@@ -2872,7 +2890,9 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     _kernel_locals!(locals, body)
     # A method of a state without `!` changes nothing, and that is asked of the arguments it assigns or writes into.
     own_arguments = changes ? () : Tuple(n for n in unique(locals) if n in pos || n in kw)
-    written = changes ? () : Tuple(_kr_written_arguments!(Symbol[],body,[pos;kw]))
+    # What a text writes through a name that it holds is a write into what the name holds.
+    named_again = _named_again(body,kept)
+    written = changes ? () : Tuple(_kr_written_arguments!(Symbol[],named_again,[pos;kw]))
     # A state's method assigns the state's fields; only its own temporaries are private.
     free || filter!(in(added),locals)
     # A default is an assignment the update makes when its caller omits the
@@ -2896,8 +2916,8 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     # As in Julia, a default sees the arguments declared before it. One declared after it that its text names is what
     # the name means outside the call, where the default is built and where its writes are collected (`_kr_before`).
     later = Dict{Symbol,Any}(n => _kr_later([pos;kw],n,x,caller) for (n,x) in stated if x !== :nothing)
-    assigned = filter(d -> !isnothing(last(d)),defaults)
-    effects = Any[_kr_effects(body,env,writes,caller)]
+    assigned = Pair{Symbol,Any}[n => _named_again(block,held_names[n]) for (n,block) in defaults if !isnothing(block)]
+    effects = Any[_kr_effects(named_again,env,writes,caller)]
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
         push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () &&
             $(_kr_before(later[n],env,_kr_effects(block,env,writes,caller),name,n))))
@@ -2909,7 +2929,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
         end
     end
     unpacked = Set{Symbol}()
-    foreach(x -> _written_records!(unpacked,x,free ? [pos[2:end];kw] : Symbol[]),Any[body;last.(assigned)])
+    foreach(x -> _written_records!(unpacked,x,free ? [pos[2:end];kw] : Symbol[]),Any[named_again;last.(assigned)])
     unpacked = Tuple(unpacked)
     # The names with one assignment. Of these a literal that the syntax pass
     # named is marked (`_kr_mark_known`); `single` decides nothing by now.
