@@ -1428,7 +1428,8 @@ every source without an entry value had to stand there, and a resolve without
 one of them raised `missing source quantity`.
 
 One kind of source needs an entry value although the method may write it
-first: an entry whose size or type decided a branch when the method was built.
+first: an entry whose size or type decided a branch when the method was built,
+or a number that has a range, as the depth limit of NUTS.
 The program tests that on the value it is given, so the resolve still raises
 `missing source quantity` where such an entry is neither in `valid` nor in
 `locals`.
@@ -1513,8 +1514,8 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     for name in _condition_entries(graph)
         haskey(graph.index, name) || continue
         isnothing(graph.quantities[graph.index[name]].kernel) && name ∉ supplied && name ∉ locals &&
-            throw(ArgumentError("missing source quantity $name: a size or the type of $name decided a branch " *
-                "when the method was built, so the program takes $name as an input. Give it an entry value in `valid`"))
+            throw(ArgumentError("missing source quantity $name: $(_entry_reason(graph.conditions, name)), " *
+                "so the program takes $name as an input. Give it an entry value in `valid`"))
     end
     # Every other source with no entry value is the method's scratch, listed
     # in `locals` or not. The schedule refuses it by name where some path reads

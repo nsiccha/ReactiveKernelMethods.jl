@@ -203,7 +203,22 @@ end
 
 @kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
     stopped = left_out(verdict)
-    active = (phase <= 3) & !stopped
+    # A chain evaluates while it warms up or samples. One that is to search
+    # (`phase == 2`) does so at the start of a round, before the round's
+    # evaluations, and evaluates nothing before it has.
+    active = ((phase == 1) | (phase == 3)) & !stopped
+    # Some transition adapts the step size where `stepsize_adaptation_limit > 1`:
+    # the transitions that adapt are those with a number below the limit, so
+    # with a limit of 0 or 1 none does (WarmupHMC's `_adapts_stepsize`). Such a
+    # chain samples with what its step-size search gives it and searches again
+    # after each restart (`search_stepsize!`, `restart_epoch!`). Each of these
+    # searches draws its momentum under a key of its own, so it takes a number
+    # between those of the transitions: after `restarts` of them the next step,
+    # a transition or a search, is step `transitions + restarts`. Every place
+    # that asks writes the comparison out. An equation of its own would be
+    # computed again in every pass of the round's loop, and a name for it in
+    # an update would be one more quantity of the chain. The same holds for
+    # `step_number`, which the search and the start of a transition share.
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
@@ -269,16 +284,19 @@ end
             oftype(acceptance_ratio, -Inf), acceptance_ratio)
     end
     search_stepsize!() = begin
-        # A new chain's first evaluation of the model, once in a chain: the
-        # search runs in the chain's first round alone (`phase == 2`). A round
-        # takes the point's log density and gradient at its entry as values
-        # carried from the round before, and a new chain holds placeholders
-        # there. Assigning the position to itself has the target evaluated
-        # before they are read. The search of a caller that brings an
+        # The search runs at the start of a round, for a chain that is to
+        # search (`phase == 2`): a new chain in its first round, and a chain
+        # whose step size no transition adapts in the round after each restart
+        # (`restart_epoch!`), at its current point and under the metric of the
+        # restart. For a new chain this is its first evaluation of the model. A
+        # round takes the point's log density and gradient at its entry as
+        # values carried from the round before, and a new chain holds
+        # placeholders there. Assigning the position to itself has the target
+        # evaluated before they are read. The search of a caller that brings an
         # evaluated point has no such line (`_step_size_search`).
         point.position = point.position
-        search_transition = 0
-        key = transition_key(chain_key, search_transition)
+        step_number = ifelse(stepsize_adaptation_limit > 1, 0, transitions + restarts)
+        key = transition_key(chain_key, step_number)
         momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
         point.momentum = momentum0
         search_energy = energy
@@ -296,9 +314,23 @@ end
             search_iterations += 1
         end
         copy!!(point, left)
+        # Where the search doubled, its result is the first step size that
+        # failed the test: a start for an adaptation, which the first updates
+        # bring down, and too large to keep. A chain whose step size no
+        # transition adapts takes half of it, the last step size that passed
+        # (WarmupHMC's `_unadapted_stepsize`). Where the search halved, its
+        # result is the first that passed.
+        search_step = ifelse((stepsize_adaptation_limit > 1) | !doubling_search, search_step, search_step / 2)
         step_size = search_step
         initial_step = search_step
         restart!(da, search_step)
+        # The search after a restart gives the step size at the window end
+        # before it, which is what WarmupHMC publishes there: its restart
+        # searches before the boundary is reported. So the step sizes of the
+        # chain's last two window ends move up here and not at that window's
+        # end (`finish_window!`). A new chain has no window end yet.
+        previous_window_step = ifelse(restarts > 0, window_step, previous_window_step)
+        window_step = ifelse(restarts > 0, step_size, window_step)
         phase = ifelse(crossed, 1, 5)
     end
 
@@ -333,16 +365,25 @@ end
     # dual averaging from its averaged step size, refit the diagonal metric
     # from the halo and empty the halo. The dropped draws leave the chain's
     # blocks at the end of the round (`join_blocks!`).
+    #
+    # The average is read after an update alone (WarmupHMC's
+    # `_settled_stepsize`). Where transitions adapt, one has updated it in
+    # every epoch that a restart ends: the transition that ends a window is at
+    # least the epoch's first, and the first adapts. Where none adapts, dual
+    # averaging has averaged no step and its average is 1, whatever the step
+    # size. The chain then keeps its step size and is left to search again
+    # (`phase = 2`), which it does at the start of its next round, when the
+    # metric of this restart is in place (`_restart_unadapted_stepsize!`).
     restart_epoch!() = begin
         restarts += 1
         draw_index = 0
         sampling_divergences = 0
         rise_first = zero(rise_first)
         rise_second = zero(rise_second)
-        phase = 1
-        final_step = da.average
+        phase = ifelse(stepsize_adaptation_limit > 1, 1, 2)
+        final_step = ifelse(stepsize_adaptation_limit > 1, da.average, step_size)
         restart!(da, final_step)
-        step_size = da.step
+        step_size = ifelse(stepsize_adaptation_limit > 1, da.step, final_step)
         epoch_transitions = 0
         if adapt_centering
             select_centering!()
@@ -556,8 +597,15 @@ end
         # The step size at the chain's last two window ends, after any restart:
         # what WarmupHMC publishes at a window boundary (`_report_boundary!`
         # with `window=true`), and what the quorum's early stop compares.
-        previous_window_step = window_step
-        window_step = step_size
+        # A chain that is to search (`phase == 2`) has the step size of this
+        # end only when its search has run, at the start of its next round,
+        # and the two move up there (`search_stepsize!`). Until then they are
+        # those of the two window ends before. Moved up here, both would be
+        # the step size before the restart once the chain has restarted
+        # twice, and the judgment between the two rounds would leave the
+        # chain out on one step size.
+        previous_window_step = ifelse(phase == 2, previous_window_step, window_step)
+        window_step = ifelse(phase == 2, window_step, step_size)
     end
 
     # The round's draws join the chain's blocks once, here, and not where each
@@ -591,7 +639,9 @@ end
             fit!(da, acceptance_rate)
             step_size = da.step
         elseif epoch_transitions == stepsize_adaptation_limit
-            step_size = da.average
+            # With a limit of 1 no update has run before this transition, so
+            # there is no average to read and the step size of the search stays.
+            step_size = ifelse(stepsize_adaptation_limit > 1, da.average, step_size)
         else
             record_draw!()
         end
@@ -625,7 +675,8 @@ end
         if adapt_centering
             centering_recorded = false
         end
-        key = transition_key(chain_key, transitions)
+        step_number = transitions + ifelse(stepsize_adaptation_limit > 1, 0, restarts)
+        key = transition_key(chain_key, step_number)
         begin_transition!()
         begin_doubling!()
         in_transition = true
@@ -651,11 +702,15 @@ end
         trace_epoch = restarts
         trace_start = draw_index
         trace_transition_start = transitions
-        # Once in a chain, in its first round: nothing sets `phase` to 2 again. The search leaves the point where
-        # the chain starts.
+        # A chain searches for a step size in its first round, and one whose step size no transition adapts
+        # searches again in the round after each restart (`restart_epoch!`). The chain starts once, at the first
+        # of these searches: a restart has counted itself before it leaves the chain to search. The search leaves
+        # the point where the chain starts.
         if (phase == 2) & !stopped
             search_stepsize!()
-            observe_chain_start!(; position=point.position)
+            if restarts == 0
+                observe_chain_start!(; position=point.position)
+            end
         end
         for _ in 1:segment_evaluations
             if adapt_centering
@@ -679,7 +734,9 @@ _whmc_halo_uniform(key::UInt64, leaf) = _nuts_uniform(_nuts_mix(key + 0x5851f42d
 
 # Replay: the chain key is a tape of every transition's variates (row t + 1 for
 # transition t, row 1 for the step-size search), and a transition key is its row
-# in NUTS's injected format plus the halo uniforms of its leaves.
+# in NUTS's injected format plus the halo uniforms of its leaves. Where no
+# transition adapts the step size, `t` is the number that the transition or
+# the search takes (`_whmc_chain`), which counts the restarts too.
 _whmc_replay_key(tapes, t) = (tapes[1][t + 1, :], tapes[2][t + 1, :], tapes[3][t + 1, :],
     tapes[4][t + 1, :], tapes[5][t + 1, :])
 _whmc_replay_uniform(key, leaf) = key[5][leaf + 1]
@@ -784,6 +841,11 @@ normal momenta (divided by the current metric's `sqrt.(inverse_mass)` when
 drawn), direction bits, NUTS's leaf and doubling uniforms and the
 halo's uniforms. Use with `warmuphmc_randomness(:replay)`. The same positive
 integer depth as in `warmuphmc_prototype` is required.
+
+A chain with a `stepsize_adaptation_limit` of 0 or 1 searches again after each
+restart, and each of these searches takes a row between those of the
+transitions ([`warmuphmc_prototype`](@ref)). Give `transitions` as the number
+of transitions plus the number of restarts there.
 """
 function warmuphmc_replay_tapes(rng, ::Type{T}, dimension, transitions; max_tree_depth=10) where {T}
     D = _whmc_depth(max_tree_depth)
@@ -833,20 +895,41 @@ because the average of DynamicHMC's count still has weight on its start: where
 the adapted steps are 0.01, a limit of 2 keeps 0.065, a limit of 5 keeps 0.016
 and the default keeps 0.0100 ([`dual_averaging_update`](@ref) has the weights).
 
-A limit of 0 or 1 adapts no step size, and whatever the search found, the chain
-samples at a step size of 1: with 1 from the second transition on, with 0 from
-the first restart on. With 0 a chain whose windows need no restart never has
-one, and returns all its draws at the step size of the search. This is a fault
-of this version and no rule that it keeps: neither step size is a calibrated
-one. One of 1 suits a target whose metric is fitted; with a badly scaled metric
-that no restart refits it does not. That of the search is a start for
-adaptation: where the search doubles, it is the first step size to fail its
-test. Give 2 or more to adapt.
+A limit of 0 or 1 adapts no step size, and the chain samples with one that
+passed the test of its search, which is WarmupHMC's rule from 0.3.61. Where the
+search halved, that is its result. Where it doubled, its result is the first
+step size to fail, and the chain takes half of it. Give 2 or more to adapt:
+for those limits nothing differs from earlier versions.
 
-WarmupHMC did the same up to 0.3.60. From 0.3.61 (its commit `52db9d9`) it
-samples at these limits with a step size that passed the test of its search,
-half of the first to fail where the search doubled, and it searches again after
-each restart.
+Such a chain searches again after each restart, at the point where it is and
+under the metric of the restart, because the step size of a window belongs to
+that window's metric. What this means for a caller:
+
+- The search runs at the start of the chain's next round. Until then the chain
+  evaluates nothing and its `phase` is 2 (`"initializing"`), which up to 0.1.96
+  only a new chain had. A chain that is left out before its search does not
+  search and keeps that phase.
+- A search that does not cross the threshold within `max_search_iterations`
+  trials ends the chain as `"exhausted"`, as that of a new chain does.
+- `initial_step` is the step size that the latest search gave.
+- The step sizes of the chain's last two window ends, which the judgment of
+  collapsed step sizes compares, move up when that search has run: to its step
+  size and the one of the window end before, as WarmupHMC publishes them.
+  Between the round of the restart and the round of the search the chain shows
+  the two of before.
+- The trials of a search are no evaluations of the chain's count, after a
+  restart as for a new chain.
+- Each search draws one momentum under a number of its own. At these limits a
+  transition or a search takes the number `transitions + restarts`, where a
+  chain that adapts gives transition `t` the number `t`. The tapes of
+  `warmuphmc_randomness(:replay)` then need a row for every search as well
+  ([`warmuphmc_replay_tapes`](@ref)).
+
+Up to 0.1.96 a chain sampled at these limits with a step size of 1, with 1
+from its second transition on and with 0 from its first restart on, and with 0
+a chain that never restarted kept the step size of its search, the first to
+fail where the search doubled. WarmupHMC did the same up to 0.3.60, and
+changed both limits in 0.3.61 (its commit `52db9d9`).
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the

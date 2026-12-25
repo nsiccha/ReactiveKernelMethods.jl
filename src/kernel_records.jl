@@ -279,7 +279,9 @@ end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src, said)
     asked = length(s.source.build.returned)
+    _ask_copied!(s, dest, src)
     to, from = _kernel_paired(s, dest, src), _kernel_paired(s, src, dest)
+    _check_copied_whole(s, to, from, said)
     # Two named tuples of values are copied with the same fields, and with no others.
     _check_copied_fields(s, dest, src, said)
     # No field of a state that another state holds which the build knows takes a value of the run.
@@ -359,6 +361,36 @@ Base.@nospecializeinfer function _check_copied_fields(s, @nospecialize(dest), @n
         ", as in `$to.$(first(common)) = $from.$(first(common))`" : "")
     throw(ArgumentError("$line copies between two named tuples that do not have the same fields: $(at(to)) has the " *
         "fields $held and $(at(from)) has $given. The copy would $would. $advice"))
+end
+# The same line where one side is a record and the other one value of which the build knows no fields. An argument of an
+# update is said by what the caller holds, for which `hints` gives the fields.
+Base.@nospecializeinfer function _check_copied_whole(s, @nospecialize(to), @nospecialize(from), said::Tuple)
+    to isa Symbol && from isa NamedTuple || to isa NamedTuple && from isa Symbol || return
+    record, one, at = to isa Symbol ? (from, to, 2) : (to, from, 3)
+    one !== :self && _unknown_value(s.source, one) || return
+    update = _kernel_update(s)
+    words(x) = isnothing(update) ? Symbol(x) : _said_local(update.name, update.made, Symbol(x))
+    sides = length(said) == 3 ? (words(said[2]), words(said[3])) : ()
+    written = !isempty(sides) && all(x -> x isa Symbol, sides)
+    line = written ? "`$(said[1])($(join(sides, ", ")))`" : "A copy"
+    length(said) == 3 && (one = get(s.source.build.frame.callers, Symbol(said[at]), one))
+    # A line for each field is no way out: nothing else would say what the one value holds (`_resolve_layouts!`).
+    throw(ArgumentError("$line$(isnothing(update) ? "" : " in `$(update.name)`") copies between a named tuple with the " *
+        "fields $(fieldnames(typeof(record))) and one value, of which the build knows no fields. " *
+        _name_or_hint_said(one)))
+end
+# At the end of the build: an update copied another value onto the argument `name` that it was told, and had a copy of what
+# `slot` holds, of which the build knew nothing there (`_hands_unknown!`). That is right for an array and a number. A named
+# tuple is the caller's, and with `hints` the same line writes it.
+function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol)
+    held = get(layouts.values, slot, nothing)
+    held isa NamedTuple || return
+    own = get(layouts.owned, slot, nothing)
+    isnothing(own) || throw(ArgumentError(_own_argument_said(own.method, own.name)))
+    whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"
+    throw(ArgumentError("`$update` copies another value onto its argument `$name`, $whose. The build finds only at its end " *
+        "that this is a named tuple, with the fields $(fieldnames(typeof(held))), so `$name` would be a copy, and the " *
+        "caller's value would stay as it is. $(_name_or_hint_said(slot))"))
 end
 # `to = from`, where `to` held the record `dest` before the line and takes the record `value` with other fields, as
 # far down as the build knows them. In Julia the name stands for the other value from there on, whole. By reading its
@@ -614,6 +646,33 @@ function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x; spare=false))
 end
+# Whether the equations written so far say that `x`, of which the build knows nothing, holds a named tuple. They are asked
+# as at the end of the build, with those that answer only when they are asked again (`_layout_found`). The build knows
+# the fields from here on, as with `hints`, and the end holds the equations against them (`_record_layout!`).
+function _ask_fields!(ctx, x::Symbol)
+    _declared(ctx, x) || return false
+    found = _layout_found(ctx, x; again=true, spare=false)
+    (isnothing(found) || isnothing(_whole_type(typeof(something(found))))) && return false
+    _record_layout!(ctx, x, something(found))
+    true
+end
+# The two sides of `copy!` are alike. Where one is a named tuple and the build knows nothing of the other, the equations of
+# that one are asked for its fields. The first pass over a free update has no equations and no `hints`, and asks only what
+# the update reads (`_requested_fields`): there the one side has the fields of the other, and the second pass decides.
+Base.@nospecializeinfer function _ask_copied!(s, @nospecialize(dest), @nospecialize(src))
+    ctx = s.source
+    whole(@nospecialize(x)) = x isa NamedTuple || x isa Symbol && x !== :self && !isnothing(_whole_type(ctx, x))
+    one, other = whole(dest) ? (src, dest) : (dest, src)
+    whole(other) && one isa Symbol && one !== :self && _unknown_value(ctx, one) || return
+    if !isnothing(ctx.layouts)
+        _ask_fields!(ctx, one)
+    elseif other isa NamedTuple
+        ctx.types[one] = _fields_type(other)
+    end
+    nothing
+end
+_fields_type(@nospecialize(x)) = x isa NamedTuple ?
+    NamedTuple{fieldnames(typeof(x)),Tuple{Any[_fields_type(getfield(x, i)) for i in 1:nfields(x)]...}} : Any
 # Whether `name = ...` gives the record `value` to an argument for which the call itself made the value, as the literal
 # in `f!((; a=1.0))`, the copy in `f!(copy(x))` or the result in `f!(g(x))`, where the name cannot take it in the fields
 # that it has: `dest`, which the name stands for, is a record with other fields as far down as the build knows them,
@@ -706,11 +765,35 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
     begins = "$said gives a named tuple with the fields $(fieldnames(typeof(value))) to `$name`, $whose. The build does " *
         "not know that the value there is a named tuple with these fields"
-    _own_name(s, name) && throw(ArgumentError("$begins. A free update has every name that it assigns to itself, so the " *
-        "caller's value would stay as it is. $(_hints_said(caller)), and write `copy!($name, ...)` or assign the fields " *
-        "that change, as in `$name.field = value`; or give the new value a name of its own"))
+    _own_name(s, name) && throw(ArgumentError("$begins. $(_free_name_said(name, caller))"))
     throw(ArgumentError("$begins, so `$name` would stand for a named tuple of the update's own, and the caller's value " *
         "would stay as it is. $(_hints_said(caller)), or give the new value a name of its own"))
+end
+
+# The words for a free update, which has every name that it assigns to itself. With `hints` the line is refused too
+# (`_check_free_argument`), so they say what to write besides.
+_free_name_said(name::Symbol, caller::Symbol) = "A free update has every name that it assigns to itself, so the caller's " *
+    "value would stay as it is. $(_hints_said(caller)), and write `copy!($name, ...)` or assign the fields that change, as " *
+    "in `$name.field = value`; or give the new value a name of its own"
+
+# The same where a line of the update has found the fields since: `copy!(stats, a)` asks the equations of `a`. The name is a
+# copy of the caller's value, since the build did not know at the call that this is a named tuple (`_keep_unsure!`), and
+# `a = (; ...)` would write the copy (`_kernel_taking`). As long as no line has found them, the words are those above.
+Base.@nospecializeinfer function _check_unsure(s, name::Symbol, dest::Symbol, @nospecialize(value))
+    ctx = s.source
+    value isa NamedTuple && !isnothing(ctx.layouts) && haskey(ctx.layouts.unsure, dest) || return
+    isnothing(_whole_type(ctx, dest)) && return
+    update, caller = _kernel_update(s), ctx.layouts.unsure[dest]
+    begins = "`$name = ...`$(isnothing(update) ? "" : " in `$(update.name)`") gives a named tuple with the fields " *
+        "$(fieldnames(typeof(value))) to `$name`, an argument that $(_unsure_said(caller))"
+    _own_name(s, name) && throw(ArgumentError("$begins. $(_free_name_said(name, caller))"))
+    throw(ArgumentError("$begins, so the caller's value would stay as it is. $(_hints_said(caller)), or give the new " *
+        "value a name of its own"))
+end
+# What is said of such a copy of the quantity `caller`, here and where a draw would move it (`_check_unsure_draw`).
+function _unsure_said(caller::Symbol)
+    whose = Base.isidentifier(caller) ? "`$caller`" : "the caller's value"
+    "holds a copy of $whose. The build did not know the fields of $whose where the update was called"
 end
 
 # Whether the record `held` fixes a field, when the method is built, that the named tuple `given` has as another value.
@@ -919,6 +1002,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
+        dest isa Symbol && (target isa _Name ? _own_assigned!(s, target.name, dest) : _check_owned_write(s.source, dest))
         if value isa _Built
             # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
             target isa _Name || throw(ArgumentError("a field cannot take $(_built_text(value)) here; " *
@@ -943,6 +1027,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             # Whether the line gives the name a record of its own, which has the fields of the value. `before` is
             # the record that a name of the update's own held until this line, where it takes another (`_own_anew`).
             fresh, before = false, nothing
+            target isa _Name && dest isa Symbol && _check_unsure(s, target.name, dest, value)
             dest isa Symbol && (dest = _kernel_taking(s, target, dest, value))
             # A named tuple of the caller's, or of the state that holds this one, takes its own fields and no others.
             target isa _Name && _check_other_record(s, target.name, dest, value)

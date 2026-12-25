@@ -257,10 +257,12 @@ end
     @test_throws "expected a method from nuts_advance_method" nuts_advance_inputs(m)
     # An entry whose type or size decided a branch when the method was built
     # stays in the list though no step reads it: every way of running the
-    # program asks it at entry. No shipped NUTS text has such a branch, so the
-    # list is read here for a small state that has one.
+    # program asks it at entry. No shipped NUTS text has such a branch: its
+    # methods ask the range of the depth limit alone, which their steps read
+    # too. So the list is read here for a small state that has one.
     held = compile_state_transition(decided, :absent!, (; a=1.0, part=nothing); outputs=(:a,))
-    @test !isempty(held.method.graph.conditions) && all(isempty(x.graph.conditions) for x in (m, dense))
+    @test !isempty(held.method.graph.conditions)
+    @test all(map(R._entry_text, x.graph.conditions) == ["max_depth in 1:62"] for x in (m, dense))
     @test R._nuts_entry_list(held.method, (:a,), false) == (:a, :part) == held.program.inputs
     # The lists asked last are kept, and no more: a method that is asked
     # again after many others gets the same list.

@@ -1056,7 +1056,7 @@ end
             throw(ArgumentError("dimension must be at least 1"))
         end
         if max_depth < 0 || max_depth > 62
-            throw(ArgumentError("max_depth must be in 0:62"))
+            throw(ArgumentError("max_depth must be in 0:62, and 0 draws the momentum of a step-size search alone"))
         end
         _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
     end
@@ -1076,7 +1076,8 @@ n_transitions - 1` of one chain, drawn from the `Int64` `seed` with
 ReactiveKernels' counter-based draws (Threefry2x32-20): the segment's
 `variates`, the tuple `(normals, directions, leaf_uniforms, doubling_uniforms)`
 of [`nuts_segment_method`](@ref), with one column per transition and
-`dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. Each transition's columns depend only
+`dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. `max_depth` is
+in `0:62`, and 0 gives the `normals` alone. Each transition's columns depend only
 on the seed and the transition's number, so a run is the same whatever calls
 it is split into. Transition 0 is reserved for the initial step-size search:
 `nuts_variates(seed, 0, 1, d, 0)[1][:, 1]` are its `normals` (see

@@ -210,15 +210,18 @@ _nuts_built(b::_NUTSBuild, source::MethodSource) = only(_pieces_method(source, b
 _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize(observers), @nospecialize(added)) =
     !isnothing(pieces) || layers !== () || observers !== () || added !== (;) || _rule_of_another_package(rule)
 
-# The method of a NUTS builder. The package's own texts keep arrays of the
-# method's sizes alone, and one number says which. With another text the build's
-# shapes are asked a second time, at the second example (`_layouts_at`), and the
-# graph keeps what each axis follows. `declared` is what the caller says of the
-# axes of the added arrays (`_declared_axes`), and the graph keeps it for the
-# values that are given later (`_said_sizes`).
+# The method of a NUTS builder. It asks its depth limit at entry, so a limit
+# out of range is refused also where a call gives it or a state holds it.
+# The package's own texts keep arrays of the method's sizes alone, and one
+# number says which. With another text the build's shapes are asked a second
+# time, at the second example (`_layouts_at`), and the graph keeps what each
+# axis follows. `declared` is what the caller says of the axes of the added
+# arrays (`_declared_axes`), and the graph keeps it for the values that are
+# given later (`_said_sizes`).
 Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool,
         @nospecialize(declared::NamedTuple))
     source, method, here, words = _first_built(b, added, declared)
+    push!(method.graph.conditions, _EntryRange(_EntryPath(:max_depth, (), ()), _NUTS_DEPTHS))
     extended || return method
     others, pairs, held = _second_layouts(b, source, here, words)
     foreach(name -> method.graph.entry_axes[name] = declared[name], keys(declared))
@@ -250,7 +253,8 @@ end
 # The fields that keep a size of the caller's examples: for each axis of an added array with one entry there, and with
 # `held` for every axis, those that have another size where the array has one entry more. Arrays with one number of
 # entries are also moved together, as `edges + weights` needs it. A field whose equation fits neither way is told too:
-# it can be right for a size that the field has in a state.
+# it can be right for a size that the field has in a state. The values that a helper has to itself keep a size as fields
+# do. They come last, so a refusal names a field where one keeps the size.
 function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
     found = _HeldSize[]
     axes_kept = Tuple{Symbol,Int,Int}[(name, i, size(here[name], i)) for name in keys(here)
@@ -258,19 +262,29 @@ function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
         for i in 1:ndims(here[name]) if _axis_word(declared, name, i) === :example && (held || size(here[name], i) == 1)]
     one_more(these) = Dict{Symbol,Any}(name => _at_sizes(here[name],
         Int[n + ((name, i, n) in these) for (i, n) in enumerate(size(here[name]))]) for name in unique(map(first, these)))
-    fields = [q.name for q in source.quantities if q.name ∉ source.entries && _has_array(source.layouts.values[q.name])]
+    kept = [q.name => _own_value_said(source, q.name) for q in source.quantities
+        if q.name ∉ source.entries && _has_array(source.layouts.values[q.name])]
+    fields = [filter(isnothing ∘ last, kept); filter(!isnothing ∘ last, kept)]
     for number in unique(map(last, axes_kept))
         these = filter(a -> last(a) == number, axes_kept)
         alone = [_moved_layouts(source, one_more([a])) for a in these]
         together, apart = _moved_layouts(source, one_more(these))
-        for ((name, i, _), (from, unfit)) in zip(these, alone), field in fields
+        for ((name, i, _), (from, unfit)) in zip(these, alone), (field, said) in fields
             follows = haskey(from, field) || haskey(together, field) && name in together[field] &&
                 !any(other -> haskey(first(other), field), alone)
             follows || field in unfit && field in apart || continue
-            push!(found, _HeldSize(field, name, i, number, follows, held))
+            push!(found, _HeldSize(field, said, name, i, number, follows, held))
         end
     end
     found
+end
+# The words for the value `n` of the source where it is no field of a state, or `nothing` for a field. It is what a
+# called routine has to itself: a name of its text, or a value that has none there (`_said_name`).
+function _own_value_said(source, n::Symbol)
+    update = _said_update(source, n)
+    isnothing(update) && return occursin('#', String(n)) ? "a value that an update computes" : nothing
+    said = get(source.build.said, n, nothing)
+    said === :_ ? "a result that `$update` drops" : said isa String ? said : "$(_said_name(source, n)) of `$update`"
 end
 _has_array(@nospecialize(x)) = x isa AbstractArray || x isa Union{Tuple,NamedTuple} && any(_has_array, Tuple(x))
 
@@ -465,16 +479,17 @@ _sizes_in(@nospecialize(x)) = x isa AbstractArray ? collect(Int, size(x)) :
 function _held_said(graph::MethodGraph, h::_HeldSize, found="another number")
     own = any(words -> :own in words, values(graph.entry_axes)) ? nothing :
         _axes_text([h.input => ntuple(_ -> :own, ndims(_input_type(graph, h.input)))])
-    sized = "the field has the size of the array that a state is given"
+    whole, short = isnothing(h.said) ? ("the field `$(h.field)` of", "the field") : (h.said * " in", "the value")
+    sized = "$short has the size of the array that a state is given"
     way = if h.number != 1 || h.follows && h.held
         "Build the method with examples of the sizes that are given here" * (!h.follows || isnothing(own) ? "" :
             ". If no text combines `$(h.input)` with another array, $own does it too, and $sized")
     elseif h.follows
         "Build the method with $(isnothing(own) ? "" : "$own, or with ")an example that has more entries there, and $sized"
     else
-        "Give it one entry there, or as many as the field has"
+        "Give it one entry there, or as many as $short has"
     end
-    "the field `$(h.field)` of this NUTS method keeps the size that it had at the examples given to its builder, where " *
+    "$whole this NUTS method keeps the size that it had at the examples given to its builder, where " *
         "axis $(h.axis) of the input `$(h.input)` had $(h.number) $(h.number == 1 ? "entry" : "entries"). The value given " *
         "here has $found there. $way"
 end
@@ -858,9 +873,9 @@ function _nuts_entry_schedule(method::MethodSpec, outputs, cached)
     found = _resolve_schedule(method, every, outputs)
     flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
     live = _live_in(flow, Set{Symbol}(outputs))
-    # An entry whose size or type decided a branch when the method was built is
-    # asked at every call (`_check_entry`), though no step may read it, and
-    # `resolve_method` refuses a resolve that leaves it out.
+    # An entry that a condition names, as the depth limit, is asked at every
+    # call (`_check_entry`), though no step may read it, and `resolve_method`
+    # refuses a resolve that leaves it out.
     union!(live, _condition_entries(method.graph))
     Tuple(n for n in every if n in live), _KeptSchedule(found.code, found.repeated, found.copies_alone)
 end

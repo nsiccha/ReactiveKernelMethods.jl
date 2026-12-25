@@ -285,7 +285,11 @@ decides the branch for that example and builds only the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
-method for each case, or test a number the method is given as an input.
+method for each case, or test a number the method is given as an input. A
+method of NUTS asks the range of its depth limit in the same places
+(`holds at entry: max_depth in 1:62`). JAX asks a number only where it knows it
+while it traces: a limit among the arguments of `jax.jit(module.transition)` is
+not asked.
 
 Every other `if` is a branch on every target, and under `jax.vmap` a branch
 runs both arms for every chain. Where statements change no result when a
@@ -1391,14 +1395,21 @@ names them: a ragged input has several names there.
 What is compared is each array that `prepare_data` returns, after the cast to
 the export's precision, by its type, shape and bytes. There is no tolerance,
 and the arrays need not be one object. `0.0` beside `-0.0`, or a NaN with other
-bits, counts as different; the array is then stacked and only the saving is
-lost. A `model.py` that ReactiveKernels wrote, as in every export of
+bits, counts as different; the array is then stacked, with a row for each fit
+on the device. A `model.py` that ReactiveKernels wrote, as in every export of
 `export_brm_method`, keeps its prepared numbers in one array for each type.
 There all inputs of a type are shared or none is. With an outcome of reals that
 differs between the fits, the index arrays are passed once and the covariates
 are stacked; with an outcome of counts, held in the type of the indices, the
 index arrays are stacked too. A `prepare_data` that returns a dict of arrays has
 each compared by itself.
+
+Passing an array once has shown no gain in time. In the one timing so far, 8
+fits of a four-term panel ran on 4 lanes of a card and shared one array of
+8,640 bytes beside 25,952 bytes a fit: the least round took the same 0.65 s
+with the array passed once and with a row for each fit, and the medians, 0.85 s
+and 0.73 s on a host under load, show no gain. A model whose shared arrays are
+large is not measured. `benchmark/shared_inputs/receipts` has the numbers.
 
 Batches with the same prepared shapes and length use one compilation if the same
 arrays are shared in each. A study whose batches differ in whether an array
@@ -1652,7 +1663,15 @@ Changing the batch width can change floating-point rounding during calibration,
 so a seeded fit can produce different trajectories and admission outcomes.
 Each replica's local HMC transitions use
 its frozen metric, step size and centring controls. Exchanges move positions in
-the model frame. The runner streams one
+the model frame. An exchange can put a chain where its gradient is not finite,
+since the prior goes there and the exchange asks the log likelihood alone. The
+chain then sits out its local steps, each counted as a divergence, until an
+exchange takes the position away. The quorum leaves out a cold chain with
+divergences at more than a tenth of its draws. A step that would take the chain
+to such a point counts too, so their share is larger than the share of the
+posterior there. If your posterior has such a region, raise the limit;
+`thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,

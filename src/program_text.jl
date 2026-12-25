@@ -583,12 +583,14 @@ quantities with their equations, then every instruction in the order it runs.
 The first line gives the number of instructions. A branch or a loop counts as
 one, and so does every instruction in its regions. `holds at entry` gives
 what decided a branch when the method was built: a comparison of sizes, or
-`isnothing` or `isa` of an input. The program is right for the inputs that
-satisfy it, and every way of running it refuses the others. `call sites` lists every
-kernel the program calls with the number of places that call it, in the order
-of the first call of each: a kernel with a name of its own as `name()`, and any
-other kernel under the quantities its call computes. A program that computes
-one quantity at many places shows it there.
+`isnothing` or `isa` of an input. It also gives the range of a number that the
+method takes in no other, as the depth limit of NUTS. The program is right for
+the inputs that satisfy it, and every way of running it refuses the others,
+except that JAX asks a number only where it knows it while it traces.
+`call sites` lists every kernel the program calls with the number of places
+that call it, in the order of the first call of each: a kernel with a name of
+its own as `name()`, and any other kernel under the quantities its call
+computes. A program that computes one quantity at many places shows it there.
 
 - `compute x = ...` evaluates the equation of `x` from its dependencies.
 - `update x = ...` gives `x` a new value from a kernel. Its arguments are all read first.

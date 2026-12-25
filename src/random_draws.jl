@@ -150,6 +150,29 @@ Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
 end
 """The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
 Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
+    routine = _draw_routine(s, name, generator, like)
+    _check_unsure_draw(s, name, generator)
+    routine
+end
+# A draw moves its stream on. An argument is a copy of what the call gave, or of what its default names, where the equations
+# did not say at the call that this is a stream (`_hands_unknown!`). A line of the update can have found it since, as
+# `noted = r` does where `noted` is one, and the draw would move the copy. Asked where the draw is built, since the build
+# can cut the arm that it stands in.
+Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospecialize(generator))
+    ctx = s.source
+    generator isa Symbol && !isnothing(ctx.layouts) || return
+    # A draw writes the stream, so it is asked as every write into the copy of a method without `!` is.
+    _check_owned_write(ctx, generator)
+    for (held, caller) in ctx.layouts.unsure
+        _is_part_of(ctx, generator, held) || continue
+        # An update that such a method hands the name to has a copy of its copy.
+        _check_owned_write(ctx, caller)
+        update = _kernel_update(s)
+        throw(ArgumentError("`$name`$(isnothing(update) ? "" : " in `$(update.name)`") draws from an argument that " *
+            "$(_unsure_said(caller)), so the caller's stream would stay where it is. $(_hints_said(caller))"))
+    end
+end
+Base.@nospecializeinfer function _draw_routine(s, name::Symbol, @nospecialize(generator), @nospecialize(like))
     _is_stream(s, generator) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
@@ -161,9 +184,17 @@ end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
 # has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here
 # writes nothing: `mine` of `mine = (; r..., counter=0)` has no value yet, and `p.rng` can be `nothing` under
-# `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`).
+# `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`). A value of which
+# the build knows nothing can be one: the draw may write it (`_may_draw!`).
 Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
-    _is_stream(s, getfield(args, 1)) && _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+    generator, like = getfield(args, 1), nfields(args) > 1 ? getfield(args, 2) : nothing
+    if _is_stream(s, generator)
+        _kernel_writes!(writes, s, _draw_routine(s, name, generator, like), args, (;))
+    elseif generator isa _Part
+        isconcretetype(generator.type) || _may_draw!(writes, generator.of)
+    elseif generator isa Symbol && _unknown_value(s.source, generator)
+        _may_draw!(writes, generator)
+    end
     nothing
 end
 
