@@ -46,6 +46,25 @@ this file. An entry that breaks something a dependant relies on says
 - The numbers of `:native`, `:injected` and `:injected_graph` are unchanged,
   and so are the programs of the methods that read supplied numbers.
 
+### A `Float32` warm-up with a stream runs as a JAX module from the builder's state
+
+- **Repaired: a `Float32` warm-up with a stream as a JAX module, from the
+  state that Python's builder gives.** 0.1.96 lists it under "Broken in this
+  version". `rkm_warmuphmc.warmuphmc_state` gave every key of the state as a
+  64-bit integer, and JAX refused the module: "TypeError: cond branches must
+  have equal output types but they differ". For a `float32` export the
+  builder now gives the keys that a round computes as JAX's typed keys, of
+  the same bits. A `Float32` module computes them in that form. The chain's
+  own key stays the integer, and the chain needs JAX's 64-bit mode as before.
+  - A caller of the builder changes nothing. A state that a caller wrote by
+    hand for such a module needs the same form: the chain's key as the
+    integer, every other key of the stream as a typed JAX key.
+  - `test/warmup_draws.jl` asks that the module agrees with the interpreter
+    from the builder's state, and no longer counts the form as broken. In
+    the hosted run of 0.1.96 the module agreed from a state in which the test
+    had written the typed keys itself.
+  - A `float64` export gets the state it got before.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
