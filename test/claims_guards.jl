@@ -66,10 +66,11 @@ const PYTHON_NUMERICS = Dict(
             "jax.scipy.linalg.cholesky", "jax.scipy.linalg.solve_triangular", "jnp.any", "jnp.broadcast_to",
             "jnp.dot", "jnp.eye", "jnp.sqrt", "jnp.where"]),
     "rkm_replica.py" => (computes="runs replica exchange: one HMC step per temperature on a fresh target " *
-            "evaluation, and even-odd pair swaps with label and visit bookkeeping",
+            "evaluation, which a chain at a point that HMC cannot start from sits out, the log likelihood that an " *
+            "exchange reads, with NaN and Inf as -Inf, and even-odd pair swaps with label and visit bookkeeping",
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
-            "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
-            "jnp.zeros", "jnp.zeros_like"]),
+            "jax.value_and_grad", "jnp.all", "jnp.arange", "jnp.inf", "jnp.isfinite", "jnp.minimum", "jnp.tile",
+            "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",

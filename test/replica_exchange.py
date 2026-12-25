@@ -236,7 +236,9 @@ def check_unusable_points(gaussian, methods, output):
     The log likelihood is 0 beyond q[0] = 1 with a gradient of NaN there, as
     the side of `jnp.where` that is not taken gives it. The prior goes there,
     so the chain at temperature 0 does, and only an exchange brings the others.
-    A quarter of the posterior lies there: the cold draws must have it.
+    A quarter of the posterior lies there: the cold draws must have it. A step
+    that a chain sits out is a divergence, so the default limit of the quorum
+    refuses such a cold chain, and a limit of 1 admits it.
     """
     fixture = output / "unusable-points"
     fixture.mkdir(parents=True)
@@ -251,7 +253,8 @@ def check_unusable_points(gaussian, methods, output):
     return jnp.where(q[0] < -50, jnp.nan, value)
 """))
     bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .4, 1],
-        chains=3, min_completed=2, init="start", steps=2, draws=1200)
+        chains=3, min_completed=2, init="start", steps=2, draws=1200,
+        thresholds=dict(max_admitted_divergent_fraction=1))
     dtype = bundle.dtype
     data = bundle.prepare({"separation": .5})
     value, gradient = jax.value_and_grad(lambda q: bundle.model.log_likelihood(q, **data))(jnp.full(2, 1.5, dtype))
@@ -293,6 +296,21 @@ def check_unusable_points(gaussian, methods, output):
         found, expected = (draws[:, 0] > 1).mean(), weight[x > 1].sum() / weight.sum()
         assert abs(found - expected) < .1, (job.fit_id, found, expected)
         print(f"{job.fit_id}: {found:.3f} of the cold draws lie where the gradient is NaN, {expected:.3f} expected")
+
+    # With the default limit the cold chains of "edge" are not admitted, and the other fit of the batch goes on: at
+    # -1 the likelihood pushes away from the edge, and 0.4 % of that posterior lies beyond it.
+    usual = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .4, 1],
+        chains=3, min_completed=2, init="start", steps=2, draws=600)
+    jobs = [FitJob("edge", {"separation": .5}, seed=125), FitJob("inside", {"separation": -1.}, seed=127)]
+    ledger = run_fits(usual, jobs, output / "unusable-points-usual", batch_size=2,
+                      segment_draws=usual.segment_length, lanes=9)
+    assert ledger["attempts"]["edge"]["status"] == "quorum_failed", ledger["attempts"]["edge"]
+    assert ledger["attempts"]["inside"]["status"] == "complete", ledger["attempts"]["inside"]
+    group = ledger["attempts"]["edge"]["group"]
+    fits = json.loads((output / "unusable-points-usual" / group / "manifest.json").read_text())["fits"]
+    left_out = [c for c in fits["edge"]["outcomes"] if c["status"] == "stuck_divergence"]
+    assert len(left_out) >= 2, fits["edge"]["outcomes"]
+    assert all(c["sampling_divergences"] > .1 * usual.draws for c in left_out), left_out
 
 
 class Stop(Exception):

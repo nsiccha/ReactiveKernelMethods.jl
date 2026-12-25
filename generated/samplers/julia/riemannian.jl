@@ -472,7 +472,7 @@
                         result_4 = true
                     end
                     reverse_converged = result_4
-                    if reverse_converged
+                    if result_4
                         reverse_error = _julia_store!(nothing, ws.kernels.compute_reverse_error(position, z0_position, momentum, z0_momentum))
                         reversible = reverse_error <= reverse_tolerance
                     end
@@ -623,7 +623,7 @@
                     result_4 = true
                 end
                 reverse_converged = result_4
-                if reverse_converged
+                if result_4
                     reverse_error = _julia_store!(nothing, ws.kernels.compute_reverse_error(position, z0_position, momentum, z0_momentum))
                     reversible = reverse_error <= reverse_tolerance
                 end

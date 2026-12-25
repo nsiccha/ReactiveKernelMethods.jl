@@ -41,7 +41,9 @@ chain a position with a finite log likelihood and a gradient that is not
 finite, which the chain at `beta_left = 0` reaches by itself. A local step that
 refuses such a start, as `hamiltonian_monte_carlo` does, would end the run: let
 the chain sit out its step there until an exchange takes the position away, as
-`ReplicaExchangeBundle` does.
+`ReplicaExchangeBundle` does. That bundle counts each such step as a divergence,
+and by default its quorum leaves out a cold chain with divergences at more than
+a tenth of its draws (`max_admitted_divergent_fraction`).
 """
 function replica_exchange_pair(likelihood, to_model, from_model; left, right,
         left_control=similar(left, 0), right_control=similar(right, 0), beta_left, beta_right, uniform)
