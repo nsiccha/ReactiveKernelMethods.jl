@@ -264,9 +264,7 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
     value isa NamedTuple && dest !== :self || return dest
     T = _whole_type(ctx, dest)
     isnothing(T) && return dest
-    # A free update holds an argument that its text assigns under a name of its own (`_kernel_expanded`).
-    own(n) = haskey(ctx.build.frame.own, n) || (!isempty(s.active) && n in last(s.active).locals)
-    shared(n) = haskey(s.arguments, n) ? !own(n) : isdefined(s.groups, n)
+    shared(n) = haskey(s.arguments, n) ? !_own_name(s, n) : isdefined(s.groups, n)
     !(target isa _Name) || dest in ctx.entries || shared(target.name) || return dest
     same = issetequal(fieldnames(T), fieldnames(typeof(value)))
     if same
@@ -274,12 +272,84 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
         # What the build fixed of a field is no value that a quantity takes.
         _differs_built(record, value) || return record
     end
-    target isa _Name && target.name in ctx.build.frame.told && !own(target.name) && dest ∉ ctx.entries || return dest
-    n, f = target.name, last(s.active).name
-    throw(ArgumentError("`$n = ...` in `$f` gives $(same ? "a field that is fixed when the method is built" :
-        "a named tuple with the fields $(fieldnames(typeof(value)))") to `$n`, an argument that was told a named tuple with " *
-        "the fields $(fieldnames(T)). The caller's value would stay as it is. Assign the fields that change, as in " *
-        "`$n.field = value`, or give the new value a name of its own"))
+    target isa _Name && _told_name(s, target.name) && dest ∉ ctx.entries || return dest
+    throw(ArgumentError(_other_record_said(s, target.name, true, fieldnames(T), value, same)))
+end
+
+# Whether the update that is being built holds `name` under a name of its own: a name that it assigns and that is no
+# argument, or an argument that the text of a free update assigns (`_kernel_expanded`).
+function _own_name(s, name::Symbol)
+    haskey(s.source.build.frame.own, name) && return true
+    update = _kernel_update(s)
+    !isnothing(update) && name in update.locals
+end
+# Whether `name` is an argument that the call gave, or whose default names a named tuple, and that the update does not
+# hold under a name of its own. What the update assigns to it is the caller's.
+_told_name(s, name::Symbol) = name in s.source.build.frame.told && !_own_name(s, name)
+# Whether `name` is an input that the state of this scope was given by the state that holds it. In a held state
+# `groups` is that state's record (`_kernel_instance!`), which has the holder's value under the name of an input that
+# was given, and a quantity of the state's own under every other name. An argument of the update, a record of the
+# state's own and a state that it holds in turn are none.
+Base.@nospecializeinfer function _given_name(s, name::Symbol)
+    (haskey(s.arguments, name) || haskey(s.records, name) || haskey(s.members, name)) && return false
+    isdefined(s.groups, name) || return false
+    slots = _record_slots(getfield(s.groups, name))
+    for held in s.source.build.held_states
+        member = last(held)
+        member.scope.groups === s.groups || continue
+        for slot in slots
+            slot in member.own && return false
+        end
+        return true
+    end
+    false
+end
+
+# What is said where `name = ...` gives the record `value` to a name that stands for a named tuple of someone else: an
+# argument that the call gave (`told`), or an input that the state was given by the state that holds it. `fields` are
+# the fields of that named tuple, or `nothing` where the build does not know them. `same` says that `value` has these
+# fields, and differs in one that is fixed when the method is built.
+Base.@nospecializeinfer function _other_record_said(s, name::Symbol, told::Bool, @nospecialize(fields), @nospecialize(value),
+        same::Bool)
+    update = _kernel_update(s)
+    said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    gives = same ? "a field that is fixed when the method is built" :
+        "a named tuple with the fields $(fieldnames(typeof(value)))"
+    isnothing(fields) && return "$said gives $gives to `$name`, an input that the state was given. The build does not " *
+        "know that the value there is a named tuple with these fields, so `$name` would stand for a named tuple of the " *
+        "state's own, and the value that it was given would stay as it is. Say which fields that value has with `hints`, " *
+        "or give the new value a name of its own"
+    whose = told ? "an argument that was told" : "an input that the state was given as"
+    stays = told ? "The caller's value" : "The value that it was given"
+    "$said gives $gives to `$name`, $whose a named tuple with the fields $fields. $stays would stay as it is. Assign " *
+        "the fields that change, as in `$name.field = value`, or give the new value a name of its own"
+end
+
+# `name = ...` gives the record `value` to a name that stands for `dest`, a named tuple of someone else (see above).
+# Such a name takes the fields that it has, and no others: with fewer, the fields that the new value has would be
+# written and the others would stay, and one more would be left out. Nor does it take another value in a field that
+# is fixed when the method is built, or come to stand for a named tuple of the state's own: the caller's, or the
+# holder's, would stay as it is. One text means the same however the build holds the value, so this is asked where
+# the build holds it as a record, as `_kernel_taking` asks it of an argument that it holds as one value.
+Base.@nospecializeinfer function _check_other_record(s, name::Symbol, @nospecialize(dest), @nospecialize(value))
+    value isa NamedTuple || return
+    told = _told_name(s, name)
+    told || _given_name(s, name) || return
+    if dest isa NamedTuple
+        # A state that another state holds is no named tuple: what it takes is asked field by field (`_kernel_copy_asked`).
+        isnothing(_kernel_held(s, dest)) || return
+        fields = fieldnames(typeof(dest))
+        same = issetequal(fields, fieldnames(typeof(value)))
+        # An input that was given and differs in a fixed field is refused below, in the words for a record of the state.
+        same && !(told && _differs_built(dest, value)) && return
+        throw(ArgumentError(_other_record_said(s, name, told, fields, value, same)))
+    end
+    # An input that was given, held as one value: its name would come to stand for a record of the state's own.
+    (told || !(dest isa Symbol) || dest === :self) && return
+    T = _whole_type(s.source, dest)
+    fields = isnothing(T) ? nothing : fieldnames(T)
+    throw(ArgumentError(_other_record_said(s, name, false, fields, value,
+        !isnothing(T) && issetequal(fields, fieldnames(typeof(value))))))
 end
 
 # Assign records and ordinary values together, from the values held before.
@@ -309,6 +379,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         if _holds_record(value)
             records = true
             dest isa Symbol && (dest = _kernel_taking(s, target, dest, value))
+            # A named tuple of the caller's, or of the state that holds this one, takes its own fields and no others.
+            target isa _Name && _check_other_record(s, target.name, dest, value)
             if target isa _Name && !(dest isa Symbol) && _differs_built(dest, value)
                 # The name held `nothing`, or a record with other fields fixed
                 # at build: it stands for another record from here on.
@@ -328,6 +400,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 dest = _clone_record!(s, dest, value)
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
                 bound[target.name] = dest
+                # The name stands for a record of the update's own from here on, which takes any fields
+                # (`_check_other_record`): it held `nothing`, or a value of which the build knows no fields.
+                delete!(s.source.build.frame.told, target.name)
             end
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)

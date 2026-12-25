@@ -9,6 +9,83 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### A named tuple that someone else holds takes its own fields, however the build holds it
+
+0.1.96 refused an update that gives the name of its argument a named tuple
+with other fields only where the build held the caller's as one value, and
+called what it built elsewhere a fault. These texts are now refused when
+the method is built, in the same words in both cases. Julia's parser finds
+1085 texts under `@kernel` in this repository, with 1220 methods of states.
+Outside the tests these are 274 texts with 165 methods: no method of a
+state there assigns the name of one of its arguments. One assigns a named
+tuple to an input of its state, `_field_sweep` of the SVI source, and it
+gives all the fields of the section that its test gives it. So no text of
+the package's own is refused.
+
+- **Breaking: an update that gives the name of an argument a named tuple
+  with other fields is refused where the build holds the caller's as a
+  record.** The build holds an input and its copies as records where a
+  method of the state hands the input to an update by its name, writes a
+  field of it or assigns it a named tuple, and where `constants` fixes a
+  field of it. With `clear!(r)` and `r = (; mu=0.0)` in it, told a named
+  tuple with `mu` and `n`: "`r = ...` in `clear!` gives a named tuple with
+  the fields (:mu,) to `r`, an argument that was told a named tuple with the
+  fields (:mu, :n). The caller's value would stay as it is." The same for a
+  field more, as in `r = (; r..., extra=1.0)`.
+  - What 0.1.96 gave. With fewer fields it wrote the fields that the new
+    value has into the caller's and left the others: after `clear!(stats)`,
+    `stats` was `(mu = 0.0, n = 3)`. With a field more it stopped where the
+    text read that field, in the words "no reactive field extra declared by
+    the state kernel", and where nothing read the field the text was built
+    and the field was left out.
+  - What to change: assign the fields that change, as in `r.mu = 0.0`, or
+    give the new value a name of its own. A named tuple with the fields that
+    were told is taken as before, as in `r = (; r..., mu=r.mu + 1.0)`.
+- **Breaking: such an update gives no other value to a field that is fixed
+  when the method is built.** Told a named tuple whose `n` is fixed by
+  `constants`, `r = (; mu=0.0, n=4)` is refused, and so is a value of the
+  run in `n`: "`r = ...` in `fix_again!` gives a field that is fixed when
+  the method is built to `r`, an argument that was told a named tuple with
+  the fields (:mu, :n). The caller's value would stay as it is."
+  - What 0.1.96 gave: `r` was a named tuple of the update's own from the
+    assignment on, and the caller's stayed as it was.
+  - What to change: assign the fields that change, or give the new value a
+    name of its own.
+- **Breaking: a state that another state holds gives no other fields to the
+  name of an input that it was given.** With `m = shrinks_mean(stats)` and
+  `a = (; mu=0.0)` in an update of `shrinks_mean(a)`: "`a = ...` in
+  `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input
+  that the state was given as a named tuple with the fields (:mu, :n). The
+  value that it was given would stay as it is." The words are the same
+  where the holder's is one value and where it is a record.
+  - What 0.1.96 gave. Where the holder's is an input of the method that the
+    build holds as one value, the text was refused in the words "cannot
+    assign a record to the input stats here". Where the holder's is a
+    record, the fields that the new value has were written and the others
+    left; this is by reading the source, and no run of 0.1.96 is recorded
+    for it.
+  - **Where an equation of the holder makes the named tuple and `hints`
+    does not say its fields, the assignment is refused whatever fields the
+    new value has:** "The build does not know that the value there is a
+    named tuple with these fields". 0.1.96 built such a text, and the name
+    was a named tuple of the held state's own from the assignment on: the
+    holder's stayed as it was, also with the same fields. With `hints` for
+    the holder's name, as in `hints=(; stats=(; mu=0.0, n=0.0))`, the same
+    fields are written into the holder's, as in 0.1.96, and other fields
+    are refused.
+  - What to change: assign the fields that change, as in `a.mu = 0.0`, or
+    give the new value a name of its own.
+- What stays as it was. A named tuple that a function returned in the call
+  itself, as in `widen!(moments(x))`, is held by nobody else, and the update
+  may give its name other fields. An argument that the call leaves out is
+  the update's own, unless its default names a named tuple. A free update
+  that assigns the name of its argument is as in 0.1.96: the name is its
+  own where the build holds what it was told as one value, and the text is
+  refused where that is a record, in the words that it "would name another
+  record".
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
@@ -916,8 +993,8 @@ this file. An entry that breaks something a dependant relies on says
     so that call is not refused in any state.
   - **A fault of 0.1.96: where the build holds the caller's as a record, or
     `constants` fixes a field of it, the text is not refused,** and nothing
-    says that the caller's value, or a part of it, stays as it was. A later
-    version refuses these texts too. Write them now as the refusal asks.
+    says that the caller's value, or a part of it, stays as it was. 0.1.97
+    refuses these texts too. Write them now as the refusal asks.
     - With fewer fields, the fields that the new value has are written into
       the caller's and the others stay: after `clear!(stats)`, `stats` is
       `(mu = 0.0, n = 3)`.
@@ -935,7 +1012,7 @@ this file. An entry that breaks something a dependant relies on says
   - An argument that the call leaves out is the update's own, and takes any
     fields, unless its default names a named tuple (see the next entry).
   - **Two more such texts are built, and nothing says that the caller's value
-    stays as it was.** A later version will refuse them.
+    stays as it was.** 0.1.97 refuses them.
     - Where the caller's is a named tuple with a field that `constants`
       fixes, and the new value has that field too, `r` is a record of the
       update's own from the assignment on: with another fixed value there,
