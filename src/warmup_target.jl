@@ -55,10 +55,8 @@ Base.@nospecializeinfer function _known_result(@nospecialize(kernel::PureKernel)
     end
     value isa Union{Tuple,NamedTuple} && return :pair
     value isa Number && return number
-    value isa AbstractArray{<:Number} || return :unknown
-    # An array of one entry, as the gradient of a chain of one coordinate is. `transpose(q) * q` is no such array: its
-    # layout is a number, as its value is.
-    length(value) == 1 ? "one value: the other part is missing" : array
+    # An array of any length, as the gradient of a chain of one coordinate is one of one entry.
+    value isa AbstractArray{<:Number} ? array : :unknown
 end
 
 # The target of a warm-up, which the chain's text calls as `logdensity, gradient = target(position, control)`, or
@@ -134,6 +132,11 @@ Base.@nospecializeinfer function _check_target_given(builder, @nospecialize(valu
         (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
     isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
         "name the backend that differentiates `logdensity`, $_BACKEND_LOADED (a DifferentiationInterface backend)"))
+    # ReactiveKernels takes the backend where it builds a derivative, and its method takes no other value. Asked
+    # here, a name or a module is refused by what it is, whichever target reads the backend.
+    isnothing(ad_backend) || ad_backend isa DifferentiationInterface.AbstractADType || throw(ArgumentError(
+        "`ad_backend` is a DifferentiationInterface backend, $_BACKEND_LOADED; this call gives " *
+        "`$(repr(ad_backend))`, a `$(typeof(ad_backend))`"))
 end
 # The target as a chain of `prototype` calls it, from either keyword. `to_model` is the map of a centring frame.
 Base.@nospecializeinfer function _chain_target(@nospecialize(value_and_gradient), @nospecialize(logdensity),

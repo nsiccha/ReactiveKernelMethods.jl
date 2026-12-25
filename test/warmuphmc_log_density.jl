@@ -435,6 +435,13 @@ end
         @test occursin(either, refusal(() -> build(; data, density..., value_and_gradient=black_box())))
         @test occursin("name the backend that differentiates `logdensity`", refusal(() ->
             build(; data, logdensity=regression)))
+        # What is no backend, as a name or the module of the package that differentiates, is refused where the keyword
+        # is taken, by what was given. It came back as a method error of the package that builds the derivative.
+        for (wrong, shown) in ((:enzyme, "`:enzyme`, a `Symbol`"), (Enzyme, "`Enzyme`, a `Module`"))
+            @test occursin("`ad_backend` is a DifferentiationInterface backend, as in `ad_backend=AutoEnzyme()` " *
+                "after `using DifferentiationInterface, Enzyme`; this call gives $shown", refusal(() ->
+                build(; data, logdensity=regression, ad_backend=wrong)))
+        end
         # The model and the prototype agree about the data.
         @test occursin("takes the position alone, because the prototype has no `data`",
             refusal(() -> build(; density...)))
@@ -605,7 +612,8 @@ end
     @test build(; data=:weights).data == [:weights]
     @test occursin("must be a source quantity", refusal(() -> build(; data=(:summary,))))
     @test occursin("each chain's own", refusal(() -> build(; data=(:verdict,))))
-    @test occursin("the method writes", refusal(() -> build(; data=(:clock,))))
+    @test occursin("the round writes clock, and data stays the same for a whole run",
+        refusal(() -> build(; data=(:clock,))))
     @test occursin("named once", refusal(() -> build(; data=(:weights, :weights))))
     @test occursin("is not `common` too", refusal(() -> build(; data=(:weights,), common=(:weights,))))
     # A module that reads the data says so, and one of a method without data has nothing new.
