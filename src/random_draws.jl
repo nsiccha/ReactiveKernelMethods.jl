@@ -97,10 +97,9 @@ const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms
 
 # A vector of draws as long as a `Float32` vector is the same draws in
 # `Float32`, so that it can stand where the vector stands. The build takes
-# these where it finds that type as it builds the draw, and where it finds
-# no type for the vector (`_draws_single`), and not where the draw is written
-# with `Float64`. They convert with `oftype.(like, …)`, which leaves the
-# numbers of a `Float64` vector as they are. A normal number is
+# these where it finds the vector's type as it builds the draw
+# (`_vector_draws`), and not where the draw is written with `Float64`. A
+# normal number is
 # rounded to the nearest one. A uniform number is rounded toward zero, which
 # keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
 # Where rounding to the nearest went up, the number is the next `Float32`
@@ -121,6 +120,32 @@ end
     return drawn
 end
 const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normals32!)
+
+# The same vector where the build finds no type for the length-giver as it
+# builds the draw: neither a recorded type nor the lines before the draw give
+# one (`_vector_draws`). These convert when the method runs, to the float type
+# of the length-giver's elements. `zero(eltype(like)) / 1` is a number of that
+# type: `Float32` for `Float32` elements, and `Float64` for `Float64` ones,
+# for integers and for Bools. So a `Float32` vector gets the numbers of the two
+# updates above, and a `Float64` vector and a vector of integers the 64-bit
+# numbers as they are. `oftype.(like, …)` would give a vector of integers its
+# draws as integers, and it sets `like` against a vector of as many numbers,
+# which a matrix does not broadcast with. A number does, and it cannot tell
+# a vector from a matrix: a `Float32` array of any shape gets `Float32`
+# numbers here.
+@kernel counter_uniforms_like!(rng, like) = begin
+    exact = random_uniforms(rng.key, rng.counter, length(like))
+    nearest = oftype.(zero(eltype(like)) / 1, exact)
+    drawn = ifelse.(nearest .> exact, nearest .* 0.99999994f0, nearest)
+    rng.counter += length(like)
+    return drawn
+end
+@kernel counter_normals_like!(rng, like) = begin
+    drawn = oftype.(zero(eltype(like)) / 1, random_normals(rng.key, rng.counter, length(like)))
+    rng.counter += length(like)
+    return drawn
+end
+const _COUNTER_DRAWS_LIKE = (; uniforms=counter_uniforms_like!, normals=counter_normals_like!)
 
 # ---- The update a draw calls ---------------------------------------------
 
@@ -145,27 +170,28 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
-    single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) && _draws_single(s.source, like)
-    getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
+    draws = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) ? _vector_draws(s.source, like) : _COUNTER_DRAWS
+    getfield(draws, kind)
 end
-# Whether a vector of draws as long as `like` takes the update that converts its numbers to `like`'s type, where the
-# build builds the draw. With a type for `like`, that is so for a `Float32` vector. The source has the type of an
-# input, of a hint and of a copy of either from their examples. For a vector that the method computes it has no type
-# yet, and the lines before the draw are asked for the vector's layout (`_layout_so_far`), which records nothing.
+# The updates of a vector of draws as long as `like`, where the build builds the draw: those of the type that the
+# build has for `like`. With a type, they are the `Float32` ones for a `Float32` vector and the 64-bit ones for any
+# other. The source has the type of an input, of a hint and of a copy of either from their examples. For a vector
+# that the method computes it has no type yet, and the lines before the draw are asked for the vector's layout
+# (`_layout_so_far`), which records nothing.
 #
-# Where neither gives a type, the draw takes that update too. It converts with `oftype.(like, …)`, by the type that
-# the finished method has for `like`, and for a `Float64` vector that leaves the 64-bit numbers as they are. So no
-# vector gets numbers of another type than its own. No method that could be written for a test reaches this place
-# with a draw that runs. The probe that finds the fields an update reads has no layouts and gets here, and both
-# updates read the same names.
-function _draws_single(source, like::Symbol)
+# Where neither gives a type, the draw takes the updates that convert when the method runs, so that no vector gets
+# numbers of another float type than its own without a word. No method that could be written for a test reaches this
+# place with a draw that runs, and the tests call the two updates by name. The probe that finds the fields an update
+# reads has no layouts and gets here. It takes every quantity's dependencies, and the kernel of each draw has
+# `rng.key`, `rng.counter` and `like` among them in all three: the plain one reads `length(like)`.
+function _vector_draws(source, like::Symbol)
     T = get(source.types, like, nothing)
     if isnothing(T)
         example = _layout_so_far(source, like)
-        isnothing(example) && return true
+        isnothing(example) && return _COUNTER_DRAWS_LIKE
         T = typeof(example)
     end
-    T <: AbstractArray{Float32}
+    T <: AbstractArray{Float32} ? _COUNTER_DRAWS32 : _COUNTER_DRAWS
 end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
 # has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here

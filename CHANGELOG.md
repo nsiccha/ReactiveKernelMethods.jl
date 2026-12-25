@@ -79,16 +79,23 @@ this file. An entry that breaks something a dependant relies on says
     `randn(rng, Float64, length(y))`, which gives them for every `y`.
   - The build chooses a draw's type where it builds the draw. It has the type
     of an input by then, and for a computed vector it now asks the lines
-    before the draw. Where they do not give the type, the draw converts its
-    numbers to the type that the finished method has for the vector, which
-    leaves those of a `Float64` vector as they are. No test has a method
-    that gets there.
+    before the draw. So a draw as long as a computed vector has the float
+    type of that vector: `Float32` for a `Float32` vector, and 64-bit numbers
+    for a `Float64` vector and for a vector of integers.
+  - Where the lines before the draw do not give the type, the draw converts
+    its numbers when the method runs, to the float type of the vector's
+    elements, which is the same rule. No test has a method whose own draw
+    gets there. The test calls the two updates of that draw by name, for a
+    `Float32`, a `Float64` and an `Int` vector.
   - A draw as long as an input, or as long as a `Float64` vector, is built
     as before, with the same numbers. Every vector of draws in the package's
     own samplers is as long as `position`, an input of its method.
   - `test/random_draws.jl` asks for the vector's type without `broken=`, for
     uniform and normal numbers, from the interpreter and from compiled Julia,
-    and runs the same lines for a `Float64` vector.
+    and runs the same lines for a `Float64` vector and for a vector of
+    integers. It also asks the build which draw it took for the computed
+    vector, so that a build which did not find the vector's type fails the
+    test. For that it reads how the build names its quantities.
 
 ## 0.1.96
 
