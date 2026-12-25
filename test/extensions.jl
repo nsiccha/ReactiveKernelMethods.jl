@@ -1141,6 +1141,24 @@ end
         folded = 100 * half + 10 * rest
     end
 end
+# Fields by their names, in an observer's equations: of a record that its header names, and of what a function of Julia
+# gives. The build keeps that under a name which it makes of the two on the left, and which is no name of this text.
+halves_of(k) = (; rest=rem(k, 2), half=div(k, 2))
+@kernel splits_by_name(pair, k) = begin
+    (; left, right) = pair
+    (; half, rest) = halves_of(k)
+    after_pace!(; at) = begin
+        seen = left + right + at
+        folded = 100 * half + 10 * rest + at
+    end
+end
+# The same with a name on the left that belongs to the method's own state.
+@kernel splits_into_the_method(k) = begin
+    (; half, at) = halves_of(k)
+    after_pace!() = begin
+        folded = half
+    end
+end
 @kernel splits_inside(k) = begin
     go!() = begin
         half, rest = divrem(k, 2)
@@ -1245,6 +1263,23 @@ end
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+@testset "an observer's equation takes a value apart by the names of its fields" begin
+    pieces = R._KernelPieces((paces,); points=(:after_pace!,))
+    inputs = (; k=5, u=7, v=8)
+    built(observer) = begin
+        ctx = R.MethodSource(; inputs)
+        ctx, R.kernel_method(ctx, merge(pieces, observer), :pace!; groups=(; pair=(; left=:u, right=:v)))
+    end
+    ctx, method = built(splits_by_name)
+    @test collect(keys(ctx.build.scratch)) == [Symbol("#record#half#rest")]
+    # `at` is 6: 7 + 8 + 6, and 100 * 2 + 10 * 1 + 6.
+    out = R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), (:at, :seen, :folded)))
+    @test (out.at, out.seen, out.folded) == (6, 21, 216)
+    @test_throws "the observer `splits_into_the_method` assigns `at`, which belongs to `paces`; an extension may assign only " *
+        "its own fields, so give this one another name. Where `(; at) = record` takes it out of a record, write " *
+        "`own_at = record.at`" built(splits_into_the_method)
 end
 
 # A call of a method without `!` that stands alone and changes nothing is refused (test/update_syntax.jl). Whether

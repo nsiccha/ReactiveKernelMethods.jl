@@ -885,6 +885,36 @@ function _refuse_first_entry(part, lhs)
         "of `$part`. Where it holds several values, the build does not take it apart: $side_by_side"))
 end
 
+# `(; b, c)` as a part of a larger left side, as in `a, (; b, c) = p, q`, at any depth. In Julia each of its names takes
+# the field of that name of the part's value. The build takes fields by their names where `(; b, c)` is the whole left
+# side of a line, so this form is refused where the definition is read, in an update and in an equation, and the words
+# give the two lines in its place.
+function _fields_part(lhs)
+    Meta.isexpr(lhs, :tuple) && length(lhs.args) > 1 || return nothing
+    for part in lhs.args
+        Meta.isexpr(part, :tuple) || continue
+        Meta.isexpr(part, :tuple, 1) && Meta.isexpr(only(part.args), :parameters) && return part
+        found = _fields_part(part)
+        isnothing(found) || return found
+    end
+    nothing
+end
+_with_name(x, part, name::Symbol) = x === part ? name :
+    Meta.isexpr(x, :tuple) ? Expr(:tuple, Any[_with_name(a, part, name) for a in x.args]...) : x
+# `values` is the right side of an equation. The equations of a state have no order, so a right side that is written as
+# a tuple gives one equation for each part. The lines of an update have one, and there every value is read before a name
+# takes one, so the part gets a name in the same line.
+function _refuse_fields_part(part, lhs, values=nothing)
+    left(x) = join(x.args, ", ")
+    said = "`$part` on the left of `$(left(lhs)) = ...` is not built: the names of fields are the whole left side of a " *
+        "line. "
+    each = Meta.isexpr(values, :tuple, length(lhs.args)) && !_is_record(values) && any(p -> p === part, lhs.args)
+    each && throw(ArgumentError(said * "Write an equation for each part, as " *
+        join(["`$l = $(_kr_written(r))`" for (l, r) in zip(lhs.args, values.args)], ", ", " and ")))
+    throw(ArgumentError(said * "Give that part a name of its own, as in `$(left(_with_name(lhs, part, :part))) = ...`, " *
+        "and take it apart in a line of its own, `$part = part`"))
+end
+
 # The left side with a name of its own for each `_`, also in a tuple inside a tuple.
 _name_dropped!(s, t) = t === :_ ? _fresh!(s, :dropped) :
     Meta.isexpr(t, :tuple) ? Expr(:tuple, Any[_name_dropped!(s, a) for a in t.args]...) : t
@@ -897,6 +927,8 @@ function _lower_assignment!(s, out, x)
     end
     part = _first_entry_part(lhs)
     isnothing(part) || _refuse_first_entry(part, lhs)
+    part = _fields_part(lhs)
+    isnothing(part) || _refuse_fields_part(part, lhs)
     # `a, _ = f(x)` drops that result: each `_` is a name of its own that
     # nothing reads. A line that keeps no result computes nothing of the method.
     if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, _left_places(lhs)))

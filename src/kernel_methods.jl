@@ -2215,6 +2215,8 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     derived && _takes_first_entry(lhs,rhs) && _refuse_first_entry(lhs)
     part = derived ? _first_entry_part(lhs) : nothing
     isnothing(part) || _refuse_first_entry(part,lhs)
+    part = derived ? _fields_part(lhs) : nothing
+    isnothing(part) || _refuse_fields_part(part,lhs,rhs)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)

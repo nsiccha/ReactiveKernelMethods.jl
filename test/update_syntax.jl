@@ -6796,6 +6796,21 @@ end
         r, rest = u
         low = r.x
     end
+    two_values!() = begin
+        two = (; a=u, b=v)
+        r, rest = two
+        low = r.x
+    end
+    # In place of `lead, (; x, y) = u, s`, as the refusal of that line says.
+    by_part!() = begin
+        s = (; y=10 * u, x=10 * v)
+        lead, part = u, s
+        (; x, y) = part
+        rest = v
+        low = x + lead
+        high = y
+        u = u + 1
+    end
     # What a function gives that names no results is one value, as an expression is, and `r` takes no part of it.
     of_call!() = begin
         r, rest = three_of(u)
@@ -9506,6 +9521,40 @@ end))
                     y = a
                 end
             end)),
+        # Fields by their names in a part of the left side. `by_part!` and `takes_fields` are built as the words say.
+        "the names of fields inside a larger left side" => ("`(; b, c)` on the left of `a, (; b, c) = ...` is not built: " *
+            "the names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
+            :(@kernel fields_in_a_part(p, q, y) = begin
+                go!() = begin
+                    a, (; b, c) = p, q
+                    y = a + b + c
+                end
+            end)),
+        "the names of fields two levels down" => ("`(; b, c)` on the left of `a, (d, (; b, c)) = ...` is not built: the " *
+            "names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`a, (d, part) = ...`",
+            :(@kernel fields_two_levels_down!(t) = begin
+                a, (d, (; b, c)) = t.k
+                t.k = a + b
+            end)),
+        "the names of fields inside a larger left side of an equation" => ("`(; b, c)` on the left of " *
+            "`a, (; b, c) = ...` is not built: the names of fields are the whole left side of a line. Write an equation " *
+            "for each part, as `a = p` and `(; b, c) = q`",
+            :(@kernel fields_in_a_part_of_an_equation(p, q, y) = begin
+                a, (; b, c) = p, q
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
+        "the names of fields inside a larger left side of an equation with a call" => ("Give that part a name of its own, " *
+            "as in `a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
+            :(@kernel fields_in_a_part_of_a_call(x, rate, y) = begin
+                a, (; b, c) = curve(x, rate)
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
     end
@@ -11054,7 +11103,7 @@ end
     end
     expected = two_plain_calls(inside, 2.0)
     @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
-    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!)
+    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!, :by_part!)
         @test calls(update) == expected
     end
     function swaps(u, _...)
@@ -11070,9 +11119,9 @@ end
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
     # A call that gives three numbers, and one that gives a named tuple with its fields in another order. The words say
-    # what `written_out!` does.
+    # what `written_out!` does. Two numbers under one name give `r` one of them.
     @testset "$update" for (update, line) in ((:of_call!, "(r, rest) = three_of(u)"), (:whole_call!, "r = turned_of(u, v)"),
-            (:beside_expression!, "(low, r) = (u + 1, s)"))
+            (:beside_expression!, "(low, r) = (u + 1, s)"), (:two_values!, "(r, rest) = two"))
         @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
             "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
             "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)

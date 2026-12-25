@@ -881,7 +881,7 @@ Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tupl
     end
 end
 Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTuple), said::String, value::String,
-        name::String)
+        name::String, named::Bool=Base.isidentifier(value))
     update, fields = _kernel_update(s), fieldnames(typeof(held))
     within = isnothing(update) ? "" : " in `$(update.name)`"
     _holds_state(s, held) && return "$said$within gives one value to `$name`, a state with the fields $fields. The build " *
@@ -889,7 +889,6 @@ Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTup
         "one by one, or give the value a name of its own"
     unknown = "The build does not know the fields of that value, so it cannot write them there."
     taken(x) = "(; " * join(("$f=$x.$f" for f in fields), ", ") * ")"
-    named = Base.isidentifier(value)
     # A name of the syntax pass, as that of what a method returns, is none of the author's, and has no line to write.
     if !isnothing(update) && _said_local(update.name, update.made, Symbol(name)) !== Symbol(name)
         advice = named ? "Where `$value` is a named tuple with these fields, write `$(taken(value))` in its place" :
@@ -1029,6 +1028,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             push!(inputs, _source_slot(s.source, value))
             push!(forced, value)
         else
+            # `r, rest = two`, where `two` has two numbers and `r` is held by its fields: one value of `two` for `r`.
+            # The right side is a name for that value only where the line has one name on each side.
+            dest isa NamedTuple && target isa _Name && !isempty(left) && throw(ArgumentError(_one_value_said(
+                s, dest, "`$left = $right`", right, String(target.name), one && Base.isidentifier(right))))
             throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
         end
     end
