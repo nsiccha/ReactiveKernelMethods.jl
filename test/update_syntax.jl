@@ -4028,9 +4028,9 @@ end
         T[picked, :, :] = V
     end
 end
-# States that keep nothing of their own. Two that are given the same values have one record, by which a state that is
-# handed on is known, so the call of an update on it could mean either. `doubles_named` is `doubles` with another
-# name for its input, and its record is another one.
+# States that keep nothing of their own. Two that are given the same values have one record. A call hands a state on
+# as itself where its text names the state, so each of the two runs its own update. `doubles_named` is `doubles` with
+# another name for its input, and its record is another one.
 @kernel adds_one(t) = begin
     step!() = begin
         t += 1
@@ -4060,6 +4060,10 @@ end
         step!(p)
     end
 end
+# A free update that is handed a state whole names a state which that one holds, with a dot.
+@kernel step_twice_of!(m) = begin
+    step!(m.twice)
+end
 @kernel two_rules(t, u, shown) = begin
     up = adds_one(t)
     twice = doubles(t)
@@ -4086,6 +4090,14 @@ end
     take!(p, q) = begin
         copy!(p, q)
     end
+    # The state goes through two updates.
+    pass_on!(p) = begin
+        run_it!(p)
+    end
+    # It is handed on under a keyword.
+    run_named!(; p) = begin
+        step!(p)
+    end
     hands_up!() = begin
         run_it!(up)
     end
@@ -4103,6 +4115,15 @@ end
     end
     hands_to_default!() = begin
         run_first!(up)
+    end
+    hands_on_twice!() = begin
+        pass_on!(up)
+    end
+    hands_by_keyword!() = begin
+        run_named!(; p=twice)
+    end
+    hands_itself!() = begin
+        step_twice_of!(__self__)
     end
     names_both!() = begin
         step!(up)
@@ -4134,6 +4155,24 @@ end
     hands_both!() = begin
         run_it!(left)
         run_it!(right)
+    end
+end
+# A state that is given another state where it is held, and hands it on. In its text `other` is an input and no name
+# of a state: what it hands on are the values that the input was given, and by those `up` is the same as `mine`.
+@kernel hands_its_input(t, other) = begin
+    mine = doubles(t)
+    run_it!(p) = begin
+        step!(p)
+    end
+    hand_on!() = begin
+        run_it!(other)
+    end
+end
+@kernel gives_a_state(t) = begin
+    up = adds_one(t)
+    taker = hands_its_input(t, up)
+    hands_given!() = begin
+        hand_on!(taker)
     end
 end
 end
@@ -5768,32 +5807,24 @@ end
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end
 
-@testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
+@testset "a held state that is handed on runs its own update" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
-    # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
-    # The words name each state that has the update. A call in the default of an
-    # argument is said to be of the update whose argument it is.
-    either = "`step!(up)` or `step!(twice)`"
-    @testset "$name" for (name, begins, instead) in (
-            (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
-            (:hands_twice!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
-            (:hands_across!, "`run_given!` calls `step!` on `p`, a state that it was handed", either),
-            (:names_with_a_dot!, "`names_with_a_dot!` calls `step!` on a state that it names with a dot", either),
-            (:hands_to_halve!, "`run_halve!` calls `halve!` on `p`, a state that it was handed", "`halve!(twice)`"),
-            (:hands_to_default!, "`run_first!` calls `step_and_tell!` on `p`, a state that it was handed", "`step_and_tell!(up)`"))
-        text = try
-            build(name)
-            ""
-        catch err
-            sprint(showerror, err)
-        end
-        @test startswith(text, "ArgumentError: $begins, and the build cannot tell which of these it is: " *
-            "`up`, a state `adds_one`; `twice`, a state `doubles`.")
-        @test occursin("by the state's name there, as in $instead; or give one of the definitions another input name or a " *
-            "field of its own.", text)
+    # `up` and `twice` have one record: both were given `t` and keep nothing of their own. Up to 0.1.95 a call on the
+    # one that was handed on ran the update of whichever the build met first, and 0.1.96 refused the call. A call
+    # hands a state on as itself where its text names the state, so each of these runs the update of the state that it
+    # names: by the state's name, to an update of another held state, with a dot, where only one of the two has the
+    # update, in the default of an argument, through two updates, under a keyword, and with a dot from the state that
+    # was handed whole.
+    @testset "$name" for (name, expected) in ((:hands_up!, (4.0, 5.0, 0.0)), (:hands_twice!, (6.0, 5.0, 0.0)),
+            (:hands_across!, (4.0, 5.0, 0.0)), (:names_with_a_dot!, (6.0, 5.0, 0.0)), (:hands_to_halve!, (1.5, 5.0, 0.0)),
+            (:hands_to_default!, (4.0, 5.0, 4.0)), (:hands_on_twice!, (4.0, 5.0, 0.0)), (:hands_by_keyword!, (6.0, 5.0, 0.0)),
+            (:hands_itself!, (6.0, 5.0, 0.0)))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
-    # Built: each state is called by its own name; the input has another name, or was given another value; and the
-    # fields of the state that is handed on are read, written or copied.
+    # Built in 0.1.96 too: each state is called by its own name; the input has another name, or was given another
+    # value; and the fields of the state that is handed on are read, written or copied.
     @testset "$name" for (name, expected) in ((:names_both!, (8.0, 5.0, 0.0)), (:hands_renamed!, (6.0, 5.0, 0.0)),
             (:hands_far!, (3.0, 10.0, 0.0)), (:shows!, (3.0, 5.0, 30.0)), (:raises!, (13.0, 5.0, 0.0)),
             (:takes!, (5.0, 5.0, 0.0)))
@@ -5804,6 +5835,19 @@ end
     twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
+    # Refused as in 0.1.96: values of a state that reach the call with no name of a state. `taker` was given `up` as an
+    # input, and its text hands that input on. The update that takes it knows a state by its record there, and `mine`,
+    # which `taker` holds itself, has the same one.
+    text = try
+        compile_state_transition(UpdateSyntax.gives_a_state, :hands_given!, (; t=3.0); outputs=(:t,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test startswith(text, "ArgumentError: `run_it!` calls `step!` on `p`, a state that it was handed, and the build cannot " *
+        "tell which of these it is: `up`, a state `adds_one`; `mine`, a state `doubles`.")
+    @test occursin("by the state's name there, as in `step!(up)` or `step!(mine)`; or give one of the definitions another " *
+        "input name or a field of its own.", text)
 end
 
 @testset "a named tuple written in the argument of a call" begin
