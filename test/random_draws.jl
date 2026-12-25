@@ -558,6 +558,16 @@ end
         start_anew!(__self__)
     end
 end
+# The default names a stream two dots deep, in `pack`, which is one value. No line has read that field before.
+@kernel start_deep!(z; r=z.pack.rng) = begin
+    r = (; r..., counter=0)
+    z.x += randn(r)
+end
+@kernel starts_deep(x, pack) = begin
+    go!() = begin
+        start_deep!(__self__)
+    end
+end
 @testset "a draw that has no stream while the writes of a call are collected" begin
     pack = (; rng=nothing, scale=2.0)
     @testset "$update" for (update, x) in ((:by_default!, 2.5), (:told!, 1.5))
@@ -581,6 +591,61 @@ end
         "it is. Write `copy!(r, ...)` to give it the fields of another value, assign the fields that change, as in " *
         "`r.field = value`, or give the new value a name of its own" compile_state_transition(
             state, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+end
+@testset "nor where the default names a stream in a part of the state" begin
+    @test_throws "`r = ...` in `start_deep!` gives another value to `r`, an argument whose default names a named tuple or a " *
+        "stream" compile_state_transition(starts_deep, :go!, (; x=.5, pack=(; rng=random_stream(7, 2))); outputs=(:x, :pack))
+end
+
+# The build knows no fields of `made` where `kick!` is called, and `copy!(kept, r)` finds that it is a stream. An argument
+# that is told stands for the caller's stream, which the draw moves on. One that is left out has a copy of it.
+@traceable stream_at(n) = (; key=n + 4, counter=n)
+@kernel draws_when_found(kept, x, n, drawn) = begin
+    kick!(; r=made) = begin
+        copy!(kept, r)
+        x += randn(r)
+    end
+    kick_told!(r) = begin
+        copy!(kept, r)
+        x += randn(r)
+    end
+    noise(; r=made) = begin
+        mine = (; key=kept.key, counter=kept.counter)
+        copy!(mine, r)
+        z = randn(r)
+        return mine.counter * z
+    end
+    by_default!() = begin
+        made = stream_at(n)
+        kick!()
+        drawn = made.counter
+    end
+    by_method!() = begin
+        made = stream_at(n)
+        x += noise()
+        drawn = made.counter
+    end
+    told!() = begin
+        made = stream_at(n)
+        kick_told!(made)
+        drawn = made.counter
+    end
+end
+@testset "a draw from a stream that a line of the update has found: $update" for (update, name) in
+        ((:told!, nothing), (:by_default!, "kick!"), (:by_method!, "noise"))
+    finding(; kw...) = compile_state_transition(draws_when_found, update, (; kept=random_stream(3), x=.5, n=1, drawn=0);
+        outputs=(:x, :drawn), kw...)
+    hinted = (; hints=(; made=random_stream(0)))
+    isnothing(name) || @test_throws "`randn` in `$name` draws from an argument that holds a copy of `made`. The build did " *
+        "not know the fields of `made` where the update was called, so the caller's stream would stay where it is. Say " *
+        "which fields `made` has with `hints`" finding()
+    for kw in (isnothing(name) ? ((;), hinted) : (hinted,))
+        step = finding(; kw...)
+        for out in (run!(step), transition!(prepare_julia(step)))
+            @test out.x ≈ .5 + random_normal(5, 1)
+            @test out.drawn == 2
+        end
+    end
 end
 
 # A vector of draws has the float type of the vector whose length it takes.

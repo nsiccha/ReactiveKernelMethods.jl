@@ -5536,6 +5536,117 @@ end
         out = copies_default(spare)
     end
 end
+# The build knows no fields of `made` where an update is called, and finds them by a line of that update:
+# `copy!(stats, a)` asks `moments_of`. The line after it calls `reset!`, which writes `made`, or assigns the argument.
+@kernel learns_fields(stats, x, out) = begin
+    reset!(; r=made) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    zeroes!(r) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    keeps!(a) = begin
+        copy!(stats, a)
+        reset!()
+        out = a.mu
+    end
+    clears!(a) = begin
+        copy!(stats, a)
+        a = (; mu=0.0, n=1.0)
+        out = a.mu
+    end
+    clears_by!(a) = begin
+        copy!(stats, a)
+        zeroes!(a)
+    end
+    clears_default!(; r=made) = begin
+        copy!(stats, r)
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    blank!(t; r=made) = begin
+        r = (; mu=0.0, n=1.0)
+        t.mu = r.mu
+    end
+    peeks(a) = begin
+        mine = (; mu=0.0, n=0.0)
+        copy!(mine, a)
+        blank!(mine)
+        return made.mu
+    end
+    doubles!(t; r=size_made) = begin
+        r = 2 * r
+        t.mu = r
+    end
+    peeks_number() = begin
+        mine = (; mu=0.0, n=0.0)
+        doubles!(mine)
+        return mine.mu
+    end
+    kept!() = begin
+        made = moments_of(x)
+        keeps!(made)
+    end
+    cleared!() = begin
+        made = moments_of(x)
+        clears!(made)
+        out += made.mu
+    end
+    cleared_by!() = begin
+        made = moments_of(x)
+        clears_by!(made)
+        out += made.mu
+    end
+    cleared_default!() = begin
+        made = moments_of(x)
+        clears_default!()
+        out += made.mu
+    end
+    peeked!() = begin
+        made = moments_of(x)
+        out = peeks(made)
+    end
+    peeked_number!() = begin
+        size_made = counted(x)
+        out = peeks_number()
+        out += size_made
+    end
+end
+# The same where `stats` is one value, since no update writes a field of it: `stats = a` says that `a` is like it, also
+# for `opaque`, which the build cannot ask.
+@kernel learns_alike(stats, x, y, out) = begin
+    refill!(other; r=made) = begin
+        copy!(r, other)
+    end
+    keeps_like!(a, b) = begin
+        stats = a
+        refill!(b)
+        out = a.mu
+    end
+    kept!() = begin
+        made = opaque(x)
+        spare = moments_of(y)
+        keeps_like!(made, spare)
+    end
+end
+# `opened` returns its value as `result`, and the input of that name lends `made` its example.
+@kernel copies_onto_shared(result, x, y, out) = begin
+    opened(u) = begin
+        return opaque(u)
+    end
+    onto_default!(other; r=made) = begin
+        copy!(r, other)
+        out = r.mu
+    end
+    go!() = begin
+        made = opened(x)
+        spare = moments_of(y)
+        onto_default!(spare)
+        out += made.mu
+    end
+end
 # A value that has the name of an input, which is a named tuple with fewer fields: the build calls what `summed` and
 # `opened` return `result`. The build can ask `spread_of` for its fields. `opaque` is a function of `bindings`, which it
 # cannot ask. The two free updates give the name of the input to a value of their own.
@@ -8203,16 +8314,17 @@ end))
     @testset "`copy!` of a written named tuple onto such a value is refused, and built with `hints`" begin
         @test_throws "`copy!(r, other)` in `onto!` copies between a named tuple with the fields (:mu, :n) and one value, of " *
             "which the build knows no fields. Say which fields `made` has with `hints`, as in `hints=(; made=(; " *
-            "field=0.0))`, or assign the fields one by one, as in `r.mu = other.mu`" copying(:opaque_literal!)
+            "field=0.0))`" copying(:opaque_literal!)
         s = copying(:opaque_literal!; known...)
         @test values(run!(s)) == (8.0,)
         @test values(transition!(prepare_julia(s))) == (8.0,)
     end
-    # The same where the build enters by a free update, and the two forms that the words advise.
+    # The same where the build enters by a free update. A line for each field needs `hints` as well: nothing else says what
+    # `opaque` returns.
     refilling(update; kw...) = compile_state_transition(S.mean_point, update, (; stats=(; mu=1.0, n=3.0), v=1.0);
         outputs=(:stats,), bindings=(; opaque=u -> (; mu=2 * u, n=u)), kw...)
     @testset "`copy!` onto a value of unknown fields in a free update: $update" for (update, kw) in (
-            (S.refill_point!, (;)), (S.refill_opaque!, known), (S.refill_by_field!, (;)))
+            (S.refill_point!, (;)), (S.refill_opaque!, known), (S.refill_by_field!, known))
         s = refilling(update; kw...)
         @test isapprox_values(values(run!(s)), ((; mu=5.0, n=6.0),))
         @test isapprox_values(values(transition!(prepare_julia(s))), ((; mu=5.0, n=6.0),))
@@ -8248,6 +8360,48 @@ end))
             (:peek_default!, "peeks_default", known), (:peek_given!, "peeks_given", known),
             (:copy_default!, "copies_default", both), (:peek_refresh!, "peeks_refresh", both)), kw in ((;), hinted)
         @test_throws "the method `$name` writes " copying(update; kw...)
+    end
+    # The build finds the fields of `made` after the call of an update began. What the update was told is 2.0, and a line
+    # that writes `made` by another way does not change that.
+    learning(update; kw...) = compile_state_transition(S.learns_fields, update,
+        (; stats=(; mu=4.0, n=2.0), x=1.0, out=0.0); outputs=(:out,), bindings=(; counted=u -> 3 * u), kw...)
+    @testset "an update keeps what it was told where a line of it finds the fields: $name" for (name, build, hinted) in (
+            ("by `copy!`", kw -> learning(:kept!; kw...), known),
+            ("by an assignment", kw -> compile_state_transition(S.learns_alike, :kept!, (; stats=(; mu=4.0, n=2.0), x=1.0,
+                y=2.0, out=0.0); outputs=(:out,), bindings=(; opaque=u -> (; mu=2 * u, n=u)), kw...), both)), kw in
+            ((;), hinted)
+        s = build(kw)
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
+    end
+    # The update has a copy of `made`, since the build did not know its fields at the call. With `hints` the line writes
+    # `made`, which is 0.0 then.
+    @testset "a named tuple for the copy is refused where a line has found the fields, and built with `hints`: $update" for
+            (update, name, line) in ((:cleared!, "a", "clears!"), (:cleared_by!, "r", "zeroes!"),
+                (:cleared_default!, "r", "clears_default!"))
+        @test_throws "`$name = ...` in `$line` gives a named tuple with the fields (:mu, :n) to `$name`, an argument that " *
+            "holds a copy of `made`. The build did not know the fields of `made` where the update was called, so the " *
+            "caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
+            "`hints=(; made=(; field=0.0))`, or give the new value a name of its own" learning(update)
+        s = learning(update; known...)
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    @testset "a method without `!` is asked again where a line has found the fields" for kw in ((;), known)
+        @test_throws "the method `peeks` writes " learning(:peeked!; kw...)
+    end
+    # It calls an update that changes its copy of a number: 2 * 3 + 3.
+    @testset "a method without `!` whose update changes a copy is built" for kw in ((;), (; hints=(; size_made=0.0)))
+        s = learning(:peeked_number!; kw...)
+        @test values(run!(s)) == (9.0,)
+        @test values(transition!(prepare_julia(s))) == (9.0,)
+    end
+    # The default is handed over by the example of the input `result`, and the end of the build has nothing to refuse.
+    @testset "`copy!` onto a default whose value shares the name of an input" for kw in ((;), both)
+        s = compile_state_transition(S.copies_onto_shared, :go!, (; result=(; mu=1.0, n=1.0), x=1.0, y=2.0, out=0.0);
+            outputs=(:out,), bindings=(; opaque=u -> (; mu=2 * u, n=u)), kw...)
+        @test values(run!(s)) == (8.0,)
+        @test values(transition!(prepare_julia(s))) == (8.0,)
     end
     @test_throws "the method `peeks_default` writes `made`, which its argument `r` names by default. A method without `!` " *
         "assigns names of its own" copying(:peek_default!)
