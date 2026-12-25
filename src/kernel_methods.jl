@@ -4114,14 +4114,15 @@ function _kr_kernel(given, def, __source__, __module__)
     # state's writes what that one may (`_kr_owns`).
     layered = first.(replaces)
     inputs = (pos...,keywords...)
+    # Before the text of a method is read: what that refuses names the method, and the name would be an input's too.
+    both = intersect(inputs,[first(first(x.args).args) for x in defs])
+    isempty(both) || throw(ArgumentError("`$(first(both))` is an input of `$name` and one of its updates; " *
+        "give one of the two another name"))
     # What the state carries whoever is called: such a method assigns none of these names (`_kr_check_carried`).
     carried = Dict{Symbol,String}(n => "an input of the state" for n in inputs)
     foreach(n -> carried[n] = "given by an equation of the state",_state_fields(equations,(),inputs))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered))) for x in defs)...))
-    both = intersect(inputs,[first(first(x.args).args) for x in defs])
-    isempty(both) || throw(ArgumentError("`$(first(both))` is an input of `$name` and one of its updates; " *
-        "give one of the two another name"))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records([last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
     fields = _state_fields(equations,defs,inputs,layered)
