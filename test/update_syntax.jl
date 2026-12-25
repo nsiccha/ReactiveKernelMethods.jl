@@ -1893,6 +1893,15 @@ const COMPARED = quote
     adjoint_array!() = begin
         x = w' === y ? 1.0 : 2.0
     end
+    # What a function or a generator goes over holds a number first and an array after it.
+    in_tuple_array!() = begin
+        t = w
+        x = any(map((a, b) -> a === b, (u, w), (v, t))) ? 1.0 : 2.0
+    end
+    in_tuple_pairs_array!() = begin
+        t = w
+        x = sum(p[1] === p[2] ? 1.0 : 0.0 for p in zip((u, w), (v, t)))
+    end
     handed_twice!() = begin
         same_twice!(w, w)
     end
@@ -1905,7 +1914,7 @@ end
     (; of_method!, before_step!, of_function!, of_array!, chosen!, named_first!, in_sum!, in_any!, in_generator!, counted!,
         summed!, largest!, of_module!, part!, product!, in_findfirst!, in_pairs!, itself!, never_nothing!, of_method_array!,
         before_step_array!, of_function_array!, chosen_array!, with_number!, unknown!, in_sum_array!, in_any_array!,
-        in_generator_array!, adjoint_array!, handed_twice!)[update]()
+        in_generator_array!, adjoint_array!, in_tuple_array!, in_tuple_pairs_array!, handed_twice!)[update]()
     x
 end
 # A side that is the result of a function of `bindings`, which the build calls in an equation of its own.
@@ -1956,24 +1965,27 @@ end
     z.a = z.b == t ? 1.0 : 2.0
 end
 # A kernel without methods. A method that reads one of its equations gives that value storage of its own, so there an
-# equation is asked as a line of the method is. One that the method does not read is no part of it.
+# equation is asked as a line of the method is. One that the method does not read is no part of it. A side can be a
+# constant of the module, and a function beside the comparison can take its argument with a type.
+const AT_MOST = 4.0
 const NUMBER_EQUATIONS = quote
     t = abs(v)
     same = t === u
     found = any(a -> a === u, w)
+    limited = t === AT_MOST && any((a::Float64) -> a >= u, w)
     total = x + u + sum(w)
 end
 const ARRAY_EQUATIONS = quote
-    a = identity(w)
+    a = vec(w)
     same = a === w
     total = x + sum(a)
 end
 @eval @kernel same_numbers(u, v, w, x) = $NUMBER_EQUATIONS
 @eval @kernel same_arrays(w, x) = $ARRAY_EQUATIONS
-@eval julia_same_numbers(u, v, w, x) = ($(NUMBER_EQUATIONS.args...); same && found ? 1.0 : 2.0)
+@eval julia_same_numbers(u, v, w, x) = ($(NUMBER_EQUATIONS.args...); same && found && limited ? 1.0 : 2.0)
 @eval julia_same_arrays(w, x) = ($(ARRAY_EQUATIONS.args...); (same ? 1.0 : 2.0, total))
 @kernel reads_numbers!(z) = begin
-    z.x = z.same && z.found ? 1.0 : 2.0
+    z.x = z.same && z.found && z.limited ? 1.0 : 2.0
 end
 @kernel reads_same!(z) = begin
     z.x = z.same ? 1.0 : 2.0
@@ -4706,6 +4718,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:in_any_array!, 2.0, one_object("w === y", "two arrays"), "as in `w == y`"),
             (:in_generator_array!, 12.0, one_object("w !== y", "two arrays"), "as in `w != y`"),
             (:adjoint_array!, 2.0, one_object("w' === y", "two arrays"), "as in `w' == y`"),
+            (:in_tuple_array!, 1.0, one_object("a === b", "two arrays"), "as in `a == b`"),
+            (:in_tuple_pairs_array!, 1.0, one_object("p[1] === p[2]", "two arrays"), "as in `p[1] == p[2]`"),
             # Two names of one array: the text does not say that they are one, so it is refused whatever the call hands it.
             (:handed_twice!, 1.0, one_object("a === b", "two arrays"), "as in `a == b`"))
         @test julia_compared(update) == value
@@ -4725,16 +4739,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test both_values(compared_freely(S.compares_numbers!)) == (1.0, 1.0)
     @test both_values(compared_freely(S.compares_no_object!)) == (1.0, 1.0)
     @test_throws one_object("z.w === t", "two arrays") compared_freely(S.compares_arrays!)
-    # The equations of a kernel without methods. Julia's `identity` hands on its argument, so there `a === w` is true.
-    same_numbers = compile_state_transition(S.same_numbers, S.reads_numbers!, (; u=4.0, v=-4.0, w=[4.0, 8.0], x=0.0); outputs=(:x,))
+    # The equations of a kernel without methods. Julia's `vec` hands on a vector itself, so there `a === w` is true. The
+    # build has a shape for `a`, and none for what `any` with a function gives, so the numbers have examples of those.
+    same_numbers = compile_state_transition(S.same_numbers, S.reads_numbers!, (; u=4.0, v=-4.0, w=[4.0, 8.0], x=0.0); outputs=(:x,),
+        hints=(; found=false, limited=false))
     for (u, value) in ((4.0, 1.0), (8.0, 2.0))
         @test S.julia_same_numbers(u, -4.0, [4.0, 8.0], 0.0) == value
         @test both_values(same_numbers; u) == (value, value)
     end
-    same_arrays(update) = compile_state_transition(S.same_arrays, update, (; w=[1.0, 2.0], x=0.0); outputs=(:x,))
+    same_arrays(update; more...) = compile_state_transition(S.same_arrays, update, (; w=[1.0, 2.0], x=0.0); outputs=(:x,), more...)
     @test S.julia_same_arrays([1.0, 2.0], 0.0) == (1.0, 3.0)
     @test_throws one_object("a === w", "two arrays") same_arrays(S.reads_same!)
     @test_throws "as in `a == w`" same_arrays(S.reads_same!)
+    # With an example of `same` nothing else stops the text.
+    @test_throws one_object("a === w", "two arrays") same_arrays(S.reads_same!; hints=(; same=true))
     @test both_values(same_arrays(S.reads_total!)) == (3.0, 3.0)
     # The question waits for the examples of both sides. One that never got them is refused, not passed over: here
     # `gone` is no quantity of the source.

@@ -246,7 +246,8 @@ this file. An entry that breaks something a dependant relies on says
     to another function than `map`, `filter`, `sum`, `prod`, `maximum`,
     `minimum`, `any`, `all`, `count`, `findfirst`, `findlast` or `findall`,
     and for a name that a generator takes from a pair, as `i` in
-    `for (i, a) in enumerate(w)`.
+    `for (i, a) in enumerate(w)`. What goes over a tuple can hold any of its
+    parts, so over `(u, w)` with an array `w` it is refused as an array.
   - The equations of a kernel without methods are asked too, where a method
     reads them as its own. A name that such an equation gives a value itself,
     as the index of a `for` loop, is not known to be a number there.

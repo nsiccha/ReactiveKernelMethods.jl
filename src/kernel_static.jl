@@ -509,7 +509,13 @@ const _OVER_ENTRIES = (:map, :sum, :prod, :maximum, :minimum, :any, :all, :count
 # outermost first. Each of these is the names that it binds and what they go over, or `nothing` where that is not known.
 function _identities!(found, x, caller, around=())
     x isa Expr && x.head ∉ (:quote, :kr_map) || return found
-    inside(part, names, over) = _identities!(found, part, caller, (around..., (names, over)))
+    function inside(part, names, over)
+        within = (around..., (names, over))
+        # A name that the function gives another value itself holds no entry after that.
+        assigned = _equation_names!(Set{Symbol}(), part)
+        anew = filter(in(assigned), names)
+        _identities!(found, part, caller, isempty(anew) ? within : (within..., (anew, nothing)))
+    end
     if x.head === :generator
         term, condition, variables, ranges = _generator_parts(x)
         names, over = _generator_names(x), all(v -> v isa Symbol, variables) ? ranges : nothing
@@ -518,7 +524,7 @@ function _identities!(found, x, caller, around=())
         foreach(range -> _identities!(found, range, caller, around), ranges)
         return found
     elseif x.head === :->
-        return inside(x.args[2], _kr_own_names(x.args[1]), nothing)
+        return inside(x.args[2], _bound_names!(Symbol[], x.args[1]), nothing)
     end
     mapper = nothing
     if x.head === :call
@@ -528,11 +534,24 @@ function _identities!(found, x, caller, around=())
         if f isa Symbol && f in _OVER_ENTRIES && length(given) >= 2 && Meta.isexpr(given[1], :->) &&
                 _layout_names_base(f, Dict{Symbol,Any}(), caller)
             mapper = given[1]
-            inside(mapper.args[2], _kr_own_names(mapper.args[1]), given[2:end])
+            header = mapper.args[1]
+            # Which argument holds which entry is known where each is a plain name.
+            plain = header isa Symbol || Meta.isexpr(header, :tuple) && all(a -> a isa Symbol, header.args)
+            inside(mapper.args[2], _bound_names!(Symbol[], header), plain ? given[2:end] : nothing)
         end
     end
     foreach(a -> a === mapper || _identities!(found, a, caller, around), x.args)
     found
+end
+
+# The names that an anonymous function binds. A kernel without methods can write them with a type or take them out of a
+# tuple, as in `((i, a::Int),) -> ...`. A method is refused such a function (`_kr_own_names`).
+function _bound_names!(names::Vector{Symbol}, @nospecialize(header))
+    header isa Symbol && return push!(names, header)
+    header isa Expr || return names
+    header.head === :(::) && length(header.args) == 1 && return names
+    foreach(a -> _bound_names!(names, a), header.head in (:(::), :kw, :(=)) ? header.args[1:1] : header.args)
+    names
 end
 
 # Whether `a === b` has Julia's value whatever the sides are. A comparison with `nothing`, `missing` or a `Symbol` that
@@ -748,9 +767,15 @@ function _recipe_identities!(ctx, recipe, inputs, taken)
     end
 end
 # The names that an equation of a kernel gives values itself: in a line of a block, in a loop, in a `let` or as a
-# function with its arguments. The build knows no example of them. The name of a field in `(a=1, b=2)` is none.
+# function with its arguments. The build knows no example of them. The name of a field in `(a=1, b=2)` is none, and what
+# a generator goes over says what its names are (`_identities!`).
 function _equation_names!(names::Set{Symbol}, @nospecialize(x))
     x isa Expr && x.head !== :quote || return names
+    if x.head === :generator
+        term, condition, _, ranges = _generator_parts(x)
+        foreach(a -> _equation_names!(names, a), Any[term, condition, ranges...])
+        return names
+    end
     if x.head === :tuple
         foreach(a -> _equation_names!(names, Meta.isexpr(a, :(=), 2) ? a.args[2] : a), x.args)
         return names
@@ -777,7 +802,8 @@ function (r::_IdentityRule)(examples)
         for i in eachindex(names)
             known = over isa Tuple && i <= nfields(over)
             push!(entries, known ? (_layout_range_entry(getfield(over, i), env, r.author),
-                _side_type(Expr(:call, GlobalRef(Base, :first), getfield(over, i)), env, types, r.author)) : (_unknown_layout, Any))
+                _side_type(Expr(:call, GlobalRef(@__MODULE__, :_one_entry), getfield(over, i)), env, types, r.author)) :
+                (_unknown_layout, Any))
         end
         for i in eachindex(names)
             env[names[i]], types[names[i]] = entries[i]
@@ -787,6 +813,15 @@ function (r::_IdentityRule)(examples)
         _side_type(r.sides[2], env, types, r.author), r.free)
     isnothing(refused) || throw(ArgumentError(refused))
     ()
+end
+
+# What a loop over `xs` hands on, for Julia's inference alone: any of the entries, since it cannot tell which. The type of
+# `first(xs)` would say it of a tuple's first part only, as of the number in `(u, w)`.
+function _one_entry(xs)
+    for x in xs
+        Base.inferencebarrier(true)::Bool && return x
+    end
+    throw(ArgumentError("no entry"))
 end
 
 # The type of a side, `Any` where nothing says it. `env` has the examples of the names in it, and `types` the types of
@@ -799,7 +834,8 @@ function _side_type(@nospecialize(x), env::Dict{Symbol,Any}, types::Dict{Symbol,
     found = _layout_expr(x, env, author)
     found === _unknown_layout && (found = _layout_expr(x, merge(env, Dict{Symbol,Any}(_SECOND_PASS => true)), author))
     found === _unknown_layout || return typeof(found)
-    x isa Expr || return Any
+    # A name that the equation does not have is one of the module, as a constant's.
+    x isa Union{Symbol,Expr} || return Any
     names = Symbol[n for n in _syntax_names!(Set{Symbol}(), x) if haskey(env, n)]
     f = ReactiveKernels._constructor_closure(author, Expr(:->, Expr(:tuple, names...), x))
     # Julia's world has the function from now on, and this code runs in the world before it.
