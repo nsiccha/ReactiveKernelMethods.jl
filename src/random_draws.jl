@@ -38,8 +38,9 @@ counter-based draw at the stream's counter and advances the counter, so
 compiled Julia, the interpreter, JAX and C++ compute it from the same
 definition. Uniforms, coins and indices have the same bits on every target;
 normals and exponentials can differ in the last places where a target rounds
-differently. The draws are 64-bit numbers. A vector of draws as long as an
-input of the method that is a `Float32` vector is `Float32`: the same normal
+differently. The draws are 64-bit numbers. A vector of draws as long as a
+`Float32` vector is `Float32`, for an input of the method and for a vector
+that the method computes in the lines before the draw: the same normal
 numbers rounded, and the same uniform numbers rounded toward zero. Written
 with the type, `rand(rng, Float64, length(x))` or
 `randn(rng, Float64, length(x))`, the vector is 64-bit numbers for every `x`.
@@ -96,9 +97,9 @@ const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms
 
 # A vector of draws as long as a `Float32` vector is the same draws in
 # `Float32`, so that it can stand where the vector stands. The build takes
-# these where it knows the vector's type as it builds the draw
-# (`_kernel_draw`), which it does for an input of the method, and not where
-# the draw is written with `Float64`. A normal number is
+# these where it finds the vector's type as it builds the draw
+# (`_draws_single`), and not where the draw is written with `Float64`. A
+# normal number is
 # rounded to the nearest one. A uniform number is rounded toward zero, which
 # keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
 # Where rounding to the nearest went up, the number is the next `Float32`
@@ -143,9 +144,22 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
-    single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) &&
-        get(s.source.types, like, Any) <: AbstractArray{Float32}
+    single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) && _draws_single(s.source, like)
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
+end
+# Whether the vector `like` holds `Float32` numbers, as far as the build can say where it builds a draw as long as it.
+# The source has the type of an input, of a hint and of a copy of either from their examples. For a vector that the
+# method computes it has no type yet, and the lines before the draw are asked for the vector's layout
+# (`_layout_so_far`), which records nothing. Where they do not give one, the draw is 64-bit numbers, as every draw as
+# long as a computed vector was up to 0.1.96.
+function _draws_single(source, like::Symbol)
+    T = get(source.types, like, nothing)
+    if isnothing(T)
+        example = _layout_so_far(source, like)
+        isnothing(example) && return false
+        T = typeof(example)
+    end
+    T <: AbstractArray{Float32}
 end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
 # has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here
