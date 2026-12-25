@@ -104,7 +104,28 @@ this file. An entry that breaks something a dependant relies on says
   of the body. These texts were refused before, in words that named no
   method: "expected a quantity name or tuple", "unsupported reactive method
   statement", "a `for` loop stands among the equations of a state", and, by
-  reading its source, ReactiveKernels' "unsupported @kernel statement".
+  reading its source, ReactiveKernels' "unsupported @kernel statement". One
+  such text was not refused: a function behind `@node` in the last
+  statement, which is the next point.
+- **Breaking: a function behind `@node` in the last statement of a body of
+  several statements is refused where nothing in that statement reads its
+  name,** as in `@kernel k(n) = begin m = 2n; @node(tick!() = m + 1) end`.
+  Up to 0.1.96 such a text was handed to `ReactiveKernels.@kernel`. By
+  reading its source, ReactiveKernels takes it: it lifts what stands behind
+  `@node` out under a name of its own, a function's definition too, and
+  gives that name as the kernel's value. So a method that was meant for a
+  state went by here as well. It is refused in the words for a method, with
+  `@node` as the place.
+  - **A helper that the node defines and calls goes to ReactiveKernels as
+    before,** as in `@node(let; f(u) = 2u; f(m); end)`. This is the rule of
+    a body of one statement, so the same node has one answer as the one
+    statement of a body and as the last of several.
+  - **A function behind a `@node(...)` that is another statement of such a
+    body** was refused by ReactiveKernels, by reading its source, and only
+    the words change. A `@node` inside an equation or a call is not asked.
+  - **What to change:** nothing in a text that was met. No text of this
+    package, of PreWarmupHMC or of ReactiveKernels has a statement that is
+    `@node(...)`.
 - **Breaking: a docstring before a method is allowed, and a body whose one
   statement is a documented method is a state.** A string in the line
   before a method makes the two one statement for Julia's parser. The
@@ -120,17 +141,17 @@ this file. An entry that breaks something a dependant relies on says
     PreWarmupHMC has a docstring before a method.
   - `@doc` with a method and no text is a macro as any other, and the
     method is refused as one behind `@doc`.
+  - **`@doc` before two definitions in one statement is refused,** as
+    `@doc f() = 1 g() = 2`, in words that name both. Julia reads the first
+    as the text of a docstring for the second, so it would be dropped
+    without a word. The same holds for an assignment where the text stands.
+    No text of this package or of PreWarmupHMC has a `@doc`.
 - **Not looked for, as before:** a function on the right side of an
   equation, which is that equation's own; one in a cell of ReactiveKernels'
   `@plate`, `@scan` or `@recipe`, which ReactiveKernels reads itself; one
   behind `&&` or `||`, in a `try` or declared `local`; and one in a free
   update, a definition whose name ends in `!`, which is refused in older
   words.
-  - **`@node` is a macro as any other here.** ReactiveKernels lifts what
-    stands behind it out under a name of its own, a function's definition
-    too, and says nothing. So a statement that is `@node(<definition>)` is
-    refused as one behind `@node`. A `@node` inside an equation or a call
-    is not asked.
 
 ## 0.1.96
 

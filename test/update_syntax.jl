@@ -5330,6 +5330,36 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
                 "the method `go!` in `@kernel hidden` stands under an `if`, where a method is not looked for. Write it " *
                 "among the statements of the body of `hidden`",
                 defined(:hidden, :(y = 2n), under_if(go))),
+            # The last statement of a body of several statements, where it is `@node(...)`: ReactiveKernels takes
+            # it, and would make the function the kernel's value. Nothing in the statement reads the function's
+            # name, so it is a method that would be dropped.
+            ("a function in a last `@node` that nothing there reads", "the method `tick!` in `@kernel counter` stands " *
+                "behind `@node`, where a method is not looked for. Write it among the statements of the body of `counter`",
+                defined(:counter, :(m = 2n), Expr(:macrocall, Symbol("@node"), at, tick))),
+            ("a function in a `let` of a last `@node` that nothing there reads", "the method `twice` in `@kernel " *
+                "counter` stands behind `@node`, where a method is not looked for",
+                defined(:counter, :(m = 2n), Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :m)))),
+            # Every other statement of such a body has the rule of several statements: a helper that the statement
+            # calls is refused there too, since ReactiveKernels takes no such statement.
+            ("a helper in a `@node` that is not the last statement", "the method `twice` in `@kernel counter` stands " *
+                "behind `@node`, where a method is not looked for",
+                defined(:counter, Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :(twice(n)))), :(m = 2n))),
+            ("a helper in a `let` that is the last statement and no `@node`", "the method `twice` in `@kernel counter` " *
+                "stands in a `let`, where a method is not looked for",
+                defined(:counter, :(m = 2n), in_let(:(twice(u) = 2u), :(twice(m))))),
+            # `@doc f() = 1 g() = 2` is one statement for the parser, with the first definition where a docstring's
+            # text stands.
+            ("two definitions behind one `@doc`", "`@doc` stands before the definition of `stay!` and the definition " *
+                "of `go!` in one statement. Julia reads the first as the text of a docstring for the second, so it " *
+                "would be dropped without a word. Write each in a line of its own. A docstring is a string in the " *
+                "line before its method",
+                defined(:hidden, Expr(:macrocall, Symbol("@doc"), at, stay, go), tick)),
+            ("an assignment and a method behind one `@doc`", "`@doc` stands before `y = 2n` and the definition of " *
+                "`go!` in one statement",
+                defined(:hidden, Expr(:macrocall, Symbol("@doc"), at, :(y = 2n), go))),
+            ("two definitions behind one `@doc`, under an `if`", "`@doc` stands before the definition of `stay!` and " *
+                "the definition of `go!` in one statement",
+                defined(:hidden, under_if(Expr(:macrocall, Symbol("@doc"), at, stay, go)), tick)),
             # A body of one statement without a method among its statements: a function that nothing in the statement
             # reads is all that the text defines there.
             ("a function under an `if` that nothing reads", "the function `tick!` in `@kernel counter` stands under an " *
@@ -5382,6 +5412,15 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
     handed(definition) = (x = macroexpand(S, definition; recursive=false);
         Meta.isexpr(x, :macrocall) && first(x.args) == GlobalRef(ReactiveKernels, Symbol("@kernel")))
     @test handed(defined(:counter, Expr(:macrocall, Symbol("@recipe"), at, tick)))
+    # A helper that a `@node` defines and calls has one answer in both places where ReactiveKernels takes the node: as
+    # the one statement of a body, and as the last of several.
+    helped = Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :(twice(n))))
+    @test handed(defined(:counter, helped))
+    @test handed(defined(:counter, :(m = 2n), helped))
+    # As the parser gives two definitions behind one `@doc`: one macro call, the first where the text stands.
+    doubled = Meta.parse("@doc f() = 1 g() = 2")
+    @test Meta.isexpr(doubled, :macrocall, 4) && all(R._kr_method, doubled.args[3:4])
+    @test_throws "`@doc` stands before the definition of `f` and the definition of `g` in one statement" R._kr_documents(doubled)
     @test handed(defined(:counter, :(twice(@node(half(n))))))
     @test handed(defined(:counter, :(y = twice(@node(half(n)))), :(return y)))
     @test DOCUMENTED_STATE isa R._KernelState

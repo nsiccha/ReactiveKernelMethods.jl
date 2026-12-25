@@ -2336,7 +2336,18 @@ _kr_macro_name(m) = m isa Symbol ? m : m isa GlobalRef ? m.name :
 # The method is read as if the string were not there, and the text is dropped: a method of a state is no name of a
 # module, so nothing would show it. `@doc text method` is the same statement as an author writes it, and the text
 # there is whatever gives one: a string, one with `$`, a string macro as `raw"..."`, or a name. It is not read.
-_kr_documents(x) = Meta.isexpr(x,:macrocall,4) && _kr_macro_name(first(x.args)) === Symbol("@doc")
+#
+# `@doc f() = 1 g() = 2` is one statement for the parser too, and the first definition stands where the text does.
+# Read as a docstring it would be dropped without a word, so it is refused, and so is an assignment there.
+function _kr_documents(x)
+    Meta.isexpr(x,:macrocall,4) && _kr_macro_name(first(x.args)) === Symbol("@doc") || return false
+    text, documented = x.args[3], x.args[4]
+    Meta.isexpr(text,(:(=),:function)) || return true
+    said(d) = _kr_method(d) ? "the definition of `$(_kr_method_name(d))`" : "`$(Base.remove_linenums!(deepcopy(d)))`"
+    throw(ArgumentError("`@doc` stands before $(said(text)) and $(said(documented)) in one statement. Julia reads the " *
+        "first as the text of a docstring for the second, so it would be dropped without a word. Write each in a " *
+        "line of its own. A docstring is a string in the line before its method"))
+end
 _kr_undocumented(x) = _kr_documents(x) && _kr_method(x.args[4]) ? x.args[4] : x
 # The macros of ReactiveKernels that stand in the body of a kernel and read what they hold themselves: a function's
 # definition there is refused by ReactiveKernels, or is the cell's own. `@node` is none of them: ReactiveKernels lifts
@@ -2384,11 +2395,18 @@ end
 #   that statement, and the statement may define a function for its own use, as a helper that an arm of an `if`
 #   calls. Where nothing in the statement reads the function's name, the function is all that the text defines
 #   there: a method that was meant for a state, which would be handed on without a word.
+# - The last statement of a body of several statements, where it is `@node(...)`, is the one such statement that
+#   ReactiveKernels takes: it lifts the node out under a name and gives that name as the kernel's value. So it has
+#   the rule of the one statement. A function in it whose name the statement reads is the node's own, and one
+#   that nothing reads there is a method that would be dropped.
 function _kr_refuse_hidden(kernel::Symbol, parts, state::Bool)
     statements = filter(x -> !(x isa LineNumberNode),parts)
-    for x in statements
+    for (i,x) in enumerate(statements)
+        trailing_node = !state && i == length(statements) > 1 && Meta.isexpr(x,:macrocall) &&
+            _kr_macro_name(first(x.args)) === Symbol("@node")
         for (def,place) in _kr_hidden_methods!(Any[],x)
             f = _kr_method_name(def)
+            trailing_node && _kr_reads_name(x,f) && continue
             if state || length(statements) > 1
                 throw(ArgumentError("the method `$f` in `@kernel $kernel` stands $place, where a method is not " *
                     "looked for. Write it among the statements of the body of `$kernel`"))
@@ -2848,7 +2866,8 @@ refused with the method and the place. A docstring before a method is
 allowed, also one written with `@doc`: the method is read without it, and
 its text is dropped. A body of one statement may define a function for that
 statement's own use, as a helper that an arm of an `if` calls; a function
-there that nothing in the statement reads is refused.
+there that nothing in the statement reads is refused. A `@node(...)` that is
+the last statement of a body has the same rule.
 """
 macro kernel(given)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))

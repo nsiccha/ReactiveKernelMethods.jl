@@ -206,7 +206,8 @@ and a method's name says what the method does:
   allowed, also one written with `@doc`: the method is read without it, and
   its text is dropped. A body of one statement may define a function for
   that statement's own use, as a helper that an arm of an `if` calls; a
-  function there that nothing in the statement reads is refused.
+  function there that nothing in the statement reads is refused. A
+  `@node(...)` that is the last statement of a body has the same rule.
 - Every name that a method calls is defined by the time the method is built:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
