@@ -364,7 +364,7 @@ function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
     called || _layout_known(result) || !(rule.infer isa _EquationLayout) || (result = _ask_again(rule, args))
     length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
 end
-# With `known`, Julia gives the two another shape. Without it the build knows the shape of neither.
+# With `known`, Julia gives the two another shape. Without it the build does not know both shapes.
 function _refuse_row(rule::_LayoutRule, rows, known::Bool)
     name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
     text = _equation_text(rule.infer, rule.inputs, rule.outputs)
