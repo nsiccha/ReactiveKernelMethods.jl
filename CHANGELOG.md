@@ -28,6 +28,23 @@ this file. An entry that breaks something a dependant relies on says
   - `(a,) = (x,)`, the one entry of a tuple that the line writes, and
     `(; a) = r`, a field by its name, are as they were.
 
+### Values under names that a line takes by their place
+
+- **The words of a stop.** `left, right = f(x)`, where `f` returns its values
+  under names and a name on the left has no shape, was stopped in 0.1.96 with
+  "take them by name, as in `(; low, high) = f(x)`". In a state that has a
+  field `low`, that line writes the field. The stop now names the way out
+  that writes no field first: keep the values under one name and read each by
+  its name, `r = f(x)` and `r.low`.
+  - It lists the names on the left that have no shape, as the text has them,
+    and `_` for a result that the text drops. It listed every name of the
+    left side, also one that has a shape.
+  - It says "has its values under the names", also of a kernel of the module
+    whose one result is a named tuple of arrays, where it said "returns its
+    numbers".
+  - Where several lines of one update take such a result by place, each is
+    asked for the names without a shape. Only the last was asked.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

@@ -957,11 +957,56 @@ end
         left, right = widened((; low=low, high=high), scale)
         scale = right - left
     end
+    # Under one name: each number is read by its name, and the update writes no field of the state but `scale`.
+    widen_under_a_name!() = begin
+        r = widened((; low=low, high=high), scale)
+        scale = r.high - r.low
+    end
+    # Each name on the left has a shape from a line above. The build asks nothing of the named result, and the names
+    # take the numbers by their place, as in Julia.
+    widen_started!() = begin
+        left = zero(scale)
+        right = zero(scale)
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
+    # The names on the left have their shape from lines below, which the build reads after it has asked for the
+    # shape of the named result.
+    widen_shaped_below!() = begin
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+        kept = widened((; low=low, high=high), scale)
+        left = kept.low
+        right = kept.high
+        low = left
+        high = right
+    end
+    # `left` has a shape and `right` has none.
+    widen_one_started!() = begin
+        left = zero(scale)
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
+    # A `_` on the left has no name in the text.
+    widen_dropped!() = begin
+        left, _ = widened((; low=low, high=high), scale)
+        scale = 2 * left
+    end
     given_gap!() = begin
         scale = given((; low=low, high=high), scale)
     end
     given_moved!() = begin
         scale = given((; low=low - 1, high=2high), scale)
+    end
+end
+# A result with an integer and a real number, taken by name in another order than the function has: each name has
+# the shape of its own number, where its place would give `mean` that of the integer.
+@traceable tallied(ends, k) = (; count=k + 2, mean=(ends.low + ends.high) / 2)
+@kernel record_mixed(low, high, scale, steps) = begin
+    tally!() = begin
+        (; mean, count) = tallied((; low, high), steps)
+        scale = 2 * mean
+        steps = count + 1
     end
 end
 # The same in an equation of a state.
@@ -5158,13 +5203,33 @@ end
     bindings = (; given=UpdateSyntax.gap_of)
     @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
             (:gap_plain!, (; scale=5.0), (;)), (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
+            # The numbers of `widened` are -1.0 and 5.5. Under one name, each is read by its name. By place, where the
+            # names on the left have a shape from elsewhere, `left` is the first and `right` the second, as in Julia.
+            (:widen_under_a_name!, (; scale=6.5), (;)), (:widen_started!, (; scale=6.5), (;)),
+            (:widen_shaped_below!, (; scale=6.5, low=-5.5, high=10.0), (;)),
             (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
         s = build(name, keys(expected); kw...)
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)
     end
-    @test_throws "returns its numbers under the names low, high; take them by name, as in `(; low, high) = f(x)`" build(
-        :widen_by_place!, (:scale,))
+    # By place, a name on the left without a shape stops the build. The stop names those that have none, as the text
+    # has them, and the way out that writes no field of the state.
+    way_out = "has its values under the names low, high, and names on the left with a comma between them take values by " *
+        "their place. Keep the values under one name and read each by its name, as in `r = f(x)` and `r.low`. " *
+        "`(; low, high) = f(x)` takes them by name too, and where the state has a field of one of these names, it " *
+        "writes that field"
+    @testset "$name" for (name, lacking) in ((:widen_by_place!, "left, right"), (:widen_one_started!, "right"),
+            (:widen_dropped!, "left, _"))
+        @test_throws "cannot infer sampler layout for $lacking: the right side of `" build(name, (:scale,))
+        @test_throws way_out build(name, (:scale,))
+    end
+    # A result with an integer and a real number, by name in another order: 2 * 2.25 and 3 + 1.
+    mixed = compile_state_transition(UpdateSyntax.record_mixed, :tally!, (; low=1.0, high=3.5, scale=2.0, steps=1);
+        outputs=(:scale, :steps))
+    for out in (run!(mixed), transition!(prepare_julia(mixed)))
+        @test values(out) == (4.5, 4)
+        @test out.scale isa AbstractFloat && out.steps isa Integer
+    end
     # The build knows the shape of numbers that a function returns under names, and not of one number that it
     # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
     equation(name, state=UpdateSyntax.record_equation; kw...) =

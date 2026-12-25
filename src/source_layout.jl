@@ -140,8 +140,9 @@ end
 # An equation as its text has it, for a refusal; nothing for a rule that has no text of its own.
 # `inputs` and `outputs` are the quantities that it reads and gives.
 _equation_text(@nospecialize(infer), inputs, outputs) = nothing
-# A result with a name of the build's own is shown without it.
-_equation_text(outputs, right::String) = all(_plain_name, outputs) ? "$(join(outputs, ", ")) = $right" : right
+# A result with a name of the build's own is shown without it. `_` is no name of a quantity: a refusal gives it for a
+# result that the text drops (`_shown_target`).
+_equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), outputs) ? "$(join(outputs, ", ")) = $right" : right
 
 # The one refusal of a name without a layout, for every function that builds a
 # method. It shows an equation that the build has every operand of and no answer
@@ -196,7 +197,7 @@ end
 function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
-    by_name = nothing
+    by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
     while true
         k = findfirst(eachindex(rules)) do i
             !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
@@ -206,19 +207,32 @@ function _more_layouts!(s, waiting, missing, ready)
         asked[k] = true
         result = _ask_again(rules[k], values)
         if result isa NamedTuple && length(rules[k].outputs) > 1
-            by_name = (rules[k], fieldnames(typeof(result)))
+            push!(by_name, (rules[k], fieldnames(typeof(result))))
             continue
         end
         _take_layouts!(s, rules[k], result, waiting, missing, ready)
         _follow_layouts!(s, waiting, missing, ready)
     end
-    isnothing(by_name) && return
-    # `a, b = f(x)` takes a plain tuple apart, and numbers under names have no shape there.
-    rule, names = by_name
-    all(n -> haskey(values, n), rule.outputs) && return
-    text = something(_equation_text(rule.infer, rule.inputs, rule.outputs), "($(join(rule.outputs, ", "))) = ...")
-    throw(ArgumentError("cannot infer sampler layout for $(join(rule.outputs, ", ")): the function in `$text` returns its " *
-        "numbers under the names $(join(names, ", ")); take them by name, as in `(; $(join(names, ", "))) = f(x)`"))
+    # `a, b = f(x)` takes a plain tuple apart, and values under names have no shape there. Where each name on the
+    # left has its shape from another line, nothing is asked of such a result, and the text is built as up to 0.1.95.
+    for (rule, names) in by_name
+        lacking = Symbol[n for n in rule.outputs if !haskey(values, n)]
+        isempty(lacking) || _refuse_by_place(rule, names, lacking)
+    end
+end
+
+# `lacking` are the names on the left that have no shape, shown as the text has them. A local of an update has a slot
+# of the build's (`_local_name`), and a `_` on the left has the name `dropped` there, with a number where the update
+# has several (`_lower_assignment!`). An update's own local of that name is shown as `_` too.
+_shown_target(n::Symbol) = (name = _local_name(n); occursin(r"^dropped(_[0-9]+)?$", String(name)) ? :_ : name)
+function _refuse_by_place(rule::_LayoutRule, names, lacking::Vector{Symbol})
+    text = something(_equation_text(rule.infer, rule.inputs, map(_shown_target, rule.outputs)), "a, b = ...")
+    listed = join(names, ", ")
+    throw(ArgumentError("cannot infer sampler layout for $(join(map(_shown_target, lacking), ", ")): the right side of " *
+        "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
+        "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
+        "`r.$(first(names))`. `(; $listed) = f(x)` takes them by name too, and where the state has a field of one " *
+        "of these names, it writes that field"))
 end
 
 # The layout of `name` as far as the equations written so far give it, or
