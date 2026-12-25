@@ -396,14 +396,15 @@ each with what to write. No default of a keyword changes.
   (`observe_initial!`, `observe_leaf!`, `after_pace!`), 18 routines of
   layers and 4 free routines that call `next`. PreWarmupHMC has no listener
   and no layer.
-- **Refused wherever the two updates are called: two states of an extension
-  that were given one field and both write it.** The text of an extension
-  does not give two states that it holds the same field to write: where an
-  update of each writes it, the call of the second is refused, "gives `...`
-  to two states that it holds", with the names of the two. The same for the
-  text of a state that is held in place of another, and of a state that one
-  of these holds. A state that is handed on writes in the text that took it
-  what it writes where it is held, so the refusal is the same there:
+- **Breaking, for one form: two states that one text gave the same field to
+  write are refused wherever the two updates are called.** The text of an
+  extension does not give two states that it holds the same field to write:
+  where an update of each writes it, the call of the second is refused,
+  "gives `...` to two states that it holds", with the names of the two. The
+  same for the text of a state that is held in place of another, and of a
+  state that one of these holds. A state that is handed on writes in the
+  text that took it what it writes where it is held, so the refusal is the
+  same there:
 
   ```julia
   @kernel hands_on() = begin
@@ -432,6 +433,19 @@ each with what to write. No default of a keyword changes.
   one state and call its update twice, or give each state a value of its own
   to keep. One state whose update is called by its name and again where the
   state was handed on is built: it is one state, and its update runs twice.
+
+  The breaking form is the call of an update on a state that is named with a
+  dot, `add!(held.again)`, in a text of the method itself, where `held` is a
+  state that is held in place of another and gave `again` and a second state
+  that it holds the same field. By reading its source, with no run of it on
+  record, 0.1.96 builds that call: it knows the state by its record there,
+  and asks what the record holds and not what a second state was given. Now
+  the call is refused in the words above. No text has the form. Julia's
+  parser finds no call of an update on a name with a dot outside the tests,
+  in this package or in PreWarmupHMC, and the tests have none on a state
+  that is held so. A state comes to be held in place of another through the
+  warm-up's `step_size_rule` alone, in a text of the package, and the
+  `bindings` of a compiled transition take no state.
 - **Still refused, in the words of 0.1.96: values of a held state that reach
   a call with no name of a state.** A state that is given another state as an
   input where it is held, and hands that input on:
