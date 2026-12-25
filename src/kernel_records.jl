@@ -344,6 +344,27 @@ Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target)
         "tuple with the fields $held. A name that holds a named tuple takes another one with the same fields only. " *
         "Give the new named tuple a name of its own"))
 end
+# `name = ...` gives the record `value` to a name that holds one value, under a condition or in a loop of the run
+# that this update opened. The name would come to stand for a record of its own from that line on (`_kernel_store!`),
+# and which of the two a name stands for is decided when the method is built: a read after the condition would take a
+# field of the record also where the run did not take the line. By reading its source, 0.1.96 built the text so. Not
+# met: a first value under a condition, where the name stands for nothing before the line; and a name that holds a
+# record, whose fields are written where the run takes the line. For an argument that the call itself made the same
+# is refused before this, in words of its own (`_made_anew`). `left` and `right` are the two sides of the line as the
+# text has them, `right` empty where the line itself makes the named tuple.
+Base.@nospecializeinfer function _check_tuple_under_condition(s, name::Symbol, @nospecialize(value), left::String, right::String)
+    value isa NamedTuple || return
+    facts = s.source.build
+    facts.depth > facts.frame.floor || return
+    isempty(left) && (left = String(name))
+    update = _kernel_update(s)
+    line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    throw(ArgumentError("$line gives `$name` a named tuple under a condition or in a loop that the run decides, where " *
+        "`$name` holds one value. `$name` would stand for the named tuple from that line on, whichever way the run " *
+        "goes: which of the two a name stands for is decided when the method is built. Give `$name` a named tuple " *
+        "with the fields $(fieldnames(typeof(value))) before the condition or the loop, or give the new value a name " *
+        "of its own"))
+end
 # The same for the target of an assignment. The quantity `dest` takes the record `value` field by field if it holds a
 # named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
 # what a held state was given or keeps, or a field that is written with a dot. Any other name comes to stand for another
@@ -655,6 +676,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
     outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
     records, asked = false, length(s.source.build.returned)
+    # The two sides of the text are those of a name where the line has one name.
+    one = nfields(targets) == 1
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
@@ -668,7 +691,13 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             records = true
             continue
         end
-        target isa _Name && push!(s.source.build.frame.set, target.name)
+        # Whether the name had a value before this line of the text: this update gave it one, an argument among them
+        # (`_kernel_expanded`), or a value is declared under a name that is not the update's own
+        # (`_check_tuple_under_condition`). A name of the update's own has its quantity before its first value.
+        frame = s.source.build.frame
+        had = target isa _Name && (target.name in frame.set ||
+            (dest isa Symbol && !haskey(frame.own, target.name) && _declared(s.source, dest)))
+        target isa _Name && push!(frame.set, target.name)
         # A name that held `nothing` takes a quantity of its own.
         dest isa _Built && target isa _Name && !_holds_record(value) && (dest = _kernel_target(s, target.name))
         # `rec = p`, where the quantity `p` holds a named tuple as one value.
@@ -710,6 +739,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # Nor does the name of an argument stand for one of the update's own where the caller's may be a named
                 # tuple that the build knows no fields of.
                 _check_told_unknown(s, target.name, value)
+                # Nor does a name that holds one value come to stand for a named tuple under a condition of the run.
+                had && _check_tuple_under_condition(s, target.name, value, !isempty(said) ? said : one ? left : "",
+                    isempty(said) && one ? right : "")
                 marked = (!isempty(said) && !isnothing(_kernel_update(s))) || value in s.source.build.tuples
                 dest = _clone_record!(s, dest, value)
                 # A named tuple that an update makes with `(; ...)` is a record of values, and so is a copy of one
@@ -725,9 +757,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 delete!(s.source.build.frame.told, target.name)
                 delete!(s.source.build.frame.ofcall, target.name)
             end
-            # A record that was there before the line takes the same fields, and no others. The two sides of the text
-            # are those of this name where the line has one name.
-            one = nfields(targets) == 1
+            # A record that was there before the line takes the same fields, and no others.
             fresh || _check_assigned_fields(s, target, dest, value, !isempty(said) ? said : one ? left : "",
                 isempty(said) && one ? right : "", !isempty(said))
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.

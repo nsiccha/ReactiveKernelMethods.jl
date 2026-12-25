@@ -563,6 +563,49 @@ written in part. This version tells the two apart.
     state. In the tests two names are, beside those of this section. Both
     are inputs of a state, and their lines are refused before this in the
     words that they had.
+- **Breaking: under a condition or in a loop that the run decides, a name
+  that holds one value takes no named tuple.** With
+
+  ```julia
+  again_if!() = begin
+      t = moments_of(x)
+      if x > 0
+          t = (; mu=0.0, n=t.n)
+      end
+      out = t.mu
+  end
+  ```
+
+  the name `t` holds what `moments_of` returned as one value, and comes to
+  stand for a named tuple of the update's own when the method is built,
+  whichever way the run goes. By reading its source, 0.1.96 builds the
+  text, and `out = t.mu` reads a field of that named tuple also where the
+  run did not take the line. Plain Julia gives the `mu` of what
+  `moments_of` returned there. No run of 0.1.96 is on record for the text.
+  Now it is refused when the method is built: "`t = ...` in `again_if!`
+  gives `t` a named tuple under a condition or in a loop that the run
+  decides, where `t` holds one value. `t` would stand for the named tuple
+  from that line on, whichever way the run goes: which of the two a name
+  stands for is decided when the method is built. Give `t` a named tuple
+  with the fields (:mu, :n) before the condition or the loop, or give the
+  new value a name of its own". The same where the other arm of the
+  condition gave the name its one value: what counts is that the name has
+  a value before the line in the text. The section above refuses this for
+  the name of an argument that the call itself made, in words of its own.
+  - What to change: give the name a named tuple before the condition, as
+    in `t = (; mu=t.mu, n=t.n)`, or give the new value a name of its own
+    and read that.
+  - A first value under a condition is not refused. Neither is a name
+    that holds a named tuple already: its fields are written where the
+    run takes the line.
+  - No text has the form. Outside the tests Julia's parser finds four
+    lines that give a plain name a named tuple under a condition or in a
+    loop. By reading, three give the name its only value, and the fourth
+    is the first value in each arm of a condition that the build decides.
+    In the tests it finds five such lines for a name with a value from
+    another line, beside those of this point. Four give a named tuple
+    with the same fields to a name that holds one, and the fifth stands
+    under a condition that the build decides.
 - What stays as it was.
   - A name takes its first named tuple with any fields, and a named tuple
     with the same fields after that, as in `both = (; a=x, b=both.b)`.
