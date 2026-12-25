@@ -342,15 +342,20 @@ Base.@nospecializeinfer function _check_copied_fields(s, @nospecialize(dest), @n
     path, held, given = apart
     update = _kernel_update(s)
     named = length(said) == 3
-    to, from = named ? (said[2], said[3]) : ("the target", "the source")
-    at(x) = named ? "`" * join(Any[x; path], ".") * "`" : isempty(path) ? x : "$x in `" * join(path, ".") * "`"
-    line = (named ? "`$(said[1])($to, $from)`" : "A copy") * (isnothing(update) ? "" : " in `$(update.name)`")
+    # A side that the text gives no name, as a named tuple that is written in the call, has one of the syntax pass. It is
+    # shown by its expression (`_said_local`), and the words write no line with it.
+    words(x) = isnothing(update) ? Symbol(x) : _said_local(update.name, update.made, Symbol(x))
+    to, from = named ? (words(said[2]), words(said[3])) : ("the target", "the source")
+    written = to isa Symbol && from isa Symbol
+    at(x) = x isa Symbol ? "`" * join(Any[x; path], ".") * "`" : isempty(path) ? x : "`" * join(path, ".") * "` in $x"
+    line = (written ? "`$(said[1])($to, $from)`" : named ? "`$(said[1])`" : "A copy") *
+        (isnothing(update) ? "" : " in `$(update.name)`")
     stays, lost = Tuple(setdiff(held, given)), Tuple(setdiff(given, held))
     would = isempty(lost) ? "leave $stays of $(at(to)) as it is" : isempty(stays) ? "not take $lost of $(at(from))" :
         "leave $stays of $(at(to)) as it is and not take $lost of $(at(from))"
     common = intersect(held, given)
     # The words name the line only in the form that a test builds: a field of the two names themselves.
-    advice = "Assign the fields that are meant one by one" * (named && isempty(path) && !isempty(common) ?
+    advice = "Assign the fields that are meant one by one" * (written && isempty(path) && !isempty(common) ?
         ", as in `$to.$(first(common)) = $from.$(first(common))`" : "")
     throw(ArgumentError("$line copies between two named tuples that do not have the same fields: $(at(to)) has the " *
         "fields $held and $(at(from)) has $given. The copy would $would. $advice"))
