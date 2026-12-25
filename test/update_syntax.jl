@@ -3525,6 +3525,15 @@ end
         out = mean_of(stats)
     end
 end
+# The dot above the line reads `seen`, which is no input of `noted`: an update of the state gives it.
+@kernel holds_noted_dotted_above(sum_a, x, out) = begin
+    lent = noted(kept.seen)
+    kept = noted(sum_a)
+    go!() = begin
+        note!(lent, x)
+        out = lent.total
+    end
+end
 # The same order for a phase point: `init` is no phase point yet where `init.logdensity` is read.
 @kernel point_read_above(q, p, stepsize, target) = begin
     level = init.logdensity
@@ -4777,6 +4786,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # order of the lines.
     @test_throws r"Write `kept = \.\.\.` above the first line that reads a field of it$" owned(
         S.holds_shrunk_dotted_given, :fewer!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
+    # Nor do they give it for a value that is no input of the state, as `seen`, which an update of `noted` gives. Not
+    # every such name is one that the text can read as `kept_seen`: the name of a state or a phase point that the state
+    # holds is none, and a name that `constants` has is the constant.
+    @test_throws r"Write `kept = \.\.\.` above the first line that reads a field of it$" owned(
+        S.holds_noted_dotted_above, :go!, (; sum_a=1.0, x=2.0, out=0.0), (:out,))
     # Where the method is given a value under the name `kept`, Julia reads the field of that value above the line and
     # the state's below it. The words name the two things of one name. The first call gives such a value to a text
     # that has no input of the name, and in the second the name is an input of the text itself.
