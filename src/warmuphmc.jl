@@ -1022,19 +1022,39 @@ _whmc_root_key(::Int64, key) = throw(ArgumentError(
     "given is a $(typeof(key)): pass an integer, as in `key=17`"))
 _whmc_root_key(_, key) = key
 
+# The call that builds a method for a prototype, in the answer for a keyword
+# that the frame replaced. Each kind of prototype has its own: one that adapts
+# its centring takes the frame and a backend and no `to_model`, one with fixed
+# controls takes the frame's map alone, and one without centring cells takes
+# neither.
+function _warmuphmc_frame_call(prototype, to_model)
+    returned = "with `k` what `centering_kernels` or `brm_centering_kernels` returns"
+    if warmuphmc_centering(prototype) === :adapt
+        replaced = isnothing(to_model) ? "" : ", in place of `to_model` too"
+        return "Give the centring frame as one argument$replaced: " *
+            "`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`, $returned, and " *
+            "`ad_backend` the backend that differentiates the frame's maps, as in `ad_backend=AutoEnzyme()` " *
+            "after `using DifferentiationInterface, Enzyme`"
+    end
+    isempty(prototype.control) && return "The prototype has no centring cells, so the method takes no frame: " *
+        "`warmuphmc_method(; value_and_gradient, prototype)`"
+    "The prototype's centring is fixed, so the method takes the frame's map alone: " *
+        "`warmuphmc_method(; value_and_gradient, prototype, to_model=k.map)`, $returned"
+end
+
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`
 # or `brm_centering_kernels` returns, or a named tuple of the same kernels. A
 # fixed prototype has its map only. `retired` are keywords the method does not
-# take; the four the frame replaced are answered with the new spelling. The
-# call that an answer shows is one that the method takes: a prototype that
-# adapts its centring names `ad_backend` too, and is refused without it.
+# take; the four the frame replaced are answered with the new spelling. A
+# caller who writes what an answer shows gets a method, and not the next
+# refusal: the answer is chosen by the prototype's kind, a prototype that
+# adapts its centring is told of `ad_backend` and of what the backend needs
+# loaded, and a caller who passed `to_model` is told that the frame takes its
+# place.
 function _warmuphmc_frame(prototype, to_model, centering, retired)
     for name in keys(retired)
         name in (:from_model, :geometry, :level, :score) && throw(ArgumentError(
-            "warmuphmc_method no longer takes `$name`. Give the centring frame as one argument: " *
-            "`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`, with `k` what " *
-            "`centering_kernels` or `brm_centering_kernels` returns, and `ad_backend` the backend that " *
-            "differentiates the frame's maps, as in `ad_backend=AutoEnzyme()`"))
+            "warmuphmc_method no longer takes `$name`. " * _warmuphmc_frame_call(prototype, to_model)))
         throw(ArgumentError("warmuphmc_method has no keyword `$name`"))
     end
     if warmuphmc_centering(prototype) !== :adapt
@@ -1043,9 +1063,11 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
         return (; to_model, from_model=nothing, geometry=nothing, score=nothing, level=nothing)
     end
     isnothing(centering) && throw(ArgumentError(
-        "the prototype adapts its centring: pass its frame as `centering=k`, with `k` what " *
+        "the prototype adapts its centring: pass its frame as `centering=k`" *
+        (isnothing(to_model) ? "" : " in place of `to_model`") * ", with `k` what " *
         "`centering_kernels` or `brm_centering_kernels` returns, and the backend that differentiates " *
-        "the frame's maps as `ad_backend`, as in `ad_backend=AutoEnzyme()`"))
+        "the frame's maps as `ad_backend`, as in `ad_backend=AutoEnzyme()` after " *
+        "`using DifferentiationInterface, Enzyme`"))
     isnothing(to_model) || throw(ArgumentError(
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
