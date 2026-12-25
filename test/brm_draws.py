@@ -75,9 +75,12 @@ job = FitJob("draws", bundle.metadata["inputs"], seed)
 ledger = run_fits(bundle, [job], output / "fit", batch_size=1, segment_draws=segment_draws)
 attempt = ledger["attempts"][job.fit_id]
 # Each chain's outcome before anything is asked of the fit: where the quorum
-# leaves a chain out, the log says which chain and in what state.
+# leaves a chain out, the log says which chain and in what state. Where a
+# chain's controls stayed at their start, the counts say why: a chain that
+# refused its centring updates has rejections, and one whose updates chose
+# the start again has updates and no rejection.
 REPORTED = ("chain", "status", "phase", "retained_draws", "step_size", "sampling_divergences", "control",
-            "centering_updates")
+            "centering_updates", "centering_rejections", "centering_restarts")
 outcomes = []
 # A job that is refused before its batch has no group; the assertion below then prints why.
 if "group" in attempt and (output / "fit" / attempt["group"] / "manifest.json").exists():

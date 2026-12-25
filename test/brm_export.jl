@@ -428,7 +428,8 @@ end
     # 11 % too large, a product off by 0.08, and a tail of the log of the
     # scale that holds 7.9 % or 12.2 % of the draws where it should hold 10 %.
     # At an effective sample size of 2,000, below which the draws are to go
-    # up, the numbers are 0.14, 20 % and 5.8 % or 14.2 %.
+    # up, the numbers are 0.14, a variance 19 % too small or 21 % too large,
+    # and a tail of 6.0 % or 14.4 %.
     #
     # Kind and cells are confounded between this case and the dense one above.
     # When only this case fails, the first thing to run by hand is the model
@@ -490,7 +491,10 @@ end
                     [get(o, "centering_updates", nothing) for o in fit["outcomes"]])
                 for (chain, outcome) in enumerate(fit["outcomes"])
                     control = get(outcome, "control", [])
-                    # A chain whose controls all stayed at 0 is shown with its number.
+                    # A chain whose controls all stayed at 0 is shown with its number. The script's
+                    # line for that chain has its centring updates, those it rejected and its
+                    # restarts: a chain that refused its updates has rejections, and one whose
+                    # updates chose 0 again has updates and no rejection.
                     @test (chain, control, any(!iszero, control)) == (chain, control, true)
                 end
                 hold_draws("warmuphmc, adaptive centring", fit,
