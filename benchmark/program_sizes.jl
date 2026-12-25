@@ -9,9 +9,9 @@
 # NUTS programs, MCLMC, L-BFGS or Pathfinder. This prints two tables.
 #
 # 1. For each method below: the instructions of its scheduled program, those
-#    of its method, and their ratio. A program of more than 1.5 times its
-#    method is scheduled once more, to say which pass made it: the one that
-#    avoids copies, or the one with copies alone.
+#    of its method, and their ratio. For a program of more than 1.5 times
+#    its method it says which pass made the schedule: the one that avoids
+#    copies, or the one with copies alone.
 # 2. For the round of `k` branches that test/resolve_method.jl calls
 #    `:holder`: the same numbers for `k` from 1 to 6, without a loop and in
 #    one, and the texts of the method and of its program in a loop for `k` of
@@ -48,11 +48,19 @@ const WIDTH = 58
 
 brief(err) = first(split(sprint(showerror, err), '\n'))
 
-# Which pass scheduled a program. This schedules the method once more.
+# Which pass scheduled a program. For a list of inputs that was read off a
+# schedule (`nuts_inputs`, `nuts_segment_inputs`, `nuts_advance_inputs`),
+# `resolve_method` takes that kept schedule and makes none of its own, and a
+# schedule made for the list alone can take a copy more. So the kept one is
+# asked first: the row's list is the newest when this runs, so it is still
+# kept. Any other method is scheduled once more. Either way this is the pass
+# of the first schedule: where `resolve_method` took a repeat back and
+# scheduled anew, the program is from a later round.
 function pass(program, method)
     try
-        RKM._resolve_schedule(method, program.inputs, program.outputs).copies_alone ?
-            "scheduled with copies alone" : "scheduled by the pass that avoids copies"
+        kept = RKM._kept_schedule(method, program.inputs, program.outputs)
+        found = isnothing(kept) ? RKM._resolve_schedule(method, program.inputs, program.outputs) : kept
+        found.copies_alone ? "scheduled with copies alone" : "scheduled by the pass that avoids copies"
     catch err
         "the pass is not known: " * brief(err)
     end
@@ -87,6 +95,16 @@ function lean_segment(rule)
     method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric=:diagonal)
     inputs, outputs = nuts_segment_inputs(method; cached=false), nuts_segment_outputs(method)
     (resolve_method(method; valid=inputs, outputs), method)
+end
+
+# The step-size search has two rules of its own, DynamicHMC's and
+# PreWarmupHMC's. It is scheduled as the fixtures' `search_case` schedules
+# it, without the prototypes, which a schedule does not read.
+function search_of(rule)
+    method = nuts_step_size_search_method(; value_and_gradient=native_target(), rule)
+    program = resolve_method(method; valid=nuts_step_size_search_inputs(method),
+        outputs=nuts_step_size_search_outputs(method), locals=nuts_step_size_search_locals(method))
+    (program, method)
 end
 
 # A round of a warm-up as a chain runs it: what it carries in is what it carries out.
@@ -128,9 +146,11 @@ function first_table()
     for rule in (:dynamichmc, :stan, :blackjax)
         report("NUTS transition, $rule", () -> of_case(nuts_case(D; rule)))
         report("NUTS leaf step, $rule", () -> of_case(advance_case(D; rule, metric=:diagonal)))
-        report("NUTS step-size search, $rule", () -> of_case(search_case(D; rule)))
         report("NUTS segment with cached values, $rule", () -> of_case(segment_case(D; rule, metric=:diagonal)))
         report("NUTS segment without cached values, $rule", () -> lean_segment(rule))
+    end
+    for rule in (:dynamichmc, :prewarmuphmc)
+        report("NUTS step-size search, $rule", () -> search_of(rule))
     end
     report("NUTS transition, dynamichmc, dense metric", () -> of_case(nuts_case(D; rule=:dynamichmc, dense=true)))
     report("NUTS segment with cached values, dynamichmc, low rank", () ->
