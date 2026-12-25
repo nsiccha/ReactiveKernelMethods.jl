@@ -27,12 +27,15 @@
 # What to make of a red run, by the step that failed:
 #
 # - "Build the manual's environment": a table names a commit that cannot be
-#   fetched, or Pkg refuses the pins together.
+#   fetched, Pkg refuses the pins together, or a package does not compile,
+#   this one included. That step compiles every package, so a push to
+#   `master` that does not compile fails here. For the first two,
 #   `julia --startup-file=no docs/environment.jl --pins` shows the pins and
 #   any CONFLICT without building.
-# - "Build the manual": a page's program is stale, a page gives a warning, or
-#   the write to `gh-pages` was refused. The first two are faults of the
-#   manual or of the package and show in a local build too.
+# - "Build the manual": a page's program is stale, a page gives a warning, the
+#   download of the site's npm packages failed, or the write to `gh-pages` was
+#   refused. The first two are faults of the manual or of the package and
+#   show in a local build too.
 # - A step after that: GitHub did not take the site. The pages are on
 #   `gh-pages` already; a second run puts them online.
 #

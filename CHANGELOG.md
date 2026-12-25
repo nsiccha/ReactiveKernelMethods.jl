@@ -105,11 +105,14 @@ this file. An entry that breaks something a dependant relies on says
   where the file is the script that Julia was started with. For the tests,
   `--pins` prints what it printed, and the build is unchanged.
 - **What to make of a red run of `Docs`,** by the step that failed. "Build the
-  manual's environment": a table names a commit that cannot be fetched, or
-  Pkg refuses the pins together; `docs/environment.jl --pins` shows the pins
-  and any conflict. "Build the manual": a page's program is stale or a page
-  gives a warning, which a local build shows too, or the write to `gh-pages`
-  was refused. A later step: GitHub did not take the site; the pages are on
+  manual's environment": a table names a commit that cannot be fetched, Pkg
+  refuses the pins together, or a package does not compile, this one
+  included: that step compiles every package, so a push to `master` that does
+  not compile fails there. For the first two, `docs/environment.jl --pins`
+  shows the pins and any conflict. "Build the manual": a page's program is
+  stale or a page gives a warning, which a local build shows too, the
+  download of the site's npm packages failed, or the write to `gh-pages` was
+  refused. A later step: GitHub did not take the site; the pages are on
   `gh-pages`, and a second run puts them online.
 
 ## 0.1.96
