@@ -328,6 +328,7 @@ end
     set_to!(r, q) = begin
         r = q
     end
+    # Refused: a method without `!` writes the stream by its draws alone, also where an update that it calls does more.
     restarted(r) = begin
         restart!(r)
         coin = rand(r)
@@ -442,7 +443,6 @@ end
             (:by_copy!, () -> random_uniform(9, 5), random_stream(9, 6)),
             (:by_record!, () -> random_uniform(7, 3), random_stream(7, 4)),
             (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
-            (:in_a_function!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
             (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
@@ -456,6 +456,14 @@ end
         @test out.rng == stream
         @test out.spare == spare
     end
+end
+# A method without `!` changes nothing but the stream that it draws from, also not through an update that it calls.
+# Up to 0.1.96 `restarted` was built, and set the caller's counter through `restart!`. With a `!` of its own it does
+# (`in_an_update!`).
+@testset "a method without `!` that writes the stream through an update is refused, held as $held" for (held, state) in (
+        ("a record", restarts), ("one value", holds_restarts))
+    @test_throws r"the method `restarted` writes `[^`]*`.* It changes nothing else: it writes no field of the state, no part of one and no argument, also not through a routine that it calls\. .*`restarted!`" compile_state_transition(
+        state, :in_a_function!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 
 # A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
@@ -829,6 +837,12 @@ end
     end
     @test !held(stored)
     @test held(later)
+    # The copy has a name of the build's in the two other texts too. What a refusal says of such a value, "the
+    # argument `a` of `read_later!`", is asked by no emitter.
+    for text in (jax_source(later), program_text(later.program))
+        @test occursin("arg_a", text)
+        @test !occursin("of `read_later!`", text)
+    end
     # The stream's counter at the call, not after the default's draw.
     noted = compile_state_transition(tally, note_counter!, (; n=0, rng=random_stream(0)); outputs=(:n, :coin, :rng))
     @test occursin("arg_before", string(julia_expr(prepare_julia(noted))))

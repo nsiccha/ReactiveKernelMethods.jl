@@ -3,6 +3,10 @@
 # The fit drivers map these bundles over chains, so their emitted modules are
 # written with `runtime_checks = :checkify`, as `export_brm_method` writes them.
 using ReactiveKernelMethods, JSON
+# A warm-up that adapts its centring is built with the backend that
+# differentiates its frame's maps, also where only its JAX is written.
+import DifferentiationInterface as DI
+import Enzyme
 include(joinpath(@__DIR__, "warmuphmc_targets.jl"))
 
 const GAUSSIAN_MODEL = """
@@ -70,7 +74,7 @@ function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float
         native=NativeBinding((q, control) -> throw(ArgumentError("this export runs in JAX only"))))
     prototype = warmuphmc_prototype(T, 3; n_cells=1, control=T[control], centering=:adapt, indices=[1],
         settings...)
-    method = warmuphmc_method(; value_and_gradient=target, prototype, centering=k)
+    method = warmuphmc_method(; value_and_gradient=target, prototype, centering=k, ad_backend=DI.AutoEnzyme())
     write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method); runtime_checks))
     write(joinpath(directory, "model.py"), ONE_CELL_MODEL)
     write(joinpath(directory, "centering.py"), jax_kernels((; map=k.map, inverse=k.from_model); runtime_checks))

@@ -24,6 +24,15 @@ def joint(x):
     return x, -x
 
 
+def refused(bind, **bindings):
+    """The message of the `TypeError` that `bind` raises for `bindings`."""
+    try:
+        bind(**bindings)
+    except TypeError as error:
+        return str(error)
+    raise AssertionError(f"bind took {sorted(bindings)}")
+
+
 def assert_tree(actual, expected):
     assert jax.tree.structure(actual) == jax.tree.structure(expected)
     for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
@@ -56,6 +65,10 @@ def test_while(module, dtype):
         "limit", "position", "cached", "one", "k", "previous", "seen")
     assert bound.OUTPUTS == module.OUTPUTS == (
         "position", "cached", "k", "previous", "marker", "running", "seen")
+    # A misspelt name is refused, with the names that the module takes.
+    message = refused(module.bind, gradent=gradient)
+    assert message.startswith("bind() got 'gradent', which this module does not take. It takes "), message
+    assert "'gradient'" in message.split("It takes ")[1], message
     integer = jnp.int32  # The RK addition must retain the counter width with x64 enabled.
     q = jnp.array([0.25, -0.5], dtype=dtype)
     cache = jnp.array([2., 3.], dtype=dtype)
@@ -253,5 +266,7 @@ if __name__ == "__main__":
     actual = jax.jit(collision.transition)(*(jnp.int32(i) for i in range(7)), jnp.float64(1))
     assert_tree(actual, (*map(jnp.int32, (0, 1, 3, 3, 5, 4, 6)), jnp.float64(-jnp.inf)))
     empty = importlib.import_module("empty_program")
-    assert empty.INPUTS == empty.OUTPUTS == jax.jit(empty.transition)() == ()
+    assert empty.INPUTS == empty.OUTPUTS == empty.BINDINGS == jax.jit(empty.transition)() == ()
+    assert refused(empty.bind, gradient=parts) == (
+        "bind() got 'gradient', which this module does not take. It takes nothing: what it calls is inside it")
     print(f"Resolved JAX transitions passed on {jax.devices()}")

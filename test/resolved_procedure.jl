@@ -287,11 +287,27 @@ end
     # A public name given for an output is kept.
     named = resolved_procedure(p, proto; output_names=(:carried, :total))
     @test named.procedure.output_names == [:carried, :total]
-    # The names ReactiveKernels gives the kernel and its result stay refused as inputs.
-    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result,),
+    # ReactiveKernels calls the result of the kernel `result`. An input of that name is the port `v_result`, a field
+    # of the result keeps the name, and the procedure has no other name for either.
+    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result, :delta),
         seq(call((:result,), ADD, (:result, :delta))))
-    @test_throws ArgumentError resolved_kernel(reserved, example(result=0.0, delta=0.0))
-    @test by_form(resolved_procedure(reserved, example(result=0.0, delta=0.0)), 1.0, 2.0) == (3.0,)
+    given = example(result=0.0, delta=0.0)
+    @test by_form(resolved_procedure(reserved, given), 1.0, 2.0) == (3.0, 2.0)
+    @test resolved_procedure(reserved, given).names[:result] === :result
+    spec = resolved_kernel(reserved, given)
+    @test Tuple(spec.have_names) == (:v_result, :delta)
+    @test prepare(spec; want=:result)(1.0, 2.0) === (; result=3.0, delta=2.0)
+    @test prepare(resolved_kernel(reserved, given; outputs=(:result,)); want=:result)(1.0, 2.0) === 3.0
+    # An input with that spelling keeps it, and the other is numbered.
+    both = RKM.ResolvedMethod(graph(:result, :v_result, :total), (:result, :v_result), (:total,),
+        seq(call((:total,), ADD, (:result, :v_result))))
+    spec = resolved_kernel(both, example(result=0.0, v_result=0.0))
+    @test Tuple(spec.have_names) == (:v_result_2, :v_result)
+    @test prepare(spec; want=:result)(1.0, 2.0) === 3.0
+    # The name that ReactiveKernels gives the kernel stays refused as an input.
+    named = RKM.ResolvedMethod(graph(:method_kernel, :delta), (:method_kernel, :delta), (:method_kernel,),
+        seq(call((:method_kernel,), ADD, (:method_kernel, :delta))))
+    @test_throws "collides with a generated name" resolved_kernel(named, example(method_kernel=0.0, delta=0.0))
 end
 
 @testset "several results under one name, and one result taken apart" begin

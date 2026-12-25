@@ -46,6 +46,38 @@ function _local_name(slot)
     m = match(r"^#[^#!]+!_\d+_(.+)$", String(slot))
     isnothing(m) ? slot : Symbol(m[1])
 end
+# What a refusal shows for the quantity `n`. The build names the quantities of one call of an update
+# `#update_12_name`, whether the update has a `!` or not, and where it expands the call it writes down what the text
+# has for each (`_kernel_expand`): the author's name, `_` for a result that the text drops, or words for a value
+# that has no name in the text (`_said_local`, `_said_argument`).
+# - `_text_name` is the name alone, for a place that takes a name: the left side of an equation that a refusal
+#   shows, and a line that it advises. A value without a name in the text keeps the build's name there, which is no
+#   plain name, so the equation is shown without its left side (`_equation_text`).
+# - `_said_name` is what stands in a sentence: the name between backticks, or the words. `_said_bare` is the same
+#   without the backticks, for a sentence that lists names so.
+# A quantity that the build names from one of these, as a field of a record under the name, has what stands behind
+# the update's start. Emitted code does not ask here: its names are `_local_name`'s, as they were.
+function _text_name(ctx, n::Symbol)
+    said = get(ctx.build.said, n, nothing)
+    said isa Symbol && return said
+    said isa String && return n
+    start = _said_start(ctx, n)
+    isnothing(start) ? _local_name(n) : Symbol(SubString(String(n), ncodeunits(first(start)) + 1))
+end
+# The start of the name `n` with the update whose call the build named it in, or `nothing` for a quantity that no
+# call named: the longest start is the call's. `_said_update` is that update.
+function _said_start(ctx, n::Symbol)
+    name, found = String(n), nothing
+    for start in ctx.build.starts
+        s = first(start)
+        startswith(name, s) && length(name) > length(s) && (isnothing(found) || length(s) > length(first(found))) &&
+            (found = start)
+    end
+    found
+end
+_said_update(ctx, n::Symbol) = (start = _said_start(ctx, n); isnothing(start) ? nothing : last(start))
+_said_bare(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : String(_text_name(ctx, n)))
+_said_name(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : "`$(_text_name(ctx, n))`")
 
 # A name for a quantity that the build makes. It is none that `constants` gives, whatever the spelling: where an
 # equation reads a name of `constants`, the run has that value and no other (`_read_quantity`). Nor is it one that the
@@ -60,7 +92,7 @@ end
 # The quantity `name` with the type and the layout of `like`, from which a copy gives it a value.
 function _slot_like!(ctx, name::Symbol, like::Symbol)
     _source_slot(ctx, name)
-    haskey(ctx.types, like) && (ctx.types[name] = ctx.types[like])
+    _same_type!(ctx, name, like)
     _layout_rule!(only, ctx, (name,), (like,))
     name
 end
@@ -114,7 +146,7 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
         q = _quantity(ctx, n)
         to = copies[n] = _free_slot(ctx, get(names, n, Symbol(stem, :_, n)))
         _source_slot(ctx, to)
-        haskey(ctx.types, n) && (ctx.types[to] = ctx.types[n])
+        _same_type!(ctx, to, n)
         _layout_rule!(only, ctx, (to,), (n,))
         if !_is_root(ctx, n) && is_grounded(n)
             dependencies = map(d -> reaches(d) ? copy!(d) : d, q.dependencies)
@@ -172,9 +204,15 @@ Base.@nospecializeinfer function _copied_holders(s, @nospecialize(from), @nospec
     end
     facts, outer = s.source.build, length(holders)
     if from isa NamedTuple
-        for (record, scope) in Iterators.flatten((((last(h).record, last(h).scope) for h in facts.held_states), facts.holders))
-            record === from && push!(holders, scope => _KernelScope(scope.source, scope.bindings, scope.constants, (;),
-                scope.methods, Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue, scope.active, scope.reader))
+        # A held state is known by the record that was copied as it is where a record is looked up: a name of it
+        # can stand there for the record that the state has made under it since it was set up (`_reads_member`).
+        # A copy that was made before is known by its record as the copy left it.
+        scopes = Any[last(h).scope for h in facts.held_states if _reads_member(last(h), from)]
+        append!(scopes, (scope for (record, scope) in facts.holders if record === from))
+        for scope in scopes
+            push!(holders, scope => _KernelScope(scope.source, scope.bindings, scope.constants, (;),
+                scope.methods, Dict{Symbol,Any}(), nothing, Dict{Symbol,Any}(), Dict{Symbol,Any}(), scope.prologue,
+                scope.active, scope.reader))
         end
     end
     values = Tuple(Any[_copied_holders(s, getfield(from, i), getfield(to, i), holders) for i in 1:nfields(to)])
@@ -428,7 +466,8 @@ Base.@nospecializeinfer function _fixed_apart(@nospecialize(a), @nospecialize(b)
 end
 
 # Whether the update that is being built holds `name` under a name of its own: a name that it assigns and that is no
-# argument, or an argument that the text of a free update assigns (`_kernel_expanded`).
+# argument, or an argument that the text of a free update or of a method of a state without `!` assigns
+# (`_kernel_expanded`).
 function _own_name(s, name::Symbol)
     haskey(s.source.build.frame.own, name) && return true
     update = _kernel_update(s)
@@ -592,8 +631,8 @@ end
 # Whether `name = ...` gives the record `value` to a name that the update owns (`_own_name`) and that holds `dest`, a
 # named tuple of values with other fields as far down as the build knows them. Nobody else reads such a name, so it
 # comes to stand for the new named tuple from here on, as in Julia (`_kernel_store!`): the way of an argument that
-# the call itself made (`_made_anew`). A free update has every name that it assigns to itself. A name that a method
-# of a state assigns is the state's, and is none of these.
+# the call itself made (`_made_anew`). A free update has every name that it assigns to itself, and so has a method of
+# a state without `!`. A name that a method of a state with `!` assigns is the state's, and is none of these.
 # Not under a condition or in a loop of the run, where which of the two the name stands for would turn on the run:
 # there the name takes the same fields only (`_check_assigned_fields`). Nor where one of the two is a state: an
 # assignment between a state and a value with other fields is refused in words that advise the copy. `made` says
@@ -888,7 +927,7 @@ end
 """The quantity `x.field` of a quantity that holds a named tuple."""
 function _project!(ctx, x::Symbol, field::Symbol)
     get!(ctx.projections, x => field) do
-        T = get(ctx.types, x, Any)
+        T = _type_so_far(ctx, x)
         T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
             "$x has no field $field; available fields: $(fieldnames(T))"))
         T === Nothing && throw(ArgumentError(
@@ -924,7 +963,7 @@ end
 
 """Hold the named tuple in `x` as a record whose fields can be written."""
 function _unpack!(ctx, x::Symbol)
-    T = get(ctx.types, x, Any)
+    T = _type_so_far(ctx, x)
     T <: NamedTuple && isconcretetype(T) || return x
     record = NamedTuple{fieldnames(T)}(map(fieldnames(T)) do field
         name = _project!(ctx, x, field)
@@ -1002,7 +1041,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     end
     bindings, sources, callables = Pair{Symbol,Any}[], Symbol[], Any[]
     for port in have
-        value = actual[port]
+        value = actual[port] = _given_value(s, name, port, actual[port])
         if value isa Symbol && isdefined(s.bindings, value)
             push!(callables, port => getfield(s.bindings, value))
             push!(bindings, last(callables))
@@ -1021,20 +1060,20 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             ids[id] = _free_slot(ctx, Symbol(name, :_, port))
         end
         for port in sources
-            _source_slot(ctx, ids[_field_id(spec, spec.ports[port])])
+            _source_slot(ctx, ids[_field_id(spec, getfield(spec, :ports)[port])])
         end
-        slot(port) = ids[_field_id(spec, spec.ports[port])]
+        slot(port) = ids[_field_id(spec, getfield(spec, :ports)[port])]
         _attach_kernel!(ctx, spec, (; (slot(port) => f for (port, f) in bindings)...); names=ids, prefix=name)
         ctx.instances[key] = _phase_record(spec, ids, first.(bindings))
     else
         _clone_record!(s, name, template)
     end
     # `hints=(; init=(; gradient=q))` gives examples for the fields of `init`.
-    example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values, name, nothing)
+    example = isnothing(ctx.layouts) || !haskey(ctx.layouts.values, name) ? nothing : _given_example(ctx.layouts, name)
     if example isa NamedTuple
-        for (field, value) in pairs(example)
+        for field in keys(example)
             isdefined(record, field) || throw(ArgumentError("the hint for $name has no field $field to describe; fields: $(keys(record))"))
-            _record_layout!(ctx, getfield(record, field), value)
+            _hand_example!(ctx, getfield(record, field), x -> getfield(_given_example(x, name), field))
         end
     end
     for port in sources
@@ -1059,14 +1098,22 @@ instance's own and is held as `name_field`: carried by the enclosing state
 where that declares it, and otherwise an input's default or a local. Updates
 are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
 
+An input whose name ends in `!` is an update that the enclosing state gives,
+as in `path = walk(x; observe! = see!)`. The instance calls it by the input's
+name, and it runs on the enclosing state's fields. Where the input is
+`nothing` by default and none is given, the call does nothing.
+
 A state that the instance holds in turn, `inner = other()` in its text, is
 that state through the instance: `name.inner.field` reads and writes its
 field, held as `name_inner_field`, and `fit!(name.inner, x)` calls its
 update. In a text that is read as an extension's, an update is called on a
 state by the name under which that text holds it. The same for a record that
 the instance's equations make, such as a phase point `init = point(q)`:
-`name.init.q` is its field. A record that only an update of the instance
-makes has no name there.
+`name.init.q` is its field. A record that an update of the instance makes
+is read so from that update on, `name.right.position` after an update
+assigned `right` (`_member_record`). It is not known where the instance is
+set up, so a state that holds the enclosing one does not read it two names
+deep.
 
 The enclosing state itself can be given whole, `inner = part(__self__)`: a
 field of that input, `owner.n` in the text of `part`, is the enclosing state's
@@ -1095,7 +1142,27 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     args, kws = _kernel_handed(s, args), _kernel_handed(s, kws)
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
+    # The updates among the inputs join the instance's own updates. For a state
+    # held in place of another they are those of the state that is held.
+    methods = getfield(state, :methods)
+    for n in filter(_names_update, inputs)
+        update = if haskey(actual, n)
+            _given_update(s, pop!(actual, n))
+        elseif isdefined(state.defaults, n)
+            _NoUpdate(n)
+        else
+            throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
+        end
+        update isa Union{_GivenMethod,_NoUpdate} || throw(ArgumentError(
+            "the input $n of $name is an update; give it one by its name, as in `$n = see!`"))
+        methods = merge(methods, NamedTuple{(n,)}((update,)))
+    end
+    filter!(!_names_update, inputs)
+    for n in inputs
+        haskey(actual, n) && (actual[n] = _given_value(s, name, n, actual[n]))
+    end
     # A field that the holder offers to a state held in place of this one is given under its own name.
+    # The inputs are the values by now: an update is given by its holder alone.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
     # A field of the name that was read before this line. The text can name a value of the state by `name_field` for an
@@ -1120,16 +1187,24 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     # What the state keeps values in, for a state that it holds in turn.
     isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
-    scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
+    scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
         isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`" :
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`. A carried value " *
+                "that no update writes stays what it was at entry. $_CHANGING_INPUT" :
             _held_lacks(s, name, state, n)))
         getfield(state.defaults, n)(scope)
+    end
+    # A named tuple that the instance carries and writes is held as a record, as at the top.
+    for n in _julia_names(state.unpacked)
+        slot = _kernel_ref(scope, n)
+        slot isa Symbol && slot in ctx.entries || continue
+        fields = _unpack!(ctx, slot)
+        fields isa Symbol || (scope.records[n] = fields)
     end
     getfield(state, :equations)(scope)
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
@@ -1223,8 +1298,18 @@ Base.@nospecializeinfer function _kernel_outward(scope, actual::Dict{Symbol,Any}
 end
 
 function _phase_record(spec, names, bound)
-    ports = filter(n -> n ∉ bound, unique([spec.have_names; spec.port_order]))
-    NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, spec.ports[n])], Tuple(ports)))
+    ports = filter(n -> n ∉ bound, unique([getfield(spec, :have_names); getfield(spec, :port_order)]))
+    NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, getfield(spec, :ports)[n])], Tuple(ports)))
+end
+
+# `leaf = (; position = z.position, error)` in a state's equations: `leaf`
+# stands for those quantities, and `leaf.error` reads one of them. An update
+# that is handed `leaf` reads the fields it needs.
+Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple))
+    _kernel_ref(s, name) isa Symbol && !haskey(s.arguments, name) ||
+        throw(ArgumentError("$name already names a record or an argument here; give the record another name"))
+    s.records[name] = _NamedQuantities(fields)
+    Sequence()
 end
 
 # In a state's equations, `b = a` names the same phase point again, while
@@ -1324,11 +1409,11 @@ function _known_after!(ctx, held, x::_KnownAgain)
     for (n, known, said) in @view ctx.build.returned[x.first:x.last]
         value = _known_value(ctx, known)
         get(held, n, _not_built) === value && continue
-        name = _local_name(n)
-        throw(ArgumentError("a copy gives `$said` the value of `$name`, and the build decides by `$said`, which is " *
-            "$(repr(value)), fixed when the method is built. `$name` was made as a copy of that value, and a statement " *
-            "that can run before this copy gives it another one. Copy the fields that the run gives one by one, as in " *
-            "`gate.field = value`, or give the other value another name"))
+        name = _said_name(ctx, n)
+        throw(ArgumentError("a copy gives `$said` the value of $name, and the build decides by `$said`, which is " *
+            "$(repr(value)), fixed when the method is built. $(uppercasefirst(name)) was made as a copy of that value, " *
+            "and a statement that can run before this copy gives it another one. Copy the fields that the run gives one " *
+            "by one, as in `gate.field = value`, or give the other value another name"))
     end
     held
 end
@@ -1469,16 +1554,17 @@ end
 function _gap_said(w::_GapWalk, at::_Gaps, d::Symbol)
     haskey(w.others, d) && return w.others[d]
     if haskey(w.results, at.open[d])
-        whole, result = _local_name(at.open[d]), _local_name(d)
-        return "`$whole` takes a whole value, and `$result` is read or returned after that. `$whole` is the named tuple of " *
-            "the results of a kernel. Each result is computed from the kernel's arguments and not from `$whole`, so it " *
-            "would not be that of the whole value. Give the whole value a name of its own"
+        whole, result = _said_name(w.ctx, at.open[d]), _said_name(w.ctx, d)
+        return "$(uppercasefirst(whole)) takes a whole value, and $result is read or returned after that. " *
+            "$(uppercasefirst(whole)) is the named tuple of the results of a kernel. Each result is computed from the " *
+            "kernel's arguments and not from $whole, so it would not be that of the whole value. Give the whole value a " *
+            "name of its own"
     end
-    to, from = _local_name(d), _local_name(at.open[d])
-    "a copy leaves out the field `$to`, which is read or returned after it. A copy takes the fields that have a value " *
-        "in both states where it stands in the text, and there `$from` or `$to` has none. `$from` can have one when " *
-        "the copy runs, as in the next round of a loop, and `$to` would keep what it was. Give both fields a value " *
-        "above the first copy between the two states"
+    to, from = _said_name(w.ctx, d), _said_name(w.ctx, at.open[d])
+    "a copy leaves out the field $to, which is read or returned after it. A copy takes the fields that have a value " *
+        "in both states where it stands in the text, and there $from or $to has none. $(uppercasefirst(from)) can have " *
+        "one when the copy runs, as in the next round of a loop, and $to would keep what it was. Give both fields a " *
+        "value above the first copy between the two states"
 end
 function _asks!(w::_GapWalk, at::_Gaps, names)
     for n in names
@@ -1763,7 +1849,7 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
     for n in partly
         T = _no_parts(ctx, n)
         isnothing(T) && continue
-        others[n] = _no_parts_said(n, T)
+        others[n] = _no_parts_said(ctx, n, T)
         for ((x, field), slot) in ctx.projections
             x === n && hasfield(T, field) && push!(fields, slot)
         end
@@ -1805,10 +1891,10 @@ function _no_parts(ctx, x::Symbol)
     T
 end
 # The refusal of a read of it.
-Base.@nospecializeinfer _no_parts_said(x::Symbol, @nospecialize(T)) =
-    "the method writes a field of `$(_local_name(x))`, and `$(_local_name(x))` is read whole after that or returned, or " *
-        "a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. Give " *
-        "the new value a name of its own"
+Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
+    "the method writes a field of $(_said_name(ctx, x)), and $(_said_name(ctx, x)) is read whole after that or returned, " *
+        "or a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. " *
+        "Give the new value a name of its own"
 # In the place of an output that a method cannot give (`_output_slot`).
 struct _NoOutput
     words::String
