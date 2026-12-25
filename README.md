@@ -227,7 +227,11 @@ and a method's name says what the method does:
   kernel, a group that names results of such a kernel, and a named tuple of
   which the equations of the state give a field. A named tuple that an
   update makes with `(; ...)` is one of values, and so is a copy of it under
-  another name. An assignment gives a name the whole of the other value, so
+  another name: a field of it that an equation of a state gave keeps its
+  value where another field is written. A copy of a state, as in
+  `y = copy(x)`, is a state of the update's own: a field of it that has an
+  equation follows a write to the copy's inputs, and `x` stays as it is. An
+  assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
   words that name the copy, and a name that holds a named tuple of the
   update's own takes another one with the same fields only.

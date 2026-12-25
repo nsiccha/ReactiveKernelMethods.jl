@@ -531,6 +531,36 @@ written in part. This version tells the two apart.
     another name, as in `right = copy(left)`.
   - A copy of which neither side has every field of the other stays
     refused, in the words "incompatible reactive fields".
+- **Breaking: a named tuple that an update writes with `(; ...)` takes no
+  equation with it.** With
+
+  ```julia
+  full = (; d.x, d.scale, d.twice)
+  full.x = 5.0
+  out = full.twice
+  ```
+
+  where the state `d` has the equation `twice = 2 * scale * x`, `full`
+  holds everything that the equation reads. By reading its source, 0.1.96
+  gave `full` that equation over the fields of `full`, so `full.twice`
+  followed the write. Whether a field followed turned on whether the named
+  tuple held every input of its equation: with `(; d.x, d.twice)` it did
+  not. No run of 0.1.96 is on record for the text. Now such a named tuple
+  is of values in every field, and `full.twice` is what `d.twice` was where
+  the line stands.
+  - A copy of a state keeps every equation, as before. After `y = copy(d)`
+    and `y.x = 5.0`, `y.twice` is what the equation gives for the inputs of
+    `y`, and `d` stays as it is. `metropolis!` reads the log density at its
+    proposal so. A test holds it in a small text, which no test did.
+  - No text has the form beside two tests of this version. Julia's parser
+    finds 93 named tuples that are written in a method of a state or in a
+    free update outside the tests. 25 of them take a field of another value
+    with a dot. By reading, seven of the 25 take fields of a phase point,
+    and none of the seven holds `control` or `inverse_mass`, which the
+    equations of those fields read. The other 18 take fields of an argument
+    or of what a call returned. In the tests it finds 166, of which 64 take
+    such a field. By reading, two of them hold every input of an equation:
+    the one of this point, and the one whose copy the point above refuses.
 - **Breaking: an assignment between a state and a value with other fields
   is refused.** In Julia `to = from` makes the name stand for the other
   value, whole. By reading its source, 0.1.96 built the line as the copy of

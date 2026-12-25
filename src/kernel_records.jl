@@ -75,17 +75,22 @@ Declare quantities with the equations of `record` over sources of their own.
 A field that the build knows, as one that stands for a name of `constants`, has no quantity unless an equation reads
 it as a number. The copy keeps what is known of it (`_BuildFacts.kept`): the field is a quantity of the copy that takes
 the number, and for a `Symbol` or `nothing` a name without one, until a text gives it a value of the run.
+
+With `values`, no equation goes with the copy: every field is a source that takes the value of the field it was made
+of. That is a named tuple which an update writes with `(; ...)`. A copy of a state, as `y = copy(x)` or `y = x` in an
+update, keeps every equation.
 """
-Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record))
+Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record), values::Bool=false)
     ctx = s.source
     # A name of `constants` that a text reads as a value has a quantity (`_read_quantity`). Where the name gives a
     # `Symbol` or `nothing`, nothing sets it, and no copy takes it from there.
     number(n) = (known = _known_name(ctx, n); isnothing(known) || _known_value(ctx, known) isa Union{Bool,Integer})
     fields = filter(n -> _declared(ctx, n) && number(n), _record_slots(record))
     within = Set{Symbol}(fields)
-    # An equation moves to the copy if the copy holds everything it depends on.
+    # An equation moves to the copy if the copy holds everything it depends on, and none where the copy is of values.
     grounded = Dict{Symbol,Bool}()
     function is_grounded(n)
+        values && return false
         haskey(grounded, n) && return grounded[n]
         grounded[n] = _is_root(ctx, n) ? n in within : all(is_grounded, _quantity(ctx, n).dependencies)
     end
@@ -259,11 +264,11 @@ end
 # Whether a side of a copy is a state, and no record of values. A state is what the text holds as one (`gate =
 # switched(...)` among the equations, also where it was handed to an update), and a record of which an equation gives
 # a field: a phase point that the method is given a kernel for, a group that names results of such a kernel, and a
-# record whose field the equations of the state give. A named tuple that an update makes with `(; ...)` is a record
-# of values, and so is a copy of one, whatever went with it: a named tuple of fields of a state takes an equation with
-# it where it holds everything that the equation reads (`_clone_record!`), and whether it does is not seen in the
-# line that makes it. The store marks the record that it makes for such a line (`_kernel_store!`). Where the mark is
-# lost, as in an entry of a bank, the record is asked by its equations alone, which is what was built before the mark.
+# record whose field the equations of the state give. A named tuple that an update writes with `(; ...)` is a record
+# of values, and so is a copy of one: it takes no equation of the fields it was made of (`_clone_record!`). The store
+# marks the record that it makes for such a line (`_kernel_store!`), since the named tuple of the line has the names
+# of the values it was made of. Where the mark is lost, as in an entry of a bank, the record is asked by its
+# equations alone, and has none.
 # One value that holds a named tuple is a record of values. A record with a state in a field is asked as the state is.
 Base.@nospecializeinfer function _holds_state(s, @nospecialize(x))
     x isa _KernelWhole && return true
@@ -742,11 +747,13 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # Nor does a name that holds one value come to stand for a named tuple under a condition of the run.
                 had && _check_tuple_under_condition(s, target.name, value, !isempty(said) ? said : one ? left : "",
                     isempty(said) && one ? right : "")
-                marked = (!isempty(said) && !isnothing(_kernel_update(s))) || value in s.source.build.tuples
-                dest = _clone_record!(s, dest, value)
-                # A named tuple that an update makes with `(; ...)` is a record of values, and so is a copy of one
-                # (`_holds_state`). The mark is on the record that the name has from here on: the named tuple of the
-                # line has the names of the values it was made of, as another record may have them.
+                written = !isempty(said) && !isnothing(_kernel_update(s))
+                marked = written || value in s.source.build.tuples
+                # A named tuple that an update writes with `(; ...)` takes no equation of the fields it was made of.
+                dest = _clone_record!(s, dest, value, written)
+                # It is a record of values, and so is a copy of one (`_holds_state`). The mark is on the record that
+                # the name has from here on: the named tuple of the line has the names of the values it was made of,
+                # as another record may have them.
                 marked && push!(s.source.build.tuples, dest)
                 fresh = true
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
