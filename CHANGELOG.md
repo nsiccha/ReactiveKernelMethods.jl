@@ -135,8 +135,8 @@ this file. An entry that breaks something a dependant relies on says
     probability to `Float32` rounding.
   - By ReactiveKernels' account of 0.2.345, not run here: a `Float32` module
     no longer refuses a typed key where it enters as an argument that a
-    kernel declares an integer. A key given by mistake in the place of a
-    count is then refused by JAX, at the first arithmetic on it.
+    kernel declares `Int64`. A key given by mistake in the place of a count
+    is then refused by JAX, at the first arithmetic on it.
 - **`rkm_stream.stream_key` gives another reason where JAX's 64-bit mode is
   off.** It said that a chain's key is a 64-bit integer "and a 32-bit module
   holds a typed JAX key instead". No test runs a chain with a stream without
