@@ -4175,6 +4175,22 @@ end
         hand_on!(taker)
     end
 end
+# A state with an update of the name that the state which its other update is handed has too.
+@kernel steps_its_own(t) = begin
+    step!(p) = begin
+        t += 100p.t
+    end
+    run_given!(p) = begin
+        step!(p)
+    end
+end
+@kernel hands_to_namesake(t) = begin
+    up = adds_one(t)
+    other = steps_its_own(t)
+    hands_over!() = begin
+        run_given!(other, up)
+    end
+end
 end
 
 module UpdateSyntaxPlain
@@ -5835,6 +5851,13 @@ end
     twins = compile_state_transition(UpdateSyntax.two_twins, :hands_both!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
+    # A state that is handed to an update of another held state is that state there too. `other` has an update `step!` of
+    # its own, and holds no state. In 0.1.96 the call `step!(p)` in its text looks for the state among those that `other`
+    # holds, finds none, and takes `step!` for the update of `other`, with the values of `up` as its argument. The
+    # state's own update comes first, as it does where a state is handed on within the text that holds it.
+    namesake = compile_state_transition(UpdateSyntax.hands_to_namesake, :hands_over!, (; t=3.0); outputs=(:t,))
+    @test only(values(run!(namesake))) == 4.0
+    @test only(values(transition!(prepare_julia(namesake)))) == 4.0
     # Refused as in 0.1.96: values of a state that reach the call with no name of a state. `taker` was given `up` as an
     # input, and its text hands that input on. The update that takes it knows a state by its record there, and `mine`,
     # which `taker` holds itself, has the same one.
