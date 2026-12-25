@@ -82,6 +82,36 @@ this file. An entry that breaks something a dependant relies on says
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
   compiled Julia form does not write out.
 
+### The manual is built on GitHub and is online
+
+- **New: the manual of `master` is online at
+  <https://nsiccha.github.io/ReactiveKernelMethods.jl/>.**
+  `.github/workflows/Docs.yml` builds it at every push to `master` and puts it
+  online, and "Run workflow" does so on demand. Nothing runs on a pull
+  request, on a tag or on a push to another branch: the site has one version,
+  under `dev/`, and its root leads there.
+- **New: `docs/environment.jl <directory>` builds the manual's environment.**
+  Julia 1.10 reads no `[sources]` table. The script hands Pkg this checkout by
+  path and every pinned package at the commit that the nearest table names, by
+  the rule of `test/environment.jl` with `docs/Project.toml` in the place of
+  `test/Project.toml`; `julia --project=<directory> docs/make.jl` then builds
+  the manual. `docs/environment.jl --pins` prints each pin and the table it
+  comes from and builds nothing. The recipe in the README stands as it was.
+- `docs/make.jl` ends with the call that writes the pages to the branch
+  `gh-pages`. In a local build that call says that it found nothing to deploy
+  and writes nothing.
+- `test/environment.jl` reads the tables for both: `collect_pins` takes the
+  nearest tables as an argument, and the file's command line is read only
+  where the file is the script that Julia was started with. For the tests,
+  `--pins` prints what it printed, and the build is unchanged.
+- **What to make of a red run of `Docs`,** by the step that failed. "Build the
+  manual's environment": a table names a commit that cannot be fetched, or
+  Pkg refuses the pins together; `docs/environment.jl --pins` shows the pins
+  and any conflict. "Build the manual": a page's program is stale or a page
+  gives a warning, which a local build shows too, or the write to `gh-pages`
+  was refused. A later step: GitHub did not take the site; the pages are on
+  `gh-pages`, and a second run puts them online.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

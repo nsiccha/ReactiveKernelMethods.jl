@@ -453,6 +453,9 @@ script that writes them checks each program first.
 
 ## Documentation
 
+The manual of the `master` branch is online at
+<https://nsiccha.github.io/ReactiveKernelMethods.jl/>.
+
 `docs/` shows each authored method beside its generated Julia and JAX programs.
 Every excerpt, complete file and result on its pages comes from this repository
 when the site is built, and the build stops on a stale program. To build it from
@@ -471,7 +474,15 @@ Pkg.add([
 Run `julia --project=.local-env docs/make.jl` from the repository root.
 The build writes `docs/build/1/`; preview it with
 `python3 -m http.server --directory docs/build/1 8000`.
-A hosted documentation site is not part of this release.
+
+The site is built at every push to `master` (`.github/workflows/Docs.yml`), in
+an environment of its own that names no address a second time:
+`julia --startup-file=no docs/environment.jl <directory>` reads the `[sources]`
+tables of `docs/Project.toml`, of `Project.toml` and of the pinned packages and
+builds the environment in `<directory>`, and
+`julia --project=<directory> docs/make.jl` builds the manual in it. With
+`--pins` in the place of the directory, the script prints each pin and the
+table it comes from and builds nothing.
 
 ## Reactive state
 

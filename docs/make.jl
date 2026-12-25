@@ -30,4 +30,11 @@ makedocs(
     warnonly = false,
 )
 
-# Deployment is separate from this local documentation build.
+# At a push to `master` on GitHub's runner this writes the built pages to the
+# branch `gh-pages`, under `dev/`, and .github/workflows/Docs.yml puts that
+# branch online. Anywhere else it finds nothing to deploy, says so and writes
+# nothing.
+DocumenterVitepress.deploydocs(
+    repo = "github.com/nsiccha/ReactiveKernelMethods.jl",
+    devbranch = "master",
+)

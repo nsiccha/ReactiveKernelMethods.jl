@@ -1,0 +1,145 @@
+# The manual, built at every push to `master` and put online at
+# https://nsiccha.github.io/ReactiveKernelMethods.jl/
+#
+# - A push to `master` builds the manual of that commit and puts it online.
+# - "Run workflow" on `master` does the same for its head. On another branch
+#   it builds the manual and puts nothing online.
+# - Nothing runs on a push to another branch, on a pull request or on a tag.
+#
+# The job has three parts.
+#
+# 1. The manual's environment (docs/environment.jl): Julia 1.10 reads no
+#    [sources] table, so that script hands Pkg the commits which the tables of
+#    docs/Project.toml, of Project.toml and of the pinned packages name. No
+#    address is written in this file.
+# 2. docs/make.jl builds the pages and stops on a stale program or a warning.
+#    At a push to `master` it then writes the pages to the branch `gh-pages`,
+#    under `dev/`, with a page at the root that leads there.
+# 3. The last three steps put `gh-pages` online from this job.
+#
+# The built environment is cached. The cache's form is the one of
+# .github/workflows/test.yml as commit 8249fdb7 has it: one processor level
+# for Julia's compiled images (JULIA_CPU_TARGET) and a key that names that
+# level, so a job loads the cached images whatever processor model it runs on.
+# What is said there about the key and about GitHub's keeping of a cache by
+# branch name holds here too.
+#
+# What to make of a red run, by the step that failed:
+#
+# - "Build the manual's environment": a table names a commit that cannot be
+#   fetched, or Pkg refuses the pins together.
+#   `julia --startup-file=no docs/environment.jl --pins` shows the pins and
+#   any CONFLICT without building.
+# - "Build the manual": a page's program is stale, a page gives a warning, or
+#   the write to `gh-pages` was refused. The first two are faults of the
+#   manual or of the package and show in a local build too.
+# - A step after that: GitHub did not take the site. The pages are on
+#   `gh-pages` already; a second run puts them online.
+#
+# Two settings of the repository belong to this file. The Pages source is
+# "GitHub Actions", and the environment `github-pages` allows the branch
+# `master`: GitHub refuses the whole job, build included, on a branch which
+# that environment does not allow.
+name: Docs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: write   # docs/make.jl writes the branch gh-pages
+  pages: write      # deploy-pages
+  id-token: write   # deploy-pages proves its identity with it
+  statuses: write   # the status that the deployment gives the commit
+
+# One run of a branch at a time: GitHub refuses a second deployment while one
+# is in progress. A run that has started is not cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build and deploy
+    # The release of .github/workflows/test.yml.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    # Only `master` puts the site online. Every other ref gets no environment.
+    environment: ${{ github.ref == 'refs/heads/master' && 'github-pages' || '' }}
+    env:
+      # Pkg clones the pinned repositories with the git program.
+      JULIA_PKG_USE_CLI_GIT: 'true'
+      # The processor level Julia compiles the packages for; see test.yml.
+      JULIA_CPU_TARGET: 'haswell,-rdrnd'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v3
+        id: julia
+        with:
+          version: '1.10'
+
+      # The system's release and the processor level, in a form a key takes.
+      - name: Name the system
+        id: system
+        run: |
+          . /etc/os-release
+          echo "=== SYSTEM $ID-$VERSION_ID; $(ldd --version | head -n 1)"
+          echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+          echo "target=${JULIA_CPU_TARGET//,/}" >> "$GITHUB_OUTPUT"
+
+      # Julia's packages and their compiled images, and the built environment.
+      # The key names what decides their content.
+      - name: Restore the built environment
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/clones
+            ~/.julia/compiled
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/scratchspaces
+            ~/.cache/rkm-docs
+          key: manual-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ steps.system.outputs.target }}-${{ hashFiles('Project.toml', 'docs/Project.toml', 'docs/environment.jl', 'test/environment.jl') }}
+          restore-keys: |
+            manual-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ steps.system.outputs.target }}-
+
+      - name: Build the manual's environment
+        run: julia --startup-file=no docs/environment.jl "$HOME/.cache/rkm-docs/environment"
+
+      # Before the manual, so that the entry does not depend on its outcome.
+      - name: Save the built environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/clones
+            ~/.julia/compiled
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/scratchspaces
+            ~/.cache/rkm-docs
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build the manual
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" docs/make.jl
+
+      # Put the site online from this job. GitHub's own deployment of
+      # `gh-pages` would be a second run, which waits for a machine again.
+      - name: Fetch the published site
+        if: github.ref == 'refs/heads/master'
+        run: git clone --depth 1 --single-branch --branch gh-pages "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/master'
+        with:
+          path: ${{ runner.temp }}/site
+      - uses: actions/deploy-pages@v5
+        if: github.ref == 'refs/heads/master'
