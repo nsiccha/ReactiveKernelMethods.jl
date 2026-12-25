@@ -1029,9 +1029,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             push!(forced, value)
         else
             # `r, rest = two`, where `two` has two numbers and `r` is held by its fields: one value of `two` for `r`.
-            # The right side is a name for that value only where the line has one name on each side.
-            dest isa NamedTuple && target isa _Name && !isempty(left) && throw(ArgumentError(_one_value_said(
-                s, dest, "`$left = $right`", right, String(target.name), one && Base.isidentifier(right))))
+            # The right side is a name for that value only where the line has one name on each side. In
+            # `r, rest = (u, v), w` the build knows that the value for `r` is a tuple, and no name for it would help.
+            dest isa NamedTuple && target isa _Name && value isa Symbol && value !== :self && !isempty(left) &&
+                throw(ArgumentError(_one_value_said(s, dest, "`$left = $right`", right, String(target.name),
+                    one && Base.isidentifier(right))))
             throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
         end
     end

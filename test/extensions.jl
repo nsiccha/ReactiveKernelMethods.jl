@@ -1487,6 +1487,26 @@ end
         inner = r * y
     end
 end
+# The same in a method without `!`, which owns the names that it assigns.
+@kernel names_row_inside(x, y) = begin
+    inside() = begin
+        r = transpose(x)
+        back = r * y
+        return back
+    end
+    go!() = begin
+        inner = inside()
+    end
+end
+@kernel scales_inside(x, y) = begin
+    inside() = begin
+        scaled = x .* y
+        return sum(scaled)
+    end
+    go!() = begin
+        total = inside()
+    end
+end
 @kernel names_row_twice(x, y) = begin
     go!() = begin
         r = 2 * transpose(x)
@@ -1612,6 +1632,16 @@ end
     end
 end
 
+# A refusal of a NUTS builder shows an equation that fits the sizes of one example and not of another.
+@testset "an equation that does not fit other sizes is shown with the names of the text" begin
+    ctx = R.MethodSource(; inputs=(; x=zeros(3), y=zeros(3)))
+    R.kernel_method(ctx, scales_inside, :go!)
+    R.method_prototypes(ctx)
+    unfit(moved...) = R._unfit_equation(ctx, ctx.layouts.asked, merge(ctx.layouts.values, Dict{Symbol,Any}(moved...)))
+    @test unfit() === nothing
+    @test unfit(:y => zeros(4)) == "scaled = x .* y"
+end
+
 @testset "an equation is refused where a transposed vector with a name has another shape than its matrix" begin
     x, y = [1.0, 2.0, 3.0], [0.5, 1.0, 2.0]
     refused(state, outputs; inputs=(; x, y), more...) = try
@@ -1625,6 +1655,7 @@ end
         "disagree. Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, " *
         "as in `transpose(x) * y`"
     @test refused(names_row, (:inner,)) == said("r", "inner = r * y")
+    @test refused(names_row_inside, (:inner,)) == said("r", "back = r * y")
     # Through a scaled row and a second name.
     turned = refused(names_row_twice, (:back,))
     @test occursin("is given a transposed vector", turned) && occursin("`back = transpose(", turned)
@@ -1718,11 +1749,12 @@ end
             form in both_forms(calls(turned, example; state=doubles_result, outputs=(:doubled,)))
         @test only(values(form())) == [2.0 4.0 6.0]
     end
-    # The value that `picked` returns has no name in the text, and the build calls it `result`. With no shape of its own it
-    # takes the example of the input that has this name, and is a transposed vector where that one is.
+    # The value that `picked` returns has no name in the text: the build calls it `result`, and a refusal says what it
+    # is. With no shape of its own it takes the example of the input that has this name, and is a transposed vector
+    # where that one is.
     picks(turned, result) = compile_state_transition(picks_unknown_row, :go!, (; result, y, up=1); bindings=(; turned),
         outputs=(:inner,))
-    @test_throws "a value of this method is given a transposed vector. A name keeps one as a matrix of one row, and Julia gives" (
+    @test_throws "a value that `picked` computes is given a transposed vector. A name keeps one as a matrix of one row, and " (
         picks(unknown_type(transpose), transpose(x)))
     for form in both_forms(picks(unknown_type(x -> reshape(x, 1, :)), flat))
         @test only(values(form())) == [5.25]

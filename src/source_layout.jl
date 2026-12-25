@@ -272,8 +272,8 @@ function _resolve_layouts!(s)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
-    _find_rows!(layouts)
-    isempty(layouts.rows) || _check_rows(layouts)
+    _find_rows!(s)
+    isempty(layouts.rows) || _check_rows(s)
     append!(layouts.asked, layouts.rules)
     empty!(layouts.rules)
     empty!(layouts.spares)
@@ -374,7 +374,7 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
         throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
-        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s.layouts,n)
+        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s,n)
         _give_layout!(s, n, value, waiting, missing, ready)
     end
 end
@@ -391,9 +391,10 @@ end
 
 # Two examples of `n` do not agree. Of `e = zero(c)` and `e = r * y` with a transposed vector `r`, the second one is
 # at fault, whichever is read first, and its refusal says what to write.
-function _name_row(layouts::_SourceLayouts, n::Symbol)
+function _name_row(s, n::Symbol)
+    layouts = s.layouts::_SourceLayouts
     for rule in layouts.rules
-        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(layouts, rule)
+        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(s, rule)
     end
 end
 
@@ -495,7 +496,8 @@ end
 # example is a matrix of one row, the equation may give the name a transposed
 # vector all the same, as `r = x'` does after `r = zero(M)`. No other
 # example goes with one: compiled Julia stops at a result of another shape.
-function _find_rows!(layouts::_SourceLayouts)
+function _find_rows!(s)
+    layouts = s.layouts::_SourceLayouts
     values, rows = layouts.values, layouts.rows
     for rule in layouts.rules
         rule.infer isa _EquationLayout && all(n -> haskey(values, n), rule.inputs) &&
@@ -513,14 +515,15 @@ end
 # entry for the matrix, nor for `transpose(r)`. Such an equation is refused, and
 # so is one that has a shape for one of the two alone, or for neither: its result
 # has an example from elsewhere, and nothing says that the targets agree on it.
-function _check_rows(layouts::_SourceLayouts)
+function _check_rows(s)
+    layouts = s.layouts::_SourceLayouts
     rules, values, rows = layouts.rules, layouts.values, layouts.rows
     asked = falses(length(rules))
     while true
         k = findfirst(i -> !asked[i] && _reads_row(layouts, rules[i]) && all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
         isnothing(k) && return
         asked[k] = true
-        for (n, value) in zip(rules[k].outputs, _row_shapes(layouts, rules[k]))
+        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k]))
             _has_row(value) && !haskey(rows, n) || continue
             rows[n] = _row_sized(value, values[n])
             # What reads this name too is asked with both.
@@ -531,8 +534,8 @@ end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
     rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
-function _row_shapes(layouts::_SourceLayouts, rule::_LayoutRule)
-    values, rows = layouts.values, layouts.rows
+function _row_shapes(s, rule::_LayoutRule)
+    values, rows = s.layouts.values, s.layouts.rows
     flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
     row = try
         _shapes_asked(rule, Any[get(rows, n, values[n]) for n in rule.inputs])
@@ -543,7 +546,7 @@ function _row_shapes(layouts::_SourceLayouts, rule::_LayoutRule)
     for (value, other) in zip(row, flat)
         # Where one of the two has no shape, nothing says that Julia gives them another.
         known = _layout_known(value) && _layout_known(other)
-        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(rule, rows, known)
+        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known)
     end
     row
 end
@@ -589,16 +592,19 @@ function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
     length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
 end
 # With `known`, Julia gives the two another shape. Without it the build does not know both shapes.
-function _refuse_row(rule::_LayoutRule, rows, known::Bool)
+function _refuse_row(s, rule::_LayoutRule, rows, known::Bool)
     name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
-    text = _equation_text(rule.infer, rule.inputs, rule.outputs)
+    text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
     said = text isa String ? "`$text`" : "an equation that reads it"
     why = known ? "Julia gives $said another shape for the transposed vector than for that matrix, so the targets of this " *
         "method would disagree" : "the build knows no shape for $said, so it cannot tell whether the targets of this method agree there"
     called = rule.infer isa _CallLayout ? rule.infer.name : nothing
     instead = called isa Symbol ? "Give `$called` the vector itself, and transpose it in that function" :
         "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as in `transpose(x) * y`"
-    throw(ArgumentError("$(_plain_name(name) ? "`$name`" : "a value of this method") is given a transposed vector. A name keeps " *
+    # A value that the build made for itself has neither a name in the text nor words.
+    given = get(s.build.said, name, nothing) isa String || _plain_name(_text_name(s, name)) ? _said_name(s, name) :
+        "a value of this method"
+    throw(ArgumentError("$given is given a transposed vector. A name keeps " *
         "one as a matrix of one row, and $why. $instead"))
 end
 # The rule from the result of a copy back to what is copied. What is copied is
@@ -741,14 +747,15 @@ function _shapes_or_nothing(rule::_LayoutRule, values::Dict{Symbol,Any})
     end
 end
 # The first equation of `rules` that does not fit the examples `values`, as its text has it; nothing where none shows it.
-function _unfit_equation(rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
+# `ctx` is the source that the rules were made with, which knows the names of the text.
+function _unfit_equation(ctx, rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
     for rule in rules
         all(n -> haskey(values, n), rule.inputs) || continue
         result = _shapes_or_nothing(rule, values)
         fits = !isnothing(result) && all(zip(rule.outputs, result)) do (n, value)
             !_layout_known(value) || !haskey(values, n) || _same_layout(_kept_example(value), values[n])
         end
-        fits || return _equation_text(rule.infer, rule.inputs, rule.outputs)
+        fits || return _equation_text(rule.infer, rule.inputs, map(n -> _text_name(ctx, n), rule.outputs))
     end
     nothing
 end

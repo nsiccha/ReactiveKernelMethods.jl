@@ -560,7 +560,9 @@ What each of the last nine of the same list meets is counted in its section.
     stays refused, in an equation and in an update. Up to 0.1.96 the words
     showed an expression of the package's own. Now they show the line and say
     what to write: `a = p` and `(; b, c) = q` among the equations, and in an
-    update `a, part = p, q` and then `(; b, c) = part`.
+    update `a, part = p, q` and then `(; b, c) = part`. Where such a part of
+    an equation is given a named tuple as it is written, they say an equation
+    for each name of it, `b = v` and `c = u` for `(; b=v, c=u)`.
   - Where the value on the right is a held state that lacks an input, the
     refusal shows the names on the left, as in `(; wide) has no value for its
     input b`. To carry a value for that input, name the state in the text.
@@ -599,14 +601,14 @@ What each of the last nine of the same list meets is counted in its section.
 
 ### What a refusal shows for a value of a called method
 
-- **Words: ten refusals show a value of a called method as the text has
-  it.** Where the build expands a call of a method, it gives each value of
-  the method a name of its own, `#method_<number>_name`. Nine refusals took
-  the start of that name off for a method with `!` alone, and the stop of a
-  name without a shape took it off for none. A method without `!` owns the
-  names that it assigns in this version, so its author met `#spread_3_left`
-  there, and a line that the stop showed had no left side. The ten now
-  show, for a method with `!` and for one without:
+- **Words: thirteen refusals show a value of a called method as the text
+  has it.** Where the build expands a call of a method, it gives each value
+  of the method a name of its own, `#method_<number>_name`. Nine refusals
+  took the start of that name off for a method with `!` alone, and four for
+  none. A method without `!` owns the names that it assigns in this version,
+  so its author met `#spread_3_left` there, or "a value of this method", and
+  a line that the four showed had no left side. The thirteen now show, for a
+  method with `!` and for one without:
   - **a name that the author wrote** as it is, `left`, and the line with its
     left side;
   - **`_`** for a result that the text drops. A name `dropped` that the
@@ -623,13 +625,15 @@ What each of the last nine of the same list meets is counted in its section.
     rounds of a loop, which this package computes from the range. These
     were shown by a name that this package made, as `value`, `result` or
     `argument`.
-- **The ten** are the two stops of a name without a shape (values taken by
+- **The thirteen** are the two stops of a name without a shape (values taken by
   their place; no equation gives a shape), and the refusals of: an entry of
   a bank that is fixed when the method is built; a copy that the build
   decides by, in two places; a field that a copy leaves out, and a whole
   value read after one of its results; a write of a field of a value that is
   no named tuple; a size that decided a branch; a name read in the
-  assignment that gives it its first value.
+  assignment that gives it its first value; an equation that reads a name
+  with a transposed vector; and, in two places, an equation that fits the
+  sizes of the example of a NUTS method and no others.
 - **Words: the ways out of the stop of a name without a shape are written
   with what the author can type.** For a value of a called method they were
   written with `name`.
@@ -666,7 +670,10 @@ What each of the last nine of the same list meets is counted in its section.
   and a result of two `return`s; both ways out for an own name of a
   method without `!`, the earlier line and the example in `hints`; and the
   form that the stop of values taken by their place names in a method
-  without `!` of a state which has those names.
+  without `!` of a state which has those names. For the last three: an own
+  name of a method without `!` that is given a transposed vector, a result
+  of two `return`s that is one, and the function that finds the equation
+  which does not fit other sizes, asked by itself.
 
 ### A named tuple without a `;`, in two more places
 
@@ -768,7 +775,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1416 texts in `src`, `ext` and `test`
+    without it, and for each of the 1422 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1885,8 +1892,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1501 texts under `@kernel` in this repository, with
-1966 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1507 texts under `@kernel` in this repository, with
+1975 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -4292,8 +4299,8 @@ the write, and `var` is gone without a word. The same for a spread, as in
   several names the parts of its result, or one name all its results as a
   tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
   kernel of 1 arguments and 1 results", in any method. The two numbers may
-  differ now where one of them is 1. Two results for three names are still
-  refused.
+  differ now where one of them is 1. Still refused are two results for three
+  names, and several names for a named tuple of results or for a slice.
   - The scheduler asks the same check whether a field that it computes a
     second time is needed there. Beside such a call it had no answer, so a
     computation that no path needs could stay, and `program_notes` gave an
