@@ -463,6 +463,102 @@ text had two results, by whether `hints` named the caller's quantity.
   the 51 is told a caller's value whose fields the build does not know,
   beside the three updates of this section's tests.
 
+### A copy between two named tuples of values takes the same fields, and so does a name that holds one
+
+`copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` copy a named
+tuple field by field, and so does `to = from` where `to` holds a named tuple
+already. By reading its source, 0.1.96 copied the fields that both have
+wherever one of the two has every field of the other. With fewer fields in
+`from`, a field of `to` kept its value without a word, and with more, a
+field of `from` was left out. The samplers of this package copy so between
+a phase point and a named tuple of some of its fields, as in
+`copy!(z, left)`, and there the rest follows by the equations of the phase
+point. Between two named tuples of values nothing follows, and a value was
+written in part. This version tells the two apart.
+
+- **Breaking: between two named tuples of which neither is a state, a copy
+  takes the same fields, in both directions.** The same for `copy!`,
+  `copy!!` and `copyto!`, and whether the build holds a named tuple as one
+  value or field by field. With `part = (; mu=0.0)` and `stats` with the
+  fields `mu` and `n`, the copy is refused when the method is built:
+  "`copy!(stats, part)` in `fewer!` copies between two named tuples that do
+  not have the same fields: `stats` has the fields (:mu, :n) and `part` has
+  (:mu,). The copy would leave (:n,) of `stats` as it is. Assign the fields
+  that are meant one by one, as in `stats.mu = part.mu`". For
+  `copy!(part, stats)` the words say "The copy would not take (:n,) of
+  `stats`". A named tuple inside one is asked in the same way, as far down
+  as the build knows the fields.
+  - What to change: assign the fields that are meant, as in
+    `stats.mu = part.mu`.
+  - No text has the form. Outside the tests Julia's parser finds 34 copies
+    by one of the three names in the texts of states and free updates. By
+    reading, 13 are between two values with the same fields, and each of
+    the other 21 has a phase point, or a group that names its results, on
+    one side. In the tests it finds 62 beside those of this section. Five
+    of them are between two with other fields, and each of the five copies
+    into a state that another state holds.
+- **Where one of the two is a state, a copy takes the fields that both
+  have, as before.** What an equation of `to` gives follows the copy. The
+  other inputs of `to` stay as they are. A field that `to` lacks is not
+  copied. A test holds each of the three in a small text of its own.
+  - A state is here one of four: a state that the text holds, as in
+    `gate = switched(...)`; a phase point, for which the method is given a
+    kernel; a group that names results of such a kernel; and a named tuple
+    of which the equations of the state give a field.
+  - Every other named tuple is one of values: an input or an argument that
+    is given as a named tuple of numbers and arrays, one value that holds a
+    named tuple, and a named tuple that an update makes with `(; ...)`.
+    The last is one of values also where its fields are read from a state,
+    as in `left = (; z.position, z.momentum)`, and so is a copy of it under
+    another name, as in `right = copy(left)`.
+  - A copy of which neither side has every field of the other stays
+    refused, in the words "incompatible reactive fields".
+- **Breaking: an assignment between a state and a value with other fields
+  is refused.** In Julia `to = from` makes the name stand for the other
+  value, whole. By reading its source, 0.1.96 built the line as the copy of
+  the fields that both have. It is refused when the method is built:
+  "`gate = ruled` in `fewer!` is between a state and a value with other
+  fields: `gate` has the fields (:a, :enabled) and `ruled` has (:a, :cfg,
+  :enabled). An assignment gives a name the whole of the other value. To
+  copy the fields that both have, write `copy!(gate, ruled)`".
+  - What to change: write the copy, as in `copy!(gate, ruled)`.
+  - No text has the form. Outside the tests Julia's parser finds 63
+    assignments of one plain name to another where the left name has a
+    value from another line too, or is an argument or an input. By reading,
+    one of them is between two named tuples, `tree = waiting` in
+    `src/nuts.jl`, and the two have the same fields. In the tests it finds
+    67 beside those of this section, none of them between a state and a
+    value with other fields.
+- **Breaking: a name that holds a named tuple of the update's own takes
+  another one with the same fields only.** This is a text that Julia
+  accepts and this package refuses. After `kept = (; a=1.0, b=2.0)` the
+  line `kept = (; a=x)` makes the name stand for the new named tuple in
+  Julia, which has no `b`. By reading its source, 0.1.96 wrote `a` and left
+  `b` as it was, so `kept.b` read 2.0 after the line. It is refused when
+  the method is built: "`kept = ...` in `fewer_again!` gives `kept` a named
+  tuple with the fields (:a,), and `kept` holds a named tuple with the
+  fields (:a, :b). A name that holds a named tuple takes another one with
+  the same fields only. Give the new named tuple a name of its own". The
+  same for a named tuple with more fields, for `wide = other` between two
+  such names, and for a field that is given a named tuple by a name, as in
+  `m.a = other`.
+  - What to change: give the new named tuple a name of its own, as in
+    `fresh = (; a=x)`, and read that.
+  - No text has the form. With Julia's parser, no name outside the tests
+    is given two named tuples with different fields in the texts of one
+    state. In the tests two names are, beside those of this section. Both
+    are inputs of a state, and their lines are refused before this in the
+    words that they had.
+- What stays as it was.
+  - A name takes its first named tuple with any fields, and a named tuple
+    with the same fields after that, as in `both = (; a=x, b=both.b)`.
+  - The name of an argument for which the call itself made the value takes
+    any named tuple, as the section above says.
+  - A named tuple that someone else holds is refused in the words of the
+    sections above, which come first.
+  - A copy between two values that are no named tuples, as two arrays, is
+    not asked.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

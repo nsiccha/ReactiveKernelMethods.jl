@@ -233,9 +233,11 @@ function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
     Sequence(Materialize.(unique!([forced; differing]))...,
         CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))), marks...)
 end
-Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src))
-    _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src)
+Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
+    _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src, said)
     asked = length(s.source.build.returned)
+    # Two named tuples of values are copied with the same fields, and with no others.
+    _check_copied_fields(s, dest, src, said)
     # No field of a state that another state holds which the build knows takes a value of the run.
     _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
@@ -253,6 +255,94 @@ Base.@nospecializeinfer function _kernel_paired(s, @nospecialize(x), @nospeciali
     x isa NamedTuple || return x
     NamedTuple{fieldnames(typeof(x))}(Tuple(Any[isdefined(other, k) ? _kernel_paired(s, getfield(x, k), getfield(other, k)) :
         getfield(x, k) for k in _julia_names(fieldnames(typeof(x)))]))
+end
+# Whether a side of a copy is a state, and no record of values. A state is what the text holds as one (`gate =
+# switched(...)` among the equations, also where it was handed to an update), and a record of which an equation gives
+# a field: a phase point that the method is given a kernel for, a group that names results of such a kernel, and a
+# record whose field the equations of the state give. A named tuple that an update makes with `(; ...)` is a record
+# of values, and so is a copy of one, whatever went with it: a named tuple of fields of a state takes an equation with
+# it where it holds everything that the equation reads (`_clone_record!`), and whether it does is not seen in the
+# line that makes it. The store marks the record that it makes for such a line (`_kernel_store!`). Where the mark is
+# lost, as in an entry of a bank, the record is asked by its equations alone, which is what was built before the mark.
+# One value that holds a named tuple is a record of values. A record with a state in a field is asked as the state is.
+Base.@nospecializeinfer function _holds_state(s, @nospecialize(x))
+    x isa _KernelWhole && return true
+    x isa Union{Tuple,NamedTuple} || return false
+    ctx = s.source
+    x in ctx.build.tuples && return false
+    x isa NamedTuple && !isnothing(_kernel_held(s, x)) && return true
+    # By a loop: a closure over the record would be of a type of its own for each tuple of names.
+    for i in 1:nfields(x)
+        field = getfield(x, i)
+        if field isa Symbol
+            _declared(ctx, field) && !_is_root(ctx, field) && return true
+        elseif _holds_state(s, field)
+            return true
+        end
+    end
+    false
+end
+# `copy!(to, from)`, `copy!!` and `copyto!` between two named tuples of which neither is a state: the two have the
+# same fields, as far down as the build knows them. With fewer fields in `from`, a field of `to` would keep its value
+# without a word, and with more, a field of `from` would be left out: by reading its source, 0.1.96 copied the fields
+# that both have. Where one of the two is a state, the copy takes the fields that both have, as the samplers of this
+# package copy between a phase point and a named tuple of some of its fields: what an equation of `to` gives follows
+# the copy, the other inputs of `to` stay, and a field that `to` lacks is not copied. `said` is the call and its two
+# sides as the text has them.
+Base.@nospecializeinfer function _check_copied_fields(s, @nospecialize(dest), @nospecialize(src), said::Tuple)
+    (_holds_state(s, dest) || _holds_state(s, src)) && return
+    apart = _fields_apart(s.source, dest, src)
+    isnothing(apart) && return
+    path, held, given = apart
+    update = _kernel_update(s)
+    named = length(said) == 3
+    to, from = named ? (said[2], said[3]) : ("the target", "the source")
+    at(x) = named ? "`" * join(Any[x; path], ".") * "`" : isempty(path) ? x : "$x in `" * join(path, ".") * "`"
+    line = (named ? "`$(said[1])($to, $from)`" : "A copy") * (isnothing(update) ? "" : " in `$(update.name)`")
+    stays, lost = Tuple(setdiff(held, given)), Tuple(setdiff(given, held))
+    would = isempty(lost) ? "leave $stays of $(at(to)) as it is" : isempty(stays) ? "not take $lost of $(at(from))" :
+        "leave $stays of $(at(to)) as it is and not take $lost of $(at(from))"
+    common = intersect(held, given)
+    # The words name the line only in the form that a test builds: a field of the two names themselves.
+    advice = "Assign the fields that are meant one by one" * (named && isempty(path) && !isempty(common) ?
+        ", as in `$to.$(first(common)) = $from.$(first(common))`" : "")
+    throw(ArgumentError("$line copies between two named tuples that do not have the same fields: $(at(to)) has the " *
+        "fields $held and $(at(from)) has $given. The copy would $would. $advice"))
+end
+# `to = from`, where `to` held the record `dest` before the line and takes the record `value` with other fields, as
+# far down as the build knows them. In Julia the name stands for the other value from there on, whole. By reading its
+# source, 0.1.96 copied the fields that both have, so a field of `to` kept its value and was read after, without a word.
+# Between a state and a value with other fields the words advise the copy, which takes the fields that both have
+# (`_check_copied_fields`). Between two named tuples of values the new one gets a name of its own. A name that others
+# hold, and a named tuple that the line makes for a value of the state, are refused before this in words of their own
+# (`_check_other_record`, `_check_fields_given`), and an argument that the call itself made takes any named tuple
+# (`_made_anew`). `left` and `right` are the two sides of the line as the text has them. Where the line itself makes
+# the named tuple, `made`, `right` is empty, and the value is one of values, whatever its fields were read from.
+Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target), @nospecialize(dest), @nospecialize(value),
+        left::String, right::String, made::Bool)
+    dest isa NamedTuple && value isa NamedTuple || return
+    apart = _fields_apart(s.source, dest, value)
+    isnothing(apart) && return
+    path, held, given = apart
+    isempty(left) && target isa _Name && (left = String(target.name))
+    isempty(left) && (left = "...")
+    update = _kernel_update(s)
+    line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    there = "`" * join(Any[left; path], ".") * "`"
+    if _holds_state(s, dest) || !made && _holds_state(s, value)
+        # The words name a copy only in a form that a test builds: between two names, or from a name of its own.
+        name(x) = !isempty(x) && all(c -> isletter(c) || isdigit(c) || c == '_', x)
+        other = name(right) ? "`" * join(Any[right; path], ".") * "`" : "the value"
+        advice = name(left) && name(right) ? " To copy the fields that both have, write `copy!($left, $right)`" :
+            name(left) && made ? " To copy the fields that both have, give the value a name of its own and copy " *
+                "it, as in `copy!($left, part)`" : " A copy takes the fields that both have"
+        throw(ArgumentError("$line is between a state and a value with other fields: $there has the fields $held and " *
+            "$other has $given. An assignment gives a name the whole of the other value.$advice"))
+    end
+    inside = isempty(path) ? "" : " in `" * join(path, ".") * "`"
+    throw(ArgumentError("$line gives `$left` a named tuple with the fields $given$inside, and $there holds a named " *
+        "tuple with the fields $held. A name that holds a named tuple takes another one with the same fields only. " *
+        "Give the new named tuple a name of its own"))
 end
 # The same for the target of an assignment. The quantity `dest` takes the record `value` field by field if it holds a
 # named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
@@ -551,8 +641,10 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
 end
 
 # Assign records and ordinary values together, from the values held before. `said` is the left side as the text has
-# it where the line itself makes the named tuple (`_kernel_literal!`), and empty for every other store.
-Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple), @nospecialize(values::Tuple), said::String="")
+# it where the line itself makes the named tuple (`_kernel_literal!`), and empty for every other store. `left` and
+# `right` are the two sides of a line between names as the text has them, for the words of a refusal.
+Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple), @nospecialize(values::Tuple), said::String="",
+        left::String="", right::String="")
     nfields(targets) == nfields(values) ||
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
     outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
@@ -577,6 +669,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
         if _holds_record(value)
             records = true
+            # Whether the line gives the name a record of its own, which has the fields of the value.
+            fresh = false
             dest isa Symbol && (dest = _kernel_taking(s, target, dest, value))
             # A named tuple of the caller's, or of the state that holds this one, takes its own fields and no others.
             target isa _Name && _check_other_record(s, target.name, dest, value)
@@ -606,7 +700,13 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # Nor does the name of an argument stand for one of the update's own where the caller's may be a named
                 # tuple that the build knows no fields of.
                 _check_told_unknown(s, target.name, value)
+                marked = (!isempty(said) && !isnothing(_kernel_update(s))) || value in s.source.build.tuples
                 dest = _clone_record!(s, dest, value)
+                # A named tuple that an update makes with `(; ...)` is a record of values, and so is a copy of one
+                # (`_holds_state`). The mark is on the record that the name has from here on: the named tuple of the
+                # line has the names of the values it was made of, as another record may have them.
+                marked && push!(s.source.build.tuples, dest)
+                fresh = true
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
                 bound[target.name] = dest
                 # The name stands for a record of the update's own from here on, which takes any fields
@@ -615,6 +715,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 delete!(s.source.build.frame.told, target.name)
                 delete!(s.source.build.frame.ofcall, target.name)
             end
+            # A record that was there before the line takes the same fields, and no others. The two sides of the text
+            # are those of this name where the line has one name.
+            one = nfields(targets) == 1
+            fresh || _check_assigned_fields(s, target, dest, value, !isempty(said) ? said : one ? left : "",
+                isempty(said) && one ? right : "", !isempty(said))
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)
             paired = length(inputs)

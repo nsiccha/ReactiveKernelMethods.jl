@@ -217,6 +217,20 @@ and a method's name says what the method does:
   to the name of an argument that holds a named tuple or a random stream is
   refused: write `copy!(r, q)`, assign the fields, or give the new value a
   name of its own.
+- `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
+  named tuples of values take the same fields: with other fields the copy is
+  refused when the method is built. Where one of the two is a state, the copy
+  takes the fields that both have: what an equation of `to` gives follows the
+  copy, the other inputs of `to` stay as they are, and a field that `to`
+  lacks is not copied. A state is here a state that the text holds, as in
+  `gate = switched(...)`, a phase point, for which the method is given a
+  kernel, a group that names results of such a kernel, and a named tuple of
+  which the equations of the state give a field. A named tuple that an
+  update makes with `(; ...)` is one of values, and so is a copy of it under
+  another name. An assignment gives a name the whole of the other value, so
+  `to = from` between a state and a value with other fields is refused, in
+  words that name the copy, and a name that holds a named tuple of the
+  update's own takes another one with the same fields only.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build

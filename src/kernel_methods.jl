@@ -199,10 +199,11 @@ mutable struct _BuildFacts
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
+    tuples::Set{Any}                 # the records that an update made with `(; ...)`, and the copies made of one: records of values (`_holds_state`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
     Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
-    Any[], (), nothing)
+    Any[], (), nothing, Set{Any}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -352,7 +353,7 @@ Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecia
     end
 end
 
-Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecialize(src))
+Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
     dest isa Symbol && _kernel_unfixed(s, dest, dest)
     # A state that another state holds is copied as `copy!` copies it: its fields are asked what the build
     # knows of them, and take what it knows of the other's (`_kernel_copy_record`). The same for a record with a
@@ -360,9 +361,11 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
     for x in (dest, src)
         _holds_record(x) || continue
         known = any(n -> !isnothing(_known_origin(s.source, n)), _record_slots(x))
-        (known || x isa NamedTuple && !isnothing(_kernel_held(s, x))) && return _kernel_copy_record(s, dest, src)
+        (known || x isa NamedTuple && !isnothing(_kernel_held(s, x))) && return _kernel_copy_record(s, dest, src, said)
     end
     dest isa Symbol && src isa Symbol && (src = _known_quantity(s, src))
+    # Two named tuples of values are copied with the same fields, and with no others.
+    _check_copied_fields(s, dest, src, said)
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs,inputs,_kernel_paired(s,dest,src),_kernel_paired(s,src,dest))
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
@@ -2022,8 +2025,10 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
         isnothing(writes) || return _kr_call(:_kernel_write!,writes,_kr_member(x.args[2],env))
+        # The call and its two sides as the text has them, for the words of a refusal.
         return _kr_call(name === :copy!! ? :_kernel_copy : :_kernel_copy_record,env,
-            _kr_member(x.args[2],env),_kr_member(x.args[3],env))
+            _kr_member(x.args[2],env),_kr_member(x.args[3],env),
+            Expr(:tuple,string(name),string(x.args[2]),string(x.args[3])))
     end
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
     args, kws = Any[], Any[]
@@ -2094,8 +2099,9 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     records = isempty(items) ?
         _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env)) :
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
+    # The two sides of the line as the text has them, for the words of a refusal.
     :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
-        Expr(:tuple,(_kr_member(v,env) for v in values)...))) : $plain)
+        Expr(:tuple,(_kr_member(v,env) for v in values)...),"",string(lhs),string(rhs))) : $plain)
 end
 Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple))
     _holds_record(values) && return true
