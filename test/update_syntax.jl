@@ -2924,6 +2924,28 @@ end
         out = full.twice
     end
 end
+# What an update makes of a state. A named tuple written with `(; ...)` is of values: a field that an equation of the
+# state gave keeps its value where another field of the tuple is written. A copy of the state, with `copy` or under a
+# name, is a state of the update's own: its equation follows a write to its inputs, and the state that was copied
+# stays as it is.
+@kernel makes_scaled(a, k, out) = begin
+    d = doubles_scaled(; x=a, scale=k)
+    made_stays!() = begin
+        full = (; d.x, d.scale, d.twice)
+        full.x = 5.0
+        out = full.twice
+    end
+    copy_follows!() = begin
+        y = copy(d)
+        y.x = 5.0
+        out = y.twice
+    end
+    named_follows!() = begin
+        y = d
+        y.x = 5.0
+        out = y.twice
+    end
+end
 # Two records, each with a field from a table of `constants`. An entry of a bank has the value of the declaration there.
 @kernel holds_two_tables(a, b) = begin
     go!() = begin
@@ -5116,6 +5138,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # `full` holds everything that the equation of `twice` reads, and an update made it: a record of values.
         @test_throws "`copy!(full, part)` in `made!` copies between two named tuples that do not have the same " *
             "fields: `full` has the fields (:x, :scale, :twice) and `part` has (:x,)" scaled(:made!, (:out,))
+    end
+    # `twice` is 6.0 where the update begins. Written with `(; ...)`, it is a value and stays 6.0 after `full.x = 5.0`.
+    # In a copy of the state it is 30.0 after `y.x = 5.0`, what the equation gives for the copy's inputs. `a`, which
+    # the state that was copied has for `x`, is 1.0 after each.
+    @testset "what an update makes of a state with an equation: $update" for (update, expected) in (
+            (:made_stays!, (6.0, 1.0)), (:copy_follows!, (30.0, 1.0)), (:named_follows!, (30.0, 1.0)))
+        s = owned(S.makes_scaled, update, (; a=1.0, k=3.0, out=0.0), (:out, :a))
+        @test values(run!(s)) == expected
+        @test values(transition!(prepare_julia(s))) == expected
     end
     # `out`, `size_of` or `F` would be that of the factor before the write. The same for `by_property!`: `L` is no field,
     # and it is computed from the whole. `copied!` reads nothing from its copy of the whole state: the copy counts as a
