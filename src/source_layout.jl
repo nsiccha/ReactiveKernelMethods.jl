@@ -308,14 +308,16 @@ function _row_shapes(layouts::_SourceLayouts, rule::_LayoutRule)
         map(_ -> _unknown_layout, rule.outputs)
     end
     for (value, other) in zip(row, flat)
-        _layout_known(value) || _layout_known(other) || _refuse_row(rule, rows, false)
-        _layout_known(value) && _layout_known(other) && _same_layout(_kept_example(value), _kept_example(other)) ||
-            _refuse_row(rule, rows, true)
+        # Where one of the two has no shape, nothing says that Julia gives them another.
+        known = _layout_known(value) && _layout_known(other)
+        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(rule, rows, known)
     end
     row
 end
-# The transposed vectors of `x` with the length that the example has.
+# The transposed vectors of `x` with the length that the example has. A part beside one, of which the type of a
+# function's result says no size, is the example's.
 function _row_sized(@nospecialize(x), @nospecialize(example))
+    x === _unknown_layout && return example
     x isa _Row && return _row_like(x, _layout_eltype(x), example isa Matrix ? size(example, 2) : length(x))
     x isa Union{Tuple,NamedTuple} && example isa Union{Tuple,NamedTuple} && nfields(x) == nfields(example) || return x
     fields = Tuple(Any[_row_sized(getfield(x, i), getfield(example, i)) for i in 1:nfields(x)])
@@ -335,12 +337,15 @@ function _called_shapes(c::_CallLayout, args::Vector{Any})
         _unknown_layout
     end
 end
-_row_of_type(::Type{LinearAlgebra.Transpose{T,Vector{T}}}) where {T} = _row_example(false, T, 0)
-_row_of_type(::Type{LinearAlgebra.Adjoint{T,Vector{T}}}) where {T} = _row_example(true, T, 0)
+_row_of_type(::Type{<:LinearAlgebra.Transpose{T}}) where {T} = _row_example(false, T, 0)
+_row_of_type(::Type{<:LinearAlgebra.Adjoint{T}}) where {T} = _row_example(true, T, 0)
 function _typed_example(@nospecialize(T))
     isconcretetype(T) || return _unknown_layout
     T <: _Row && return _row_of_type(T)
-    T <: Tuple && return Tuple(Any[_typed_example(P) for P in fieldtypes(T)])
+    if T <: Union{Tuple,NamedTuple}
+        parts = Tuple(Any[_typed_example(P) for P in fieldtypes(T)])
+        return T <: NamedTuple ? NamedTuple{fieldnames(T)}(parts) : parts
+    end
     T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
 end
 # One example for each result of the rule, by the rules of both passes.
@@ -448,12 +453,14 @@ function method_entry_types(s)
 end
 
 # The example of `transpose(x)` and of `adjoint(x)` for a vector of numbers is
-# Julia's own row, for as long as the equation that has it is read. A row is no
+# Julia's own row, for as long as the equation that has it is read. The vector
+# can be a view or a range, as an input or a function of `bindings` can give
+# one. A row is no
 # matrix of one row to Julia: `transpose(x) * y` is a number, and
 # `A[1:1, :] * y` a vector of one entry. A name of the method keeps the example
 # of a row as the plain matrix (`_kept_example`), and `_check_rows` refuses an
 # equation for which that makes a difference.
-const _Row = Union{LinearAlgebra.Transpose{T,Vector{T}},LinearAlgebra.Adjoint{T,Vector{T}}} where {T}
+const _Row = Union{LinearAlgebra.Transpose{T,<:AbstractVector{T}},LinearAlgebra.Adjoint{T,<:AbstractVector{T}}} where {T}
 _row_example(flipped::Bool, T, n::Int) =
     flipped ? LinearAlgebra.Adjoint(Vector{T}(undef, n)) : LinearAlgebra.Transpose(Vector{T}(undef, n))
 _row_like(@nospecialize(row), T, n::Int) = _row_example(row isa LinearAlgebra.Adjoint, T, n)

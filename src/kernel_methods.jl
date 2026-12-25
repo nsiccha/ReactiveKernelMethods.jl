@@ -1351,7 +1351,9 @@ Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospeci
         length(outputs) == length(examples) || throw(ArgumentError(
             "the hint for $name has $(length(examples)) values, but its call assigns $(length(outputs))"))
         foreach((n,x) -> _record_layout!(s.source,n,x),outputs,examples)
-        called = _checked_result(name,kernel,examples)
+        # The check names the function as `hints` does. The text can call it by another name, as by that of an
+        # argument that was given it.
+        called = _checked_result(actual,kernel,examples)
     end
     _bound_layout!(s.source,name,dest,args,kernel)
     _source_recipe(s.source,derived,dest,called,args)
