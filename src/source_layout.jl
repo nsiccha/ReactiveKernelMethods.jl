@@ -32,14 +32,17 @@ end
 (c::_CallLayout)(args; again::Bool=false) = c.own isa _EquationLayout ? c.own(args; again) :
     c.own isa _CallableLayout ? c.own(args) : _unknown_layout
 
-# The copy that the method `method` without `!` has of what the call gave for its argument `name`, where it assigns that name
-# as well and the build did not know the value at the call. A line that gives the name another value ends that: `since` is the
-# number of branches and loops of the run around such a line (`_own_given!`), and `typemax(Int)` while there was none.
+# The copy that the method `method` without `!` has of `given`, what the call gave for its argument `name`, where it assigns
+# that name as well. A value that the build knows to be a named tuple is refused at the call. A line that gives the name
+# another value ends that: `since` is the number of branches and loops of the run around such a line (`_own_given!`), and
+# `typemax(Int)` while there was none.
 struct _OwnedCopy
     method::Symbol
     name::Symbol
+    given::Symbol
     since::Int
 end
+_OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, since)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
@@ -59,8 +62,8 @@ struct _SourceLayouts
     # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
     # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
     unsure::Dict{Symbol,Symbol}
-    # The same copy under a name that a method without `!` assigns, and has to itself. Such a name takes any named tuple. A
-    # write into the copy is refused, and so is a draw from it (`_check_owned_write`).
+    # The copy under a name that a method without `!` assigns, and has to itself, also of a value that the build knows. Such
+    # a name takes any named tuple. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
     owned::Dict{Symbol,_OwnedCopy}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),

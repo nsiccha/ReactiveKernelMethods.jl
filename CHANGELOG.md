@@ -1582,7 +1582,7 @@ refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
 Julia's parser finds 1438 texts under `@kernel` in this repository, with
-2011 methods of states and 254 free updates. Outside the tests these are
+2028 methods of states and 254 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2164,6 +2164,17 @@ text had two results, by whether `hints` named the caller's quantity.
     call leaves `r` out and its default names `made`. Whether the whole of `r`
     is a named tuple can come out at the end of the build alone, and then the
     text is refused there.
+  - The same for an update that gives its argument another value, as
+    `a = (; mu=0.0, n=a.n)` in `empty_it!(a)` does. After a line by which the
+    build knows the fields of `r`, as `copy!(kept, r)`, the method hands its
+    copy itself to `empty_it!(r)`.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without: `r.factors = 2 * r.factors` and then
+    `r = cholesky(B)`. The build knows what the value is there, and says "gives
+    another value to the name of an argument of which the method writes a
+    field". By reading its source, 0.1.96 left the caller's factor as it was
+    without a word. What to change: give the new value a name of its own, and
+    name the method with `!` if it is to change what it is given.
   - A write after a line that gives the name another value is to the method's
     own, and is built as before: `r = moments_of(r.n)` and then `r.mu = 0.0`.
     After an `if` that the run decides both arms have to give it one, and after
