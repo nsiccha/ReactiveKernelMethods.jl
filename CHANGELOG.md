@@ -495,7 +495,9 @@ What each of the last nine of the same list meets is counted in its section.
   - **Newly refused:** a line in which a name does not find one value, as
     `r, c = three` where the name `three` has three numbers. They went into
     `r.x`, `r.y` and `c` in a row. The words say to write a line for each
-    name. For a call on the right, as in `r, c = f(x)`, see below.
+    name. Two numbers there, `r, c = two`, were refused before, for their
+    count; the words show the line now, and that `r` would get one value. For
+    a call on the right, as in `r, c = f(x)`, see below.
   - **Met:** no text of this package, tests included, and none of
     PreWarmupHMC. A line of this kind stands in the tests with numbers and
     arrays alone, which go by their order as in Julia.
@@ -553,8 +555,12 @@ What each of the last nine of the same list meets is counted in its section.
     `(; low, x[1]) = ends`, and a name with a type are refused, in words that
     show the line.
   - Refused as before: a named tuple written on the right, as in
-    `(; a, b) = (; a=x, b=y)`, and `(; a, b)` as a part of a larger left
-    side.
+    `(; a, b) = (; a=x, b=y)`.
+  - `(; b, c)` as a part of a larger left side, as in `a, (; b, c) = p, q`,
+    stays refused, in an equation and in an update. Up to 0.1.96 the words
+    showed an expression of the package's own. Now they show the line and say
+    what to write: `a = p` and `(; b, c) = q` among the equations, and in an
+    update `a, part = p, q` and then `(; b, c) = part`.
   - Where the value on the right is a held state that lacks an input, the
     refusal shows the names on the left, as in `(; wide) has no value for its
     input b`. To carry a value for that input, name the state in the text.
@@ -564,13 +570,14 @@ What each of the last nine of the same list meets is counted in its section.
   states in one method was refused with "duplicate recipe" and that name, in
   0.1.96 by reading. Each has a name of its own now. The same holds for a
   field of an entry that an equation reads inside a larger expression,
-  `rows[i].moment` in `2 * rows[i].moment`; no test holds such a state twice.
+  `rows[i].moment` in `2 * rows[i].moment`, and for an index computed there.
 - **Tested,** and not run yet: such a state beside the same one with an
   equation for each name and beside plain Julia, two calls each, on the
   interpreter and as compiled Julia; the state held once, by a state that has
   values of its own under two of the names, held twice, and held beside three
   of the same lines; the equation for two names held twice and beside the
-  same line; and the refusals.
+  same line; an equation that reads two entries held twice; an observer with
+  two such equations; and the refusals.
 
 ### Values under names that a line takes by their place
 
@@ -761,7 +768,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1408 texts in `src`, `ext` and `test`
+    without it, and for each of the 1416 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1456,9 +1463,9 @@ each with what to write. No default of a keyword changes.
   before, "writes `...`, which is not its own". No text has this form
   either. Outside the tests of this section Julia's parser finds 18 calls
   under the name of a point or of an open routine, and none of them passes a
-  held state: they pass the phase point, numbers and arrays. It finds 223
+  held state: they pass the phase point, numbers and arrays. It finds 225
   routines that are read as an extension's, all but 3 of them in the tests,
-  and none of them calls an update of a state on an argument: 184 listeners,
+  and none of them calls an update of a state on an argument: 186 listeners,
   which are the routines in a state's text under the name of a point
   (`observe_initial!`, `observe_leaf!`, `after_pace!`), 27 routines of
   layers and 12 free routines that call `next`. PreWarmupHMC has no listener
@@ -1878,8 +1885,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1493 texts under `@kernel` in this repository, with
-1957 methods of states and 252 free updates. Outside the tests these are
+Julia's parser finds 1501 texts under `@kernel` in this repository, with
+1966 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names

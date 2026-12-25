@@ -6731,6 +6731,23 @@ end
         n = n + 3
     end
 end
+# An equation that reads entries of a record of arrays inside a larger expression: the build names each entry, and the
+# index that is computed.
+@kernel weighs_rows(draws, k, seen) = begin
+    joined = 2 .* draws[k].position .+ draws[k + 1].weight
+    look!() = begin
+        seen = 10 * seen + sum(joined)
+    end
+end
+@kernel holds_two_weighs(draws, k, n, seen) = begin
+    one = weighs_rows(draws, k, seen)
+    two = weighs_rows(draws, n, seen)
+    go!() = begin
+        look!(one)
+        look!(two)
+        k, n = n, k
+    end
+end
 @traceable three_of(u) = (u, 2 * u, 3 * u)
 @traceable turned_of(u, v) = (; y=10 * u, x=10 * v)
 # The same two values as the named results of a kernel.
@@ -6798,6 +6815,21 @@ end
     one_value!() = begin
         r, rest = u
         low = r.x
+    end
+    two_values!() = begin
+        two = (; a=u, b=v)
+        r, rest = two
+        low = r.x
+    end
+    # In place of `lead, (; x, y) = u, s`, as the refusal of that line says.
+    by_part!() = begin
+        s = (; y=10 * u, x=10 * v)
+        lead, part = u, s
+        (; x, y) = part
+        rest = v
+        low = x + lead
+        high = y
+        u = u + 1
     end
     # What a function gives that names no results is one value, as an expression is, and `r` takes no part of it.
     of_call!() = begin
@@ -9528,6 +9560,40 @@ end))
                     y = a
                 end
             end)),
+        # Fields by their names in a part of the left side. `by_part!` and `takes_fields` are built as the words say.
+        "the names of fields inside a larger left side" => ("`(; b, c)` on the left of `a, (; b, c) = ...` is not built: " *
+            "the names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
+            :(@kernel fields_in_a_part(p, q, y) = begin
+                go!() = begin
+                    a, (; b, c) = p, q
+                    y = a + b + c
+                end
+            end)),
+        "the names of fields two levels down" => ("`(; b, c)` on the left of `a, (d, (; b, c)) = ...` is not built: the " *
+            "names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`a, (d, part) = ...`",
+            :(@kernel fields_two_levels_down!(t) = begin
+                a, (d, (; b, c)) = t.k
+                t.k = a + b
+            end)),
+        "the names of fields inside a larger left side of an equation" => ("`(; b, c)` on the left of " *
+            "`a, (; b, c) = ...` is not built: the names of fields are the whole left side of a line. Write an equation " *
+            "for each part, as `a = p` and `(; b, c) = q`",
+            :(@kernel fields_in_a_part_of_an_equation(p, q, y) = begin
+                a, (; b, c) = p, q
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
+        "the names of fields inside a larger left side of an equation with a call" => ("Give that part a name of its own, " *
+            "as in `a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
+            :(@kernel fields_in_a_part_of_a_call(x, rate, y) = begin
+                a, (; b, c) = curve(x, rate)
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
     end
@@ -11019,6 +11085,12 @@ end
     beside_split(k, n, seen, total) = (k + 1, n + 3, split_count(k, seen), total + 100 * div(n, 2) + rem(n, 2))
     @test two_calls(S.holds_and_splits, :go!, (; k=7, n=10, seen=0, total=0), (:k, :n, :seen, :total)) ==
         two_plain_calls(beside_split, 7, 10, 0, 0)
+    # An entry and an index that is computed have such names too.
+    draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    weigh(k, seen) = 10 * seen + sum(2 .* draws.position[k, :] .+ draws.weight[k+1])
+    two_weighs(k, n, seen) = (n, k, weigh(n, weigh(k, seen)))
+    @test two_calls(S.holds_two_weighs, :go!, (; draws, k=1, n=2, seen=0.0), (:k, :n, :seen)) == two_plain_calls(two_weighs, 1, 2, 0.0) ==
+        ((2, 1, 310.0), (1, 2, 31526.0))
     # The names are fields of the state, and the name that the build makes for the whole value is none.
     @test getfield(S.takes_fields, :fields) == (:low, :high, :hi, :width, :mu, :n, :wide)
     @test_throws "`(; low, x[1]) = pair` stands among the equations of a state, where such a line gives names their values: " *
@@ -11076,7 +11148,7 @@ end
     end
     expected = two_plain_calls(inside, 2.0)
     @test expected == two_plain_calls(of_one, 2.0) == ((3.0, 32.0, 20.0, 3.0), (4.0, 33.0, 30.0, 3.0))
-    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!)
+    @testset "$update" for update in (:line_by_line!, :inside!, :of_one!, :of_one_inside!, :written_out!, :by_results!, :by_part!)
         @test calls(update) == expected
     end
     function swaps(u, _...)
@@ -11092,9 +11164,9 @@ end
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
     # A call that gives three numbers, and one that gives a named tuple with its fields in another order. The words say
-    # what `written_out!` does.
+    # what `written_out!` does. Two numbers under one name give `r` one of them.
     @testset "$update" for (update, line) in ((:of_call!, "(r, rest) = three_of(u)"), (:whole_call!, "r = turned_of(u, v)"),
-            (:beside_expression!, "(low, r) = (u + 1, s)"))
+            (:beside_expression!, "(low, r) = (u + 1, s)"), (:two_values!, "(r, rest) = two"))
         @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
             "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
             "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)
