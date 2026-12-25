@@ -3420,6 +3420,23 @@ end
         out = mean_of(kept_a)
     end
 end
+# The dot in the very line that makes `kept` a state.
+@kernel holds_shrunk_dotted_inline(kept_a, out) = begin
+    kept = shrinks_mean(kept.a)
+    fewer!() = begin
+        shrink!(kept)
+        out = mean_of(kept_a)
+    end
+end
+# The holder's own input has the name of the state that it holds. Above the state's line `kept.a` is the input's field.
+@kernel holds_shrunk_named_as_input(kept, out) = begin
+    lent = shrinks_mean(kept.a)
+    kept = shrinks_mean()
+    fewer!() = begin
+        shrink!(lent)
+        out = mean_of(kept_a)
+    end
+end
 # The same order for a phase point: `init` is no phase point yet where `init.logdensity` is read.
 @kernel point_read_above(q, p, stepsize, target) = begin
     level = init.logdensity
@@ -4615,14 +4632,24 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             S.holds_shrunk_dotted, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     # With the dot above the line that makes `kept` a state, `kept` is no state where `kept.a` is read. By the name the
     # order of the two lines does not matter. With the dot the text is refused, in words that say both ways out. A
-    # wrong build would read a field of another value under the name `kept`, and `lent` would be given that: a value
-    # that nothing has here, and one of the caller's where the call that builds the method gives one under that name.
-    above = "`kept.a` is read above the line `kept = ...` that makes `kept` a state held here. There `kept` is no " *
+    # wrong build would read a field of another value under the name `kept`, and `lent` would be given that.
+    @test_throws "`kept.a` is read above the line `kept = ...` that makes `kept` a state held here. There `kept` is no " *
         "state yet, so the dot would read a field of another value under the name `kept`, and not the state's. Write " *
-        "`kept = ...` above the first line that reads a field of it, or name the state's value itself, as in `kept_a`"
-    @test_throws above owned(S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
-    @test_throws above owned(S.holds_shrunk_dotted_above, :fewer!,
+        "`kept = ...` above the first line that reads a field of it, or name the state's value itself, as in `kept_a`" owned(
+            S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    # Where the method is given a value under the name `kept`, Julia reads the field of that value above the line and
+    # the state's below it. The words name the two things of one name. The first call gives such a value to a text
+    # that has no input of the name, and in the second the name is an input of the text itself.
+    two_things = "`kept` names two things here: a value that the method is given, of which `kept.a` is read above the " *
+        "line `kept = ...`, and the state that this line makes. Give one of the two another name"
+    @test_throws two_things owned(S.holds_shrunk_dotted_above, :fewer!,
         (; kept=(; a=(; mu=2.0, n=5)), kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    @test_throws two_things owned(S.holds_shrunk_named_as_input, :fewer!, (; kept=(; a=(; mu=1.0, n=3)), out=0.0), (:out,))
+    # The dot in the very line that makes the state: nothing stands above the line, and the words do not say so.
+    @test_throws "`kept.a` is read in the line `kept = ...` that makes `kept` a state held here. In that line `kept` is " *
+        "no state yet, so the dot would read a field of another value under the name `kept`, and not the state's. Give " *
+        "that value or the state another name" owned(
+            S.holds_shrunk_dotted_inline, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
     # The same for a phase point. The second call gives `hints` for `init`, as the build of `two_ends` above does: a
     # wrong build would read `logdensity` of that example, as a field of another value under the name `init`.
     point_above = "`init.logdensity` is read above the line `init = ...` that makes `init` a phase point here. There " *
