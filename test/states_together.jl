@@ -64,6 +64,11 @@ const rows = 100.0
         rows += 1
         return 1.0
     end
+    move_by!(r) = begin
+        r.a = 2 * r.a
+        position = position .+ r.a
+        return 1.0
+    end
     tick!() = begin
         count += 1
         return 1.0
@@ -86,8 +91,19 @@ end
         before = position
         x = total_with(before, move!())
     end
-    in_arm!(whole=false) = begin
-        x = whole ? total_with(position, move!()) : 7.0
+    in_head!() = begin
+        x = (y -> y * rows)(2.0) + move!()
+    end
+    # The step hands on a named tuple that it has just made, and the update writes a field of it.
+    by_made!() = begin
+        x = total_with(position, move_by!((; a=1.0)))
+    end
+    in_arm!() = begin
+        if whole
+            x = total_with(position, move!())
+        else
+            x = 7.0
+        end
     end
 end
 # A second method named as one of `tally`.
@@ -260,23 +276,25 @@ end
 
 @testset "another state's quantity with a function's name, before a step" begin
     inputs = (; position=[1.0, 2.0], count=1.0, rows=2.0, x=0.0)
-    built(update) = compile_state_transition((moved, totalled), update, inputs; outputs=(:x, :position))
+    built(update; more...) = compile_state_transition((moved, totalled), update, inputs; outputs=(:x, :position), more...)
     # Julia reads each before the step: 3 + 1, where the step leaves `position` alone, in an expression, and by a name of
-    # its own.
+    # its own, and 2 (1 + 2 + 3) + 1 in a function.
     for (update, expected) in (:other_step! => (4.0, [1.0, 2.0]), :in_expression! => (4.0, [2.0, 3.0]),
-            :named_before! => (4.0, [2.0, 3.0]))
+            :by_function! => (13.0, [2.0, 3.0]), :named_before! => (4.0, [2.0, 3.0]))
         for result in both(built(update))
             @test result == expected
         end
     end
-    # Read after the step, the first would be 6 for 4 and the second 19 for 13.
-    for (update, name) in (:by_name! => "position", :by_function! => "rows")
+    # Read after the step, each of the first two would be 6 for 4. The head of a call would read the module's `rows`.
+    for (update, name, instead) in ((:by_name!, "position", "`before = position`"), (:by_made!, "position", "`before = position`"),
+            (:in_head!, "rows", "takes `rows` as an argument"))
         text = something(refused(() -> built(update)), "")
         @test occursin("`$name` is read before a later step of the same statement", text)
-        @test occursin("`before = $name`", text)
+        @test occursin(instead, text)
     end
     # The arm that is not built asks nothing.
-    @test both(built(:in_arm!)) == ((7.0, [1.0, 2.0]), (7.0, [1.0, 2.0]))
+    @test both(built(:in_arm!; constants=(; whole=false))) == ((7.0, [1.0, 2.0]), (7.0, [1.0, 2.0]))
+    @test_throws "`position` is read before a later step" built(:in_arm!; constants=(; whole=true))
 end
 
 @testset "what a tuple of states refuses" begin

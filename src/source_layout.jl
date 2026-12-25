@@ -547,6 +547,14 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
     T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
 end
 
+# What `sum(y -> ..., range)` runs over. `1:n` and `eachindex(x)` have no shape: an array of one entry of their type
+# stands for them.
+function _layout_run_over(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
+    Meta.isexpr(range, :call) && first(range.args) in (:(:), :eachindex, :axes) || return _layout_expr(range, env, author)
+    entry = _layout_range_entry(range, env, author)
+    entry isa Number ? [entry] : _unknown_layout
+end
+
 # What a sum starts from. `zero(eltype(x))` and `one(eltype(x))` are numbers of
 # the type of the entries of `x`; the value of a call does not tell that, since
 # `eltype(x)` is no number.
@@ -672,10 +680,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     operands = dotted ? last(x.args).args : x.args[2:end]
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-        # `1:n` and `eachindex(x)` have no shape here. Except for `map` the type of their entries is enough.
-        over(a) = f !== :map && Meta.isexpr(a,:call) && first(a.args) in (:(:),:eachindex,:axes) ?
-            (entry = _layout_range_entry(a,env,author); entry isa Number ? [entry] : _unknown_layout) : _layout_expr(a,env,author)
-        arrays = Any[over(a) for a in operands[2:end]]
+        arrays = Any[f === :map ? _layout_expr(a,env,author) : _layout_run_over(a,env,author) for a in operands[2:end]]
         value = _layout_entry(first(operands), arrays, env, author)
         value isa Number || return _unknown_layout
         ax = axes(first(arrays))

@@ -1043,8 +1043,8 @@ end
         read_two_commas!, read_beside!, read_in_order!, read_keyword!), method)()
     (x, n)
 end
-# A quantity can have the name of a function: `position`, `count` and `last` are Base's, and `offsets` is this module's.
-# It is read where it stands, as one with any other name. So is what an anonymous function reads that an argument
+# A quantity can have the name of a function or of a type: `position`, `count`, `last` and `Real` are Base's, and `offsets`
+# is this module's. It is read where it stands, as one with any other name. So is what an anonymous function reads that an argument
 # runs, as `sum` does. `move!` writes every one of them. The methods stand here once, as above.
 offsets(x) = x .+ 1
 @traceable total_with(v, c) = sum(v) + c
@@ -1052,6 +1052,7 @@ const NAMED_AS_FUNCTIONS = quote
     move!() = begin
         position = position .+ 1
         offsets = 2 .* offsets
+        Real = 3 .* Real
         count += 1
         n += 1
         last = 10n
@@ -1072,6 +1073,12 @@ const NAMED_AS_FUNCTIONS = quote
     of_module!() = begin
         x = sum(offsets) + move!()
     end
+    of_type!() = begin
+        x = sum(Real) + move!()
+    end
+    type_by_name!() = begin
+        x = total_with(Real, move!())
+    end
     # No equation and no input gives `last`: a method assigns it.
     assigned!() = begin
         last = 5.0
@@ -1090,25 +1097,44 @@ const NAMED_AS_FUNCTIONS = quote
     greatest!() = begin
         x = maximum(y -> y * n, 1:3) + move!()
     end
+    least!() = begin
+        x = minimum(y -> y * n, 1:3) + move!()
+    end
+    product!() = begin
+        x = prod(y -> y * n, 1:3) + move!()
+    end
     over_indices!() = begin
         x = sum(j -> position[j] * n, eachindex(position)) + move!()
+    end
+    over_axis!() = begin
+        x = sum(j -> position[j] * n, axes(position, 1)) + move!()
     end
     # The function under a name that a quantity has not is the module's, and is handed on as it is.
     function_beside!() = begin
         x = sum(abs2, position) + move!()
     end
 end
-@eval @kernel named_as_functions(position, offsets, count, n, x) = begin
+@eval @kernel named_as_functions(position, offsets, Real, count, n, x) = begin
     $(NAMED_AS_FUNCTIONS.args...)
 end
-@eval function julia_named_as_functions(method, position, offsets, count, n, x)
+@eval function julia_named_as_functions(method, position, offsets, Real, count, n, x)
     last = 0.0
     $(NAMED_AS_FUNCTIONS.args...)
-    getfield((; summed!, entry!, scaled!, by_name!, of_module!, assigned!, in_keyword!, in_default!, over_range!, greatest!,
-        over_indices!, function_beside!), method)()
+    getfield((; summed!, entry!, scaled!, by_name!, of_module!, of_type!, type_by_name!, assigned!, in_keyword!, in_default!,
+        over_range!, greatest!, least!, product!, over_indices!, over_axis!, function_beside!), method)()
     (x, position, count)
 end
 const NAMED_FACTOR = 3.0
+# The head of the call reads `n`, so its value is wanted before the step, and the build has no shape for it.
+@kernel computed_head(n, x) = begin
+    move!() = begin
+        n += 1
+        return 1.0
+    end
+    go!() = begin
+        x = (y -> y * n)(2.0) + move!()
+    end
+end
 # An equation gives the name here.
 @kernel equation_named_as_function(position, x) = begin
     first = 2 .* position
@@ -4520,10 +4546,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end
     end
     # A quantity with the name of a function, and one that only an anonymous function reads, before a later step.
-    named = (; position=[1.0, 2.0], offsets=[3.0, 4.0], count=1.0, n=1.0, x=0.0)
+    named = (; position=[1.0, 2.0], offsets=[3.0, 4.0], Real=[5.0, 6.0], count=1.0, n=1.0, x=0.0)
     @testset "a quantity is read before a later step in `$update`, whatever its name" for update in (:summed!, :entry!,
-            :scaled!, :by_name!, :of_module!, :assigned!, :in_keyword!, :in_default!, :over_range!, :greatest!, :over_indices!,
-            :function_beside!)
+            :scaled!, :by_name!, :of_module!, :of_type!, :type_by_name!, :assigned!, :in_keyword!, :in_default!, :over_range!,
+            :greatest!, :least!, :product!, :over_indices!, :over_axis!, :function_beside!)
         built = owned(S.named_as_functions, update, named, (:x, :position, :count))
         expected = S.julia_named_as_functions(update, named...)
         @test isapprox_values(values(run!(built)), expected)
@@ -4535,6 +4561,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(run!(built)), (7.0, [2.0, 3.0]))
         @test isapprox_values(values(transition!(prepare_julia(built))), (7.0, [2.0, 3.0]))
     end
+    @test_throws "the build knows no shape for the result of `(" owned(S.computed_head, :go!, (; n=3.0, x=0.0), (:x,))
     @testset "what the syntax pass takes for a quantity before a later step" begin
         lowered(statements...; fields=()) = filter(a -> a isa Expr, Base.remove_linenums!(first(ReactiveKernelMethods._lower_method(
             UpdateSyntax, :text!, [:z], Expr(:block, statements...); methods=Set((:step!,)), fields))).args)
@@ -4554,13 +4581,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # What a call runs is read where the call stands: a function among its arguments, and its head.
         read = (:(sum(y -> y * n, 1:3)), :((y -> y * n)(2.0)), :((y -> y * n).((1.0, 2.0))), :((sin, cos)[n](2.0)), :(offsets(n)(2.0)))
         # `y` is the function's own, and `NAMED_FACTOR` is the module's.
-        unread = (:(sum(y -> 2y, 1:3)), :((y -> y * NAMED_FACTOR)(2.0)), :(offsets(NAMED_FACTOR)(2.0)), :(sum(abs2, (1.0, 2.0))))
+        unread = (:(sum(y -> 2y, 1:3)), :((y -> y * NAMED_FACTOR)(2.0)), :(offsets(NAMED_FACTOR)(2.0)), :(sum(abs2, (1.0, 2.0))),
+            :(maximum(step for step in 1:3)), :(maximum(step for step in 1:3 if step > 1)), :(sum(y -> sum(y * step for step in 1:3), 1:3)))
         @test all(x -> held(x; fields=(:n,)), read)
         @test !any(x -> held(x; fields=(:n,)), unread)
         # What is left where it stands and has a name of the module is asked about where the method is built.
-        asked(x; fields=()) = Any[last(a.args) for a in lowered(:(z.x = combined($x, step!())); fields) if a.head === :kr_unheld]
-        @test asked(:position) == [(:position,)] && isempty(asked(:position; fields=(:position,)))
-        @test asked(:(sum(y -> y * NAMED_FACTOR, 1:3))) == [(:NAMED_FACTOR,)] && isempty(asked(:(sum(position))))
+        # `names` are read by the equation, and `heads` by the head of a call.
+        asked(x, step=:(step!()); fields=()) = [(; names=a.args[2], heads=a.args[3], made=a.args[4])
+            for a in lowered(:(z.x = combined($x, $step)); fields) if a.head === :kr_unheld]
+        @test only(asked(:position)).names == (:position,) && isempty(asked(:position; fields=(:position,)))
+        @test only(asked(:((y -> y * NAMED_FACTOR)(2.0)))).heads == (:NAMED_FACTOR,)
+        # In a function that an argument runs, and in the range of a generator, every name is a quantity of the method.
+        within = (:(sum(y -> y * NAMED_FACTOR, 1:3)), :(sum(k for k in 1:count)), :(sum(position)))
+        @test all(x -> held(x) && isempty(asked(x)), within)
+        # What the steps give has no value where the question is asked.
+        @test only(asked(:position)).made == (:value,)
+        @test issubset((:argument, :value), only(asked(:position, :(step!((; a=1.0))))).made)
     end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.

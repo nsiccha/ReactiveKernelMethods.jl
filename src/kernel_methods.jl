@@ -250,6 +250,10 @@ function _kernel_ref(s, n::Symbol)
     isnothing(s.reader) || _kernel_is_scratch(s, n) || _kernel_reads(s, n)
     _kernel_named(s, n)
 end
+# The scope `s` in which `names` stand for no quantity, and the set in which what a text writes is collected.
+Base.@nospecializeinfer _kernel_without(s, @nospecialize(names::Tuple)) =
+    _kernel_subscope(s, merge(s.arguments, Dict{Symbol,Any}(n => () for n in _julia_names(names))))
+_no_writes() = Set{Symbol}()
 # What a name of the state stands for, past the arguments of the update that is being built: a record of
 # the state, which is also where an equation fixed the name (`_kernel_bind!`), a state that it holds, or
 # the quantity that `groups` gives the name. In a state that another holds, `groups` is that state's
@@ -2218,12 +2222,13 @@ function _kr_block(x, env, line, caller, derived)
         code = _kr_block(statements,env,line,caller,derived)
         return isempty(names) ? code : Expr(:block,_kr_call(:_kernel_early!,env,QuoteNode(names)),code)
     elseif x.head === :kr_unheld
-        # What the steps can write is collected as for the update that makes them.
-        steps, names = x.args
-        writes = gensym(:writes)
-        return :(let $writes = Set{Symbol}()
-            $(_kr_effects(steps,env,writes,caller))
-            $(_kr_call(:_kernel_unheld,env,writes,QuoteNode(names)))
+        # What the steps can write is collected before they are built, as it is for an update: the names that they give
+        # stand for no quantity then (`_formal_writes!`).
+        steps, names, heads, made = x.args
+        writes, before = gensym(:writes), gensym(:before)
+        return :(let $writes = $(_kr_call(:_no_writes)), $before = $(_kr_call(:_kernel_without,env,QuoteNode(made)))
+            $(_kr_effects(steps,before,writes,caller))
+            $(_kr_call(:_kernel_unheld,env,writes,QuoteNode(names),QuoteNode(heads)))
             $(_kr_block(steps,env,line,caller,derived))
         end)
     elseif x.head === :kr_call

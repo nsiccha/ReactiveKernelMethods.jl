@@ -9,7 +9,9 @@
 #   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`
 #   Expr(:kr_map, cell, arguments, ranks, results, numbers)
 #                                       a kernel at every slice of a last axis
-#   Expr(:kr_unheld, statements, names) steps, and the names read before them that the pass took for the module's
+#   Expr(:kr_unheld, statements, names, heads, made)
+#                                       steps, the names read before them that the pass took for the module's, those
+#                                       among them that stand in the head of a call, and the names the steps give
 
 struct _SyntaxScope
     caller::Module
@@ -285,13 +287,14 @@ end
 # The argument `x` with the values that it reads now, under a name of their own.
 # This pass cannot tell a value that the build fixes from a quantity. The build
 # is told the name, which stands for such a value itself (`_kernel_bind!`). Where
-# `x` is left as it is, `passed` gets the names in it that the module defines.
+# `x` is left as it is, `passed` gets the names in it that the module defines
+# (`_reads_quantity`).
 function _hold!(s, out, x, passed)
     Meta.isexpr(x, :kw, 2) && return Expr(:kw, first(x.args), _hold!(s, out, last(x.args), passed))
     Meta.isexpr(x, :..., 1) && return Expr(:..., _hold!(s, out, only(x.args), passed))
     x in s.fresh && return x
-    names = Symbol[]
-    _reads_quantity(s, x, names) || (union!(passed, names); return x)
+    here = (; names=Symbol[], heads=Symbol[])
+    _reads_quantity(s, x, here) || (foreach(union!, passed, here); return x)
     name = _save!(s, out, x)
     push!(s.early, name)
     name
@@ -300,29 +303,36 @@ end
 # function that is an argument itself reads its names when it is called, which
 # is after every argument. `passed` gets each name that is taken for the
 # module's: it can be a quantity of another state of the build, which this text
-# does not show.
+# does not show. `passed.heads` gets it where it stands in the head of a call.
 function _reads_quantity(s, x, passed)
     x isa Symbol || return x isa Expr && x.head !== :-> && _reads_inside(s, x, passed)
-    _is_function_name(s, x) && (push!(passed, x); return false)
+    _is_function_name(s, x) && (push!(passed.names, x); return false)
     x ∉ _KERNEL_CONSTANTS
 end
 # The same of a part `x` of an argument.
 # - The argument runs a function that is written in it, as `sum(y -> y * n, 1:3)` does, so what the function reads is
-#   read here. `own` are the names that such a function binds.
-# - In a function, and in a larger head of a call, as in `steps[n](2.0)`, a name that the text does not give a value
-#   and the module does is the module's (`inner`).
+#   read here. `own` are the names that such a function or a generator binds.
+# - A larger head of a call, as in `steps[n](2.0)`, stays as it is written (`_src_operands`), so a name there that the
+#   text does not give a value and the module does is the module's.
 # - Elsewhere the name of a function counts, since it can be a quantity of another state of the build. The `f` of
-#   `sum(f, x)` is the module's function (`_src_operands`).
-function _reads_inside(s, x, passed, own=Set{Symbol}(), inner=false)
+#   `sum(f, x)` is the module's function.
+function _reads_inside(s, x, passed, own=Set{Symbol}(), head=false)
     if x isa Symbol
         (x in own || x in _KERNEL_CONSTANTS) && return false
-        reads = x in s.given || !isdefined(s.caller, x) || !inner && !(getglobal(s.caller, x) isa Type)
-        reads || push!(passed, x)
+        reads = x in s.given || !isdefined(s.caller, x) || !head && !(getglobal(s.caller, x) isa Type)
+        reads || push!(head ? passed.heads : passed.names, x)
         return reads
     end
     x isa Expr || return false
-    x.head === :-> && return _reads_inside(s, last(x.args), passed, _syntax_names!(copy(own), first(x.args)), true)
-    x.head === :kw && return _reads_inside(s, last(x.args), passed, own, inner)
+    x.head === :-> && return _reads_inside(s, last(x.args), passed, _syntax_names!(copy(own), first(x.args)), head)
+    x.head === :kw && return _reads_inside(s, last(x.args), passed, own, head)
+    if x.head === :generator
+        # Its variables are its own in its term and its condition, and not in its ranges.
+        term, condition, _, ranges = _generator_parts(x)
+        bound = union(own, _generator_names(x))
+        return any(a -> _reads_inside(s, a, passed, own, head), ranges) ||
+            any(a -> _reads_inside(s, a, passed, bound, head), (term, condition))
+    end
     parts = x.args
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, parts = first(x.args), x.args[2:end]
@@ -330,7 +340,7 @@ function _reads_inside(s, x, passed, own=Set{Symbol}(), inner=false)
         f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(parts) >= 2 && _is_function_name(s, first(parts)) &&
             popfirst!(parts)
     end
-    any(a -> _reads_inside(s, a, passed, own, inner), parts)
+    any(a -> _reads_inside(s, a, passed, own, head), parts)
 end
 
 # Move the steps of `x` in front of the statement that uses it, in Julia's
@@ -378,21 +388,21 @@ function _lift!(s, out, x)
     args = copy(x.args)
     operands = _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
         x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
-    unheld = Pair{Int,Any}[]
+    unheld = Any[]
     for (n, i) in enumerate(operands)
         args[i] = _lift!(s, out, args[i])
         # A later argument can overwrite a quantity that Julia has already read.
         _is_read_by_call(x, args[i]) && continue
         any(j -> _overwrites(s, x.args[j], args[i]), operands[n+1:end]) || continue
-        passed = Symbol[]
+        passed = (; names=Symbol[], heads=Symbol[])
         args[i] = _hold!(s, out, args[i], passed)
-        isempty(passed) || push!(unheld, length(out) => Tuple(passed))
+        all(isempty, passed) || push!(unheld, (; passed..., statements=length(out), made=length(s.fresh)))
     end
     # The build knows whether one of these names is a quantity, and whether the steps that follow it write that
     # (`_kernel_unheld`).
-    for (before, names) in Iterators.reverse(unheld)
-        steps = _block(out[before+1:end])
-        push!(resize!(out, before), Expr(:kr_unheld, steps, names))
+    for u in Iterators.reverse(unheld)
+        steps = _block(out[u.statements+1:end])
+        push!(resize!(out, u.statements), Expr(:kr_unheld, steps, Tuple(u.names), Tuple(u.heads), Tuple(s.fresh[u.made+1:end])))
     end
     Expr(x.head, args...)
 end
