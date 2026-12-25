@@ -3970,6 +3970,10 @@ end
         copy!(part, stats)
         out = part.mu
     end
+    written!() = begin
+        copy!(stats, (; mu=out, extra=out))
+        out = stats.mu
+    end
 end
 # The same where the build holds `stats` as a record: `by_fields!` writes a field of it. `by_fields!` and
 # `by_fields_back!` are what the refusals advise, and `whole!` copies between two named tuples with the same fields.
@@ -3993,6 +3997,10 @@ end
         part = (; mu=0.0)
         copy!(part, stats)
         out = part.mu
+    end
+    written!() = begin
+        copy!(stats, (; mu=out, extra=out))
+        out = stats.mu
     end
     by_fields!() = begin
         part = (; mu=0.0)
@@ -7075,6 +7083,22 @@ end))
             "fields: `part` has the fields (:mu,) and `stats` has (:mu, :n). The copy would not take (:n,) of `stats`. " *
             "Assign the fields that are meant one by one, as in `part.mu = stats.mu`" owned(state, :more!, part_inputs,
             (:out, :stats))
+    end
+    # A named tuple that is written in the call has no name in the text. The words show it as it is written, and give no
+    # line with a name that is not the author's.
+    @testset "a copy of a named tuple that is written in the call, held as $held" for
+            (held, state) in (("one value", S.copies_part), ("a record", S.copies_part_record))
+        said = try
+            owned(state, :written!, part_inputs, (:out, :stats))
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test occursin("`copy!` in `written!` copies between two named tuples that do not have the same fields: `stats` has " *
+            "the fields (:mu, :n) and the value of `(; mu = out, extra = out)` in `written!` has (:mu, :extra). The copy " *
+            "would leave (:n,) of `stats` as it is and not take (:extra,) of the value of `(; mu = out, extra = out)` in " *
+            "`written!`.", said)
+        @test endswith(said, "Assign the fields that are meant one by one")
     end
     # What the two refusals advise, and a copy between two named tuples with the same fields.
     @testset "the fields one by one, and a copy of the same fields: $update" for (update, expected) in (
