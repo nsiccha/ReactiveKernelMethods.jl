@@ -1050,8 +1050,8 @@ end
     end
 end
 # The forms that the refusal of `a, = ...` names and that no other text of the tests has: a `_` beside the results of
-# a method and beside a tuple that a Julia function returns, and an array that is a part of the results under a name
-# of its own.
+# a method and beside a tuple that a Julia function returns, an array that is a part of the results under a name of
+# its own, and an array that a line computes under a name.
 @kernel entry_forms(k, half, scale, v, lead) = begin
     both_of() = begin
         twice = 2 * scale
@@ -1066,6 +1066,10 @@ end
     end
     of_a_part!() = begin
         scale, r = both_of()
+        lead = r[1]
+    end
+    of_an_array!() = begin
+        r = v .+ scale
         lead = r[1]
     end
 end
@@ -4917,15 +4921,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end)),
         # In Julia `a, = f(x)` gives `a` the first entry. By the source of 0.1.96 an update gave `a` all of what `f`
         # returns, and so did an equation whose right side is no call.
-        # The words name a form for each kind of right side. A test builds each: `entry_forms` below, `dropped`,
-        # `banked` and `widen_under_a_name!` of this file, and the equations `half, rest = divrem(k, 2)` of
-        # test/extensions.jl.
+        # The words name a form for each kind of right side, and a test builds each.
+        # - A call with several results, a name for each: `by_position!`, and the equations
+        #   `half, rest = divrem(k, 2)` of test/extensions.jl. With a `_`: `dropped`, `of_a_call!`, `of_a_tuple!`.
+        # - A tuple under a name, its entry: `form_reads_either!` of test/resolved_procedure.jl. An array under a
+        #   name: `banked`, `of_a_part!`. An array that a line computes, under a name: `of_an_array!`.
+        # - Values under names: `widen_under_a_name!`.
+        # Several names do not take a tuple under a name apart (`a, b = r`), so the words do not name that.
         "one name and a comma on the left, in a method" => ("`value, = ...` is not built. In Julia it gives `value` the " *
-            "first entry of what stands on the right. What to write depends on the right side. Several values, as a " *
-            "tuple or a call with several results has them: a name for each other one, as in `value, b = ...`, and in " *
-            "an update a `_` drops one, `value, _ = ...`. An array: keep it under a name and read the entry, as in " *
-            "`r = ...` and `value = r[1]`. Values under names: keep them under a name and read the first by its name, " *
-            "as in `r = ...` and `value = r.low`. One number: `value = ...` without the comma",
+            "first entry of what stands on the right. What to write depends on the right side. A call with several " *
+            "results: a name for each other one, as in `value, b = ...`, and in an update a `_` drops one, " *
+            "`value, _ = ...`. A tuple or an array under a name: read the entry, as in `value = r[1]`. An array that " *
+            "the right side computes: keep it under a name first, as in `r = ...` and `value = r[1]`. Values under " *
+            "names: keep them under a name and read the first by its name, as in `r = ...` and `value = r.low`. One " *
+            "number: `value = ...` without the comma",
             :(@kernel first_in_a_method(x, rate, y) = begin
                 go!() = begin
                     value, = curve(x, rate)
@@ -4969,7 +4978,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "side. Where that part is an array, give it a name of its own, `r` in the place of `(slope,)`, and read " *
             "the entry in a line of its own, `slope = r[1]`. Where it is one number, write `slope` in the place of " *
             "`(slope,)`. Where it holds several values, the build does not take it apart: let the right side return " *
-            "them side by side with its other values, and give each a name on the left",
+            "its values side by side, and give each a name on the left",
             :(@kernel first_of_a_part(x, rate, y) = begin
                 both() = begin
                     twice = 2x
@@ -5003,7 +5012,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     x = x + low + high
                 end
             end)),
-        "one name with a comma two levels down" => ("`(c,)` on the left of `a, (b, (c,)) = ...` is not built",
+        # A name in the place of `(c,)` would leave `(b, r)`, a part with several values: the words name the form
+        # with a name for each value alone.
+        "one name with a comma two levels down" => ("`(c,)` on the left of `a, (b, (c,)) = ...` is not built. In Julia " *
+            "it gives `c` the first entry of its part of the right side. It stands inside another part of the left " *
+            "side, and the build does not take a part with several values apart: let the right side return its " *
+            "values side by side, and give each a name on the left",
             :(@kernel first_two_levels_down(x, rate, y) = begin
                 go!() = begin
                     a, (b, (c,)) = curve(x, rate)
@@ -5366,9 +5380,11 @@ end
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
     end
     # The forms that the refusal of `a, = ...` names (`entry_forms`): 2 * 2.0 beside a dropped result, the quotient
-    # of 7 by 2 beside a dropped remainder, and the first entry of `v .+ 2.0` under a name of its own.
+    # of 7 by 2 beside a dropped remainder, and the first entry of `v .+ 2.0` under a name of its own, as a part of
+    # the results of a method and as what a line computes.
     @testset "the forms in place of one name with a comma: $name" for (name, expected) in (
-            (:of_a_call!, (; scale=4.0)), (:of_a_tuple!, (; half=3)), (:of_a_part!, (; scale=4.0, lead=3.0)))
+            (:of_a_call!, (; scale=4.0)), (:of_a_tuple!, (; half=3)), (:of_a_part!, (; scale=4.0, lead=3.0)),
+            (:of_an_array!, (; lead=3.0)))
         s = compile_state_transition(UpdateSyntax.entry_forms, name, (; k=7, half=0, scale=2.0, v=[1.0, 2.0], lead=0.0);
             outputs=keys(expected))
         @test values(run!(s)) == values(expected)

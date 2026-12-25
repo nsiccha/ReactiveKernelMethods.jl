@@ -786,29 +786,35 @@ function _first_entry_part(lhs)
 end
 # What to write in its place depends on what stands on the right, which only the build knows. The words name, for
 # each kind of right side, a form that the tests build, and none that stops for one of them: `a, _ = ...` stops for
-# an array and for values under names whose target has no shape, `a = r[1]` has no shape for one number, and one name
-# does not take the several results of an update.
+# an array and for values under names whose target has no shape, `a = r[1]` has no shape for one number, one name
+# does not take the several results of an update, and several names do not take a tuple under a name apart
+# (`a, b = r`, see below).
 function _refuse_first_entry(lhs)
     name = only(lhs.args)
     throw(ArgumentError("`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the " *
-        "right. What to write depends on the right side. Several values, as a tuple or a call with several results " *
-        "has them: a name for each other one, as in `$name, b = ...`, and in an update a `_` drops one, " *
-        "`$name, _ = ...`. An array: keep it under a name and read the entry, as in `r = ...` and `$name = r[1]`. " *
-        "Values under names: keep them under a name and read the first by its name, as in `r = ...` and " *
-        "`$name = r.low`. One number: `$name = ...` without the comma"))
+        "right. What to write depends on the right side. A call with several results: a name for each other one, as " *
+        "in `$name, b = ...`, and in an update a `_` drops one, `$name, _ = ...`. A tuple or an array under a name: " *
+        "read the entry, as in `$name = r[1]`. An array that the right side computes: keep it under a name first, as " *
+        "in `r = ...` and `$name = r[1]`. Values under names: keep them under a name and read the first by its name, " *
+        "as in `r = ...` and `$name = r.low`. One number: `$name = ...` without the comma"))
 end
 # `part` is `(b,)` in the left side `lhs`, as the text has it. The words name a form for a part that is an array and
 # for one that is one number. A part that holds several values is not taken apart by the build: what a function of
 # Julia returns together has a shape only where each of its parts is a number (`_joint_example`), and a tuple under a
 # name that several names take apart, `b, c = r`, stops in the first reading of a free update (`_source_copy` with
 # types alone) and is built by no test elsewhere. For such a part the words name the form with a name for each value.
+# A part that stands inside another part, as `(c,)` in `a, (b, (c,)) = ...`, is inside a part with several values,
+# and a name in its place would leave that one: the words name the same form alone.
 function _refuse_first_entry(part, lhs)
     name = only(part.args)
-    throw(ArgumentError("`$part` on the left of `$(join(lhs.args, ", ")) = ...` is not built. In Julia it gives " *
-        "`$name` the first entry of its part of the right side. Where that part is an array, give it a name of its " *
-        "own, `r` in the place of `$part`, and read the entry in a line of its own, `$name = r[1]`. Where it is one " *
-        "number, write `$name` in the place of `$part`. Where it holds several values, the build does not take it " *
-        "apart: let the right side return them side by side with its other values, and give each a name on the left"))
+    said = "`$part` on the left of `$(join(lhs.args, ", ")) = ...` is not built. In Julia it gives `$name` the first " *
+        "entry of its part of the right side. "
+    side_by_side = "let the right side return its values side by side, and give each a name on the left"
+    any(p -> p === part, lhs.args) || throw(ArgumentError(said * "It stands inside another part of the left side, " *
+        "and the build does not take a part with several values apart: $side_by_side"))
+    throw(ArgumentError(said * "Where that part is an array, give it a name of its own, `r` in the place of `$part`, " *
+        "and read the entry in a line of its own, `$name = r[1]`. Where it is one number, write `$name` in the place " *
+        "of `$part`. Where it holds several values, the build does not take it apart: $side_by_side"))
 end
 
 function _lower_assignment!(s, out, x)

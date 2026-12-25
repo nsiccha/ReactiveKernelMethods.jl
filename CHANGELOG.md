@@ -30,11 +30,13 @@ this file. An entry that breaks something a dependant relies on says
     `a = ...` without the comma.
   - **What to write depends on the right side,** and the refusal names a form
     for each kind. A test builds each of them.
-    - Several values, as a tuple or a call with several results has them: a
-      name for each other one, `a, b = f(x)`. In an update a `_` drops one,
-      `a, _ = f(x)`.
-    - An array: keep it under a name and read the entry, `r = f(x)` and
-      `a = r[1]`. `a, _ = v` stops for an array.
+    - A call with several results: a name for each other one,
+      `a, b = f(x)`. In an update a `_` drops one, `a, _ = f(x)`.
+    - A tuple or an array under a name: read the entry, `a = r[1]`. Several
+      names do not take a tuple under a name apart: `a, b = r` stops in a
+      free update and is not known to build elsewhere.
+    - An array that the right side computes: keep it under a name first,
+      `r = ...` and `a = r[1]`. `a, _ = v` stops for an array.
     - Values under names: keep them under a name and read the first by its
       name, `r = f(x)` and `a = r.low`.
     - One number: `a = f(x)` without the comma. `a = r[1]` has no shape for
@@ -45,7 +47,9 @@ this file. An entry that breaks something a dependant relies on says
     other, so by reading `b` took the second value whole, also beside a call
     of an update. The refusal names a form for a part that is an array, a
     name of its own in the place of `(b,)` and `b = r[1]`, and for one that
-    is a number, `b` in the place of `(b,)`.
+    is a number, `b` in the place of `(b,)`. For a part inside another
+    part, as `(c,)` in `a, (b, (c,)) = f(x)`, it names the form of the next
+    point alone.
   - **A part that itself holds several values is not taken apart by the
     build,** and the refusal says so: the right side returns its values side
     by side, and the left side has a name for each, `a, b, c = f(x)`.
