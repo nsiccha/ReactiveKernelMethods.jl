@@ -837,6 +837,19 @@ this file. An entry that breaks something a dependant relies on says
   from it, or a write into a field of it, moves the named tuple that the
   method returns, and a function that reads it whole after the write gets
   the written values.
+  - **A wrong result in 0.1.95, shown by a run of it: the caller got a
+    stream back that had not moved.** With `noise(r) = randn(r)`, called as
+    `x += noise(rng)`, each step gave the stream back as it was given,
+    `(key = 7, counter = 0)`. A caller that carried the stream from step to
+    step had the same number in each of three steps, and nothing said so.
+  - Within one step the draws were different ones:
+    `x = noise(rng) - 2 * noise(rng)` was number 0 of the stream minus twice
+    number 1, and the stream came back with `counter = 0` all the same.
+  - A state that names the stream in a draw of its own, `x += randn(rng)`,
+    gave it back moved, with numbers 0, 1 and 2 in three steps. A caller that
+    made a stream for each step had the first number of each.
+  - The run is of the interpreter and of compiled Julia, with ReactiveKernels
+    0.2.267, and both gave the same.
 - **Look at a method that draws and whose state names the stream in no draw
   of its own.** It is one of these:
   - a method without `!` draws from what it is told: `noise(r) = randn(r)`,
@@ -1282,7 +1295,11 @@ this file. An entry that breaks something a dependant relies on says
   ```
 
   - **Up to 0.1.95** the build took the first held state that answered,
-    without a word.
+    without a word. **A wrong result, shown by a run of 0.1.95:** `go!` of
+    this text gave 4.0 from `t = 3.0`, the update of `up`, where 6.0 is
+    right. With `twice` held before `up`, `run_it!(up)` gave 6.0, where 4.0
+    is right. Called by its name, `step!(twice)` gave 6.0 and `step!(up)`
+    gave 4.0. The interpreter and compiled Julia gave the same.
   - **The build refuses the call now,** and names both states in the order
     in which they are held. The same for a state that is handed to the
     update of another held state, and for one named with a dot,
@@ -1345,7 +1362,9 @@ this file. An entry that breaks something a dependant relies on says
   numbers: Julia's parser finds these forms in the repository only in the tests
   of this change. With `step!`, an update that writes `n`:
   - `update!(z, randn(rng); scale=randn(rng))`: the first draw went to `scale`,
-    and is the positional argument's now.
+    and is the positional argument's now. A run of 0.1.95 shows it: with
+    `z.x = a + 10scale` in the update, `x` was the second draw plus 10 times
+    the first, in the interpreter and in compiled Julia.
   - `update!(z, step!(a); scale=2n)` computed `2n` before the step, and does so
     after it now. `update!(z, 2n; scale=step!(a))` is the other way round.
   - In a call of a Julia function, `f(2n; k=step!(a))`,
@@ -1358,7 +1377,8 @@ this file. An entry that breaks something a dependant relies on says
     a field one dot deep, when it makes the call. With a `;`, as in
     `f(n; k=step!(a))`, 0.1.95 did so already.
   - `f!(z, u=randn(rng); v=randn(rng))`, called without both: the default of
-    `v` drew first, and that of `u` does now.
+    `v` drew first, and that of `u` does now. The same run shows it, for an
+    update that is told the stream before `u`.
   - To keep the old numbers, write the old order out:
     `scale = randn(rng); update!(z, randn(rng); scale)`.
 - **Breaking: the default of an argument before the `;` does not read the
