@@ -20,10 +20,15 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1088 texts under `@kernel` in this repository, with
-1223 methods of states and 202 free updates. Outside the tests these are
+Julia's parser finds 1086 texts under `@kernel` in this repository, with
+1221 methods of states and 201 free updates. Outside the tests these are
 274 texts with 165 methods and 52 free updates, and none of them is
-refused:
+refused. Counted is each definition under `@kernel` in a `.jl` file and in
+a Julia block of a `.md` file, also one that a test quotes, and none under
+`ReactiveKernels.@kernel` or in this changelog, whose blocks show the texts
+that it speaks of. A method of a state is a definition in the body of such
+a text, and a free update is a text without one whose name ends in `!`.
+Of the texts outside the tests:
 
 - No method of a state there assigns the name of one of its arguments.
 - One assigns a named tuple to an input of its state, `_field_sweep` of the
@@ -61,13 +66,14 @@ The points, each with the point of 0.1.96 that it answers:
   when the method is built.** This is the first of the "two more such
   texts" of 0.1.96. Told a named tuple whose `n` is fixed by `constants`,
   `r = (; mu=0.0, n=4)` is refused, and so is a value of the run in `n`:
-  "`r = ...` in `fix_again!` gives a field that is fixed when the method is
-  built to `r`, an argument that was told a named tuple with the fields
-  (:mu, :n). The caller's value would stay as it is."
+  "`r = ...` in `fix_again!` gives `r` a named tuple that differs in `n` in
+  what is fixed when the method is built. `r` is an argument that was told
+  a named tuple with the fields (:mu, :n), and the caller's value would
+  stay as it is."
   - What 0.1.96 gave: `r` was a named tuple of the update's own from the
     assignment on, and the caller's stayed as it was.
-  - What to change: assign the fields that change, or give the new value a
-    name of its own.
+  - What to change: keep the field that is fixed, as in
+    `r = (; r..., mu=0.0)`, or give the new value a name of its own.
 - **Breaking: a state that another state holds gives no other fields to the
   name of an input that it was given.** This is the second of the "two more
   such texts" of 0.1.96. With `m = shrinks_mean(stats)` and `a = (; mu=0.0)`
@@ -82,10 +88,16 @@ The points, each with the point of 0.1.96 that it answers:
     record, the fields that the new value has were written and the others
     left; this is by reading the source, and no run of 0.1.96 is recorded
     for it.
+  - The same fields with another value in one that is fixed when the method
+    is built are refused in the words of the point above, with "an input
+    that the state was given as" in them. By reading the source, 0.1.96
+    refused this text too, in the words "holds a record with fields fixed
+    when the method is built".
   - **Where an equation of the holder makes the named tuple and `hints`
     does not say its fields, the assignment is refused whatever fields the
     new value has:** "The build does not know that the value there is a
-    named tuple with these fields". 0.1.96 built such a text, and the name
+    named tuple with these fields", and the words name the holder's
+    quantity to give `hints` for. 0.1.96 built such a text, and the name
     was a named tuple of the held state's own from the assignment on: the
     holder's stayed as it was, also with the same fields. With `hints` for
     the holder's name, as in `hints=(; stats=(; mu=0.0, n=0.0))`, the same

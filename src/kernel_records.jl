@@ -266,14 +266,24 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
     isnothing(T) && return dest
     shared(n) = haskey(s.arguments, n) ? !_own_name(s, n) : isdefined(s.groups, n)
     !(target isa _Name) || dest in ctx.entries || shared(target.name) || return dest
-    same = issetequal(fieldnames(T), fieldnames(typeof(value)))
-    if same
+    fixed = Symbol[]
+    if issetequal(fieldnames(T), fieldnames(typeof(value)))
         record = _parts!(ctx, dest)
         # What the build fixed of a field is no value that a quantity takes.
-        _differs_built(record, value) || return record
+        fixed = _fixed_apart(record, value)
+        isempty(fixed) && return record
     end
     target isa _Name && _told_name(s, target.name) && dest ∉ ctx.entries || return dest
-    throw(ArgumentError(_other_record_said(s, target.name, true, fieldnames(T), value, same)))
+    throw(ArgumentError(_other_record_said(s, target.name, true, fieldnames(T), value, fixed, nothing)))
+end
+# The fields in which the records `a` and `b` differ in what the build fixed (`_differs_built`).
+Base.@nospecializeinfer function _fixed_apart(@nospecialize(a), @nospecialize(b))
+    found = Symbol[]
+    a isa NamedTuple && b isa NamedTuple || return found
+    for n in _julia_names(fieldnames(typeof(a)))
+        isdefined(b, n) && _differs_built(getfield(a, n), getfield(b, n)) && push!(found, n)
+    end
+    found
 end
 
 # Whether the update that is being built holds `name` under a name of its own: a name that it assigns and that is no
@@ -289,14 +299,16 @@ _told_name(s, name::Symbol) = name in s.source.build.frame.told && !_own_name(s,
 # Whether `name` is an input that the state of this scope was given by the state that holds it. In a held state
 # `groups` is that state's record (`_kernel_instance!`), which has the holder's value under the name of an input that
 # was given, and a quantity of the state's own under every other name. An argument of the update, a record of the
-# state's own and a state that it holds in turn are none.
+# state's own and a state that it holds in turn are none. The held state of this scope is the one whose table of
+# records this is: the table is made once for each held state, and every scope below it passes it on. Two held states
+# can have the same record, as where the second is given the value that the first has as its own.
 Base.@nospecializeinfer function _given_name(s, name::Symbol)
     (haskey(s.arguments, name) || haskey(s.records, name) || haskey(s.members, name)) && return false
     isdefined(s.groups, name) || return false
     slots = _record_slots(getfield(s.groups, name))
     for held in s.source.build.held_states
         member = last(held)
-        member.scope.groups === s.groups || continue
+        member.scope.records === s.records || continue
         for slot in slots
             slot in member.own && return false
         end
@@ -307,19 +319,32 @@ end
 
 # What is said where `name = ...` gives the record `value` to a name that stands for a named tuple of someone else: an
 # argument that the call gave (`told`), or an input that the state was given by the state that holds it. `fields` are
-# the fields of that named tuple, or `nothing` where the build does not know them. `same` says that `value` has these
-# fields, and differs in one that is fixed when the method is built.
+# the fields of that named tuple, or `nothing` where the build does not know them, and `known` is then the quantity that
+# holds it, for which `hints` can say them. `fixed` are the fields in which `value`, with the same fields, differs in
+# what is fixed when the method is built (`_fixed_apart`).
 Base.@nospecializeinfer function _other_record_said(s, name::Symbol, told::Bool, @nospecialize(fields), @nospecialize(value),
-        same::Bool)
+        fixed::Vector{Symbol}, known::Union{Nothing,Symbol})
     update = _kernel_update(s)
     said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
-    gives = same ? "a field that is fixed when the method is built" :
-        "a named tuple with the fields $(fieldnames(typeof(value)))"
-    isnothing(fields) && return "$said gives $gives to `$name`, an input that the state was given. The build does not " *
-        "know that the value there is a named tuple with these fields, so `$name` would stand for a named tuple of the " *
-        "state's own, and the value that it was given would stay as it is. Say which fields that value has with `hints`, " *
-        "or give the new value a name of its own"
+    gives = "a named tuple with the fields $(fieldnames(typeof(value)))"
+    if isnothing(fields)
+        # A name of the build's own, as that of a value which a call made, is none that `hints` takes.
+        hint = !isnothing(known) && Base.isidentifier(known) ?
+            "Say which fields `$known` has with `hints`, as in `hints=(; $known=(; field=0.0))`" :
+            "Say which fields that value has with `hints`"
+        return "$said gives $gives to `$name`, an input that the state was given. The build does not know that the " *
+            "value there is a named tuple with these fields, so `$name` would stand for a named tuple of the state's " *
+            "own, and the value that it was given would stay as it is. $hint, or give the new value a name of its own"
+    end
     whose = told ? "an argument that was told" : "an input that the state was given as"
+    if !isempty(fixed)
+        which = join(("`$f`" for f in fixed), ", ")
+        stays = told ? "the caller's value" : "the value that it was given"
+        return "$said gives `$name` a named tuple that differs in $which in what is fixed when the method is built. " *
+            "`$name` is $whose a named tuple with the fields $fields, and $stays would stay as it is. A field that is " *
+            "fixed when the method is built takes no other value: keep the field, as in " *
+            "`$name = (; $name..., field=value)`, or give the new value a name of its own"
+    end
     stays = told ? "The caller's value" : "The value that it was given"
     "$said gives $gives to `$name`, $whose a named tuple with the fields $fields. $stays would stay as it is. Assign " *
         "the fields that change, as in `$name.field = value`, or give the new value a name of its own"
@@ -339,17 +364,21 @@ Base.@nospecializeinfer function _check_other_record(s, name::Symbol, @nospecial
         # A state that another state holds is no named tuple: what it takes is asked field by field (`_kernel_copy_asked`).
         isnothing(_kernel_held(s, dest)) || return
         fields = fieldnames(typeof(dest))
-        same = issetequal(fields, fieldnames(typeof(value)))
-        # An input that was given and differs in a fixed field is refused below, in the words for a record of the state.
-        same && !(told && _differs_built(dest, value)) && return
-        throw(ArgumentError(_other_record_said(s, name, told, fields, value, same)))
+        fixed = Symbol[]
+        if issetequal(fields, fieldnames(typeof(value)))
+            fixed = _fixed_apart(dest, value)
+            isempty(fixed) && return
+        end
+        throw(ArgumentError(_other_record_said(s, name, told, fields, value, fixed, nothing)))
     end
     # An input that was given, held as one value: its name would come to stand for a record of the state's own.
     (told || !(dest isa Symbol) || dest === :self) && return
     T = _whole_type(s.source, dest)
-    fields = isnothing(T) ? nothing : fieldnames(T)
-    throw(ArgumentError(_other_record_said(s, name, false, fields, value,
-        !isnothing(T) && issetequal(fields, fieldnames(typeof(value))))))
+    isnothing(T) && throw(ArgumentError(_other_record_said(s, name, false, nothing, value, Symbol[], dest)))
+    fields = fieldnames(T)
+    # With the same fields the name is one value still only where the two differ in what is fixed (`_kernel_taking`).
+    fixed = issetequal(fields, fieldnames(typeof(value))) ? _fixed_apart(_parts!(s.source, dest), value) : Symbol[]
+    throw(ArgumentError(_other_record_said(s, name, false, fields, value, fixed, nothing)))
 end
 
 # Assign records and ordinary values together, from the values held before.
