@@ -319,7 +319,6 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
         if transition < 1
             throw(ArgumentError("transition must be positive"))
         end
-        $(_tree_depth_check())
         if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != dimension
             throw(DimensionMismatch("tree must match max_depth and position"))
         end

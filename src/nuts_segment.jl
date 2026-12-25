@@ -965,7 +965,9 @@ The portable entry [`nuts_step_size_search_cpp_source`](@ref) emits, as a
 one result, `result`, is a named tuple of
 [`nuts_step_size_search_outputs`](@ref) in that order. The transition's
 workspace is created inside the call. Shape and argument errors throw natively
-and are status 1 when emitted. `prototypes` are
+and are status 1 when emitted. The kernel does not check that the columns of
+`metric_directions` are orthonormal: the method that binds it has to give such
+columns. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only. See
 [`nuts_segment_kernel`](@ref) for binding one. The kernel emits the target, so
 the target must be closed (an RK graph); a native target runs through the

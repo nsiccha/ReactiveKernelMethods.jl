@@ -2763,8 +2763,7 @@ the write, and `var` is gone without a word. The same for a spread, as in
   which a segment that adapts gave on to its step size. The warm-ups and the
   entry of one leaf refused it already, and DynamicHMC does.
   - The refusal names the range, `max_depth must be in 1:62`, also for a limit
-    that is too large. `bind_nuts` and the emitted entry of one leaf had no
-    upper limit of their own.
+    that is too large. `bind_nuts` had no upper limit of its own.
   - What to change: a depth limit of at least 1. A chain that is not to move
     needs no transition.
   - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
