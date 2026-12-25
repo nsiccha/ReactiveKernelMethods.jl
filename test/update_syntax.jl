@@ -511,6 +511,20 @@ end
     from_integer!() = begin
         total = sum(v[k] for k in eachindex(v); init=0)
     end
+    # The forms that the refusal of the sum above advises: a number as it is written, and the zero of a number.
+    from_double!() = begin
+        total = sum(v[k] for k in eachindex(v); init=0.0)
+    end
+    from_single!() = begin
+        total = sum(v[k] for k in eachindex(v); init=0.0f0)
+    end
+    from_number!() = begin
+        total = sum(v[k] for k in eachindex(v); init=zero(total))
+    end
+    # The name of a type is no value of the run.
+    from_type!() = begin
+        total = sum(v[k] * k for k in eachindex(v); init=zero(Float64))
+    end
     # A function of `bindings` is called by the build, which a term is not.
     through_function!() = begin
         total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
@@ -7639,8 +7653,23 @@ end))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
-    @test_throws "the sum over a generator starts from an `init` of type Int64 and has the type Float64 where its range is not empty; " *
-        "give `init` that type, as in `init=zero(Float64)`" owned(S.summed, :from_integer!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
+    # Every form that the words name is built. A type without a number that is written so gets the second form alone.
+    @testset "a sum of $T that starts from an integer" for (T, forms, updates) in (
+            (Float64, "`init=0.0` does, and `init=zero(x)`", (:from_double!, :from_number!)),
+            (Float32, "`init=0.0f0` does, and `init=zero(x)`", (:from_single!, :from_number!)),
+            (Float16, "`init=zero(x)` does", ()))
+        terms = (; total=T(7), A=X, v=T[1, 2])
+        @test_throws "the sum over a generator starts from an `init` of type Int64 and has the type $T where its range is not " *
+            "empty; give `init` that type, as $forms for a number `x` of that type" owned(S.summed, :from_integer!, terms, (:total,))
+        for update in updates
+            s = owned(S.summed, update, terms, (:total,))
+            @test only(values(run!(s))) === T(3)
+            @test only(values(transition!(prepare_julia(s)))) === T(3)
+        end
+    end
+    # An equation reads the name of a type as a value of the run, which nothing gives. The words call it a type.
+    @test_throws r"^ArgumentError: `Float64` is the name of a type, and `total = sum\(.*zero\(Float64\)\)` reads it as a value" owned(
+        S.summed, :from_type!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
     @test_throws "write the bound call to curve as a direct field equation or inside an if statement" compile_state_transition(
         S.summed, :through_function!, (; total=0.0, A=X, v=[1.0, 2.0]); outputs=(:total,), bindings=(; curve=x -> 2x))
     # One value per index: three values do not go to two entries.
@@ -9822,6 +9851,19 @@ end
         "build knows no shape for the result of `half = widened(ends, scale)`. In an update, an earlier line can start the " *
         "name from a value whose shape is known, as `half = zero(x)` does. Where the function that builds the method takes " *
         "`hints`, an example of the value does it too: `hints=(; half=value)`"
+    # The name of a type that an equation reads as a value: the words say so, and advise no line that assigns the name.
+    # The type is one of the text's module, whatever the build's own module has under the name.
+    zeroed = R._MathLayout([:Float64], Any[:(zero(Float64))], @__MODULE__)
+    typed = R._LayoutRule((:Float64,), (:half,), zeroed)
+    @test words(() -> R._refuse_absent(ctx, [typed], [1], [:half, :Float64])) == "`Float64` is the name of a type, and " *
+        "`half = zero(Float64)` reads it as a value. An equation reads every name in it as a value of the run, beside those " *
+        "of the functions that it calls, and nothing gives a value to the name of a type. Write the number itself, as `0.0` " *
+        "for `zero(Float64)`, or make it from a value that has the type, as `zero(x)` does for a number `x`"
+    nowhere = R._LayoutRule((:Float64,), (:half,), R._MathLayout([:Float64], Any[:(zero(Float64))], Module(:Bare, false, false)))
+    @test startswith(words(() -> R._refuse_absent(ctx, [nowhere], [1], [:Float64])), "cannot infer sampler layout for Float64: ")
+    # A name that another line gives is a value of the text, also where the module has a type under it.
+    @test startswith(words(() -> R._refuse_absent(ctx, [typed, rule(:Float64)], [1, 0], [:half, :Float64])), "cannot infer " *
+        "sampler layout for half, Float64: the build knows no shape for the result of `Float64 = widened(ends, scale)`")
     @test !any(occursin('#', words(f)) for f in (() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept)]),
         () -> R._refuse_absent(ctx, [rule(slot(:kept))], [0], absent)))
     # The other refusals that name a quantity ask the same. One of them, of a value whose field the method writes:
