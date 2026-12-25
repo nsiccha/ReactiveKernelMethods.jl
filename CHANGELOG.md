@@ -220,8 +220,9 @@ this file. An entry that breaks something a dependant relies on says
   `any(a -> a === u, w)`. The JAX target refuses `===` of values that depend
   on data, in its own words. Write `==` there.
 - Two forms are built whatever the sides are. One name compared with itself,
-  `w === w`, is true. And no value of a run is `nothing`, `missing` or a
-  `Symbol`, so `===` with one of these that the text writes is false.
+  `w === w`, is true. And `===` with a `nothing`, `missing` or `Symbol` that
+  the text writes asks nothing of the other side: it is false for a number,
+  an array or a record, and true for an input that is given as `nothing`.
 - **Breaking: every other `===` and `!==` is refused where the method is
   built.** Julia asks of two arrays or two records whether they are one
   object, and a kernel text has no answer to that, since every value is a

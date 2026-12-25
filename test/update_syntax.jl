@@ -1679,6 +1679,22 @@ const IDENTICAL = quote
     other_integer_type!() = begin
         a = length(x) === 0x02 ? a + 100 : a + 1
     end
+    # The answer as the value of a name. That decides no branch of the build.
+    is_left_out(v, shift=nothing) = begin
+        gone = shift === nothing
+        r = gone ? v + 1 : v + 10
+        return r
+    end
+    absent_named!() = begin
+        gone = part === nothing
+        a = gone ? a + 1 : a + 10
+    end
+    left_out_named!() = begin
+        a = is_left_out(b)
+    end
+    given_named!() = begin
+        a = is_left_out(b, a)
+    end
 end
 @eval @kernel identical(a, b, x, part) = begin
     $(IDENTICAL.args...)
@@ -1686,7 +1702,7 @@ end
 @eval function julia_identical(update, a, b, x, part; family, flag, rounds)
     $(IDENTICAL.args...)
     updates = (; symbol!, other_symbol!, bool_identical!, bool_equal!, integer!, other_integer!, absent!, present!,
-        nothing_first!, left_out!, given!, size!, other_integer_type!)
+        nothing_first!, left_out!, given!, size!, other_integer_type!, absent_named!, left_out_named!, given_named!)
     updates[update]()
     (a,)
 end
@@ -4607,6 +4623,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test julia_compared(update) == value
         @test both_values(compared(update; more...)) == (value, value)
     end
+    # `x === nothing` as the value of a name. An input that is given as `nothing` is one of the run's values, and the
+    # answer there is true. What the build alone knows to be `nothing`, as an argument that the call leaves out, has no
+    # value in the run: the text is refused, and never gives false.
+    asks_nothing(update, absent=nothing) = compile_state_transition(S.identical, update, (; identical_inputs..., part=absent);
+        outputs=(:a,), constants=identical_constants, hints=(; gone=false))
+    julia_asks_nothing(update, absent=nothing) = S.julia_identical(update, identical_inputs.a, identical_inputs.b,
+        identical_inputs.x, absent; identical_constants...)
+    for (update, absent, value) in ((:absent_named!, nothing, 2.0), (:absent_named!, 4.0, 11.0), (:given_named!, nothing, 15.0))
+        @test julia_asks_nothing(update, absent) == (value,)
+        @test both_values(asks_nothing(update, absent)) == (value, value)
+    end
+    @test julia_asks_nothing(:left_out_named!) == (6.0,)
+    @test_throws "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`" asks_nothing(:left_out_named!)
     one_object(text, what) = "`$text` asks whether $what are one object, and a kernel text has no answer to that"
     @testset "compared_$(chop(string(update)))" for (update, value, words, advised) in (
             (:of_method_array!, 2.0, one_object("doubled(w) === y", "two arrays"), "as in `doubled(w) == y`"),

@@ -533,9 +533,11 @@ end
 
 # The code that asks the build about every `a === b` in `rhs`, in front of the equation that holds it.
 #
-# Two kinds are not asked. No value of the run is `nothing`, `missing` or a `Symbol`, so a comparison with one that the
-# text writes is false whatever the other side is. And one name is one object in Julia and one value here, so
-# `w === w` holds in both.
+# Two kinds are not asked. A comparison with `nothing`, `missing` or a `Symbol` that the text writes has Julia's value
+# for every value of the run: false for a number, an array or a record, and true for an input that is given as that
+# very thing. What the build alone knows to be `nothing` or a `Symbol` is no value of the run, and an equation that
+# reads it is refused (`_built_quantity`). And one name is one object in Julia and one value here, so `w === w` holds
+# in both.
 function _kr_identities(rhs, env, caller)
     asked = Any[]
     for (written, around) in _identities!(Any[], rhs, caller)
