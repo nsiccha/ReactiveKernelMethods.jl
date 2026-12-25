@@ -2718,6 +2718,170 @@ end
         add!(gate)
     end
 end
+# A copy between two named tuples of values takes the same fields, by each of its three names and in each direction.
+# No method of this state hands `stats` on by its name, writes a field of it or assigns it a named tuple, so the build
+# holds `stats` as one value.
+@kernel copies_part(stats, out) = begin
+    fewer!() = begin
+        part = (; mu=0.0)
+        copy!(stats, part)
+        out = stats.mu + stats.n
+    end
+    fewer_by_value!() = begin
+        part = (; mu=0.0)
+        copy!!(stats, part)
+        out = stats.mu + stats.n
+    end
+    fewer_to!() = begin
+        part = (; mu=0.0)
+        copyto!(stats, part)
+        out = stats.mu + stats.n
+    end
+    more!() = begin
+        part = (; mu=0.0)
+        copy!(part, stats)
+        out = part.mu
+    end
+end
+# The same where the build holds `stats` as a record: `by_fields!` writes a field of it. `by_fields!` and
+# `by_fields_back!` are what the refusals advise, and `whole!` copies between two named tuples with the same fields.
+@kernel copies_part_record(stats, out) = begin
+    fewer!() = begin
+        part = (; mu=0.0)
+        copy!(stats, part)
+        out = stats.mu + stats.n
+    end
+    fewer_by_value!() = begin
+        part = (; mu=0.0)
+        copy!!(stats, part)
+        out = stats.mu + stats.n
+    end
+    fewer_to!() = begin
+        part = (; mu=0.0)
+        copyto!(stats, part)
+        out = stats.mu + stats.n
+    end
+    more!() = begin
+        part = (; mu=0.0)
+        copy!(part, stats)
+        out = part.mu
+    end
+    by_fields!() = begin
+        part = (; mu=0.0)
+        stats.mu = part.mu
+        out = stats.mu + stats.n
+    end
+    by_fields_back!() = begin
+        part = (; mu=0.0)
+        part.mu = stats.mu
+        out = part.mu
+    end
+    whole!() = begin
+        other = (; mu=0.0, n=5.0)
+        copy!(stats, other)
+        out = stats.mu + stats.n
+    end
+end
+# A name that holds a named tuple of the update's own takes one with the same fields, and no other. `new_name!` is
+# what the refusal advises.
+@kernel renames_tuple(x, out) = begin
+    fewer_again!() = begin
+        kept = (; a=1.0, b=2.0)
+        kept = (; a=x)
+        out = kept.a
+    end
+    more_again!() = begin
+        slim = (; a=1.0)
+        slim = (; a=x, b=2.0)
+        out = slim.a
+    end
+    from_name!() = begin
+        wide = (; a=1.0, b=2.0)
+        other = (; a=x)
+        wide = other
+        out = wide.a
+    end
+    new_name!() = begin
+        old = (; a=1.0, b=2.0)
+        fresh = (; a=x)
+        out = fresh.a + old.b
+    end
+    same_again!() = begin
+        both = (; a=1.0, b=2.0)
+        both = (; a=x, b=both.b)
+        out = both.a + both.b
+    end
+end
+# An assignment between a state and a value with other fields. `switched` has `a` and `enabled`, and `ruled_by` has
+# `cfg` beside them. `enabled` is `true` in both states, as in `holds_both_ways`.
+@kernel assigns_states(a, b) = begin
+    gate = switched(; a, enabled=fast)
+    ruled = ruled_by(; a=b, cfg=rule)
+    fewer!() = begin
+        gate = ruled
+        add!(gate)
+    end
+    more!() = begin
+        ruled = gate
+        add!(ruled)
+    end
+    onto_values!() = begin
+        lone = (; a=0.0)
+        lone = gate
+        b = lone.a
+    end
+    from_values!() = begin
+        lone = (; a=5.0)
+        gate = lone
+        add!(gate)
+    end
+end
+# A state with an equation: `twice` follows `x`, and `scale` is another input.
+@kernel doubles_scaled(x, scale) = begin
+    twice = 2 * scale * x
+end
+# A copy between a state and a named tuple with fewer fields takes the fields that both have.
+@kernel holds_scaled(a, k, out) = begin
+    d = doubles_scaled(; x=a, scale=k)
+    # What an equation of the state gives follows the copy.
+    follows!() = begin
+        before = d.twice
+        part = (; x=5.0)
+        copy!(d, part)
+        out = d.twice - before
+    end
+    # Another input of the state keeps its value.
+    keeps!() = begin
+        part = (; x=5.0)
+        copy!(d, part)
+        out = d.scale
+    end
+    # A field that the target lacks is not copied.
+    takes_less!() = begin
+        small = (; x=0.0)
+        copy!(small, d)
+        out = small.x
+    end
+    lacks!() = begin
+        small = (; x=0.0)
+        copy!(small, d)
+        out = small.scale
+    end
+    # Neither has all fields of the other.
+    apart!() = begin
+        wide = (; x=5.0, extra=7.0)
+        copy!(d, wide)
+        out = d.twice
+    end
+    # A named tuple that an update makes with `(; ...)` is a record of values, also where it holds everything that an
+    # equation of the state reads.
+    made!() = begin
+        full = (; d.x, d.scale, d.twice)
+        part = (; x=5.0)
+        copy!(full, part)
+        out = full.twice
+    end
+end
 # Two records, each with a field from a table of `constants`. An entry of a bank has the value of the declaration there.
 @kernel holds_two_tables(a, b) = begin
     go!() = begin
@@ -4772,6 +4936,82 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "a field that a copy leaves out is not read: $update" for (update, outputs, field) in (
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
+    end
+    # Between two named tuples of which neither is a state, a copy takes the same fields: with fewer, a field of the
+    # target would keep its value without a word, and with more, a field of the source would be left out. None of
+    # these tests was run where it was written. By reading its source, 0.1.96 builds each of the texts that are refused
+    # here, and copies the fields that both have.
+    part_inputs = (; stats=(; mu=1.0, n=3.0), out=0.0)
+    @testset "a copy between two named tuples takes the same fields: $update, held as $held" for
+            (held, state) in (("one value", S.copies_part), ("a record", S.copies_part_record)),
+            (update, call) in ((:fewer!, "copy!"), (:fewer_by_value!, "copy!!"), (:fewer_to!, "copyto!"))
+        @test_throws "`$call(stats, part)` in `$update` copies between two named tuples that do not have the same " *
+            "fields: `stats` has the fields (:mu, :n) and `part` has (:mu,). The copy would leave (:n,) of `stats` as " *
+            "it is. Assign the fields that are meant one by one, as in `stats.mu = part.mu`" owned(state, update,
+            part_inputs, (:out, :stats))
+    end
+    @testset "a copy between two named tuples takes the same fields: more!, held as $held" for
+            (held, state) in (("one value", S.copies_part), ("a record", S.copies_part_record))
+        @test_throws "`copy!(part, stats)` in `more!` copies between two named tuples that do not have the same " *
+            "fields: `part` has the fields (:mu,) and `stats` has (:mu, :n). The copy would not take (:n,) of `stats`. " *
+            "Assign the fields that are meant one by one, as in `part.mu = stats.mu`" owned(state, :more!, part_inputs,
+            (:out, :stats))
+    end
+    # What the two refusals advise, and a copy between two named tuples with the same fields.
+    @testset "the fields one by one, and a copy of the same fields: $update" for (update, expected) in (
+            (:by_fields!, (3.0, (; mu=0.0, n=3.0))), (:by_fields_back!, (1.0, (; mu=1.0, n=3.0))),
+            (:whole!, (5.0, (; mu=0.0, n=5.0))))
+        s = owned(S.copies_part_record, update, part_inputs, (:out, :stats))
+        @test values(run!(s)) == expected
+        @test values(transition!(prepare_julia(s))) == expected
+    end
+    # A name that holds a named tuple of the update's own takes another one with the same fields only. Julia lets the
+    # name stand for the new one. By reading its source, 0.1.96 builds each of the three texts and writes the fields
+    # that both have: after `fewer_again!`, `kept.b` would read 2.0.
+    renamed(update) = owned(S.renames_tuple, update, (; x=3.0, out=0.0), (:out,))
+    @testset "a name that holds a named tuple takes the same fields: $update" for (update, line, name, given, held) in (
+            (:fewer_again!, "kept = ...", "kept", "(:a,)", "(:a, :b)"), (:more_again!, "slim = ...", "slim", "(:a, :b)", "(:a,)"),
+            (:from_name!, "wide = other", "wide", "(:a,)", "(:a, :b)"))
+        @test_throws "`$line` in `$update` gives `$name` a named tuple with the fields $given, and `$name` holds a " *
+            "named tuple with the fields $held. A name that holds a named tuple takes another one with the same " *
+            "fields only. Give the new named tuple a name of its own" renamed(update)
+    end
+    @testset "a name of its own for the new named tuple, and the same fields again: $update" for update in
+            (:new_name!, :same_again!)
+        s = renamed(update)
+        @test values(run!(s)) == (5.0,)
+        @test values(transition!(prepare_julia(s))) == (5.0,)
+    end
+    # An assignment gives a name the whole of the other value, so one between a state and a value with other fields
+    # is refused, in words that advise the copy. By reading its source, 0.1.96 builds each as the copy of the fields
+    # that both have. The copies that the words advise are built by `held_copy_fixed_onto_constant`,
+    # `held_copy_constant_onto_fixed` and the tests of `holds_scaled` below.
+    @testset "an assignment between a state and a value with other fields: $update" for (update, to, from) in (
+            (:fewer!, "gate", "ruled"), (:more!, "ruled", "gate"), (:onto_values!, "lone", "gate"),
+            (:from_values!, "gate", "lone"))
+        build() = compile_state_transition(S.assigns_states, update, (; a=1.0, b=2.0); outputs=(:a, :b),
+            constants=(; fast=true, rule=(; on=true)))
+        @test_throws "`$to = $from` in `$update` is between a state and a value with other fields: `$to` has" build()
+        @test_throws "An assignment gives a name the whole of the other value. To copy the fields that both have, " *
+            "write `copy!($to, $from)`" build()
+    end
+    # Where one side of a copy is a state, the copy takes the fields that both have. What an equation of the target
+    # gives follows the copy: `twice` is 6.0 before it and 30.0 after. Another input of the target keeps its value.
+    # A field that the target lacks is not copied, so the target has no such field after it.
+    scaled(update, outputs) = owned(S.holds_scaled, update, (; a=1.0, k=3.0, out=0.0), outputs)
+    @testset "a copy between a state and a named tuple with fewer fields: $update" for (update, outputs, expected) in (
+            (:follows!, (:out, :a), (24.0, 5.0)), (:keeps!, (:out, :a, :k), (3.0, 5.0, 3.0)),
+            (:takes_less!, (:out, :a), (1.0, 1.0)))
+        s = scaled(update, outputs)
+        @test values(run!(s)) == expected
+        @test values(transition!(prepare_julia(s))) == expected
+    end
+    @testset "a copy between a state and a named tuple: what stays refused" begin
+        @test_throws "no reactive field scale" scaled(:lacks!, (:out,))
+        @test_throws "incompatible reactive fields" scaled(:apart!, (:out,))
+        # `full` holds everything that the equation of `twice` reads, and an update made it: a record of values.
+        @test_throws "`copy!(full, part)` in `made!` copies between two named tuples that do not have the same " *
+            "fields: `full` has the fields (:x, :scale, :twice) and `part` has (:x,)" scaled(:made!, (:out,))
     end
     # `out`, `size_of` or `F` would be that of the factor before the write. The same for `by_property!`: `L` is no field,
     # and it is computed from the whole. `copied!` reads nothing from its copy of the whole state: the copy counts as a
