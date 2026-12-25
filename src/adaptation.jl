@@ -84,9 +84,10 @@ _dual_averaging_fields(::Type{T}) where {T} =
 #
 #   - `inputs`: the chain gives the target acceptance rate as `target`.
 #   - `offered`: a header may also name `epoch_transitions`, the number of
-#     transitions done in the window so far (0 in the first `fit!` of a window;
-#     in the `restart!` that closes a window, still that window's count), and
-#     `restarts`, the number of windows closed, the closing one included.
+#     transitions since the chain last restarted (1 in the first `fit!` after a
+#     restart; in the `restart!` itself still the count before it), and
+#     `restarts`, the number of restarts, with the one under way. A window that
+#     closes without a restart changes neither (`finish_window!`, warmuphmc.jl).
 #   - `updates`: `restart!(step_size)` starts the rule again from a step size,
 #     and `fit!(acceptance)` tells it the acceptance rate of one transition. An
 #     update writes the rule's own values and not what it is told. A rule may
@@ -124,11 +125,26 @@ const _STEP_SIZE_RULE = (; inputs=(:target,), offered=(:epoch_transitions, :rest
     end
 end
 
+# One coordinate of `count` values from their sum and their sum of squares,
+# both taken less a shift: the mean, and the corrected standard deviation, which
+# is NaN below two values.
+@traceable _sums_mean(count, shift, total) = shift + total / oftype(total, count)
+@traceable function _sums_sd(count, total, squares)
+    k = oftype(total, count)
+    variance = (squares - total * total / k) / (k - 1)
+    ifelse(count > 1, sqrt(max(variance, zero(total))), oftype(total, NaN))
+end
+
 # The other running moments of the warm-ups: the sum of the values a recorder
 # holds and of their squares, coordinate by coordinate. Unlike Welford's, these
 # can give a value back. Both sums are of the values less `shift`, the first
 # value taken, so that they do not cancel when every value is far from zero.
-@kernel shifted_sums(shift, total, squares) = begin
+# `count` is how many values the sums hold. Whoever holds the sums counts them,
+# because a recorder that gives values back counts in its own way.
+@kernel shifted_sums(shift, total, squares; count) = begin
+    mean = _sums_mean.(count, shift, total)
+    sd = _sums_sd.(count, total, squares)
+
     start!(x) = begin
         shift = x
     end
@@ -173,13 +189,43 @@ end
     end
 end
 
+# The scale rule of the diagonal metric, for one coordinate of a window of
+# positions and gradients: sqrt(sd(position) / sd(gradient)). In a Gaussian
+# with standard deviation `s` the positions spread by `s` and the gradients by
+# `1 / s`, so the rule gives `s`. `_is_scale` says whether an estimate is a
+# scale: finite and not below the smallest normal number. A window of fewer
+# than two points, a spread of zero and a spread that is not finite all fail it.
+@traceable _spread_scale(position_sd, gradient_sd) = sqrt(max(position_sd / gradient_sd, zero(position_sd)))
+@traceable _is_scale(estimate) = isfinite(estimate) & (estimate >= floatmin(typeof(estimate)))
+
+# The rule as a warm-up holds it, on the spreads of two `shifted_sums`:
+#
+#     q = shifted_sums(; count=n)
+#     g = shifted_sums(; count=n)
+#     fit = diagonal_scale(q.sd, g.sd, scales)
+#
+# `fit.scale` is the new scale of every coordinate, and `fit.skipped` says
+# which coordinates the window did not determine. A skipped coordinate keeps
+# its `previous` scale, so the result is never zero, NaN or an exception. The
+# spreads are in whatever frame their values were added in.
+@kernel diagonal_scale(position_sd, gradient_sd, previous) = begin
+    estimate = _spread_scale.(position_sd, gradient_sd)
+    skipped = .!_is_scale.(estimate)
+    scale = ifelse.(skipped, previous, estimate)
+end
+# The same from positions alone: the scale is sd(position).
+@kernel position_scale(position_sd, previous) = begin
+    skipped = .!_is_scale.(position_sd)
+    scale = ifelse.(skipped, previous, position_sd)
+end
+
 # The scale of one coordinate from a window of positions and gradients, as
 # WarmupHMC's `update_loss!(::Diagonal, …)` computes it (`src/MatrixExpressions.jl`,
 # lines 489 to 519 at WarmupHMC 0.3.54). Its inputs are per coordinate: the
 # spread of the positions `s1` and of the gradients `s2`, the mean gradient,
 # how many gradients lie above and below zero, and the previous scale `old`.
 #
-#     ordinary window     sqrt(s1 / s2), with the loss s1 * s2
+#     ordinary window     sqrt(s1 / s2), the shared rule, with the loss s1 * s2
 #     one-sided window    tail / abs(mean_g), where that is the smaller scale
 #     constant gradient   tail / abs(mean_g)
 #     positions at rest   max(old, 1 / s2)
@@ -195,7 +241,7 @@ end
 @traceable function _diagonal_scale(s1, s2, mean_g, above, below, old, tail)
     T = eltype(old)
     slope_scale = tail ./ abs.(mean_g)
-    curvature_scale = sqrt.(s1 ./ s2)
+    curvature_scale = _spread_scale.(s1, s2)
     constant = s2 .== 0
     at_rest = (s2 .!= 0) .& (s1 .== 0)
     one_sided = (above .== 0) .| (below .== 0)
@@ -203,7 +249,7 @@ end
     ordinary = ifelse.(use_slope, slope_scale, curvature_scale)
     moved = ifelse.(at_rest, max.(old, 1 ./ s2), ordinary)
     estimate = ifelse.(constant, slope_scale, moved)
-    usable = isfinite.(estimate) .& (estimate .>= floatmin(T))
+    usable = _is_scale.(estimate)
     determined = usable .& (s2 .!= 0) .& (s1 .!= 0)
     (; scale=ifelse.(usable, estimate, old), usable,
        loss=ifelse.(determined, s1 .* s2, convert(T, Inf)),

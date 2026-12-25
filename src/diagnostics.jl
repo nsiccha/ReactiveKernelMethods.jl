@@ -136,8 +136,8 @@ For `m` chains of `n` draws, chain `k`'s draw `i` at `Z[(k - 1) n + i]`: the mea
 
 The estimator is the within-chain variance times `(n - 1) / n`, plus the variance of the chains' means where there
 are two chains or more: `W` and `var₊` of MCMCDiagnosticTools, and for two chains or more the results of numpyro's
-`_compute_chain_variance_stats`. For one chain numpyro returns the estimator for both, and so did this function
-through 0.1.95.
+`_compute_chain_variance_stats`. For one chain numpyro returns the estimator for both, by its source, which was read
+and not run.
 """
 @traceable function chain_variances(Z, m, n)
     means = zeros(length(Z))

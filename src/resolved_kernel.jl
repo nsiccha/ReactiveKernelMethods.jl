@@ -47,10 +47,12 @@
 # in place would otherwise reach a later read of it.
 
 # An input is a port of the kernel under its name in the procedure. These are
-# the names ReactiveKernels gives the kernel, its result and its children.
+# the names ReactiveKernels gives the kernel, its result and its children. An
+# input named `result` is spelled `v_result` in the procedure of a kernel
+# (`_resolved_procedure`).
 const _RESOLVED_GENERATED = r"^callee_[0-9]+$"
 function _resolved_port_name(n::Symbol)
-    (n in (:result, :method_kernel) || occursin(_RESOLVED_GENERATED, String(n))) && throw(ArgumentError(
+    (n === :method_kernel || occursin(_RESOLVED_GENERATED, String(n))) && throw(ArgumentError(
         "resolved_kernel input $n collides with a generated name; rename that quantity"))
     n
 end
@@ -62,7 +64,8 @@ Lower a resolved method to one RK `KernelSpec`, preserving its ordered calls,
 parallel publications, branches, loops, indexed storage and runtime-cache
 slots. The kernel's positional inputs follow `program.inputs` and keep their
 quantity names; an input whose name is not a plain identifier has the port
-name that [`resolved_procedure`](@ref) returns for it. Its sole WANT `result`
+name that [`resolved_procedure`](@ref) returns for it, and an input named
+`result` has the port `v_result`. Its sole WANT `result`
 is the selected output, or a named tuple of all selected outputs in order,
 whose fields are named by `output_names` (one distinct name per output, by
 position). `prototypes` supplies types, never numerical constants or fixed
@@ -115,7 +118,8 @@ generated record ABI: `int name(const name_inputs*, name_outputs*)`, with input
 fields `rk_<input>` in `program.inputs` order and the state in
 `outputs.rk_result.rk_<name>`, one field per `output_names` entry in order.
 An input or output name that is not a plain identifier has the field of the
-name [`resolved_procedure`](@ref) returns for it.
+name [`resolved_procedure`](@ref) returns for it, and an input named `result`
+has the field `rk_v_result`.
 A `SamplerTransition` passes its public output names, so a free update's
 exported locals appear as `rk_<output>` as well. [`cpp_header`](@ref) gives
 the matching C declarations. No native callback, RNG or sampler execution is
