@@ -5257,6 +5257,10 @@ end
     @test read!(state, :misfit) ≈ [1.0, 2.0, 3.0] .- table * leaf
     @test occursin("has the size of axis 1 of `table` and axis 1 of `observed`",
         message(() -> ran(misfit, (; table, observed=zeros(4)))))
+    # They have to agree in the examples too: with 4 rows for 6 numbers no method is built.
+    said = message(() -> built(keeps_misfit, (; table=zeros(4, 9), observed=zeros(6)); axes=(; table=(:own, :dimension))))
+    @test occursin(" does not fit the sizes of the example this NUTS method is built at. ", said)
+    @test occursin("Two other axes that a text combines have one number of entries in the examples", said)
     # The build then went by the numbers of the examples, for every axis that `axes` calls `:own`: also for one that no
     # text combines with the others. The refusal names the arrays and says the way out, which is another example.
     both(edges) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(keeps_misfit, over_edges),
@@ -5916,7 +5920,8 @@ end
     for (builder, more) in ((reactive_nuts_method, (;)), (nuts_segment_method, (;)), (nuts_advance_method, (;)),
             (warmuphmc_method, (; prototype=warm)), (fixed_dense_method, (; prototype)))
         @test unknown("hints", builder; more..., hints=(;))
-        @test !unknown("observers", builder; more..., observers=(leaf_count,))
+        # Asked of its methods, since a call would build one.
+        @test :observers in reduce(union, Base.kwarg_decl.(methods(builder)))
     end
     @test unknown("step_size_rule", fixed_dense_method; prototype, step_size_rule=kept_step)
 end
