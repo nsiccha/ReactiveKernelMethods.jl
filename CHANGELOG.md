@@ -36,6 +36,13 @@ this file. An entry that breaks something a dependant relies on says
     an array and then reads that array under another name** (0.2.281,
     0.2.316), where the store cannot be followed to that name. Store into
     a `copy`, or read the name that was written.
+- **A value can change in its last digits, and a wrong value can become a
+  right one.** ReactiveKernels' repairs of wrong results stand under
+  **Fixed** in its changelog. A sum can be added in another order, so it
+  can end in other last digits: in a C++ text since ReactiveKernels 0.2.303
+  (`sum` of 16 or more numbers, and matrix products), and in compiled Julia
+  since 0.2.343 (neighbouring elementwise steps and the sums over them run
+  as one loop).
 - A call of a Julia function with a keyword before the `;` and one after it,
   as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
   with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that

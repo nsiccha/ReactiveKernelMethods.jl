@@ -426,7 +426,8 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
     on_route("and_or_update", (1.0,)) do
         owned(flow, :every_and_some!, (; a=0.0, go=true, n=2), (:a,))
     end
-    # A kernel that calls a kernel whose equation is a sum over a generator: printed since ReactiveKernels 0.2.307.
+    # A kernel that calls a kernel whose equation is a sum over a generator. ReactiveKernels 0.2.267 had no C++ text
+    # for it; 0.2.307 is the version in which one was seen, and the first that has one was not looked for.
     on_route("sum_with_init", (16.0,); native=true) do
         owned(summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
     end

@@ -267,7 +267,7 @@ struct _CountSkipped <: ResolvedInstruction
 end
 _execute_resolved!(values, graph, node::_CountSkipped) = (node.count[] += 1; nothing)
 
-# ReactiveKernels owns the name (since its 0.2.268, which the floor is past),
+# ReactiveKernels owns the name (since its 0.2.281, which the floor is past),
 # and the name exported here is its binding: two packages must not export two
 # functions of one name. A method's text is read by name. Its docstring speaks
 # of the text of a kernel; what the mark means in a method of a state is said
