@@ -148,13 +148,17 @@ _entry_check(c::_EntryCondition, access) =
 # A field of a NUTS method that keeps the size which it had at the examples of
 # its builder: `axis` of the added array `input` had `number` entries there. The
 # field has the size of that axis (`follows`), or the text combines the two
-# where they agree (`_held_sizes`, nuts_state.jl).
+# where they agree (`_held_sizes`, nuts_state.jl). `held` says that the build
+# kept the sizes of the caller's examples for every array that `axes` does not
+# name (`_second_layouts`), so that an example with another number of entries
+# is kept as well.
 struct _HeldSize
     field::Symbol
     input::Symbol
     axis::Int
     number::Int
     follows::Bool
+    held::Bool
 end
 
 struct MethodGraph

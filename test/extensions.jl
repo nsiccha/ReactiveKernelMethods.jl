@@ -4808,8 +4808,8 @@ end
     @test !occursin("(:own", said)
     # Such a text keeps the sizes of the examples for every array that `axes` does not name, so a field from another
     # array keeps its example's size too. The refusal names both ways out, and `axes` gives the field its size back.
-    keeps(axes) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
-        observers=(joins_tables, over_edges), inputs=(; table=zeros(2, 3), offsets=zeros(6), edges=zeros(4)), axes)
+    keeps(axes, edges=zeros(4)) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(joins_tables, over_edges), inputs=(; table=zeros(2, 3), offsets=zeros(6), edges), axes)
     fits = (; table=ones(2, 3), offsets=ones(6), edges=[0.1, 0.2, 0.3])
     said = message(() -> ran(keeps((;)), fits))
     @test occursin(kept * "1 of the input `edges` had 4 entries. The value given here has 3 there. Build the method with " *
@@ -4817,6 +4817,17 @@ end
         "`axes=(; edges=(:own,))` does it too, and the field has the size of the array that a state is given", said)
     state, _, _ = ran(keeps((; edges=(:own,))), fits)
     @test size(read!(state, :over)) == (3,) && read!(state, :joined) == fill(2.0, 6)
+    # An example of one entry is kept there as any other number is, and so is one of two, which refuses a state of
+    # three again. So the refusal names the sizes that are given here, which are taken, and no example with more
+    # entries. Of the example of an array that `axes` calls `:own` no size counts, so that way out is the build above.
+    said = message(() -> ran(keeps((;), zeros(1)), fits))
+    @test occursin(kept * "1 of the input `edges` had 1 entry. The value given here has 3 there. Build the method with " *
+        "examples of the sizes that are given here. If no text combines `edges` with another array, " *
+        "`axes=(; edges=(:own,))` does it too, and the field has the size of the array that a state is given", said)
+    @test !occursin("more entries", said)
+    @test occursin(kept * "1 of the input `edges` had 2 entries. The value given here has 3 there. Build the method with " *
+        "examples of the sizes that are given here", message(() -> ran(keeps((;), zeros(2)), fits)))
+    @test size(read!(first(ran(keeps((;), zeros(3)), fits)), :over)) == (3,)
     # What `axes` itself may say.
     takes = "It takes a tuple with one word for each axis: `:dimension` for the length of the position, `:max_depth` for the " *
         "depth limit, or `:own` for a size of the array's own"
