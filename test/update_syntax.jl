@@ -3421,6 +3421,13 @@ end
     r = (; mu=0.0, n=r.n)
     s.out = r.mu
 end
+# The same assignment under a condition that the run decides, with a read after it.
+@kernel reset_told_if!(s, r) = begin
+    if s.x > 0
+        r = (; mu=0.0, n=r.n)
+    end
+    s.out = r.mu
+end
 @kernel resets_computed(x, out) = begin
     stats = moments_of(x)
     reset!(r) = begin
@@ -3448,6 +3455,19 @@ end
     end
     free_literal!() = begin
         widen_told!(__self__, (; mu=5.0, n=3.0))
+    end
+    # The assignment under a condition that the run decides, told what a function returned in the call itself.
+    reset_if!(r) = begin
+        if x > 0
+            r = (; mu=0.0, n=r.n)
+        end
+        out = r.mu
+    end
+    made_if!() = begin
+        reset_if!(moved_mean(stats))
+    end
+    free_made_if!() = begin
+        reset_told_if!(__self__, moved_mean(stats))
     end
 end
 # A state that assigns the name of its input a named tuple with other fields. Three states hold it and give it their
@@ -4902,6 +4922,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # Where nothing reads the name after the assignment, the older refusal speaks, and its words are true here.
     @test_throws "`forget!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, n = r.n)`, and nothing " *
         "else in it reads `r` after that" told_computed(:unread!)
+    # The same assignment under a condition that the run decides. The name of the argument comes to stand for a named
+    # tuple of the update's own when the method is built, whichever way the run goes, so the read after the `if` would
+    # take a field of that one also where the run did not make the assignment. Plain Julia gives the `mu` of what
+    # `moved_mean` returned there. So the line is refused, as it is for a value whose fields the build knows. By
+    # reading its source, 0.1.96 builds both texts; no run of it is on record for them.
+    @testset "a named tuple under a condition of the run, for what a function returned in the call: $update" for (update, name) in
+            ((:made_if!, "reset_if!"), (:free_made_if!, "reset_told_if!"))
+        @test_throws "`r = ...` in `$name` gives `r` a named tuple under a condition or in a loop that the run decides. " *
+            "The build knows no fields of the value that `r` has there, so `r` stands for a named tuple of the update's " *
+            "own from that line on, and which fields `r` has is decided when the method is built; assign it before the " *
+            "condition or the loop, or give the new value a name of its own" told_computed(update)
+    end
     # A state that another state holds assigns the name of an input that it was given. With other fields than the named
     # tuple there has, the name would come to stand for a named tuple of the state's own, and the holder's would stay
     # as it is. It is refused in the same words where the holder's is one value and where it is a record.
