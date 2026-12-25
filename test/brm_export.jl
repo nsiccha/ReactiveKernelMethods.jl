@@ -315,15 +315,21 @@ end
     # Last, the script of test/brm_draws.py fits the export, and its draws are
     # held in distribution to the model's posterior, as test/brm_draws.jl says.
     # That posterior is Gaussian: the model gives both coefficients the prior
-    # Normal(0, 1), which the constant gap to the native target holds. The fit
-    # is 4 chains of 4000 draws from one fixed seed. Its first run (a hosted
-    # runner, 25 December 2026) printed an effective sample size of 15,000 and
-    # 15,900 for the two means, of 7,500 and 7,700 for the squares and of
-    # 8,400 for the product. At these this case catches, nine times in ten, a
-    # mean off by 0.05 posterior standard deviations, a variance 10 % too
-    # small or 10.5 % too large, and a correlation of 0.07 between the two
-    # whitened coordinates.
-    data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
+    # Normal(0, 1), and its intercept is the coefficient of a column of ones,
+    # so it is `mu` at `x = 0` and not at the mean of `x`. The constant gap to
+    # the native target holds both. The predictor does not sum to zero, so the
+    # posterior has a correlation of -0.78 between the two coefficients, and
+    # the entries of the dense metric off its diagonal have work. The fit is
+    # 4 chains of 4000 draws from one fixed seed. Its first run (a hosted
+    # runner, 25 December 2026) had a predictor that summed to zero, and so a
+    # posterior without correlation. It printed an effective sample size of
+    # 15,000 and 15,900 for the two means, of 7,500 and 7,700 for the squares
+    # and of 8,400 for the product. At these the case catches, nine times in
+    # ten, a mean off by 0.05 posterior standard deviations, a variance 10 %
+    # too small or 10.5 % too large, and a correlation of 0.07 between the two
+    # whitened coordinates. The numbers of the correlated posterior are set
+    # from the first run that has it.
+    data = (; y=[1.0, 1.2, 2.0, 2.2], x=[0.0, 0.5, 1.5, 2.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
         y .~ Normal.(mu, 0.2)
@@ -345,6 +351,9 @@ end
         @test occursin(r"SYNC_WHEN = \d+", method) && occursin("BETWEEN_WHEN = None", method)
         reference = linear_reference(hcat(ones(4), data.x), data.y, 0.2, zeros(2), ones(2))
         @test constant_gap(q -> LogDensityProblems.logdensity(exported.problem, q), reference.logdensity, 2) < 1e-9
+        # The correlation that the comment above names. Data that lose it fail here.
+        correlation = reference.covariance[1, 2] / prod(reference.sd)
+        @test -0.8 < correlation < -0.75
         python = get(ENV, "RK_JAX_PYTHON", "")
         if isempty(python)
             @test_skip "set RK_JAX_PYTHON to evaluate the emitted model at the native checkpoint"

@@ -56,12 +56,15 @@
 #   sides differ, because the fault changes the spread of the estimate too: at
 #   an ESS of 2000 a variance 20 % too small is caught 95 times in 100 and one
 #   20 % too large 86 times.
-# - What passes all the same, beside a fault below those numbers: the first
-#   case's posterior has no correlation, so the entries of the dense metric
-#   off its diagonal get no work. That the cells of the second case adapted
-#   is held chain by chain: each has a control away from its start. Where
-#   the controls end is not held: each chain's controls after the warm-up
-#   and its count of centring updates are printed.
+# - The first case's posterior has a correlation of -0.78 between its two
+#   coefficients, so the entries of the dense metric off its diagonal have
+#   work, and a fault in how they are used can move the draws. A metric
+#   that only loses them still draws from the posterior, more slowly: that
+#   shows as a smaller ESS in the log and fails only below the floor.
+# - That the cells of the second case adapted is held chain by chain: each
+#   has a control away from its start. Where the controls end is not held:
+#   each chain's controls after the warm-up and its count of centring
+#   updates are printed.
 # - Chains that are copies of one another would pass most of the time, since
 #   the ESS counts them as separate chains. `hold_draws` holds that no two
 #   chains have the same draws.
