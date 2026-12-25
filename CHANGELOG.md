@@ -163,22 +163,28 @@ this file. An entry that breaks something a dependant relies on says
   method's own body and a write that the text has are taken, and so is
   every instruction over a graph that is made by hand, which declares no
   array. `QuorumMethod` holds its `between` and its `synchronize` to the
-  same rule, and refuses an unknown name in a `between` when the method is
-  made, as `MethodSpec` does.
+  same rule.
+  **`QuorumMethod` also checks the names of a `between` that is given as an
+  instruction, when the method is made.** A method with an unknown name
+  there could be made before, and stopped only when the step ran; it is
+  refused now as `MethodSpec` refuses it.
 - **Breaking: `QuorumMethod` refuses a `between` that is a method of another
   graph than the round's.** It was taken without a word and run on the
   round's state. The step between rounds is a method of the same text as
   the round, built in the same call; the refusal says how the two graphs
   differ, or that they are two builds of one text.
-- **No text was met that the two refuse.** Searched: the default branch of
-  the 147 repositories that are mirrored here, for a file outside this
-  package that makes a `QuorumMethod` or a `MethodSpec`, or that names
-  `between_when` or `synchronize_when`. Two packages have a type
-  `MethodSpec` of their own and nothing of this one. A branch that is not
-  a default branch and work that is not published are not covered. The
-  package's own step between rounds is a method of the round's text, and
-  the synchronization of the fixed-metric chain writes no name that a
-  length comes from: both are taken, and tests hold them.
+- **No text was met that the two refuse.** Searched, for a file outside
+  this package that makes a `QuorumMethod` or a `MethodSpec`, or that names
+  `between_when` or `synchronize_when`: the default branch of the 146 other
+  repositories that are mirrored here, and every branch, 1607 in all, of
+  the 6 among them whose default branch names this package in a
+  `Project.toml`. Two packages have a type `MethodSpec` of their own, made
+  with keywords alone, in files that name nothing of this package; no other
+  line was found. The other branches of the other 140 repositories and
+  work that is not pushed are not covered. The package's own step between
+  rounds is a method of the round's text, and the synchronization of the
+  fixed-metric chain writes no name that a length comes from: both are
+  taken, and tests hold them.
 - **New: `x'` and a product of more than two factors have a shape**, as in
   `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
   `cannot infer sampler layout for`, unless another equation or an example in
