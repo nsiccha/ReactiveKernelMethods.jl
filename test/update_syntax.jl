@@ -9768,7 +9768,7 @@ end
     @test_throws "a line of the text was read by the example of the input `at`, `Int64`" late(1)
     # An update that only reads such a value is not asked what it is.
     @testset "a value of unknown fields is handed to an update that reads it, with an input `at`" begin
-        s = compile_state_transition(UpdateSyntax.late_told, :go!, (; at=1, rows=[1, 1], v=[1.0, 2.0], x=0.0);
+        s = compile_state_transition(UpdateSyntax.late_told, :go!, (; at=1, rows=[1, 1], v=[1.0, 2.0], x=0);
             outputs=(:x, :rows), bindings)
         @test values(run!(s)) == (4.0, [2, 2])
         @test values(transition!(prepare_julia(s))) == (4.0, [2, 2])
