@@ -437,15 +437,23 @@ each with what to write. No default of a keyword changes.
   The breaking form is the call of an update on a state that is named with a
   dot, `add!(held.again)`, in a text of the method itself, where `held` is a
   state that is held in place of another and gave `again` and a second state
-  that it holds the same field. By reading its source, with no run of it on
-  record, 0.1.96 builds that call: it knows the state by its record there,
-  and asks what the record holds and not what a second state was given. Now
-  the call is refused in the words above. No text has the form. Julia's
-  parser finds no call of an update on a name with a dot outside the tests,
-  in this package or in PreWarmupHMC, and the tests have none on a state
-  that is held so. A state comes to be held in place of another through the
-  warm-up's `step_size_rule` alone, in a text of the package, and the
-  `bindings` of a compiled transition take no state.
+  that it holds the same field, and where an update of that second state
+  which writes the field is called as well. By reading its source, with no
+  run of it on record, 0.1.96 builds the text: it knows the state by its
+  record at the call with the dot, and asks what the record holds and not
+  what a second state was given. Now the text is refused in the words above,
+  at the second of the two calls. With the call with the dot alone it is
+  built as it was. No text has the form. Outside the tests Julia's parser
+  finds one call of an update on a name with a dot, in this package or in
+  PreWarmupHMC: `refresh_momentum!!(state.init; rng)` in
+  `docs/examples/archived_nuts_kernel.jl`, the text of the archived compiler
+  that the page on HMC shows a part of and that nothing builds. It is a free
+  update on a phase point that the state was given, and no state that
+  another holds. The tests have no such call on a state that is held so.
+  Through what the package exports, a state comes to be held in place of
+  another by the warm-up's `step_size_rule` alone, in a text of the package:
+  the `bindings` of a compiled transition take no state. `kernel_method`,
+  which is not exported and which no page names, takes one.
 - **Still refused, in the words of 0.1.96: values of a held state that reach
   a call with no name of a state.** A state that is given another state as an
   input where it is held, and hands that input on:
