@@ -386,6 +386,10 @@ each with what to write. No default of a keyword changes.
   entry that is no name is refused there: "the record `ends` in a state's
   equations names quantities, as in `(; position = z.position, error)`; give
   `high + 1.0` a name of its own first".
+  A named tuple that is given to something other than one name is refused
+  as before, in new words: for `ends.both = (; low, high)`, "among a state's
+  equations a named tuple of names is given to one name, as in
+  `ends = (; low, high)`, and not to `ends.both`".
 - A state reads a record that an update of a state it holds has made, and a
   transition returns a record of a held state. When an update of the held
   state assigns `right = (; x, v)`, its holder reads `path.right.x` after
