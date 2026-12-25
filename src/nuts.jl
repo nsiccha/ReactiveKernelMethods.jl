@@ -452,6 +452,10 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 # What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
+# The second assigns `inner` and `v_a`. No other statement names either, and none
+# may before a call of `turns`, or of a method that calls it: a layer may leave
+# the assignments out (the head of kernel_extensions.jl, "Which routine the
+# author may open").
 const _NUTS_OPEN = (:turns,)
 # What the header of an extension may name besides the inputs: the number of
 # doublings done, 0 while the first tree is built. A tree of `num_doublings`
