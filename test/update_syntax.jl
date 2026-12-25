@@ -3308,6 +3308,68 @@ end
         widen_own!()
     end
 end
+# An update that gives the name of its argument the fields that it was told, with another value in `n`. The tests fix
+# `n` of `stats` with `constants`, so the build holds `stats` as a record and `n` is no quantity of the run. `seen` is one.
+@kernel recounts(stats, seen, out) = begin
+    fix_again!(r) = begin
+        r = (; mu=0.0, n=4)
+    end
+    count_again!(r) = begin
+        r = (; mu=0.0, n=seen)
+    end
+    fixed!() = begin
+        fix_again!(stats)
+        out = stats.mu
+    end
+    counted!() = begin
+        count_again!(stats)
+        out = stats.mu
+    end
+end
+# A state that assigns the name of its input a named tuple with other fields. Three states hold it and give it their
+# `stats`: an input that the build holds as one value, the same as a record, since `nudged!` writes a field of it, and a
+# named tuple that an equation makes, of which the build knows no fields unless `hints` says them.
+@kernel shrinks_mean(a) = begin
+    shrink!() = begin
+        a = (; mu=0.0)
+    end
+    grow!() = begin
+        a = (; a..., extra=1.0)
+    end
+end
+@kernel holds_shrunk(stats, out) = begin
+    m = shrinks_mean(stats)
+    fewer!() = begin
+        shrink!(m)
+        out = mean_of(stats)
+    end
+    more!() = begin
+        grow!(m)
+        out = mean_of(stats)
+    end
+end
+@kernel holds_shrunk_record(stats, out) = begin
+    m = shrinks_mean(stats)
+    nudged!() = begin
+        stats.mu += 1.0
+    end
+    fewer!() = begin
+        shrink!(m)
+        out = stats.mu
+    end
+    more!() = begin
+        grow!(m)
+        out = stats.mu
+    end
+end
+@kernel holds_shrunk_computed(x, out) = begin
+    stats = moments_of(x)
+    m = shrinks_mean(stats)
+    fewer!() = begin
+        shrink!(m)
+        out = mean_of(stats)
+    end
+end
 # The default of an argument names a phase point, and the update writes it.
 @kernel spot(at) = begin
     height = 2 * at
@@ -4406,41 +4468,67 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
             "named tuple with the fields (:mu, :n)" owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     end
-    # Where the build holds the caller's as a record, this version does not refuse it, and that is a fault: a part of the
-    # caller's value stays as it was, or the text stops in words that do not name the cause. The refusal that is wanted is
-    # marked broken where the text is built, so that this set turns when the refusal comes. What comes until then is held
-    # here.
-    @testset "the same where the caller's is held as a record is not refused yet: $update" for (update, name, fields, comes) in (
-            # Fewer fields: the fields that the new value has are written into the caller's, and the others stay. `fewer!`
-            # hands over a name of its own, and `stats` is as it was.
-            (:fewer!, "clear!", "(:mu,)", (0.0, (; mu=1.0, n=3))),
-            (:fewer_of_input!, "clear!", "(:mu,)", (0.0, (; mu=0.0, n=3))),
-            # More fields: the text stops where it reads the field that the caller's lacks, and is built where nothing
-            # reads that field.
-            (:more!, "widen!", "(:mu, :n, :extra)", "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
-            (:more_of_input!, "widen!", "(:mu, :n, :extra)",
-                "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
-            (:grown!, "grow!", "(:mu, :n, :extra)", (1.0, (; mu=1.0, n=3))),
-            # What a function returned in the call itself, which nobody else holds. `clear!` is refused by the rule for an
-            # argument that was told as a value and that nothing reads, in that rule's words. `widen!` reads its `r` and
-            # is built. No refusal is wanted there, so no fields are named: nothing of a caller's is lost.
-            (:fewer_of_result!, "clear!", "(:mu,)", "`clear!` assigns `r`, the name of one of its arguments, in " *
-                "`r = (; mu = 0.0)`, and nothing else in it reads `r` after that"),
-            (:more_of_result!, "widen!", nothing, (7.0, (; mu=1.0, n=3))))
-        wanted = "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
-            "named tuple with the fields (:mu, :n)"
-        built = try
-            clears(update)
-        catch err
-            sprint(showerror, err)
-        end
-        if comes isa String
-            @test built isa String && occursin(comes, built)
-        else
-            fields === nothing || @test_broken built isa String && occursin(wanted, built)
-            @test !(built isa String) && isapprox_values(values(run!(built)), comes)
-            @test !(built isa String) && isapprox_values(values(transition!(prepare_julia(built))), comes)
-        end
+    # The same where the build holds the caller's as a record, in the same words: a text means one thing however the
+    # build holds the value. `fewer!` and `more!` hand over a copy of the input, the next two the input itself, and
+    # `grown!` gives a field more that nothing reads. With fewer fields the build would write the fields that the new
+    # value has into the caller's and leave the others, and it would leave out a field more.
+    @testset "the same where the caller's is held as a record: $update" for (update, name, fields) in (
+            (:fewer!, "clear!", "(:mu,)"), (:fewer_of_input!, "clear!", "(:mu,)"),
+            (:more!, "widen!", "(:mu, :n, :extra)"), (:more_of_input!, "widen!", "(:mu, :n, :extra)"),
+            (:grown!, "grow!", "(:mu, :n, :extra)"))
+        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
+            "named tuple with the fields (:mu, :n). The caller's value would stay as it is" clears(update)
+    end
+    # The same where `constants` fixes a field of the caller's, which makes it a record: here `n` of `stats`.
+    @testset "the same where `constants` fixes a field of the caller's: $update" for (update, name, fields) in (
+            (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))
+        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
+            "named tuple with the fields (:mu, :n)" compile_state_transition(S.clears_copy, update,
+                (; stats=(; mu=1.0, n=3), out=0.0); outputs=(:out, :stats), constants=(; stats=(; n=3)))
+    end
+    # With the fields that it was told, the name takes no other value where one is fixed when the method is built:
+    # another fixed value in `fixed!`, a value of the run in `counted!`. The name would stand for a record of the
+    # update's own from there on, and the caller's would stay as it is.
+    @testset "the name of an argument takes no other value in a field that is fixed: $update" for (update, name) in (
+            (:fixed!, "fix_again!"), (:counted!, "count_again!"))
+        @test_throws "`r = ...` in `$name` gives a field that is fixed when the method is built to `r`, an argument that " *
+            "was told a named tuple with the fields (:mu, :n). The caller's value would stay as it is" compile_state_transition(
+                S.recounts, update, (; stats=(; mu=1.0, n=3), seen=5, out=0.0); outputs=(:out,), constants=(; stats=(; n=3)))
+    end
+    # What a function returned in the call itself is held by nobody else, so nothing of a caller's is lost. `clear!` is
+    # refused by the rule for an argument that was told as a value and that nothing reads, in that rule's words. `widen!`
+    # reads its `r` and is built.
+    @test_throws "`clear!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0)`, and nothing else in it " *
+        "reads `r` after that" clears(:fewer_of_result!)
+    @testset "an update takes other fields for what a function returned in the call" begin
+        s = clears(:more_of_result!)
+        @test isapprox_values(values(run!(s)), (7.0, (; mu=1.0, n=3)))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (7.0, (; mu=1.0, n=3)))
+    end
+    # A state that another state holds assigns the name of an input that it was given. With other fields than the named
+    # tuple there has, the name would come to stand for a named tuple of the state's own, and the holder's would stay
+    # as it is. It is refused in the same words where the holder's is one value and where it is a record.
+    shrunk(state, update) = owned(state, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
+    @testset "a held state gives no other fields to an input that it was given: $update, the holder's as $held" for (held, state) in
+            (("one value", S.holds_shrunk), ("a record", S.holds_shrunk_record)),
+            (update, name, fields) in ((:fewer!, "shrink!", "(:mu,)"), (:more!, "grow!", "(:mu, :n, :extra)"))
+        @test_throws "`a = ...` in `$name` gives a named tuple with the fields $fields to `a`, an input that the state was " *
+            "given as a named tuple with the fields (:mu, :n). The value that it was given would stay as it is" shrunk(state, update)
+    end
+    # The same for a named tuple that an equation of the holder makes, where `hints` says its fields. Without `hints`
+    # the build does not know that the value there is a named tuple, and the name would stand for one of the state's
+    # own whatever its fields are, so the same fields are refused there too: `whole!` of `holds_computed`, which is
+    # built with `hints` and writes the holder's (`carried_computed_whole` above).
+    computed_shrunk(; hints=(;)) = compile_state_transition(S.holds_shrunk_computed, :fewer!, (; x=1.0, out=0.0);
+        outputs=(:out, :stats), hints)
+    @test_throws "`a = ...` in `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input that the state was " *
+        "given as a named tuple with the fields (:mu, :n)" computed_shrunk(; hints=(; stats=(; mu=0.0, n=0.0)))
+    @testset "a held state assigns the name of an input of which the build knows no fields: $update" for (update, fields, build) in
+            (("shrink!", "(:mu,)", computed_shrunk),
+                ("replace!", "(:mu, :n)", () -> compile_state_transition(S.holds_computed, :whole!, (; x=1.0, out=0.0);
+                    outputs=(:out, :stats))))
+        @test_throws "`a = ...` in `$update` gives a named tuple with the fields $fields to `a`, an input that the state was " *
+            "given. The build does not know that the value there is a named tuple with these fields" build()
     end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.
