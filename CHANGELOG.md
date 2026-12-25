@@ -2722,8 +2722,8 @@ text had two results, by whether `hints` named the caller's quantity.
 - Julia's parser finds 14 assignments to the name of an argument in the
   methods of states and the free updates outside the tests. All are in
   five free updates of `src/mclmc.jl`, and all assign numbers, so no text
-  outside the tests is refused. In the tests it finds 101 beside six of the
-  form `r += 1.0`, of which 51 give the name a named tuple that is written
+  outside the tests is refused. In the tests it finds 133 beside six of the
+  form `r += 1.0`, of which 64 give the name a named tuple that is written
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
@@ -2818,7 +2818,7 @@ owns the name, and the line is refused where it does not.
     reading, 13 are between two values with the same fields, and each of
     the other 21 has a phase point, or a group that names its results, on
     one side. In the tests it finds 62 beside the 18 in the three texts of
-    this section's tests and 24 in the tests of the section on an argument
+    this section's tests and 30 in the tests of the section on an argument
     of which the build knows no fields. Five of the 62 are between two with
     other fields, and each of the five copies into a state that another
     state holds.
@@ -2887,7 +2887,7 @@ owns the name, and the line is refused where it does not.
     two names count once in each text. By reading,
     one of them is between two named tuples, `tree = waiting` in
     `src/nuts.jl`, and the two have the same fields. In the tests it finds
-    89 beside those of this section and six in the tests of the section on
+    94 beside those of this section and 13 in the tests of the section on
     an argument of which the build knows no fields, with the one in the tests
     of the next section, and none of them is between a state and a
     value with other fields.
