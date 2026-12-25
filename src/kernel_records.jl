@@ -356,12 +356,14 @@ Base.@nospecializeinfer function _check_assigned_fields(s, @nospecialize(target)
 end
 # `name = ...` gives the record `value` to a name that holds one value, under a condition or in a loop of the run
 # that this update opened. The name would come to stand for a record of its own from that line on (`_kernel_store!`),
-# and which of the two a name stands for is decided when the method is built: a read after the condition would take a
-# field of the record also where the run did not take the line. By reading its source, 0.1.96 built the text so. Not
-# met: a first value under a condition, where the name stands for nothing before the line; and a name that holds a
-# record, whose fields are written where the run takes the line. For an argument that the call itself made the same
-# is refused before this, in words of its own (`_made_anew`). `left` and `right` are the two sides of the line as the
-# text has them, `right` empty where the line itself makes the named tuple.
+# and which of the two a name stands for is decided when the method is built. A read after the condition is then of a
+# field of the record, which has no value where the run did not take the line, and the resolver refuses that in words
+# that name no line of the text (`_path_dependent_error`). In a loop the body is built once, so what the line reads of
+# the name is the value of before the loop in every round: a wrong value without a word. By reading its source, 0.1.96
+# does the two. Not met: a first value under a condition, where the name stands for nothing before the line; and a name
+# that holds a record, whose fields are written where the run takes the line. For an argument that the call itself made
+# the same is refused before this, in words of its own (`_made_anew`). `left` and `right` are the two sides of the
+# line as the text has them, `right` empty where the line itself makes the named tuple.
 Base.@nospecializeinfer function _check_tuple_under_condition(s, name::Symbol, @nospecialize(value), left::String, right::String)
     value isa NamedTuple || return
     facts = s.source.build
@@ -543,8 +545,9 @@ end
 # has, the value that the call made is written as before.
 #
 # Which of the two the name stands for is decided when the method is built, whichever way the run goes: a read after
-# a condition of the run would take a field of the new one also where the run did not make the assignment. So the
-# line is refused under a condition or in a loop of the run, whether or not the build knows the fields. Where nothing
+# a condition of the run is of a field of the new one, which has no value where the run did not make the assignment, and
+# a loop would read the old one in every round. So the line is refused under a condition or in a loop of the run,
+# whether or not the build knows the fields. Where nothing
 # in the update reads the name after, it is refused in the words of the rule for an argument that was told as a value
 # (`_kernel_unread`), which waits here for a value of known fields.
 Base.@nospecializeinfer function _made_anew(s, name::Symbol, @nospecialize(dest), @nospecialize(value))

@@ -411,8 +411,8 @@ text had two results, by whether `hints` named the caller's quantity.
     refused whoever calls it: handed a name, the same text would leave the
     named tuple that the caller holds as it was, and handed a value that
     the call made, the name would stand for another named tuple from the
-    line on, whichever way the run goes. Where the build knows no fields
-    of the value, 0.1.96 built the line, and the next point refuses it.
+    line on, whichever way the run goes. The next point is of a value
+    whose fields the build does not know.
   - With the same fields the line is no other named tuple for the name,
     and it is not refused under a condition: the fields of the value that
     the call made are written where the run takes the line. The same in an
@@ -446,12 +446,17 @@ text had two results, by whether `hints` named the caller's quantity.
 
   and the call `reset_if!(moved_mean(stats))`, the name `r` comes to stand
   for a named tuple of the update's own when the method is built,
-  whichever way the run goes. By reading its source, 0.1.96 builds the
-  text, and `out = r.mu` reads a field of that named tuple also where the
-  run did not make the assignment. Plain Julia gives the `mu` of what
-  `moved_mean` returned there. No run of 0.1.96 is on record for the text.
-  Now it is refused when the method is built, in an update of a state and
-  in a free update: "`r = ...` in `reset_if!` gives `r` a named tuple under
+  whichever way the run goes. After the `if`, `r.mu` is a field of that
+  named tuple, which has no value where the run did not make the
+  assignment. Plain Julia gives the `mu` of what `moved_mean` returned
+  there. By reading its source, 0.1.96 refuses the text too, in words that
+  name no line of it: "source ... has no entry value, and only some of the
+  paths that meet there assign it before it is read". It builds the line
+  in a loop, and under a condition where nothing outside reads the name;
+  the last section of this version says what these two give. No run of
+  0.1.96 is on record for any of them. Now the line is refused in all of
+  them when the method is built, in an update of a state and in a free
+  update: "`r = ...` in `reset_if!` gives `r` a named tuple under
   a condition or in a loop that the run decides. The build knows no fields
   of the value that `r` has there, so `r` stands for a named tuple of the
   update's own from that line on, and which fields `r` has is decided when
@@ -631,11 +636,10 @@ owns the name, and the line is refused where it does not.
 
   the name `t` holds what `moments_of` returned as one value, and comes to
   stand for a named tuple of the update's own when the method is built,
-  whichever way the run goes. By reading its source, 0.1.96 builds the
-  text, and `out = t.mu` reads a field of that named tuple also where the
-  run did not take the line. Plain Julia gives the `mu` of what
-  `moments_of` returned there. No run of 0.1.96 is on record for the text.
-  Now it is refused when the method is built: "`t = ...` in `again_if!`
+  whichever way the run goes. After the `if`, `t.mu` is a field of that
+  named tuple, which has no value where the run did not take the line.
+  Plain Julia gives the `mu` of what `moments_of` returned there. Now the
+  line is refused when the method is built: "`t = ...` in `again_if!`
   gives `t` a named tuple under a condition or in a loop that the run
   decides, where `t` holds one value. `t` would stand for the named tuple
   from that line on, whichever way the run goes: which of the two a name
@@ -645,9 +649,22 @@ owns the name, and the line is refused where it does not.
   condition gave the name its one value: what counts is that the name has
   a value before the line in the text. The section above refuses this for
   the name of an argument that the call itself made, in words of its own.
-  - What to change: give the name a named tuple before the condition, as
-    in `t = (; mu=t.mu, n=t.n)`, or give the new value a name of its own
-    and read that.
+  - What 0.1.96 gave, by reading its source; no run of it is on record for
+    these texts. It has three answers:
+    - Where the name is read after the condition, as here, it refuses the
+      text too, in words that name no line of it: "source ... has no entry
+      value, and only some of the paths that meet there assign it before
+      it is read".
+    - In a loop it builds the text with another value than Julia's. With
+      `t = (; mu=0.0, n=t.n + 1.0)` and `out = t.n` in `for _ in 1:3`, the
+      right side reads the `t` of before the loop in every round, so `out`
+      is one more than at the start and not three.
+    - Where the name is read under the condition alone, it builds the text
+      as Julia means it. This version refuses that text as well, since the
+      build does not know at the line what comes after it.
+  - What to change: give the name a named tuple before the condition or
+    the loop, as in `t = (; mu=t.mu, n=t.n)`, or give the new value a name
+    of its own and read that.
   - A first value under a condition is not refused. Neither is a name
     that holds a named tuple already: its fields are written where the
     run takes the line.
