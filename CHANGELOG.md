@@ -775,7 +775,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1422 texts in `src`, `ext` and `test`
+    without it, and for each of the 1439 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1840,26 +1840,33 @@ each with what to write. No default of a keyword changes.
     `||`, in a loop or in a function of the statement, nor a kernel that is
     defined below the text. A kernel without methods is a text of
     ReactiveKernels and keeps its words.
-- **Corrected words: a refusal names the author's statement where the build
-  took an arm of `c ? a : b` for an assignment of its own.** For
+- **Corrected words: a refusal names the statement that the author wrote,
+  where the build made an assignment of its own from a part of it.** For
   `y = fast ? nowhere(x) : x` with `fast` in `constants`, the refusal of the
   undefined `nowhere` named `y = nowhere(x)`, an assignment that the text
   does not have. It now names the arm `nowhere(x)` of
   `y = fast ? nowhere(x) : x`, and so does the refusal of a keyword or a
   splat in an arm. A choice in a statement is said `c ? a : b`; it was
   printed as an `if`, its lines joined into one.
-  - **For which choices:** among the equations of a state, every one that
-    the build may decide. In an update, one on a name, on a comparison with
-    a name in it, as `length(x) > n`, on `!` of these, and on `&&` or `||`
-    with one of these or a computed side.
-  - **Not yet for the others of an update.** On `isnothing(x)`, `x isa T`,
-    a size compared with an integer or a size, and `!`, `&&` and `||` of
-    these alone, a refusal still names the arm's assignment, as
-    `y = nowhere(x)`. So it does for a choice that holds a step, and for
-    one inside a larger right side, under a name that the build gave the
-    choice: `value = nowhere(x)` and `choice = nowhere(x)`.
+  - **For every choice of an update and of the equations of a state,**
+    whatever its condition, also for one that holds a step and for one
+    inside a larger right side. The last two were said under a name that the
+    build gave the choice: `value = nowhere(x)` and `choice = nowhere(x)`.
+    Where an arm has several statements, its value stands on a line of its
+    own and is said by itself.
+  - **For a statement that a step is taken out of.** For
+    `y = nowhere(x) + step!()` the words had `y = nowhere(x) + value`, for
+    `step!(nowhere(x))` they had `argument = nowhere(x)`, and in a condition
+    they had such a name too. They have the statement, or the condition, as
+    it is written, and what they say of an argument has it too, as the
+    keyword `v = step!()` of `mine(v=step!())`.
+  - **For what a method returns,** which was said as `result = nowhere(x)`,
+    for `y += nowhere(x)`, which was said as `y = y + nowhere(x)`, and for
+    `y .= nowhere.(x)`, which was said with `=`.
   - **The words have a statement as Julia prints it,** which is not
     always as it is written: `2 * x` is printed `2x`.
+  - Only words change: no text is refused that was built, and none is built
+    that was refused.
 - **New words: the name of a type that an equation reads, as `Float64` in
   `zero(Float64)`.** An equation reads every name in it as a value of the
   run, beside those of the functions that it calls, and nothing gives a
@@ -1892,8 +1899,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1507 texts under `@kernel` in this repository, with
-1975 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1524 texts under `@kernel` in this repository, with
+2019 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2957,6 +2964,48 @@ it.
   that it holds, the second says on which target the form is faster, and the
   third names the commit of WarmupHMC that changed what WarmupHMC does there.
   This entry is about words alone.
+
+### A point at the start of a chain
+
+- **New: an observer on a chain can listen at `observe_chain_start!(; position)`.**
+  `warmuphmc_method` and `fixed_dense_method` call it once in a chain, in its
+  first round and before its first transition, with the position that the chain
+  starts from. A statistic over a whole run starts there. Before, an observer
+  had `observe_initial!` and `observe_leaf!` alone, which both come again in
+  every transition, so such a start stood behind a flag of the observer's own.
+  An observer that is written so keeps working.
+  - **It is not called** for a chain that goes on from the values another one
+    carries, nor when the warm-up restarts. An observer that begins again
+    there names `restarts` in its header, which the warm-up offers.
+  - **A builder that takes examples,** as `reactive_nuts_method`, refuses an
+    observer that defines the point: there the loop over transitions is the
+    caller's.
+  - A chain without a listener there has the program that it had.
+- **The manual page on code added to a sampler** lists `epoch_transitions` and
+  `restarts` among the names that a header may take on the warm-up. They were
+  offered since observers came, and only the part on step-size rules said so.
+
+### The names that an extension may give its own fields
+
+- **A field of an observer or a layer under the name of a phase point of the
+  method is refused where the method is built,** also where no state of the
+  method takes that phase point in its header. The entry of 0.1.95 named this
+  as open. No method of the package's builders changes: each gives its method
+  one phase point, `z`, which its texts take in their headers, so a field `z`
+  was refused before, as belonging to one of them.
+
+### The manual page on code added to a sampler: two sentences corrected
+
+- **What the warm-up tells a step-size rule.** The page said that
+  `epoch_transitions` counts the transitions of the current window, and
+  `restarts` the windows closed. Both count from restart to restart, and a
+  window that closes without one changes neither. The first `fit!` after a
+  restart is told 1, and `restart!` itself is still told the count before
+  it. The package computes what it computed.
+- **A field of the C record that is left unset.** The page said that it is 0.
+  That is so for a field that an initialiser of the record leaves out, or in a
+  zeroed record, as the comment in the emitted header has it. A record that is
+  declared without an initialiser holds whatever its memory held.
 
 ## 0.1.96
 

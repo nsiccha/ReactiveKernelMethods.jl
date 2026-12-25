@@ -6848,6 +6848,11 @@ end
         s = (; y=10 * u, x=10 * v)
         low, r = u + 1, s
     end
+    # The value is `r + u`, so the words do not advise the fields of `u`.
+    added_to!() = begin
+        r += u
+        low = r.x
+    end
     # A kernel with several results names them, so each goes to the field of its name.
     by_results!() = begin
         r = ends_of(u, v)
@@ -7216,6 +7221,7 @@ const REFUSED_ARGUMENT_TEXTS = (;
     # The same arm under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes
     # such a choice apart before the build reads the text, into an `if` with an assignment in each arm, so the call is
     # refused there too. In the last the choice stands inside a larger right side, and the syntax pass names it first.
+    # It hands the author's statement on, so the words are those of the arms above.
     keyword_in_absent_arm=argument_text(:(@kernel keyword_in_absent_arm(x, other) = begin
         go!() = begin
             total = zero(x)
@@ -7257,6 +7263,21 @@ const REFUSED_ARGUMENT_TEXTS = (;
         end
         go!() = begin
             total = given!() > 0 && sum(times_sum(v=x)) > 0
+        end
+    end)),
+    # The value of the keyword is a step, which the syntax pass takes out of the call under a name of its own: a call of
+    # an update, and a draw, which that pass writes as another call before. The words have what the author wrote.
+    keyword_of_step=argument_text(:(@kernel keyword_of_step(x) = begin
+        given!() = begin
+            return x
+        end
+        go!() = begin
+            total = times_sum(v=given!())
+        end
+    end)),
+    keyword_of_draw=argument_text(:(@kernel keyword_of_draw(x, rng) = begin
+        go!() = begin
+            total = sum(x) > 0 ? times_sum(v=randn(rng, Float64, length(x))) : x
         end
     end)),
     # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
@@ -10228,21 +10249,26 @@ end
             "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
         keyword_in_known_arm=(arm_line("times_sum(v = x)", "flag ? times_sum(v = x) : x", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
-        # The syntax pass made each of these arms an assignment before the build read it, and handed over nothing of
-        # the author's statement: the words have the arm's assignment, and in the last the name the pass gave the choice.
-        keyword_in_absent_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+        # The syntax pass made each of these arms an assignment before the build read it.
+        keyword_in_absent_arm=(arm_line("times_sum(v = x)", "isnothing(other) ? x : times_sum(v = x)",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_typed_arm=(arm_line("times_sum(v = x)", "x isa AbstractVector ? times_sum(v = x) : x",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_sized_arm=(arm_line("times_sum(v = x)", "length(x) > 2 ? times_sum(v = x) : x",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_named_arm=(arm_line("times_sum(v = x)", "y .+ (isnothing(other) ? times_sum(v = x) : x)",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_beside_step=(arm_line("times_sum(v = x)", "sum(x) > 0 ? times_sum(v = x) : given!()",
+                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
+        # A side of `&&` is no arm: the words have the statement.
+        keyword_after_step=(by_position("given!() > 0 && sum(times_sum(v = x)) > 0", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_typed_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_sized_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_named_arm=("`choice = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
-            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
-        # Here the words have the names that the syntax pass gave the choice and the `&&`.
-        keyword_beside_step=("`value = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
-            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_after_step=("`holds = sum(times_sum(v = x)) > 0` calls the kernel `times_sum` with the keyword `v = x`, " *
-            "and a kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_of_step=(by_position("times_sum(v = given!())", "`times_sum` with the keyword `v = given!()`"),
+            "\nWrite the value by position, as in `times_sum(given!())`."),
+        keyword_of_draw=(arm_line("times_sum(v = randn(rng, Float64, length(x)))",
+                "sum(x) > 0 ? times_sum(v = randn(rng, Float64, length(x))) : x",
+                "`times_sum` with the keyword `v = randn(rng, Float64, length(x))`"),
+            "\nWrite the value by position, as in `times_sum(randn(rng, Float64, length(x)))`."),
         keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
                 "`weighs` with the keywords `r = transpose(times_sum(v = x)), y = y`"),
             "\nWrite the values by position, as in `weighs(transpose(times_sum(x)), y)`."),
@@ -11207,7 +11233,7 @@ end
     # A call that gives three numbers, and one that gives a named tuple with its fields in another order. The words say
     # what `written_out!` does. Two numbers under one name give `r` one of them.
     @testset "$update" for (update, line) in ((:of_call!, "(r, rest) = three_of(u)"), (:whole_call!, "r = turned_of(u, v)"),
-            (:beside_expression!, "(low, r) = (u + 1, s)"), (:two_values!, "(r, rest) = two"))
+            (:beside_expression!, "(low, r) = (u + 1, s)"), (:two_values!, "(r, rest) = two"), (:added_to!, "r += u"))
         @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
             "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
             "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)

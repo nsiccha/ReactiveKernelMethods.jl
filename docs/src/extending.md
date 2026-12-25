@@ -17,16 +17,18 @@ Every text on this page is one that `test/extensions.jl` builds and runs.
 
 ## Listen at a point
 
-A NUTS transition names two points. A point is a routine that the method calls and that does nothing by itself.
+A NUTS transition names two points, and a chain names a third. A point is a routine that the method calls and that does nothing by itself.
 
 | Point | Where the method calls it | What it passes |
 | :-- | :-- | :-- |
 | `observe_initial!` | at the first state of a transition | `z` |
-| `observe_leaf!` | at every state that a leapfrog step adds, after the state is weighed | `z`, `energy_error`, `index` |
+| `observe_leaf!` | at every state that a leapfrog step adds, with that state's energy error | `z`, `energy_error`, `index` |
+| `observe_chain_start!` | once in a chain of `warmuphmc_method` or `fixed_dense_method`, before its first transition | `position` |
 
 - `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
 - `energy_error` is the energy of the transition's first state less the energy of this one. Under `:dynamichmc` and `:stan` it is `-Inf` for every state whose log density is not finite. Under `:blackjax`, which is also the rule of `fixed_dense_method`, it is `-Inf` where that difference is NaN, and `+Inf` for a state whose log density is `+Inf`. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states, so under `:blackjax` such a state counts there as accepted.
 - `index` is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.
+- `position` is where the chain starts, in the coordinates of `z.position`. No momentum is drawn there yet, so this point passes no phase point.
 
 An observer is a state that defines a routine under the name of a point, and no routine under another name: a helper is a routine of the module, as the test's `call_through!`, or an update of a state that the observer holds, as `call!` of the test's `counts_calls`. The routine at a point takes those of the point's values that it names:
 
@@ -40,7 +42,7 @@ Every builder of a NUTS method takes observers by keyword: `reactive_nuts_method
 code("test/extensions.jl"; from=r"^\s*forward = method_text\(reactive_nuts_method\(; value_and_gradient=target, observers=\(energy_watch, leaf_count\)\)\)$")
 ```
 
-Observers run in the order given, which the test reads off the method's text. A point without a listener leaves no instruction in the program, and a listener is inlined like any other routine of the method.
+Observers run in the order given, which the test reads off the method's text. A point without a listener leaves no instruction in the program, and the statements of a listener stand in the method's text in the place of the point.
 
 ## What an observer reads and writes
 
@@ -53,6 +55,7 @@ A header names what the observer depends on besides the points:
 | an input of the method | `max_depth` | every builder |
 | the number of doublings done, 0 while the first tree is built | `num_doublings` | every builder |
 | the step size and the depth limit of the transition under way | `step_size`, `max_depth` | the two chains, which keep them in their state |
+| the transitions since the last restart, and the number of restarts | `epoch_transitions`, `restarts` | `warmuphmc_method` |
 | a setting of a chain's prototype | `n_draws` | the two chains |
 | an input of the observer's own | `limit` | every builder, with `inputs` |
 
@@ -136,7 +139,7 @@ code("test/extensions.jl"; from=r"^@kernel leaf_averaging", to=r"^end$", limit=2
 
 `observe_initial!` assigns the five fields, and `restart!` on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer's own text assigns it, and that assignment is its type and its shape. A field that the text only updates, as `visited += 1` with no `visited = 0`, has neither: `reactive_nuts_method`, `nuts_segment_method` and `nuts_advance_method` refuse such an observer, with `cannot infer sampler layout for visited`.
 
-**The build has to know the shape of the right side of that assignment.** It knows that of dotted calls, of sums and of matrix products, also of a vector times a matrix of one row (`x * transpose(x)` or `x * x'`), and `transpose(x) * y` of two vectors is a number, as in Julia; of several numbers that a pure function of Julia returns together (`half, rest = divrem(k, 2)`); and of a kernel of the module with one result (`y = mine(x)`, with `mine` a `@kernel` of the same module). An argument of such a call may be an expression, as in `y = mine(2 .* x)`, and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`. On the interpreter and as compiled Julia the argument is computed once, before the kernel's equations, also where they read it twice; no test asks a written target (JAX, C++) for such a call. Such a call takes its arguments by position. With a keyword or a splat among them it is refused where the text is defined, in words that name the argument and say what to write: the value by position for a keyword, the arguments written out for a splat. Where no call is known to build, the words say what the argument or the kernel is and advise nothing: a keyword that names no input, as `have` and `want` do, and a kernel that is defined with a keyword of its own. The refusal reaches a call in an arm of `c ? a : b` where the build may know the condition (a name, `isnothing(x)`, `x isa T`, a size or a length, a comparison of two of these or of one with an integer, `!` of one, and `&&` or `||` with one of them on a side): each arm is built there as an assignment of its own when the text is read, whichever arm a method takes. It also reaches a call in a choice, an `&&` or an `||` that holds a step, as a draw or a call of an update, whatever the condition. It does not reach a call in an arm of any other `c ? a : b` on a computed condition, as `sum(x) > 0`, on the right of any other `&&` or `||`, in a loop or in a function of the statement, nor a kernel that is defined below the text. Where the condition has a name to compare or to ask, as `flag` or `length(x) > n`, or a computed side, the words name the statement and the arm. On `isnothing(x)`, `x isa T` and a size compared with an integer or a size, and for a choice that holds a step, they name the arm's assignment, as `y = mine(v = x)`. A statement is said as Julia prints it, with `2x` for `2 * x`. For its shape the kernel's equations are asked with the argument as it is written: with a transposed vector for `mine(transpose(x), y)`, as an equation that has `transpose(x)` in it is. After `r = transpose(x)`, the product `r * y` is refused, since a name keeps a transposed vector as a matrix of one row: write `dot(x, y)`, or `transpose(x) * y` in one equation. It is refused too where `r` started from a matrix of one row, and where an example in `hints` or an input is a transposed vector. So is an equation that reads `r` and has no shape that the build knows, also where its result has an example, and a function of `bindings` that is given `r`, unless the build knows one shape of its result for both. Where the build knows no shape, the method is refused with `cannot infer sampler layout for <field>`. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as `zero(z.position)` does. The second one, `hints`, is for `compile_state_transition`; no builder that takes observers has that keyword.
+**The build has to know the shape of the right side of that assignment.** It knows that of dotted calls, of sums and of matrix products, also of a vector times a matrix of one row (`x * transpose(x)` or `x * x'`), and `transpose(x) * y` of two vectors is a number, as in Julia; of several numbers that a pure function of Julia returns together (`half, rest = divrem(k, 2)`); and of a kernel of the module with one result (`y = mine(x)`, with `mine` a `@kernel` of the same module). An argument of such a call may be an expression, as in `y = mine(2 .* x)`, and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`. On the interpreter and as compiled Julia the argument is computed once, before the kernel's equations, also where they read it twice; no test asks a written target (JAX, C++) for such a call. Such a call takes its arguments by position. With a keyword or a splat among them it is refused where the text is defined, in words that name the argument and say what to write: the value by position for a keyword, the arguments written out for a splat. Where no call is known to build, the words say what the argument or the kernel is and advise nothing: a keyword that names no input, as `have` and `want` do, and a kernel that is defined with a keyword of its own. The refusal reaches a call in an arm of `c ? a : b` where the build may know the condition (a name, `isnothing(x)`, `x isa T`, a size or a length, a comparison of two of these or of one with an integer, `!` of one, and `&&` or `||` with one of them on a side): each arm is built there as an assignment of its own when the text is read, whichever arm a method takes. It also reaches a call in a choice, an `&&` or an `||` that holds a step, as a draw or a call of an update, whatever the condition. It does not reach a call in an arm of any other `c ? a : b` on a computed condition, as `sum(x) > 0`, on the right of any other `&&` or `||`, in a loop or in a function of the statement, nor a kernel that is defined below the text. The words name the statement as you wrote it, and the arm where the call stands in one, whatever the condition and also among the equations of a state: "The arm `mine(v = x)` of `y = flag ? mine(v = x) : x` calls the kernel `mine` with the keyword `v = x`". A statement is said as Julia prints it, with `2x` for `2 * x`. For its shape the kernel's equations are asked with the argument as it is written: with a transposed vector for `mine(transpose(x), y)`, as an equation that has `transpose(x)` in it is. After `r = transpose(x)`, the product `r * y` is refused, since a name keeps a transposed vector as a matrix of one row: write `dot(x, y)`, or `transpose(x) * y` in one equation. It is refused too where `r` started from a matrix of one row, and where an example in `hints` or an input is a transposed vector. So is an equation that reads `r` and has no shape that the build knows, also where its result has an example, and a function of `bindings` that is given `r`, unless the build knows one shape of its result for both. Where the build knows no shape, the method is refused with `cannot infer sampler layout for <field>`. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as `zero(z.position)` does. The second one, `hints`, is for `compile_state_transition`; no builder that takes observers has that keyword.
 
 The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:
 
@@ -152,15 +155,20 @@ With `reactive_nuts_method` the loop over transitions is the caller's. A statist
 code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 ```
 
-`warmuphmc_method` and `fixed_dense_method` have the loop inside, and they keep an observer's fields in the chain's state. **In a new state every field of an observer is zero, and a flag is `false`. A field keeps its value from one transition to the next and from one round to the next.** A statistic over a whole run therefore starts once, behind a flag of the observer's own:
+`warmuphmc_method` and `fixed_dense_method` have the loop inside, and they keep an observer's fields in the chain's state. **In a new state every field of an observer is zero, and a flag is `false`. A field keeps its value from one transition to the next and from one round to the next.** A statistic over a whole run starts at `observe_chain_start!`, which each of the two chains calls once, before its first transition:
 
 ```@eval kernels
-code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
+code("test/extensions.jl"; from=r"^@kernel chain_moments", to=r"^end$", limit=12)
 ```
+
+- The call stands in the chain's first round. The fields of a state that is read before that round are zero, whatever the observer starts them with.
+- A chain that goes on from the values another one carries has begun. It is not called again, and its fields are what they were.
+- The warm-up does not call the point when it restarts. An observer that begins again there names `restarts` in its header and compares it with the number it saw last.
+- A builder that takes examples refuses an observer that defines this point.
 
 The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps each field that a routine writes, also one that no text reads, if it is a real number or an array of them. A name that an equation of the observer gives, as `doubled = 2 * limit`, is no value of the module: Julia computes it when it is read.
 
-`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
+`welford` reads `eye` beside its matrix, so `chain_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
 ## Another implicit step for Riemannian HMC
 
