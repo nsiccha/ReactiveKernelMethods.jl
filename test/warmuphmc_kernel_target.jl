@@ -193,6 +193,14 @@ end
         b = turned.fresh()
         run!(b, turned.method.method)
         @test isempty(disagreeing(names, values_of(a, plain.method), values_of(b, turned.method)))
+        # The other two forms of the method have the product too: a compiled round gives the interpreter's, and the
+        # emitted JAX module has the target inside.
+        first_values = values_of(turned.fresh(), turned.method)
+        prototypes = merge(turned.method.prototypes, NamedTuple{names}(first_values))
+        result = transition!(prepare_julia(round_program(turned.method), prototypes), map(destination, first_values),
+            nothing; inputs=first_values)
+        @test isempty(disagreeing(names, Tuple(result), values_of(b, turned.method)))
+        @test endswith(jax_source(turned.method, names), "\nTARGET_BINDING = None\n")
     end
 end
 
