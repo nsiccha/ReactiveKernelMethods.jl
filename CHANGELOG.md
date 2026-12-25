@@ -116,6 +116,11 @@ between two chains:
   Hamiltonian samplers a start whose gradient is not finite. A chain never left
   such a start.
 
+In fits from Python:
+
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: three
+  of the files whose digests a fit's restart identity holds change.
+
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
@@ -3303,6 +3308,34 @@ it.
   `test/random_draws.jl`, whose example has the shared rule now, and
   `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of
   NaN or Inf".
+
+### Equal inputs passed once: what one timing on a card showed
+
+- **Passing prepared data that is equal in every fit once has shown no gain
+  in time.** `benchmark/shared_inputs/round_seconds.py` ran once, with 0.1.96
+  as it landed: 8 fits of a four-term panel on 4 lanes of a card, 56
+  coordinates, 256 evaluations a round, 4 runs of 60 rounds. The fits shared
+  one prepared array of 8,640 bytes beside 25,952 bytes a fit. The least round
+  took 0.65 s with the array passed once and 0.65 s with a row for each fit.
+  The medians were 0.85 s and 0.73 s, on a host under load; the two runs with
+  the array passed once differ by more than that, 0.93 s and 0.79 s. A model
+  whose shared arrays are large is not measured.
+  `benchmark/shared_inputs/receipts` has the script's lines and the
+  conditions. The rule of 0.1.96 stays as it is.
+- **Two sentences say so now.** The README said of an array that is stacked
+  after all that "only the saving is lost"; it says now that the array has a
+  row for each fit on the device, and what the timing showed. The docstring
+  of `shared_leaves` in `python/rkm_lanes.py` said that what the rule saves
+  in a round was not measured yet.
+- **Breaking: a fit that an earlier version began is not resumed.**
+  `python/rkm_bundle.py`, `python/rkm_lanes.py` and `python/rkm_warmuphmc.py`
+  change in this version, the second also by this docstring, and a fit's
+  restart identity holds a digest of each of them (`_environment()` in
+  `python/rkm_fits.py`): `run_fits(..., resume=True)` on an output that an
+  earlier version began is refused with "restart identity mismatch (sources,
+  data, starts, settings, environment or batching)", as 0.1.96 refuses an
+  output of 0.1.95. Finish a running fit before the pin moves, or start it
+  anew.
 
 ## 0.1.96
 

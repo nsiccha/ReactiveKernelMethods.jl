@@ -1395,14 +1395,20 @@ names them: a ragged input has several names there.
 What is compared is each array that `prepare_data` returns, after the cast to
 the export's precision, by its type, shape and bytes. There is no tolerance,
 and the arrays need not be one object. `0.0` beside `-0.0`, or a NaN with other
-bits, counts as different; the array is then stacked and only the saving is
-lost. A `model.py` that ReactiveKernels wrote, as in every export of
+bits, counts as different; the array is then stacked, with a row for each fit
+on the device. A `model.py` that ReactiveKernels wrote, as in every export of
 `export_brm_method`, keeps its prepared numbers in one array for each type.
 There all inputs of a type are shared or none is. With an outcome of reals that
 differs between the fits, the index arrays are passed once and the covariates
 are stacked; with an outcome of counts, held in the type of the indices, the
 index arrays are stacked too. A `prepare_data` that returns a dict of arrays has
 each compared by itself.
+
+Passing an array once has shown no gain in time. In the one timing so far, 8
+fits of a four-term panel ran on 4 lanes of a card and shared one array of
+8,640 bytes beside 25,952 bytes a fit: a round took the same seconds with the
+array passed once and with a row for each fit. A model whose shared arrays are
+large is not measured. `benchmark/shared_inputs/receipts` has the numbers.
 
 Batches with the same prepared shapes and length use one compilation if the same
 arrays are shared in each. A study whose batches differ in whether an array
