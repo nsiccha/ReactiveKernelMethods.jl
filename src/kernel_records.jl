@@ -337,7 +337,7 @@ end
 # (`_kernel_paired`), by such an example too, and the fields that it finds are asked here.
 Base.@nospecializeinfer function _check_copied_fields(s, @nospecialize(dest), @nospecialize(src), said::Tuple)
     (_holds_state(s, dest) || _holds_state(s, src)) && return
-    apart = _fields_apart(s.source, dest, src; spare=false)
+    apart = _fields_apart(s.source, dest, src)
     isnothing(apart) && return
     path, held, given = apart
     update = _kernel_update(s)
@@ -440,14 +440,12 @@ end
 # named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
 # what a held state was given or keeps, or a field that is written with a dot. Any other name comes to stand for another
 # record (`_kernel_store!`). For the name of an argument that the call gave, that would leave the caller's value as it is
-# without a word, so there a record of other fields is refused. Such an argument is not known by the example of an input
-# that has only the name in common with the caller's value: a field that the value has and the example has not would be
-# gone without a word. The line is then refused as for any value of unknown fields (`_check_told_unknown`).
+# without a word, so there a record of other fields is refused.
 Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
     ctx = s.source
     value isa NamedTuple && dest !== :self || return dest
     told = target isa _Name && _told_name(s, target.name)
-    T = _whole_type(ctx, dest; spare=!told)
+    T = _whole_type(ctx, dest)
     isnothing(T) && return dest
     shared(n) = haskey(s.arguments, n) ? !_own_name(s, n) : isdefined(s.groups, n)
     # What the call itself made, which a free update holds as one value under a name of its own, takes the same fields
@@ -593,20 +591,16 @@ end
 # Where the named tuple `given` and the one that `held` holds differ in their fields: the fields that lead to the place,
 # the fields that are held there and the fields that are given. `nothing` where the two have the same fields as far
 # down as the build knows them. `held` is a record, a quantity that holds a named tuple as one value, or the type of a
-# field of one, and `given` is a record or such a quantity. Where `held` is no named tuple nothing is asked of `given`:
-# the build can answer such a question by the example of an input that has the value's name alone, and holds the lines
-# after it to the answer (`_check_told`). `spare` is that of `_layout_found`.
-Base.@nospecializeinfer function _fields_apart(ctx, @nospecialize(held), @nospecialize(given), path::Vector{Symbol}=Symbol[];
-        spare::Bool=true)
-    H = held isa NamedTuple ? typeof(held) : held isa Symbol ? _whole_type(ctx, held; spare) : held isa Type ? _whole_type(held) : nothing
+# field of one, and `given` is a record or such a quantity. Where `held` is no named tuple nothing is asked of `given`.
+Base.@nospecializeinfer function _fields_apart(ctx, @nospecialize(held), @nospecialize(given), path::Vector{Symbol}=Symbol[])
+    H = held isa NamedTuple ? typeof(held) : held isa Symbol ? _whole_type(ctx, held) : held isa Type ? _whole_type(held) : nothing
     isnothing(H) && return nothing
-    G = given isa NamedTuple ? typeof(given) : given isa Symbol ? _whole_type(ctx, given; spare) : nothing
+    G = given isa NamedTuple ? typeof(given) : given isa Symbol ? _whole_type(ctx, given) : nothing
     isnothing(G) && return nothing
     issetequal(fieldnames(H), fieldnames(G)) || return (path, fieldnames(H), fieldnames(G))
     given isa NamedTuple || return nothing
     for k in _julia_names(fieldnames(G))
-        found = _fields_apart(ctx, held isa NamedTuple ? getfield(held, k) : fieldtype(H, k), getfield(given, k), Symbol[path; k];
-            spare)
+        found = _fields_apart(ctx, held isa NamedTuple ? getfield(held, k) : fieldtype(H, k), getfield(given, k), Symbol[path; k])
         isnothing(found) || return found
     end
     nothing
@@ -703,7 +697,7 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     ctx = s.source
     caller = get(ctx.build.frame.callers, name, nothing)
     isnothing(caller) && return
-    isnothing(_whole_type(ctx, caller; spare=false)) && _unknown_value(ctx, caller) || return
+    isnothing(_whole_type(ctx, caller)) && _unknown_value(ctx, caller) || return
     update = _kernel_update(s)
     said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
@@ -750,11 +744,9 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     line = "`$said = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
     # Whether the fields of the value itself are asked, and not only those of a named tuple inside it.
     whole = true
-    # An argument that was told is not known by the example of an input that has its value's name (`_kernel_taking`).
-    spare = !(target isa _Name && _told_name(s, target.name))
     if target isa _Name
         name = target.name
-        if !spare || _given_name(s, name)
+        if _told_name(s, name) || _given_name(s, name)
             whole = false
         elseif haskey(s.arguments, name) || _own_name(s, name)
             return
@@ -770,7 +762,7 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
         # advice below would lead to them.
         _fixes_given(dest, value) && return
     elseif dest isa Symbol && dest !== :self
-        if isnothing(_whole_type(ctx, dest; spare))
+        if isnothing(_whole_type(ctx, dest))
             # A name is asked where it would come to stand for the new one (`_check_held_value`). A field that holds what
             # the build knows to be no named tuple keeps its older answer: the words of `_kernel_store!` are true of it.
             (target isa _Name || !_unknown_value(ctx, dest)) && return
@@ -779,7 +771,7 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     else
         return
     end
-    found = _fields_apart(ctx, dest, value; spare)
+    found = _fields_apart(ctx, dest, value)
     isnothing(found) && return
     path, has, given = found
     whole || !isempty(path) || return
@@ -1035,7 +1027,7 @@ end
 """The quantity `x.field` of a quantity that holds a named tuple."""
 function _project!(ctx, x::Symbol, field::Symbol)
     get!(ctx.projections, x => field) do
-        T = _type_so_far(ctx, x)
+        T = _type_so_far(ctx, x; spare=false)
         T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
             "$x has no field $field; available fields: $(fieldnames(T))"))
         T === Nothing && throw(ArgumentError(
@@ -1052,18 +1044,21 @@ function _project!(ctx, x::Symbol, field::Symbol)
     end
 end
 
-# The type of the named tuple that the quantity `x` holds, or `nothing` where it holds none: the one that is known, or
-# that of the example which the equations written so far give it. `spare` is that of `_layout_found`.
-_whole_type(ctx, x::_Part) = _whole_type(x.type)
-function _whole_type(ctx, x::Symbol; spare::Bool=true)
+# The type of the named tuple that the quantity `x` holds, or `nothing` where it holds none that the build knows: the one
+# that is known, or that of the example which the equations written so far give it. The example of an input that has only
+# the name in common with the value has the fields of another one, so it is no answer to which fields `x` has. With
+# `spare` it is taken too (`_layout_found`), by those who ask only whether `x` can be a named tuple: who is handed a
+# write to a field of it, and whether it is a stream.
+_whole_type(ctx, x::_Part; spare::Bool=false) = _whole_type(x.type)
+function _whole_type(ctx, x::Symbol; spare::Bool=false)
     haskey(ctx.types, x) && return _whole_type(ctx.types[x])
     found = _declared(ctx, x) ? _layout_found(ctx, x; spare) : nothing
     isnothing(found) ? nothing : _whole_type(typeof(something(found)))
 end
 _whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing
-# `x` as a record of its fields, also where its type is known by an example alone.
-function _parts!(ctx, x::Symbol)
-    T = _whole_type(ctx, x)
+# `x` as a record of its fields, also where its type is known by an example alone. `spare` is that of `_whole_type`.
+function _parts!(ctx, x::Symbol; spare::Bool=false)
+    T = _whole_type(ctx, x; spare)
     isnothing(T) && return x
     get!(ctx.types, x, T)
     _unpack!(ctx, x)
@@ -1071,7 +1066,7 @@ end
 
 """Hold the named tuple in `x` as a record whose fields can be written."""
 function _unpack!(ctx, x::Symbol)
-    T = _type_so_far(ctx, x)
+    T = _type_so_far(ctx, x; spare=false)
     T <: NamedTuple && isconcretetype(T) || return x
     record = NamedTuple{fieldnames(T)}(map(fieldnames(T)) do field
         name = _project!(ctx, x, field)
@@ -1088,7 +1083,8 @@ Base.@nospecializeinfer function _kernel_unpack(s, @nospecialize(x))
     x isa _KernelWhole && _kernel_slots(x)
     x isa Symbol || return x
     record = _parts!(s.source, x)
-    record isa Symbol && throw(ArgumentError("$x is not a named tuple whose fields are known here"))
+    record isa Symbol && throw(ArgumentError("$x is not a named tuple whose fields are known here" *
+        (_unknown_value(s.source, x) ? ". $(_hints_said(x))" : "")))
     record
 end
 
@@ -1953,13 +1949,16 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
     partly, results = _partly_written(whole, written), _kernel_results(ctx, whole, written)
     isempty(partly) && isempty(results) && return bodies
     # What is no named tuple stays as it is, and a read of it after the write is refused.
+    # Nor is a value made whole again of which the build knows no fields but by the example of an input that shares its
+    # name: a field that the example lacks would be gone. Its fields are read one by one as before.
     others, fields = Dict{Symbol,String}(), Set{Symbol}()
     for n in partly
         T = _no_parts(ctx, n)
-        isnothing(T) && continue
-        others[n] = _no_parts_said(ctx, n, T)
+        unknown = isnothing(T) && _parts_by_spare(ctx, n)
+        isnothing(T) && !unknown && continue
+        others[n] = unknown ? _spare_parts_said(ctx, n) : _no_parts_said(ctx, n, T)
         for ((x, field), slot) in ctx.projections
-            x === n && hasfield(T, field) && push!(fields, slot)
+            x === n && (unknown || hasfield(T, field)) && push!(fields, slot)
         end
     end
     setdiff!(partly, keys(others))
@@ -1992,13 +1991,24 @@ _joined!(ctx, x::Symbol) = _pack!(ctx, _parts!(ctx, x))
 # `nothing`. This is asked when the bodies are built, so every equation that can give an example of `x` is there.
 function _no_parts(ctx, x::Symbol)
     isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) || return nothing
-    found = _layout_found(ctx, x; again=true)
+    found = _layout_found(ctx, x; again=true, spare=false)
     isnothing(found) && return nothing
     T = typeof(something(found))
     T <: NamedTuple && return (ctx.types[x] = T; nothing)
     T
 end
-# The refusal of a read of it.
+# Whether nothing but the example of an input that shares its name says what `x` is, a value whose fields are written:
+# `_no_parts` has asked the equations. Without such an example the end of the build refuses the value.
+_parts_by_spare(ctx, x::Symbol) = isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) && !isnothing(_layout_found(ctx, x; again=true))
+# The refusals of a read of each.
+function _spare_parts_said(ctx, x::Symbol)
+    name, input = _said_name(ctx, x), first(ctx.layouts.told[x])
+    # `hints` gives an example to a name that no input has (`_kernel_expanded`).
+    advice = Base.isidentifier(x) ? "Say which fields `$x` has with `hints`, as in `hints=(; $x=(; field=0.0))`" : _NAME_THE_VALUE
+    "the method writes a field of $name, and $name is read whole after that or returned. The build does not know which " *
+        "fields $name has: no line of the text says them, and the example of the input `$input` is that of another value " *
+        "with the same name. $advice"
+end
 Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
     "the method writes a field of $(_said_name(ctx, x)), and $(_said_name(ctx, x)) is read whole after that or returned, " *
         "or a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. " *

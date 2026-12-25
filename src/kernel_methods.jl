@@ -514,7 +514,7 @@ function _kernel_peek(s, x::Symbol, field::Symbol)
     x === :self && return _kernel_own(s, field)
     slot = get(s.source.projections, x => field, nothing)
     isnothing(slot) || return slot
-    T = _whole_type(s.source, x)
+    T = _whole_type(s.source, x; spare=true)
     isnothing(T) ? () : _Part(x, _part_type(T, field))
 end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
@@ -744,7 +744,7 @@ Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Di
         x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
     end
     x isa NamedTuple && return isnothing(_kernel_held(s, x)) ? x : nothing
-    x isa Union{Symbol,_Part} && x !== :self && !isnothing(_whole_type(s.source, x)) ? x : nothing
+    x isa Union{Symbol,_Part} && x !== :self && !isnothing(_whole_type(s.source, x; spare=true)) ? x : nothing
 end
 # Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
 # whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
@@ -752,7 +752,7 @@ end
 Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, @nospecialize(value))
     told, writes, own = copy(formals), Set{Symbol}(), Symbol("#told")
-    stand(@nospecialize(x)) = _Part(own, something(_whole_type(s.source, x), Any))
+    stand(@nospecialize(x)) = _Part(own, something(_whole_type(s.source, x; spare=true), Any))
     told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
     _formal_writes!(writes, s, f, told, handed)
     own in writes
@@ -784,7 +784,7 @@ end
 # and a copy would take it away.
 function _kernel_told_affected(ctx, slot, writes, whole)
     of_slot(names) = slot in _partly_written(whole, names)
-    of_slot(writes) && isnothing(_whole_type(ctx, slot)) && (writes = Set{Symbol}(n for n in writes if !of_slot((n,))))
+    of_slot(writes) && isnothing(_whole_type(ctx, slot; spare=true)) && (writes = Set{Symbol}(n for n in writes if !of_slot((n,))))
     _kernel_affected(ctx, slot, writes, whole)
 end
 
@@ -910,7 +910,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             callers[name] = slot
             name in f.locals && continue # its private binding is initialized below
             if !_kernel_told_affected(s.source,slot,writes,whole) ||
-                    (!isnothing(_whole_type(s.source,slot)) && _writes_told(s,f,formals,handed,name,slot))
+                    (!isnothing(_whole_type(s.source,slot; spare=true)) && _writes_told(s,f,formals,handed,name,slot))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
@@ -1064,7 +1064,7 @@ end
 # Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
 Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))
     told isa Symbol || return _holds_record(told)
-    !isnothing(_whole_type(s.source, told))
+    !isnothing(_whole_type(s.source, told; spare=true))
 end
 # What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
 # over it would be compiled for each tuple of names.
@@ -3627,7 +3627,7 @@ function _kernel_told_record(s, name::Symbol, private::Bool)
     private && return false
     given = get(s.arguments,name,nothing)
     given isa Symbol || return given isa Union{NamedTuple,Tuple,_KernelBank}
-    !isnothing(_whole_type(s.source,given))
+    !isnothing(_whole_type(s.source,given; spare=true))
 end
 function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     said() = "`$update` assigns `$name`, the name of one of its arguments, in `$(_statement_said(statement))`, and nothing else in it " *

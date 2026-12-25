@@ -127,11 +127,12 @@ function _hand_example!(s, name::Symbol, @nospecialize(example))
 end
 
 # The type of the quantity `x` as far as it is known while the bodies are built. For a quantity with a spare example it is
-# that of the layout which the equations written so far give, and where none gives one, that of the example.
-function _type_so_far(s, x::Symbol)
+# that of the layout which the equations written so far give, and where none gives one, that of the example. With
+# `spare=false` the example is not asked: the fields of the value are not those of an input that shares its name.
+function _type_so_far(s, x::Symbol; spare::Bool=true)
     haskey(s.types, x) && return s.types[x]
     isnothing(s.layouts) || !haskey(s.layouts.spares, x) && return Any
-    found = _layout_found(s, x)
+    found = _layout_found(s, x; spare)
     isnothing(found) ? Any : typeof(something(found))
 end
 # `to` is a copy of `from`: it has its type where that is known, and else its spare example.

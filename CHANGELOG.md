@@ -60,6 +60,8 @@ In the text of a kernel or of a state:
   tuple under a condition or in a loop that the run decides.
 - **A name that holds a named tuple takes no one value,** as what a function
   of the module returned, or a number.
+- **A value whose fields no line says is not read whole after a write of one
+  of them, nor spread,** where only an input that shares its name has fields.
 
 In what is made of a built method:
 
@@ -87,7 +89,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last seven of the same list meets is counted in its section.
+What each of the last eight of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -290,10 +292,10 @@ What each of the last seven of the same list meets is counted in its section.
   called by a state with an input `part`.
   - Where no equation gives such a value a layout, as the array that a
     function of `bindings` returns, the example of the input of that name
-    still stands for it. It does not for the fields of a value that an update
-    is told and gives a named tuple: that line needs `hints` (the section on
-    an assignment to the name of an argument). Two such inputs whose examples
-    differ were refused
+    still stands for it. It does not for the fields of a named tuple, which
+    need `hints` (the section "A value has its own fields, and not those of an
+    input that shares its name"). Two such inputs whose examples differ were
+    refused
     there as an "inconsistent sampler layout", and are refused now in words
     that name both and say what to write: a name of its own for the value,
     with its example in `hints`. Where that input is a transposed vector, so
@@ -572,7 +574,7 @@ What each of the last seven of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1312 texts in `src`, `ext` and `test`
+    without it, and for each of the 1315 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1579,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1397 texts under `@kernel` in this repository, with
-1797 methods of states and 233 free updates. Outside the tests these are
+Julia's parser finds 1400 texts under `@kernel` in this repository, with
+1810 methods of states and 235 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2377,6 +2379,54 @@ method is built, with a `BoundsError` that names no line of the text.
   an equation of the state makes a state. Nor does it find one in the tests
   of 0.1.96: four lines there read an entry of a bank into such a name, and
   one calls a function that names its results, and both are as before.
+
+### A value has its own fields, and not those of an input that shares its name
+
+The build calls what a method of a state returns `result`, and a free update
+can give a value of its own the name of an input of the state that calls it.
+Where such an input is a named tuple, its example was taken for the fields of
+that value too. With an input `result = (; mu=2.0, n=3.0)` and a method
+`summed` that returns a named tuple with `mu`, `n` and `var`:
+
+```julia
+made = summed(x)
+made.mu = 0.0
+out = sum_of_spread(made)      # a function of the module, which reads `var`
+```
+
+By reading its source, 0.1.96 makes `made` whole again from `mu` and `n` after
+the write, and `var` is gone without a word. The same for a spread, as in
+`full = (; made..., extra=1.0)`, with no write before it.
+
+- **Fixed: the equations and `hints` say which fields a value has, and no
+  input that shares its name.** The text above is built with the three
+  fields. So is `out = result.var` in a free update that has a `result` of its
+  own, which was refused in the words "has no field var".
+- **Breaking: where no line of the text says the fields, such a value is not
+  read whole after a write of one of them.** That is what a function of
+  `bindings` returned, and what a function of the module returned that takes
+  or gives an array. "the method writes a field of `made`, and `made` is read
+  whole after that or returned. The build does not know which fields `made`
+  has: no line of the text says them, and the example of the input `result` is
+  that of another value with the same name. Say which fields `made` has with
+  `hints`, as in `hints=(; made=(; field=0.0))`".
+- **Breaking: nor is it spread.** "made is not a named tuple whose fields are
+  known here. Say which fields `made` has with `hints`, as in ...". This is
+  said of every value whose fields the build does not know at that line, as it
+  was where no input has the name.
+  - **A text that is right is refused with these two:** where the value has
+    the same fields as the input, 0.1.96 builds both, by reading its source.
+    The build cannot know that they are the same.
+  - What to change: give `hints` for the value. Where the value has the name
+    of the input itself, give it a name that no input has first.
+- What stays as it was: a read of single fields after the write, as
+  `made.mu + made.n`, and the example of an input for a number or an array that
+  no equation gives a shape.
+- No text has the form. Julia's parser finds two states outside the tests with
+  an input of a name that the build gives too, `count` of `shifted_sums` and
+  `index` of `stan_windows`, and both are numbers. No free update outside the
+  tests assigns a name that is an input of a state which calls it. In the tests
+  of 0.1.96 nine states have such an input, and none of them is a named tuple.
 
 ## 0.1.96
 

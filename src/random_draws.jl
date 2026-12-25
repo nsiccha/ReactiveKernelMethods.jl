@@ -137,10 +137,10 @@ Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
     if generator isa Symbol
         # A stream that reaches the draw as one value is held as a record from here on, also a copy of one, as `mine` of
         # `mine = rng`, whose type is known by what it copies.
-        generator = _parts!(s.source, generator)
+        generator = _parts!(s.source, generator; spare=true)
     elseif generator isa _Part
         # While what a call can write is collected, a stream that no quantity holds by itself: its fields are asked for.
-        T = _whole_type(s.source, generator)
+        T = _whole_type(s.source, generator; spare=true)
         return !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
     end
     generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter)
