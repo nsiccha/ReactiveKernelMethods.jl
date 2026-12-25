@@ -453,8 +453,9 @@ text had two results, by whether `hints` named the caller's quantity.
   name no line of it: "source ... has no entry value, and only some of the
   paths that meet there assign it before it is read". It builds the line
   in a loop, and under a condition where nothing outside reads the name;
-  the last section of this version says what these two give. No run of
-  0.1.96 is on record for any of them. Now the line is refused in all of
+  the last section of this version says what these two give, and that the
+  second is right and refused as a stopgap. No run of 0.1.96 is on record
+  for any of them. Now the line is refused in all of
   them when the method is built, in an update of a state and in a free
   update: "`r = ...` in `reset_if!` gives `r` a named tuple under
   a condition or in a loop that the run decides. The build knows no fields
@@ -643,14 +644,21 @@ owns the name, and the line is refused where it does not.
   gives `t` a named tuple under a condition or in a loop that the run
   decides, where `t` holds one value. `t` would stand for the named tuple
   from that line on, whichever way the run goes: which of the two a name
-  stands for is decided when the method is built. Give `t` a named tuple
-  with the fields (:mu, :n) before the condition or the loop, or give the
-  new value a name of its own". The same where the other arm of the
-  condition gave the name its one value: what counts is that the name has
-  a value before the line in the text. The section above refuses this for
-  the name of an argument that the call itself made, in words of its own.
-  - What 0.1.96 gave, by reading its source; no run of it is on record for
-    these texts. It has three answers:
+  stands for is decided when the method is built. Where `t` has its value
+  before the condition or the loop, write `t = (; mu=t.mu, n=t.n)` there
+  first. Or give the new value a name of its own". The same where the
+  other arm of the condition gave the name its one value: what counts is
+  that the name has a value before the line in the text. The section above
+  refuses this for the name of an argument that the call itself made, in
+  words of its own.
+  - **One form that was right is refused too:** the name is read under the
+    condition alone, as with `out = t.mu` moved into the `if` above. By
+    reading its source, 0.1.96 builds that text as Julia means it. The
+    build does not know at the line what comes after it. So this refusal
+    is a stopgap: it goes when the build can carry the name as Julia does,
+    with the value of before where the run does not take the line.
+  - What 0.1.96 gave for the other two, by reading its source; no run of
+    it is on record for any of the three:
     - Where the name is read after the condition, as here, it refuses the
       text too, in words that name no line of it: "source ... has no entry
       value, and only some of the paths that meet there assign it before
@@ -659,12 +667,10 @@ owns the name, and the line is refused where it does not.
       `t = (; mu=0.0, n=t.n + 1.0)` and `out = t.n` in `for _ in 1:3`, the
       right side reads the `t` of before the loop in every round, so `out`
       is one more than at the start and not three.
-    - Where the name is read under the condition alone, it builds the text
-      as Julia means it. This version refuses that text as well, since the
-      build does not know at the line what comes after it.
-  - What to change: give the name a named tuple before the condition or
-    the loop, as in `t = (; mu=t.mu, n=t.n)`, or give the new value a name
-    of its own and read that.
+  - What to change: write `t = (; mu=t.mu, n=t.n)` before the condition or
+    the loop, or give the new value a name of its own and read that. Where
+    the build knows that the value has other fields, the words advise the
+    second alone.
   - A first value under a condition is not refused. Neither is a name
     that holds a named tuple already: its fields are written where the
     run takes the line.
