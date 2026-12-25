@@ -104,13 +104,22 @@ end
 _same_end(@nospecialize(a), @nospecialize(b)) = a === missing ? b : b === missing || a === b ? a : nothing
 
 # The end of the value at `path`, the fields read of it, in the quantity `n`.
-# `open` has the names on the way here, each with the path it was asked for.
-function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Dict{Symbol,Tuple}=Dict{Symbol,Tuple}())
-    haskey(open, n) && return open[n] === path ? missing : nothing
+# `open` has the names on the way here, each followed by the path it was asked
+# for: a name is put at its end on the way in and taken off on the way out. It
+# is a `Vector{Any}` and no dictionary with values of the type `Tuple`: the
+# `delete!` of such a dictionary is compiled with this package and holds a call
+# of `convert` on a value of no known type, so another package's `convert`
+# method drops it from the package image, and this function with it
+# (`test/image_invalidation.jl`).
+function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Vector{Any}=Any[])
+    for k in 1:2:length(open)
+        open[k] === n && return open[k+1] === path ? missing : nothing
+    end
     i = get(t.source.index, n, 0)
     derived = i != 0 && !isnothing(t.source.quantities[i].kernel)
     n in t.entries || derived || haskey(t.writes, n) || return nothing
-    open[n] = path
+    push!(open, n)
+    push!(open, path)
     found::Any = n in t.entries ? _entry_end(t.source, n, path) : missing
     if derived
         q = t.source.quantities[i]
@@ -121,7 +130,8 @@ function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Dict{Symbol,
             how isa Int ? (isempty(path) ? (how,) : nothing) :
             how isa _NumberEquation ? _equation_end(t, how, path, open) : nothing)
     end
-    delete!(open, n)
+    pop!(open)
+    pop!(open)
     found
 end
 
@@ -140,7 +150,7 @@ end
 
 # The end of the value at `path` in what an equation gives. Its ports and its
 # results are told by their places, so there is none where the counts differ.
-function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::Dict{Symbol,Tuple})
+function _equation_end(t::_LengthTrace, x::_NumberEquation, path::Tuple, open::Vector{Any})
     kernel, place = x.kernel, x.place
     kernel isa PureKernel || return nothing
     part = _part_index(kernel)
@@ -171,7 +181,7 @@ end
 # The end of one value in the graph of `spec`: an input, or what the source of
 # the one recipe that makes it says.
 Base.@nospecializeinfer function _value_end(t::_LengthTrace, @nospecialize(spec::ReactiveKernels.KernelSpec),
-        given::Dict{ReactiveKernels.ValueId,Symbol}, id::ReactiveKernels.ValueId, path::Tuple, open::Dict{Symbol,Tuple})
+        given::Dict{ReactiveKernels.ValueId,Symbol}, id::ReactiveKernels.ValueId, path::Tuple, open::Vector{Any})
     haskey(given, id) && return _length_end(t, given[id], path, open)
     made(v) = _field_id(spec, v) == id
     makers = [r for r in getfield(spec, :graph).recipes if any(made, r.outputs)]
@@ -264,6 +274,12 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
     counted = capacity isa _BankPower ? capacity.exponent : capacity
     counted isa Symbol && push!(ctx.build.lengths, _BankLength(name, counted, written))
     function declare(field::Symbol, slot::Symbol)
+        # A field that the build knows, as one that stands for a name of `constants`: its number is stored.
+        known = _known_origin(ctx, field)
+        field = _known_quantity(s, field)
+        isnothing(known) || (_declared(ctx, field) && isnothing(_known_name(ctx, field))) || throw(ArgumentError(
+            "an entry of the bank $name holds numbers and arrays; $(_local_name(field)) is $(repr(_known_value(ctx, known))), " *
+            "fixed when the method is built, so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
             "an entry of the bank $name must hold values; $field is computed from other fields, " *
             "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
@@ -283,10 +299,19 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 zeros(typeof(x), n)
             end
         end
+        isnothing(known) || (ctx.build.kept[slot] = known)
         slot
     end
     function slots(@nospecialize(x), path::Symbol)
         x isa Symbol && return declare(x, path)
+        # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
+        x isa _Built && return x
+        for i in 1:nfields(x)
+            getfield(x, i) isa _KernelWhole && throw(ArgumentError(
+                "the bank $name is declared like a state that was given its holder whole, in `$(fieldname(typeof(x), i))`, " *
+                "and an entry of a bank holds numbers and arrays; declare it like a named tuple of the values to keep, such " *
+                "as `(; z.position, z.momentum)`"))
+        end
         values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
@@ -304,8 +329,11 @@ end
 
 Base.@nospecializeinfer function _kernel_bank_transfers!(@nospecialize(f), out, name, @nospecialize(bank), @nospecialize(value))
     if bank isa Symbol && value isa Symbol
-        push!(out, f(bank, value))
-    elseif bank isa Symbol || value isa Symbol || nfields(bank) != nfields(value) ||
+        step = f(bank, value)
+        isnothing(step) || push!(out, step)
+    elseif bank isa _Built && bank === value
+        # The value fixed when the method is built that every entry has.
+    elseif bank isa Union{Symbol,_Built,_KernelWhole} || value isa Union{Symbol,_Built,_KernelWhole} || nfields(bank) != nfields(value) ||
             (bank isa NamedTuple) != (value isa NamedTuple) ||
             (bank isa NamedTuple && fieldnames(typeof(bank)) != fieldnames(typeof(value)))
         throw(ArgumentError("every entry of the bank $name must have the fields it was declared with"))
@@ -332,13 +360,18 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
     if dest isa Symbol && _holds_record(bank.like)
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         dest in ctx.entries && throw(ArgumentError("cannot assign an entry of $name to the input $dest"))
-        dest = _bind_name!(s, target, _clone_record!(ctx, dest, bank.like))
+        dest = _bind_name!(s, target, _clone_record!(s, dest, bank.like))
     end
-    Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
+    # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
+    asked = length(ctx.build.returned)
+    _kernel_copy_asked(s, dest, bank.slots)
+    steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
+        isnothing(_kernel_copied(s, to, from)) && return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
             "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
-    end...)
+    end
+    _kernel_returned(ctx, asked, Sequence(steps...))
 end
 
 # `name[level] = value`.
@@ -346,6 +379,7 @@ Base.@nospecializeinfer function _kernel_bank_store!(s, name::Symbol, level::Sym
     ctx = s.source
     bank = _kernel_bank_of(s, name)
     Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, value) do to, from
+        from = _kernel_copied(s, to, from)::Symbol
         _source_recipe(ctx, false, to, _ReplaceSlice{1}(origin), (to, level, from))
     end...)
 end
@@ -436,7 +470,7 @@ _kernel_write!(writes, bank::_KernelBank) = _kernel_write!(writes, bank.slots)
 function _kernel_storage(s, rename=identity)
     slots = Symbol[]
     add!(x::Symbol) = push!(slots, rename(x))
-    add!(@nospecialize(x)) = foreach(add!, x)
+    add!(@nospecialize(x)) = x isa _Built ? nothing : foreach(add!, x)
     for name in sort!(Symbol[n for (n, x) in s.records if x isa _KernelBank])
         add!(s.records[name].slots)
     end

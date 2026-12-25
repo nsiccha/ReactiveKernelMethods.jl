@@ -18,6 +18,18 @@ end
 function ordered_bytes(ws, out, oracle::F, args::T) where {F,T}
     @allocated transition!(ws, out, oracle; inputs=args)
 end
+# The bytes of a transition with `next` after one with `last`, both warm.
+function change_bytes(ws, out, last::A, next::B, args::T) where {A,B,T}
+    transition!(ws, out, next; inputs=args)
+    transition!(ws, out, last; inputs=args)
+    @allocated transition!(ws, out, next; inputs=args)
+end
+# An immutable callable of two numbers, which Julia holds without a box.
+struct ScaledTarget
+    scale::Float64
+    shift::Float64
+end
+(t::ScaledTarget)(g, q, c) = (g .= t.scale .* c .* q; t.shift + sum(g))
 
 @kernel momentum_step(p, dt, g) = begin
     updated = p .+ dt .* g
@@ -308,26 +320,183 @@ end
     @test w1.oracle_frames[1] !== w2.oracle_frames[1]
 end
 
-@testset "bound oracle rejects changed intermediate types before calling the model" begin
+@testset "a target is refused where no call of the method would run it" begin
+    calls = Ref(0)
+    own(q, c) = (c * sum(q), c .* q)                 # the kernel's own binding
+    target!(g, q, c) = (calls[] += 1; copyto!(g, q); 7.)
+    method = R.ResolvedMethod(sources(:q,:c,:v,:g), (:q,:c), (:v,:g),
+        sequence(R.ResolvedCall((:v,:g), box(:value_gradient, own), (:q,:c))))
+    proto = (q=zeros(2), c=1., v=0., g=zeros(2))
+    q = [1., 2.]
+    # A name that no call of the method has is refused at preparation, by the name.
+    @test_throws ArgumentError prepare_julia(method, proto; gradient=:value_gradien)
+    @test_throws "gradient = :value_gradien" prepare_julia(method, proto; gradient=:value_gradien)
+    # A workspace without a gradient call is handed `nothing` and runs the kernel's own binding.
+    without = prepare_julia(method, proto)
+    out = (nothing, [-1., -1.])
+    @test transition!(without, out, nothing, q, 3.) == (9., [3., 6.])
+    @test transition!(without, out, nothing; inputs=(q, 3.)) == (9., [3., 6.])
+    # A function would never be called there. Both forms of the call refuse it, in the words of the bind.
+    refusal = "no reachable gradient call in this workspace"
+    out[2] .= -1
+    @test_throws ArgumentError transition!(without, out, target!, q, 3.)
+    @test_throws refusal transition!(without, out, target!, q, 3.)
+    @test_throws refusal transition!(without, out, target!; inputs=(q, 3.))
+    @test_throws refusal bind_julia_oracle(without, target!)
+    # A handle of another workspace is no more called than a function.
+    with = prepare_julia(method, proto; gradient=:value_gradient)
+    @test_throws refusal transition!(without, out, bind_julia_oracle(with, target!), q, 3.)
+    @test calls[] == 0 && out[2] == [-1., -1.]
+    # With the name, the same function is called.
+    @test transition!(with, out, target!, q, 3.) == (7., q) && calls[] == 1
+end
+
+@testset "a function handed over as itself is bound by the workspace, and a warm call allocates nothing" begin
+    method = R.ResolvedMethod(sources(:q,:c,:v,:g), (:q,:c), (:v,:g),
+        sequence(R.ResolvedCall((:v,:g), box(:value_gradient, (q, c) -> error("the kernel's own binding")), (:q,:c))))
+    ws = prepare_julia(method, (q=zeros(2), c=1., v=0., g=zeros(2)); gradient=:value_gradient)
+    q = [1., 2.]
+    args = (q, 3.)
+    out = (nothing, zeros(2))
+    offsets = [10.]
+    closure = let offsets = offsets
+        (g, q, c) -> (g .= c .* q; offsets[1] + sum(g))         # a closure that captures an array
+    end
+    callable = ScaledTarget(2., 1.)
+    # Each is called, in both forms of the call.
+    @test transition!(ws, out, closure, args...) == (19., [3., 6.])
+    @test transition!(ws, out, closure; inputs=args) == (19., [3., 6.])
+    @test transition!(ws, out, callable, args...) == (19., [6., 12.])
+    @test transition!(ws, out, callable; inputs=args) == (19., [6., 12.])
+    # A warm call allocates nothing, in a caller compiled for the callable's type: inputs as arguments,
+    # and the keyword. The package's other tests on bytes hand over top-level functions and mutable
+    # structs, which Julia holds in a box anyway; these two it does not.
+    @test warmbytes(ws, out, closure, args) == 0
+    @test (ordered_bytes(ws, out, closure, args); ordered_bytes(ws, out, closure, args)) == 0
+    @test warmbytes(ws, out, callable, args) == 0
+    @test (ordered_bytes(ws, out, callable, args); ordered_bytes(ws, out, callable, args)) == 0
+    # A call with another function than the last binds it, and that allocates once where Julia holds the
+    # callable without a box: 16 bytes for this closure, 32 for the struct. An upper bound, so that a
+    # change which boxes more, or at every call, is seen.
+    @test change_bytes(ws, out, callable, closure, args) <= 16
+    @test change_bytes(ws, out, closure, callable, args) <= 32
+    # The workspace keeps the function it was last handed as itself. A handle that the caller keeps is
+    # taken as it is, and a change of target through handles allocates nothing.
+    transition!(ws, out, closure, args...)
+    @test ws.bound.model === closure
+    kept = (bind_julia_oracle(ws, closure), bind_julia_oracle(ws, callable))
+    @test change_bytes(ws, out, kept[1], kept[2], args) == 0
+    @test ws.bound.model === closure
+    # The three forms run the same function: itself, behind the handle of the bind, and specialized.
+    calls = Ref(0)
+    counted!(g, q, c) = (calls[] += 1; g .= c .* q; sum(g))
+    @test typeof(bind_julia_oracle(ws, counted!)) === typeof(bind_julia_oracle(ws, closure))
+    @test specialize_julia_oracle(counted!) isa R._OwnJuliaOracle{typeof(counted!)}
+    for target in (counted!, bind_julia_oracle(ws, counted!), specialize_julia_oracle(counted!))
+        @test transition!(ws, out, target, args...) == (9., [3., 6.])
+        @test transition!(ws, out, target; inputs=args) == (9., [3., 6.])
+    end
+    @test calls[] == 6
+    # Either handle of the other kind is made from a handle, by the function behind it.
+    @test specialize_julia_oracle(bind_julia_oracle(ws, counted!)) === specialize_julia_oracle(counted!)
+    @test bind_julia_oracle(ws, specialize_julia_oracle(counted!)) === bind_julia_oracle(ws, counted!)
+    # An array of another type than the prepared one reaches a function as a dense copy, and the
+    # specialized form hands on the caller's array.
+    seen = Any[]
+    spy!(g, q, c) = (push!(seen, q); g .= c .* q; sum(g))
+    reversed = view(q, 2:-1:1)
+    @test transition!(ws, out, spy!, reversed, 3.) == (9., [6., 3.])
+    @test only(seen) isa Vector{Float64} && only(seen) == [2., 1.]
+    @test transition!(ws, out, specialize_julia_oracle(spy!), reversed, 3.) == (9., [6., 3.])
+    @test seen[2] isa SubArray && seen[2] == [2., 1.]
+end
+
+@testset "a handle bound again is the handle" begin
+    calls = Ref(0)
+    target!(g, q, c) = (calls[] += 1; copyto!(g, q); 7.)
+    method = R.ResolvedMethod(sources(:q,:c,:v,:g), (:q,:c), (:v,:g),
+        sequence(R.ResolvedCall((:v,:g), box(:value_gradient, (q, c) -> (c * sum(q), c .* q)), (:q,:c))))
+    proto = (q=zeros(2), c=1., v=0., g=zeros(2))
+    ws = prepare_julia(method, proto; gradient=:value_gradient)
+    q = [1., 2.]
+    out = (nothing, zeros(2))
+    bound = bind_julia_oracle(ws, target!)
+    # A helper that binds whatever it is handed gets the handle back, and the transition calls the function.
+    @test bind_julia_oracle(ws, bound) === bound
+    @test transition!(ws, out, bind_julia_oracle(ws, bind_julia_oracle(ws, target!)), q, 3.) == (7., q)
+    @test calls[] == 1
+    # The second bind makes the check of the first.
+    @test_throws "no reachable gradient call in this workspace" bind_julia_oracle(prepare_julia(method, proto), bound)
+end
+
+@testset "the target is handed each scalar in its prototype's type, as a function and bound" begin
     kernel = box(:eval, identity)
     q = [3.]
-    proto = (; q, c=0., v=0., g=zeros(1))
-    method = MethodSpec(sources(keys(proto)...), Sequence(SetValue(:c, 2),
-        Transition((:v, :g), kernel, (:q, :c))))
-    program = resolve_method(method; valid=keys(proto), outputs=(:v, :g))
-    ws = prepare_julia(program, proto; gradient=:eval)
-    calls = Ref(0)
+    seen = Any[]
     function oracle!(g, x, c)
-        calls[] += 1
+        push!(seen, c)
         copyto!(g, x)
-        c isa Int ? 9.0 : 7.0
+        c isa Float64 ? 7. : 9.
     end
+    function prepared(proto, constant)
+        method = MethodSpec(sources(keys(proto)...), Sequence(SetValue(:c, constant),
+            Transition((:v, :g), kernel, (:q, :c))))
+        prepare_julia(resolve_method(method; valid=keys(proto), outputs=(:v, :g)), proto; gradient=:eval)
+    end
+    # The method writes the constant 2 for a quantity whose prototype is a `Float64`. The target gets 2.0
+    # in both forms. Up to 0.1.95 the function got the `Int` and the handle was refused with a `TypeError`.
+    proto = (; q, c=0., v=0., g=zeros(1))
+    ws = prepared(proto, 2)
     dest = (nothing, [-1.])
-    @test transition!(ws, dest, oracle!, values(proto)...) == (9., q)
-    dest[2] .= -1
-    @test_throws TypeError transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...)
-    @test calls[] == 1 && dest[2] == [-1.]
+    @test transition!(ws, dest, oracle!, values(proto)...) == (7., q)
+    bound = bind_julia_oracle(ws, oracle!)
+    @test transition!(ws, dest, bound, values(proto)...) == (7., q)
+    @test seen == [2., 2.] && all(c -> c isa Float64, seen)
     @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+    # A value that does not convert is refused before the target is called, by the quantity's name and
+    # both types, and in both forms alike.
+    proto = (; q, c=0, v=0., g=zeros(1))
+    ws = prepared(proto, .5)
+    empty!(seen)
+    for target in (oracle!, bind_julia_oracle(ws, oracle!))
+        dest[2] .= -1
+        err = try
+            transition!(ws, dest, target, values(proto)...)
+            nothing
+        catch caught
+            caught
+        end
+        @test err isa ArgumentError
+        @test err isa ArgumentError && all(part -> occursin(part, err.msg), ("`c`", "0.5", "Float64", "Int64"))
+        @test isempty(seen) && dest[2] == [-1.]
+        @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+    end
+    # The same constant where it converts: 2.0 for an `Int` is 2.
+    ws = prepared(proto, 2.)
+    @test transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...) == (9., q)
+    @test seen == Any[2] && only(seen) isa Int
+end
+
+@testset "a scalar inside a tuple control is held to its prototype's type too" begin
+    # The control is a tuple that a binding makes, with an `Int` where its prototype has a `Float64`.
+    make = box(:make, q -> (2, q))
+    target = box(:eval, identity)
+    graph = MethodGraph([Quantity(:q), Quantity(:v), Quantity(:g), Quantity(:c, (:q,), make)])
+    method = MethodSpec(graph, Sequence(Materialize(:c), Transition((:v, :g), target, (:q, :c))))
+    program = resolve_method(method; valid=(:q, :v, :g), outputs=(:v, :g))
+    q = [2., 3.]
+    proto = (; q, c=(0., q), v=0., g=q)
+    ws = prepare_julia(program, proto; gradient=:eval)
+    args = map(n -> proto[n], program.inputs)
+    seen = Any[]
+    oracle!(g, x, c) = (push!(seen, c[1]); g .= x .* c[1]; sum(c[2]))
+    dest = (nothing, similar(q))
+    @test transition!(ws, dest, oracle!, args...) == (5., [4., 6.])
+    @test transition!(ws, dest, bind_julia_oracle(ws, oracle!), args...) == (5., [4., 6.])
+    @test seen == [2., 2.] && all(c -> c isa Float64, seen)
+    # The hold allocates nothing, also where it converts at every call.
+    quiet!(g, x, c) = (g .= x .* c[1]; sum(c[2]))
+    @test warmbytes(ws, dest, bind_julia_oracle(ws, quiet!), args) == 0
 end
 
 @testset "bound control retains its declared axes" begin

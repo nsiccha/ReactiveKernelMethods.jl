@@ -57,11 +57,15 @@ function measure(label, target!::F, prototype; rounds=6, frame...) where {F}
     workspace = prepare_julia(program, prototypes; gradient=:value_and_gradient)
     buffers = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, program.outputs)
     bytes, differing = Int[], 0
+    # The bytes of this file, and of the README's table from it, are of a round with the target
+    # compiled into it, which `transition!` made of a target handed over as itself up to 0.1.95.
+    # After 0.1.95 it binds such a target, and this form takes `specialize_julia_oracle`.
+    plain! = specialize_julia_oracle(target!)
     for _ in 1:rounds
         read!(state, :window_index) == 0 || error("the measured rounds are those of the first window")
         inputs = values()
-        push!(bytes, warm_bytes(workspace, buffers, target!, inputs))
-        out = transition!(workspace, buffers, target!; inputs)
+        push!(bytes, warm_bytes(workspace, buffers, plain!, inputs))
+        out = transition!(workspace, buffers, plain!; inputs)
         run!(state, method.method)
         differing += count(((n, v),) -> !isequal(v, read!(state, n)), zip(program.outputs, out))
         isempty(frame) || read!(state, :transport_pending) && RKM._between!(state, method)

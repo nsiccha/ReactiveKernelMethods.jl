@@ -16,6 +16,15 @@ def _batched(tree, *axes):
     return jax.tree.map(lambda a: jax.ShapeDtypeStruct((*axes, *a.shape), a.dtype), tree)
 
 
+def _lane_shapes(tree, shared, *axes):
+    """The prepared inputs `tree` as shapes with the leading `axes`; an input in `shared` has none."""
+    leaves, structure = jax.tree.flatten(tree)
+    if shared is None:
+        shared = (False,) * len(leaves)
+    return jax.tree.unflatten(structure, [jax.ShapeDtypeStruct(a.shape if once else (*axes, *a.shape), a.dtype)
+                                         for once, a in zip(shared, leaves)])
+
+
 def _bytes(tree):
     return sum(math.prod(a.shape) * a.dtype.itemsize for a in jax.tree.leaves(tree))
 
@@ -31,11 +40,11 @@ def _working_bytes(lowered, live_inputs):
             + memory.temp_size_in_bytes)
 
 
-def _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segment):
+def _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segment, shared=None):
     levels = bundle.levels
     ladders = width // levels
     states = _batched(state, width)
-    per_lane = (_batched(data, width), jax.ShapeDtypeStruct((width,), bundle.dtype))
+    per_lane = (_lane_shapes(data, shared, width), jax.ShapeDtypeStruct((width,), bundle.dtype))
     starts = _batched(initial, width)
     keys = _batched(key, width)
     index_type = jax.dtypes.canonicalize_dtype(np.int64)
@@ -67,7 +76,7 @@ def _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segme
     dimension, count = len(bundle.coordinates), bundle.kernels.SCORE["blocks"]
     blocks = tuple(jax.ShapeDtypeStruct((ladders, *shape), bundle.dtype) for shape in (
         (dimension, count), (dimension, count), (dimension, 2), (count,), (count,), ()))
-    args = (_batched(data, ladders), prod["position"], prod["control"], prod["inverse_mass"],
+    args = (_lane_shapes(data, shared, ladders), prod["position"], prod["control"], prod["inverse_mass"],
             epsilon, _batched(key, ladders), labels, blocks, index)
     # A suspended warm-up may retain look-ahead state during production.
     # Include the transfer of inputs selected from this chunk alongside it.
@@ -76,7 +85,15 @@ def _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segme
     return phases
 
 
-def replica_lane_plan(bundle, warmup, sample, data, initials, key, lanes, nfits, segment):
+def replica_lane_plan(bundle, warmup, sample, data, initials, key, lanes, nfits, segment, *, shared=None):
+    """The physical lanes of a replica batch that fit the device's memory, with what was measured.
+
+    `shared` names the prepared inputs `data` that every fit of the batch
+    shares, in leaf order, as `warmup` and `sample` were built with them
+    (`rkm_replica._batch_operations`): such an input is in memory once and has
+    no lane axis in the stages this plan compiles. Without it every input has
+    a row for each lane.
+    """
     device = key.device
     levels = bundle.levels
     width = min(lanes, nfits * bundle.chains * levels)
@@ -98,13 +115,17 @@ def replica_lane_plan(bundle, warmup, sample, data, initials, key, lanes, nfits,
     admission = max(_working_bytes(warmup.admit.lower(summaries, verdicts, settle, bundle.thresholds),
                                    admission_inputs) for settle in (False, True))
     state_bytes = _bytes(state)
-    lane_bytes = state_bytes + _bytes(data) + bundle.dtype.itemsize
+    # A lane's own prepared inputs, and the inputs that all lanes share.
+    leaves = jax.tree.leaves(data)
+    lane_data_bytes = _bytes([a for once, a in zip(shared or (False,) * len(leaves), leaves) if not once])
+    shared_bytes = _bytes(data) - lane_data_bytes
+    lane_bytes = state_bytes + lane_data_bytes + bundle.dtype.itemsize
     while True:
         # Reject obviously oversized shapes before compiling them.
-        peaks = {"start": width * (lane_bytes + state_bytes)}
+        peaks = {"start": shared_bytes + width * (lane_bytes + state_bytes)}
         if fixed + peaks["start"] <= budget:
             try:
-                peaks = _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segment)
+                peaks = _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segment, shared)
             except (MemoryError, jax.errors.JaxRuntimeError) as error:
                 if not allocation_error(error):
                     raise
@@ -113,7 +134,7 @@ def replica_lane_plan(bundle, warmup, sample, data, initials, key, lanes, nfits,
                                       f"within the {budget}-byte allocator budget") from error
                 width = max(levels, width // 2)
                 continue
-            peaks["admission"] = width * lane_bytes + admission
+            peaks["admission"] = shared_bytes + width * lane_bytes + admission
             remaining = allocator_budget(device)
             if remaining is not None:
                 budget = min(budget, remaining)
@@ -121,7 +142,8 @@ def replica_lane_plan(bundle, warmup, sample, data, initials, key, lanes, nfits,
         peak = fixed + peaks[phase]
         if peak <= budget:
             plan.update(physical_lanes=int(width), budget_bytes=budget, state_bytes_per_lane=state_bytes,
-                        prepared_bytes_per_lane=_bytes(data), estimated_peak_bytes=peak,
+                        prepared_bytes_per_lane=lane_data_bytes, shared_prepared_bytes=shared_bytes,
+                        estimated_peak_bytes=peak,
                         limiting_phase=phase, stage_bytes={k: fixed + v for k, v in peaks.items()})
             return plan
         if width == levels:

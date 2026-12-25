@@ -17,6 +17,7 @@ struct _SyntaxScope
     pure::Set{Symbol}             # those among them that write nothing
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
+    early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
 end
@@ -50,7 +51,6 @@ _refuse(what, instead) = throw(ArgumentError("a kernel update cannot use $what; 
 
 const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
-_is_literal(x) = x isa Union{Bool,Number}
 _strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
     _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
 _statements(x) = Meta.isexpr(x, :block) ? copy(x.args) : Any[x]
@@ -68,9 +68,11 @@ _is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller,
 const _DRAW_FUNCTIONS = (:rand, :randn, :randexp)
 const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)"),
     uniforms=Symbol("rand(rng, length(x))"), normal=Symbol("randn(rng)"),
-    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"))
-const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`, " *
-    "`randn(rng, length(x))` or `randexp(rng)`"
+    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"),
+    uniforms64=Symbol("rand(rng, Float64, length(x))"), normals64=Symbol("randn(rng, Float64, length(x))"))
+# The names are the forms as they are written, and a refusal lists them. The
+# page on draws has the same list, which a test compares.
+const _DRAW_FORMS = join(("`$form`" for form in values(_DRAW_METHODS)), ", ", " or ")
 
 # The first argument of a draw names its generator: an argument or a local of
 # the update. `rand(Float64)` and `rand(values)` of a global draw from Julia's
@@ -104,7 +106,9 @@ function _draw_call(s, x)
         n = only(shape)
         Meta.isexpr(n, :call, 2) && first(n.args) === :length && _is_dotted_name(last(n.args)) || unsupported()
         shape = Any[last(n.args)]
-        f === :rand ? :uniforms : :normals
+        # A written `Float64` is kept: the vector is then 64-bit numbers
+        # whatever the type of the vector whose length it takes.
+        isnothing(type) ? (f === :rand ? :uniforms : :normals) : (f === :rand ? :uniforms64 : :normals64)
     else
         unsupported()
     end
@@ -226,6 +230,55 @@ end
 _is_entry_index(i) = _is_dotted_name(i) ||
     (Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[3] === 1 && _is_dotted_name(i.args[2]))
 
+# The places `at` of the arguments `args` in the order in which Julia computes
+# them: from left to right, and those after a `;` last. Julia's syntax tree has
+# the part after the `;` first.
+_in_order(args, at=eachindex(args)) = Int[Int[i for i in at if !Meta.isexpr(args[i], :parameters)];
+    Int[i for i in at if Meta.isexpr(args[i], :parameters)]]
+
+# Can a step inside the later argument `x` overwrite what `a` reads? Before a
+# positional argument with a step every value is held. A draw writes only its
+# generator, so before a keyword that draws only what reads the generator is
+# held, and a table of data is not copied.
+function _overwrites(s, x, a)
+    Meta.isexpr(x, (:kw, :parameters)) || return _writes_state(s, x)
+    read = _syntax_names!(Set{Symbol}(), a)
+    apart(call) = first(call.args) in values(_DRAW_METHODS) && _kr_root(call.args[2]) ∉ read
+    writes(y) = y isa Expr && y.head !== :-> &&
+        ((_is_method_call(s, y) && first(y.args) ∉ s.pure && !apart(y)) || any(writes, y.args))
+    writes(x)
+end
+# Does Julia (1.10 to 1.13) read the argument `a` of `call` only when it makes the
+# call, after every argument is computed? If the call has a keyword, it does so
+# with a name that stands alone before the `;`, as `n` in `f(n; k=step!(z))`, in
+# `f(n, k=step!(z))` and in `f(n, step!(z); k=1)`, and with a field one dot deep,
+# if the call has no dot. A keyword `a=n` written with a comma is such a name
+# where the call has no `;`. A `;` with nothing after it is as none. The arguments
+# of `f.(...)` are a tuple.
+function _is_read_by_call(call, a)
+    call.head in (:call, :tuple) || return false
+    split = any(b -> Meta.isexpr(b, :parameters) && !isempty(b.args), call.args)
+    split || any(b -> Meta.isexpr(b, :kw), call.args) || return false
+    Meta.isexpr(a, :kw, 2) && (split ? (return false) : (a = last(a.args)))
+    Meta.isexpr(a, :..., 1) && (a = only(a.args))
+    a isa Symbol || (call.head === :call && _is_dotted_name(a) && first(a.args) isa Symbol)
+end
+# The argument `x` with the values that it reads now, under a name of their own.
+# This pass cannot tell a value that the build fixes from a quantity. The build
+# is told the name, which stands for such a value itself (`_kernel_bind!`).
+function _hold!(s, out, x)
+    Meta.isexpr(x, :kw, 2) && return Expr(:kw, first(x.args), _hold!(s, out, last(x.args)))
+    Meta.isexpr(x, :..., 1) && return Expr(:..., _hold!(s, out, only(x.args)))
+    _reads_quantity(s, x) && x ∉ s.fresh || return x
+    name = _save!(s, out, x)
+    push!(s.early, name)
+    name
+end
+# A number, a function, a `Symbol` and `nothing` are no quantity, and an
+# anonymous function reads its names when it is called.
+_reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_name(s, x) :
+    x isa Expr && x.head !== :-> && any(a -> _reads_quantity(s, a), x.head === :call ? x.args[2:end] : x.args)
+
 # Move the steps of `x` in front of the statement that uses it, in Julia's
 # order of evaluation.
 function _lift!(s, out, x)
@@ -266,15 +319,16 @@ function _lift!(s, out, x)
         _refuse("a method, a draw or the field of an entry inside a generator",
             "write a loop over its range and make each of them a statement there")
     end
+    # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
+    x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
-    operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
-    for i in operands
+    operands = _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
+        x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
+    for (n, i) in enumerate(operands)
         args[i] = _lift!(s, out, args[i])
-        # A later call can overwrite a quantity that Julia has already read.
-        if any(a -> _writes_state(s, a), x.args[i+1:end]) && x.head ∉ (:kw, :parameters) &&
-                !_is_literal(args[i]) && args[i] ∉ s.fresh && !_is_function_name(s, args[i])
-            args[i] = _save!(s, out, args[i])
-        end
+        # A later argument can overwrite a quantity that Julia has already read.
+        _is_read_by_call(x, args[i]) && continue
+        any(j -> _overwrites(s, x.args[j], args[i]), operands[n+1:end]) && (args[i] = _hold!(s, out, args[i]))
     end
     Expr(x.head, args...)
 end
@@ -317,7 +371,7 @@ function _method_call!(s, out, x)
         _save!(s, out, a, stem)
     end
     positional, keywords = Any[], Any[]
-    for a in x.args[2:end]
+    for a in x.args[_in_order(x.args, 2:length(x.args))]
         if Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw)
             for kw in (a.head === :kw ? (a,) : a.args)
                 Meta.isexpr(kw, :...) && _refuse("splatted keywords in $(first(x.args))", "name each keyword")
@@ -1021,13 +1075,14 @@ end
 """
     _lower_method(caller, name, formals, body; methods, pure)
 
-Rewrite an update body. Returns the new body, the names it returns, and the
-private names it added. `reserved` holds names the pass must not add again:
-those of the same update's other parts, such as the defaults of its arguments.
+Rewrite an update body. Returns the new body, the names it returns, the
+private names it added, and those of them that `_hold!` made. `reserved` holds
+names the pass must not add again: those of the same update's other parts,
+such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
     body = _mark_draws(s, body)
@@ -1058,5 +1113,5 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
 end

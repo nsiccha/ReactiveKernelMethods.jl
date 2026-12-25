@@ -355,6 +355,10 @@ defines is a name of that text alone: a function that several states share is
 a function of their module, marked `@traceable` for JAX and C++. Every state
 needs its inputs, and two methods of one name are refused.
 
+A call of a name that nothing defines is refused when the method is built. A
+name is defined by the module, also below the text, by `bindings`, or by the
+block around the text. A call in an arm that the build cuts is not asked.
+
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
 `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
@@ -496,7 +500,7 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
     method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
-    method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
+    method, method_prototypes(ctx), map(n -> _output_slot(results,n), selected), storage
 end
 
 compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple; kwargs...) =
@@ -541,7 +545,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
-    slots = map(n -> get(records,n,n), selected)
+    slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)
 end
