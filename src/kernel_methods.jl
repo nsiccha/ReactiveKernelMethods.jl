@@ -966,7 +966,11 @@ end
 """The state inside this one that `name` stands for here, if it is one."""
 _kernel_member(s, ::Nothing) = nothing
 function _kernel_member(s, name::Symbol)
-    # A state that this one holds under the name, or the one that the argument of the name was handed.
+    # A state that this one holds under the name, or the one that the argument of the name was handed. The second in
+    # every text, an extension's too: a listener at a point and the routine of a layer bind their arguments as every
+    # update does (`_kernel_formals`), so a state that the method handed them runs its own update there
+    # (`marks_at_the_point`, test/extensions.jl). What such a text writes through that update is asked where the text
+    # is taken in (`_check_listener`, `_check_layer`).
     member = _state_by_name(s, name)
     # An argument that holds the values of a state and was handed none is known by its record (`_check_one_held`).
     isnothing(member) && haskey(s.arguments, name) ? _member_of(s, s.arguments[name]) : member

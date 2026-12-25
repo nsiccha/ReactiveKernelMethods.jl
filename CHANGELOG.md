@@ -357,6 +357,40 @@ each with what to write. No default of a keyword changes.
   handed such a state. Where the update of the other state is meant, give it
   a name that the state which is handed on does not have. A call that 0.1.96
   refuses there with "no update `step!` is defined here" is built.
+
+  The same holds in a third place, the text of an extension. A listener at a
+  point, a routine that a layer puts in place of another and a routine that
+  a builder binds in place of one take their arguments as every update does.
+  Where the method passes a state that it holds at a point, as in
+  `after_walk!(; walker=up)`, or calls a routine that it opens with one, a
+  call of an update on that argument runs the update of the state that was
+  handed. By reading its source, 0.1.96 looks for a state with the
+  argument's record among the states that the texts at the top of the method
+  hold, those of the method and of its extensions alike:
+  - a state held there whose record no other state has is found in 0.1.96
+    too, and nothing changes for it;
+  - where a second state that is held there has the same record, as one
+    that an extension holds itself, and one of the two has the update,
+    0.1.96 refuses the call, "the build cannot tell which of these it is",
+    and now the state that was handed runs its update;
+  - a state that is named with a dot where it is passed,
+    `after_walk!(; walker=keeper.inner)`, is none of those. 0.1.96 takes the
+    update for a routine of the extension's module that has the name, with
+    the values of the state as its argument, and refuses the text where
+    there is none. Now the state's own update runs. This is the breaking
+    form there: a routine of the module with the name of the state's update.
+
+  What an extension may write is as before: at a point its own fields, and
+  in a routine that it replaces also what that routine writes. An update of
+  the method's state that writes a value of the method is refused there as
+  before, "writes `...`, which is not its own". No text has this form
+  either. Outside the tests of this section Julia's parser finds 15 calls
+  under the name of a point or of an open routine, and none of them passes a
+  held state: they pass the phase point, numbers and arrays. It finds 170
+  routines that are read as an extension's, 148 listeners, 18 routines of
+  layers and 4 free routines that call `next`, all but 3 of them in the
+  tests, and none of them calls an update of a state on an argument.
+  PreWarmupHMC has no listener and no layer.
 - **Still refused, in the words of 0.1.96: values of a held state that reach
   a call with no name of a state.** A state that is given another state as an
   input where it is held, and hands that input on:
