@@ -273,6 +273,22 @@ it. This version gives the line one meaning in both forms.
   section of this version speaks of: an argument that was told a named
   tuple, and an input that the state was given. By reading its source,
   0.1.96 copied the fields in common there.
+- **Breaking: the section of a field sweep has a `plan` with the fields of
+  the plan that the sweep is handed.** This is the one text of the package
+  that the point above asks. `prepare!` of `_field_sweep` in the SVI source
+  gives its section a named tuple with the `plan` that it is handed inside,
+  and the section is an input that the sweep was given. A build whose
+  example of the section has a `plan` with other fields than the plan that
+  is handed in is refused, with `section.plan` as the place. By reading its
+  source, 0.1.96 copied the fields in common there.
+  - Counted by reading: no function of this package builds a method that
+    reaches `prepare!`. Its one caller is `prepare_field_sweeps!`, which
+    `iteration!` of the state `_svi_fit` calls, and nothing builds that
+    state yet. One test builds `prepare!`, through a state of its own, and
+    makes the example of the section from the plan that it hands in. So no
+    text of this repository gives a section whose `plan` has other fields.
+  - What to change: make the example of the section from the plan that the
+    update is handed, with every field that `prepare!` assigns.
 - What stays as it was.
   - A name of the update's own takes any named tuple.
   - A name of the state that holds no named tuple yet, or one of which the
@@ -288,13 +304,8 @@ it. This version gives the line one meaning in both forms.
   `@kernel` outside the tests, and none of them has a named tuple written
   in the line on its right side. The one text there that assigns such a
   named tuple to an input of its state is `_field_sweep` of the SVI source,
-  as the first section says. It gives all the fields of its section, and
-  the `plan` inside is the one that the update is handed: its test makes
-  the example of the section from that plan, so the two have the same
-  fields. A caller whose example of the section has a `plan` with other
-  fields than the plan that it hands over is refused from this version on.
-  No state outside the tests gives one name two named tuples with different
-  fields. In the tests, the eleven dotted lines of this section's tests are
+  which has its own point above. No state outside the tests gives one name
+  two named tuples with different fields. In the tests, the eleven dotted lines of this section's tests are
   the only ones with a named tuple on the right. By reading, no text that
   the tests build gives a name which holds a named tuple one with other
   fields.
