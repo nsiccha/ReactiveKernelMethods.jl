@@ -420,10 +420,10 @@ are rules kept from 0.1.91, which compute a pure field again inside a loop.
 After a loop on a Boolean that may make no round, a field that only a round
 computes is computed at the next read, also where a round ran; inside another
 loop that is one evaluation more for every outer round (NUTS computes
-`velocity` so at two places). And a method with a loop that no copy sets apart
-is scheduled with copies alone, which computes a pure field at every read
-that finds it current on some paths only (the Riemannian sampler, at twelve
-places, ten of them in loops). The third is rare: where the strict check
+`velocity` so). And a method with a loop that no copy sets apart is scheduled
+with copies alone, which computes a pure field at every read that finds it
+current on some paths only, as in the Riemannian sampler. The third is rare:
+where the strict check
 reports a computation that the scheduler made on purpose, the scheduler takes
 it back, and if the method cannot be scheduled without it, the program keeps
 that one evaluation in place of a refusal. The check also reports a
@@ -651,12 +651,12 @@ emit it the same way. `resolved_procedure(program, prototypes)` gives the same
 method as ReactiveKernels' structured method form, with every unbound black
 box left as an open call, for ReactiveKernels to cut, batch and print. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
-checks that path. Initialization and warm-up are not emitted yet. From 0.1.38
-(ReactiveKernels 0.1.536), the portable runtime frees each loop iteration's
-dead arrays. Peak memory of one call therefore grows with the tree depth, by
-12 (DynamicHMC) or 8 (BlackJAX) position-length vectors per doubling, and no
-longer with the number of visited leaves. Each leaf still makes 34 to 40
-short-lived allocations.
+checks that path. Initialization and warm-up are not emitted yet. The portable
+runtime frees each loop iteration's dead arrays, so the peak memory of one call
+grows with the tree depth and not with the number of visited leaves. By a probe
+with ReactiveKernels 0.1.536 it grew by 12 (DynamicHMC) or 8 (BlackJAX)
+position-length vectors per doubling, and each leaf made 34 to 40 short-lived
+allocations ([its numbers](benchmark/c_emission/README.md)).
 
 ## Convergence diagnostics and PSIS
 
@@ -983,12 +983,12 @@ exports BRM models with or without centring cells, and `run_fits` runs a
 
 WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
 leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 and
-47 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
+49 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
 stores no rows. It keeps running sums of the leaves picked in the current
 window, restarted at every window end, which picks the same leaves and differs
 from WarmupHMC only when a window picks more or fewer than `recording_target`
-of them. A chain's state then stays O(d): 5.1 MB at d = 3,075 with 128-draw
-trace segments, so the card's memory does not set a batch's lane count.
+of them. A chain's state then stays O(d), so the card's memory does not set a
+batch's lane count.
 `halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
 selects by default.
 
@@ -1697,9 +1697,12 @@ The native tests write the method fixture used by the Python agreement test.
 The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
 use the fleet compute token; GPU runs also require its GPU slot.
 
-The `cdar` case of `test/brm_centering.jl` is run with Enzyme's `dogfood` line in
-the resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay).
-`export_brm_method` on a `cdar` model prepares the same native gradient.
+The `cdar` case of `test/brm_centering.jl` needs Enzyme's `dogfood` line in the
+resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay), as
+`test/environment.jl` takes it. On registered Enzyme 0.13.220, BRM's native
+gradient preparation for a `cdar` model raised `ConcurrencyViolationError`
+before any centring kernel ran (November 2026). `export_brm_method` on such a
+model prepares the same gradient.
 
 The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
 and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which
