@@ -11217,6 +11217,9 @@ end
 
 @testset "a line that takes a value apart gives a named tuple by the names of its fields" begin
     S = UpdateSyntax
+    # Which inputs the state holds by their fields. The `_` of two lines in `drops!` is no name that ties them.
+    @test getfield(S.takes_apart, :unpacked) == (:r,)
+    @test getfield(S.takes_apart_read, :unpacked) == ()
     outputs = (:u, :low, :high, :rest)
     build(update) = compile_state_transition(S.takes_apart, update,
         (; r=(; x=0.0, y=0.0), u=2.0, v=3.0, low=0.0, high=0.0, rest=0.0); outputs)
