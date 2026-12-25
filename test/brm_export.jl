@@ -505,10 +505,11 @@ end
                 # admitted. A chain that still runs then is left out, so three or four chains are
                 # held, 12,000 or 16,000 draws, to the same reference and the same 16 quantities.
                 # test/brm_draws.jl says what keeping the first chains to finish can do to a
-                # comparison. With three chains the effective sample sizes should be three quarters
-                # of the case above: 4,300 at least, by its first run. The script prints each
-                # chain's status and what the fit's diagnostics say of a chain that was left out;
-                # neither is held.
+                # comparison. Three chains have three quarters of the draws of the case above,
+                # whose least effective sample size was 5,700 in its first run: about 4,300 if the
+                # kept chains mix as those four did, which no run has shown. The script prints
+                # each chain's status and what the fit's diagnostics say of a chain that was left
+                # out, and holds that the diagnostics read `ok` or `unchecked`.
                 default_fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224, defaults=true)
                 @test !isnothing(default_fit)
                 isnothing(default_fit) && return

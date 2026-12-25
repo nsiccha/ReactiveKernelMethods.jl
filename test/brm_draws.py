@@ -25,6 +25,8 @@ fit ran.
 
 Prints each chain's outcome, and what the fit's diagnostics say: their status
 and, for a chain that was left out, how its draws compare with the kept ones.
+Holds that the status is `ok` or `unchecked`: a fit whose diagnostics read
+`disagree`, or threw and read `error`, ends the script with an error.
 
 Writes `draws.json` into the output folder: `draws` (draws × coordinates),
 `chains` and `lengths` of the admitted chains, every chain's `statuses`, the
@@ -101,6 +103,11 @@ left_out = [{name: left.get(name) for name in ("chain", "status", "draws", "resu
             for left in diagnostics.get("left_out", [])]
 print(f"{label}: diagnostics {diagnostics.get('status')}, max_rhat {diagnostics.get('max_rhat')}, "
       f"left out {left_out}", flush=True)
+# A right fit reads `ok`, or `unchecked` where a chain that was left out could not be judged.
+# `disagree` says that the kept chains differ, or that a chain that was left out has settled
+# somewhere else: the comparisons of the kept draws cannot see that chain. `error` says that the
+# diagnostics threw, which they return and do not raise.
+assert diagnostics.get("status") in ("ok", "unchecked"), diagnostics
 record = dict(kind=kind, names=list(bundle.coordinates), draws=sampled.tolist(),
               chains=[int(c) for c in fit["chains"]], lengths=[int(n) for n in fit["lengths"]],
               statuses=[o.get("status") for o in fit["outcomes"]], outcomes=outcomes,

@@ -34,16 +34,22 @@
 #   up to 1.5e-6 for a square at an ESS of 1000 (a scaled chi-square, by the
 #   Wilson-Hilferty approximation; 6.7e-7 at 8000). The 21 comparisons of the
 #   first two cases together: about 1.5e-5, one in 70,000. The third case
-#   keeps the chains that finish first. That moves a kept mean by at most 0.6
-#   of its standard error, and one of its comparisons is then outside 5
-#   standard errors with probability 8.5e-7 at most: 1.4e-5 for its 16. All
-#   37 comparisons: about 2.9e-5, one in 35,000. That is the chance of the
-#   37 deviations alone, with every ESS taken as known. An estimated ESS has
-#   an error of its own, some 4 % to 9 % at 16,000 draws by a rough estimate,
-#   which moves the 5 by half of that and raises the chance by a tenth to a
-#   half. The first two fits must also end with every chain admitted and the
-#   third with three of its four, and no number says how often a correct
-#   warm-up does. The seeds are fixed, so a run
+#   keeps the chains that finish first. The most that leaving out one chain
+#   of four can do to a comparison is to leave out, every time, the chain
+#   with the largest mean. The kept mean is then off by 0.6 of its standard
+#   error, and outside 5 standard errors with probability 1.1e-6: 1.8e-5
+#   for the case's 16 comparisons. All 37 comparisons: about 3.3e-5, one in
+#   30,000. A rule that left out the chain at whichever end is further would
+#   give 2.3e-6 for a comparison and one in 19,000 for all 37. That is the
+#   chance of the 37 deviations alone, with every ESS taken as known. An
+#   estimated ESS has an error of its own, some 4 % to 9 % at 16,000 draws
+#   by a rough estimate, which moves the 5 by half of that and raises the
+#   chance by a tenth to a half. Each fit must also end: the first two with
+#   every chain admitted, the third with a start from Pathfinder for every
+#   chain and with three of its four chains admitted. And each fit's
+#   diagnostics must read `ok`, or `unchecked` for a chain that was left
+#   out. No number says how often a correct fit does all of that. The seeds
+#   are fixed, so a run
 #   repeats on one machine, and there the chance is for each change that
 #   moves the random stream. No run has shown that two machines give one fit
 #   the same draws; where they do not, the chance is for each run.
@@ -93,9 +99,12 @@
 # four chains are admitted. It is held to the second case's reference. When
 # only the third fails, the fault is in what those two settings add: the
 # start, which chains are kept, or how the draws of three chains are read
-# back. The selection alone cannot fail it, by the bound above. Where the
-# chain that was left out disagrees with the kept ones, the fit's diagnostics
-# say so; the script prints them, and they are not held here.
+# back. The selection alone cannot fail it, by the bound above. The 16
+# comparisons read the kept chains alone. A chain that settled somewhere
+# else and was left out shows in the fit's diagnostics, which the script
+# prints and holds for every fit: their status is `ok`, or `unchecked` where
+# a chain that was left out could not be judged. A diagnostics call that
+# throws returns the status `error`, and fails there.
 using LinearAlgebra, Random
 
 const DRAWS_Z = 5.0
