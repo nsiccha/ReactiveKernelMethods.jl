@@ -31,6 +31,15 @@ this file. An entry that breaks something a dependant relies on says
   `restarts` among the names that a header may take on the warm-up. They were
   offered since observers came, and only the part on step-size rules said so.
 
+### The names that an extension may give its own fields
+
+- **A field of an observer or a layer under the name of a phase point of the
+  method is refused where the method is built,** also where no state of the
+  method takes that phase point in its header. The entry of 0.1.95 named this
+  as open. No method of the package's builders changes: each gives its method
+  one phase point, `z`, which its texts take in their headers, so a field `z`
+  was refused before, as belonging to one of them.
+
 ## 0.1.97
 
 ### A warm-up takes a model's log density, with its data

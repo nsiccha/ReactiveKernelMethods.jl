@@ -1108,6 +1108,22 @@ end
         after_pace!(; at)
     end
 end
+# A phase point that a method has under a name which no state takes in its
+# header (the set below gives it as `spot`), an observer with a field of that
+# name, and one whose field has another.
+@kernel twice_of(k) = begin
+    twice = 2 * k
+end
+@kernel keeps_spot() = begin
+    after_pace!(; at) = begin
+        spot = at
+    end
+end
+@kernel keeps_place() = begin
+    after_pace!(; at) = begin
+        place = at
+    end
+end
 # The equations of `given_draws` (test/update_syntax.jl) in an observer: an
 # entry at a computed index, and two entries inside a larger expression.
 # `draws` is a record of arrays that the method's caller gives.
@@ -1237,6 +1253,21 @@ end
     @test stems(joint.ctx) == Set(["joint"])
     @test joint.out.at == 6
     @test joint.out.folded == 216
+end
+
+@testset "an extension assigns no name of a phase point, also of one that no state takes in its header" begin
+    pieces = R._KernelPieces((paces,); points=(:after_pace!,))
+    built(observer, outputs; phases) = begin
+        ctx = R.MethodSource(; inputs=(; k=2))
+        method = R.kernel_method(ctx, merge(pieces, observer), :pace!; phases)
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), (:k,), outputs))
+    end
+    @test_throws "the observer `keeps_spot` assigns `spot`, which is a phase point of the method; an extension may " *
+        "assign only its own fields, so give this one another name" built(keeps_spot, (:at,); phases=(; spot=twice_of))
+    # The name alone is the reason: the observer is built where the method has no such phase point, and the method with
+    # it takes an observer whose field has another name.
+    @test built(keeps_spot, (:at, :spot); phases=(;)) == (; at=3, spot=3)
+    @test built(keeps_place, (:at, :place); phases=(; spot=twice_of)) == (; at=3, place=3)
 end
 
 # A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts

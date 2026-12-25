@@ -1381,8 +1381,11 @@ function _computed_slots(s, name::Symbol)
 end
 
 # No name that the text of an extension assigns may be one the method has by
-# then: a field or an input of a state before it, or a quantity of the source
-# the method is built on.
+# then: a field or an input of a state before it, a quantity of the source the
+# method is built on, or a phase point (`phases` of `kernel_method`). A phase
+# point is a record under its name and no quantity, and it need not stand in the
+# header of a state. The names of the records that a state's text makes are
+# fields and inputs of that state.
 function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
     state = reader.owner
     own = "an extension may assign only its own fields, so give this one another name"
@@ -1397,9 +1400,15 @@ function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple),
         holder = _slot_holder(s, name)
         isnothing(holder) || throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, " *
             "under which `$holder`, a state that the method holds, keeps a value; $own"))
-        _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
-            isdefined(s.groups, name) || continue
-        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is a quantity of the method; $own"))
+        what = if _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
+                isdefined(s.groups, name)
+            "a quantity of the method"
+        elseif haskey(s.records, name)
+            "a phase point of the method"
+        else
+            continue
+        end
+        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is $what; $own"))
     end
 end
 
