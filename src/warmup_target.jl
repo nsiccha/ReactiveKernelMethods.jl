@@ -216,8 +216,8 @@ end
 function _model_boundary(@nospecialize(model), ::Type{T}, @nospecialize(D)) where {T}
     pure = model isa PureKernel
     spec = pure ? getfield(model, :spec) : model
-    have = pure ? getfield(model, :have) : Tuple(spec.have_names)
-    given = pure ? getfield(model, :want) : Tuple(spec.want_names)
+    have = pure ? getfield(model, :have) : Tuple(getfield(spec, :have_names))
+    given = pure ? getfield(model, :want) : Tuple(getfield(spec, :want_names))
     names, results = _symbol_names(have), _symbol_names(_name_tuple(given))
     chain = isnothing(D) ? (Vector{T},) : (Vector{T}, D)
     spec isa ReactiveKernels.KernelSpec && !isnothing(names) && !isnothing(results) &&
@@ -238,12 +238,13 @@ end
 # another type reads the value through a kernel that passes it on.
 function _join_part!(parts, types, @nospecialize(spec), inputs::Pair, results::Pair)
     rename, k = ReactiveKernels.rename, length(parts) + 1
-    names = Dict{Symbol,Symbol}(port => Symbol(:_joined, k, :_, port) for port in spec.port_order)
+    ports = getfield(spec, :ports)
+    names = Dict{Symbol,Symbol}(port => Symbol(:_joined, k, :_, port) for port in getfield(spec, :port_order))
     joined = (first(inputs)..., first(results)...)
     allunique(joined) || throw(ArgumentError(
         "a kernel of the chain's density has one value as two of its inputs and results, which are $joined"))
     for (port, name) in zip(inputs...)
-        S = _port_type(spec.ports[port])
+        S = _port_type(ports[port])
         if get!(types, name, S) == S
             names[port] = name
         else
@@ -251,7 +252,7 @@ function _join_part!(parts, types, @nospecialize(spec), inputs::Pair, results::P
         end
     end
     for (port, name) in zip(results...)
-        types[name] = _port_type(spec.ports[port])
+        types[name] = _port_type(ports[port])
         names[port] = name
     end
     push!(parts, rename(spec, names...))
