@@ -145,59 +145,114 @@ end
     @test together[1] != together[2]
 end
 
-# `stepsize_adaptation_limit` at its two smallest values. A chain reads the step size that dual averaging
-# keeps in two places: at the end of the transition whose number in its epoch is the limit
-# (`transition_end!`), and at every restart (`restart_epoch!`). With a limit of 1 the first transition of
-# an epoch is that transition, and with a limit of 0 no transition is, so the first such read is the one
-# of the first restart. Either way no transition has adapted the step size before the read, and none does
-# later: the transitions that adapt are those with a number below the limit. The average is then over no
-# step, `exp(0) = 1`, and the chain goes on with a step size of 1 whatever the search had found, as
-# the docstring of `warmuphmc_prototype` says. This test set holds what this version does, which is a
-# fault of it and no rule that it keeps. WarmupHMC did the same up to 0.3.60; from 0.3.61 it samples at
-# these limits with a step size that passed the test of its search, and searches again after each restart.
+# `stepsize_adaptation_limit` at its two smallest values. No transition adapts the step size there: the
+# transitions that adapt are those with a number below the limit, and the transition whose number is the
+# limit only fixes the step size. Dual averaging has then averaged no step, and its average is `exp(0) = 1`
+# whatever the search had found. Up to 0.1.96 a chain read that average, at the end of the transition whose
+# number is the limit and at every restart, and went on with a step size of 1. With a limit of 0 it also
+# sampled until its first restart at the result of a search that had doubled, which is the first step size
+# to fail the search's test.
 #
-# The settings make the two reads come early. A tree of depth 3 has at most 7 leaves, so the first
+# The rule since is that of WarmupHMC 0.3.61 (`_unadapted_stepsize`, `_settled_stepsize`,
+# `_restart_unadapted_stepsize!`): such a chain samples with a step size that passed the test of its
+# search, half of the search's result where the search doubled, and searches again after each restart, at
+# its current point and under the metric of the restart.
+#
+# The test of the search is one leapfrog step with the search's momentum: the step size passes where the
+# logarithm of the acceptance ratio is above `log_acceptance_threshold`. `trial_ratio` is that step in
+# plain Julia, so the test set asks of every step size a chain samples with that it passes there, and that
+# twice the step size does not. The momentum is the one the chain drew: the search of a new chain draws
+# under the key of step 0, and the search after restart `r` under the key of step `transitions + r`,
+# because each such search takes a number of its own between those of the transitions.
+#
+# The settings make the restarts come early. A tree of depth 3 has at most 7 leaves, so the first
 # transition does not end a window of 20 evaluations. A ring of one row holds fewer than two leaves, so
-# the first window restarts (warmuphmc_rules.jl), long before the chain has its 1000 draws.
-@testset "adaptation limits of 1 and 0 adapt nothing, and the chain goes on with a step size of 1" begin
+# every window restarts (warmuphmc_rules.jl) and no coordinate's metric is refitted, long before the chain
+# has its 1000 draws. The windows are of 20, 40 and 80 evaluations.
+#
+# Two targets, from a start drawn with unit scale under a unit metric. On the wide one the first trial
+# step of 0.1 passes and the search doubles; on the narrow one it fails and the search halves.
+@testset "adaptation limits of 1 and 0: a chain samples with a step size that passed its search, after a restart too" begin
     d = 3
-    target = gaussian_target(ScaledGaussian(exp.(range(-1, 1; length=d))))
+    wide = ScaledGaussian(exp.(range(-1, 1; length=d)))
+    narrow = ScaledGaussian(exp.(range(-5, -3; length=d)))
     prototype(limit) = warmuphmc_prototype(Float64, d; segment_evaluations=1, max_tree_depth=3, halo=:ring,
         recording_target=1, n_evaluations=20, stepsize_adaptation_limit=limit)
-    # One method for both chains: the limit is a setting, which a chain's state takes from its prototype.
-    method = warmuphmc_method(; value_and_gradient=target, prototype=prototype(0))
-    chain(limit) = warmuphmc_state(method, prototype(limit); key=UInt64(7), position=randn(Xoshiro(7), d),
-        inverse_mass=ones(d))
-    # Rounds of one evaluation until `reached` holds, and whether it came to hold.
-    function advance!(reached, state)
-        for _ in 1:5_000
-            reached(state) && break
-            RKM._run!(state, method.method.body)
-            RKM._between!(state, method)
-        end
-        reached(state)
+    seed = 7
+    start = randn(Xoshiro(seed), d)
+    # One leapfrog step of size `step` from `q` with the momentum `p` under the diagonal `inverse_mass`: the
+    # logarithm of its acceptance ratio, the energy before the step minus the energy after it.
+    function trial_ratio(g, q, p, inverse_mass, step)
+        value, gradient = LDP.logdensity_and_gradient(g, q)
+        half = p .+ (step / 2) .* gradient
+        moved = q .+ step .* inverse_mass .* half
+        moved_value, moved_gradient = LDP.logdensity_and_gradient(g, moved)
+        arrived = half .+ (step / 2) .* moved_gradient
+        (moved_value - sum(inverse_mass .* abs2.(arrived)) / 2) - (value - sum(inverse_mass .* abs2.(p)) / 2)
     end
-    first_transition_ended(state) = read!(state, :transitions) == 1 && !read!(state, :in_transition)
+    # The momentum of the search that drew under the key of step `number`.
+    search_momentum(number, q, inverse_mass) =
+        first(RKM._nuts_momentum(RKM._whmc_transition_key(UInt64(seed), number), q, inverse_mass))
 
-    for limit in (1, 0)
-        state = chain(limit)
-        @test read!(state, :stepsize_adaptation_limit) == limit
-        @test advance!(first_transition_ended, state)
-        searched = read!(state, :initial_step)
-        @test read!(state, :phase) != 5
-        # The search doubles or halves 0.1, so it does not end at 1: a step size of 1 is not its result.
-        @test searched != 1
-        # With a limit of 1 this transition read the step size to keep. With 0 it kept a draw, and the chain
-        # has the searched step size until its first restart.
-        @test read!(state, :restarts) == 0
-        @test read!(state, :draw_index) == (limit == 0 ? 1 : 0)
-        @test read!(state, :da_m) == 1
-        @test read!(state, :step_size) == (limit == 1 ? 1 : searched)
-        # The first window's restart reads it with either limit, and dual averaging starts again from it.
-        @test advance!(state -> read!(state, :restarts) >= 1, state)
-        @test read!(state, :restarts) == 1
-        @test read!(state, :step_size) == 1
-        @test read!(state, :da_log_step) == 0
+    for (g, doubles) in ((wide, true), (narrow, false))
+        # One method for both chains: the limit is a setting, which a chain's state takes from its prototype.
+        method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=prototype(0))
+        round!(state) = (RKM._run!(state, method.method.body); RKM._between!(state, method); state)
+        # Rounds of one evaluation until `reached` holds. The second value says whether the chain had the
+        # step size `step` after every one of them.
+        function advance!(reached, state, step)
+            steady = true
+            for _ in 1:5_000
+                reached(state) && break
+                round!(state)
+                steady &= read!(state, :step_size) == step
+            end
+            reached(state), steady
+        end
+        # What holds of the step size that a search gave the chain: it is the chain's step size, it passed
+        # the search's test at the point and under the metric of the search, twice it did not, and the
+        # search went the way that the target makes it go from 0.1.
+        function searched!(state, number, q, inverse_mass)
+            step = read!(state, :step_size)
+            threshold = read!(state, :log_acceptance_threshold)
+            p = search_momentum(number, q, inverse_mass)
+            @test read!(state, :phase) == 1
+            @test read!(state, :initial_step) == step
+            @test step != 1
+            @test trial_ratio(g, q, p, inverse_mass, step) >= threshold
+            @test trial_ratio(g, q, p, inverse_mass, 2 * step) <= threshold
+            @test (step >= read!(state, :initial_step_size)) == doubles
+            step
+        end
+
+        for limit in (1, 0)
+            state = warmuphmc_state(method, prototype(limit); key=UInt64(seed), position=start, inverse_mass=ones(d))
+            @test read!(state, :stepsize_adaptation_limit) == limit
+            # A new chain searches at the start of its first round, under the key of step 0.
+            @test read!(state, :phase) == 2
+            round!(state)
+            step = searched!(state, 0, start, ones(d))
+            for restart in 1:3
+                # Up to the restart the chain keeps the step size of its search. With a limit of 1 the first
+                # transition of the epoch reads the step size to keep, and no update has run before it.
+                reached, steady = advance!(state -> read!(state, :restarts) == restart, state, step)
+                @test reached && steady
+                @test read!(state, :da_m) == 1
+                # The restart leaves the chain to search again at the start of its next round, and the
+                # chain starts no transition before.
+                @test read!(state, :phase) == 2
+                @test !read!(state, :in_transition)
+                @test read!(state, :epoch_transitions) == 0
+                q, inverse_mass = copy(read!(state, :position)), copy(read!(state, :inverse_mass))
+                number = read!(state, :transitions) + restart
+                round!(state)
+                @test read!(state, :restarts) == restart
+                step = searched!(state, number, q, inverse_mass)
+            end
+            # Every transition draws under a key of its own, also after a search that took a number: the
+            # transition under way is step `transitions + restarts`.
+            @test read!(state, :key) == RKM._whmc_transition_key(UInt64(seed), read!(state, :transitions) + 3)
+        end
     end
 end
 
