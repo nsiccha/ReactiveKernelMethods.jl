@@ -119,6 +119,9 @@ end
         @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
         @test_throws "centering=k" build(fixed; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
     end
+    # The call that the answer shows is one that the method takes: a prototype that adapts names the backend too.
+    @test_throws "centering=k, ad_backend)" build(adapt; to_model=k.map, score=nothing)
+    @test_throws "as `ad_backend`, as in `ad_backend=AutoEnzyme()`" build(adapt; to_model=k.map)
     @test_throws "has no keyword `scores`" build(adapt; centering=k, scores=nothing)
     # Each prototype takes its own spelling, and the map has one source.
     @test_throws "pass its frame as `centering=k`" build(adapt; to_model=k.map)
