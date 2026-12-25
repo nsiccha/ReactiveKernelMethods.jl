@@ -318,7 +318,8 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
+        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])),
+        Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
 end
 
 # An index selecting a whole row/column has a storage lowering on both

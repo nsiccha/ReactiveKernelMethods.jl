@@ -146,6 +146,94 @@ end
 _writes_state(s, x) = x isa Expr && x.head !== :-> &&
     ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _writes_state(s, a), x.args))
 
+# ---- What a function `f!` is given ---------------------------------------
+
+# Julia lets `f!` write into an array that the statement made itself, as the copy in `sort!(copy(x))`. The front end
+# takes parts out of a statement and gives them names: this pass a draw, the value of a method, what is read before a
+# step and a choice that the build decides, and `_kr_assign` the calls of a right side. An equation reads such a name
+# as an input, and ReactiveKernels refuses a kernel that writes into one. So `f!` is given `_own_value(name)`: an array
+# in a copy, and any other value as it is, as a tuple, which has no `copy`. No refusal shows the call
+# (`_without_own_values`).
+#
+# A name of the text gets no copy. `sort!(x)` writes into the quantity `x`, and stays refused.
+@traceable _own_value(x) = x
+@traceable _own_value(x::AbstractArray) = copy(x)
+const _OWN_VALUE = GlobalRef(@__MODULE__, :_own_value)
+
+function _is_writing_name(f)
+    name = f isa GlobalRef ? f.name : Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode ? f.args[2].value : f
+    name isa Symbol && name ∉ (:!, :.!) && endswith(String(name), "!")
+end
+# `x` with its calls `f!(a, ...)` and `f!.(a, ...)`, where each argument that is one of the names `made`, or is read
+# from one, is a value of its own. Every argument is asked: `map!(f, a, b)` writes into its second.
+function _own_writes(x, made)
+    x isa Expr && x.head ∉ (:quote, :inert, :macrocall) || return x
+    args = Any[_own_writes(a, made) for a in x.args]
+    if x.head in (:call, :.) && _is_writing_name(first(args))
+        if x.head === :call
+            args = Any[first(args), (_own_argument(a, made) for a in args[2:end])...]
+        elseif Meta.isexpr(last(args), :tuple)
+            args[2] = Expr(:tuple, (_own_argument(a, made) for a in args[2].args)...)
+        end
+    end
+    Expr(x.head, args...)
+end
+_own_argument(a, made) = Meta.isexpr(a, Symbol("'"), 1) ? Expr(a.head, _own_argument(only(a.args), made)) :
+    _kr_root(a) in made ? Expr(:call, _OWN_VALUE, a) : a
+# The argument as it was before, for a function of `bindings`, which is called and not written into an equation.
+_given_argument(a) = Meta.isexpr(a, Symbol("'"), 1) ? Expr(a.head, _given_argument(only(a.args))) :
+    Meta.isexpr(a, :call, 2) && first(a.args) == _OWN_VALUE ? last(a.args) : a
+_without_own_values(x) = !(x isa Expr) ? x : Meta.isexpr(x, :call, 2) && first(x.args) == _OWN_VALUE ?
+    _without_own_values(last(x.args)) : Expr(x.head, Any[_without_own_values(a) for a in x.args]...)
+
+# The rewritten `body` of an update, in which `fresh` are the names that this pass added. A name that holds what the
+# text names, as `x` before the draw in `append!(x, randn(rng, n))`, gets no copy, and the line is refused like
+# `append!(x, y)`.
+function _own_arguments(body, fresh)
+    named = Set{Symbol}()
+    function look(x)
+        x isa Expr || return
+        x.head === :(=) && first(x.args) in fresh && !_is_made(last(x.args), n -> n in fresh && n ∉ named) &&
+            push!(named, first(x.args))
+        foreach(look, x.args)
+    end
+    look(body)
+    isempty(fresh) ? body : _own_statements(body, setdiff(fresh, named))
+end
+# The right sides and the conditions are equations. A call that is a statement calls an update, which takes names.
+function _own_statements(x, made)
+    x isa Expr && x.head ∉ (:call, :kr_call) || return x
+    (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) &&
+        return Expr(x.head, first(x.args), _own_writes(last(x.args), made))
+    condition = x.head in (:if, :elseif)
+    Expr(x.head, Any[condition && i == 1 ? _own_writes(a, made) : _own_statements(a, made)
+        for (i, a) in enumerate(x.args)]...)
+end
+# Does the statement itself make the value of `x`? It does not where `x` is a name, a field, one entry or a view of
+# what the text names. `made(n)` answers for a name.
+const _VIEWS = (:view, :reshape, :vec, :transpose, :adjoint, :parent, :identity, :selectdim, :eachcol, :eachrow,
+    :eachslice, :PermutedDimsArray, :reinterpret, :Transpose, :Adjoint, :Symmetric, :Hermitian, :Diagonal,
+    :LowerTriangular, :UpperTriangular, :UnitLowerTriangular, :UnitUpperTriangular)
+function _is_made(x, made)
+    x isa Symbol && return made(x)
+    x isa Expr || return true
+    if x.head in (:if, :elseif)
+        return all(a -> _is_made(a, made), x.args[2:end])
+    elseif x.head === :block
+        return _is_made(last(x.args), made)
+    elseif x.head === :ref       # `A[:, 1]` and `x[1:2]` are arrays of their own
+        whole(i) = i === :(:) || Meta.isexpr(i, :call) && first(i.args) === :(:)
+        return any(whole, x.args[2:end]) || _is_made(first(x.args), made)
+    elseif x.head === Symbol("'") || (x.head === :. && !Meta.isexpr(last(x.args), :tuple))
+        return _is_made(first(x.args), made)
+    elseif x.head === :call && length(x.args) > 1
+        f = first(x.args)
+        name = Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode ? f.args[2].value : f
+        return name ∉ _VIEWS || _is_made(x.args[name === :reinterpret ? end : 2], made)
+    end
+    true
+end
+
 # ---- Expressions ---------------------------------------------------------
 
 function _save!(s, out, x, stem=:value)
@@ -1106,7 +1194,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     end
     isnothing(s.returned[]) || pushfirst!(out, Expr(:(=), s.returned[], false))
     flags = [n for n in s.fresh if n ∉ s.results]
-    lowered = _block(out)
+    lowered = _own_arguments(_block(out), s.fresh)
     while true
         unread = Set{Symbol}(setdiff(flags, _read_names!(Set{Symbol}(), lowered)))
         next = _drop_unread(lowered, unread)

@@ -219,6 +219,64 @@ end
     twice = scaled!(z; scale)
     z.p = twice .* z.p
 end
+# Each line gives a function `f!` what the line itself makes. The front end gives those parts names of their own: the
+# copy where the line calls a function of `bindings`, and a draw, a choice of the build and a method's value always.
+@traceable width!(ends) = ends[2] - ends[1]
+@kernel into_its_own(x, y, t, A, rng, w) = begin
+    doubled_x() = begin
+        return 2 .* x
+    end
+    copied!() = begin
+        x = sort!(copy(x))
+    end
+    summed!() = begin
+        t = sum(sort!(copy(x)))
+    end
+    multiplied!() = begin
+        x = mul!(similar(x), A, x)
+    end
+    qualified!() = begin
+        x = LinearAlgebra.mul!(similar(x), A, x)
+    end
+    drawn!() = begin
+        y = sort!(randn(rng, length(x)))
+    end
+    multiplied_draw!() = begin
+        y = mul!(similar(x), A, randn(rng, length(x)))
+    end
+    chosen!() = begin
+        y = sort!(isnothing(w) ? copy(x) : copy(w))
+    end
+    returned!() = begin
+        y = sort!(doubled_x())
+    end
+    # `same` and `ends` are functions of `bindings`.
+    handed_back!() = begin
+        y = sort!(same(x))
+    end
+    spread!() = begin
+        t = width!(ends(x))
+    end
+    unshaped!() = begin
+        made = sort!(randn(rng, length(x)))
+        y = 2 .* made
+    end
+end
+@kernel equations_of_its_own(x, t) = begin
+    ordered = sort!(copy(x))
+    turned = turn!(same(x))
+    smallest!() = begin
+        t = ordered[1]
+    end
+    last_one!() = begin
+        t = turned[1]
+    end
+end
+@kernel doubled_draw(y, rng) = begin
+    draw!() = begin
+        y = doubled!(randn(rng, length(y)))
+    end
+end
 @kernel solved_trajectory!(z; stepsize, n, rounds, tolerance) = begin
     settled = solved_steps!(z; stepsize, n, rounds, tolerance)
     return settled
@@ -5273,6 +5331,63 @@ end
     # The same refusal for a named tuple that the method made itself: its type is known by what it was copied from.
     @test_throws "the method `reset` writes into its argument `p`, which holds a named tuple" compile_state_transition(
         UpdateSyntax.resets_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0); outputs=(:out,))
+end
+
+# ReactiveKernels refuses a kernel that writes into its input since 0.2.305, and takes a call of `f!` for a write. What
+# a line makes itself is an input of the equation where the front end gave it a name, so `f!` gets a copy there.
+@testset "a function `f!` is given what its own line makes" begin
+    S = UpdateSyntax
+    x, A = [3.0, 1.0, 2.0], [0.0 1.0 0.0; 2.0 0.0 0.0; 0.0 0.0 4.0]
+    normals = [ReactiveKernels.random_normal(Int64(7), Int64(k)) for k in 0:2]
+    # `same` hands back its argument, so that only the copy keeps `sort!` from the quantity `x`. A tuple has no `copy`.
+    bindings = (; same=v -> v, ends=v -> (minimum(v), maximum(v)), turn! = reverse)
+    hints = (; same=x, ends=(0.0, 0.0))
+    @testset "$name" for (name, changed) in (
+            (:copied!, (; x=sort(x))), (:summed!, (; t=6.0)), (:multiplied!, (; x=A * x)), (:qualified!, (; x=A * x)),
+            (:drawn!, (; y=sort(normals))), (:multiplied_draw!, (; y=A * normals)), (:chosen!, (; y=sort(x))),
+            (:returned!, (; y=2 .* sort(x))), (:handed_back!, (; y=sort(x))), (:spread!, (; t=2.0)))
+        inputs = (; x=copy(x), y=zeros(3), t=0.0, A, rng=random_stream(7), w=nothing)
+        expected = values(merge((; x, y=zeros(3), t=0.0), changed))
+        s = compile_state_transition(S.into_its_own, name, inputs; outputs=(:x, :y, :t), bindings, hints)
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+        @test inputs.x == x
+    end
+    @testset "an equation of a state: $name" for (name, expected) in ((:smallest!, 1.0), (:last_one!, 2.0))
+        inputs = (; x=copy(x), t=0.0)
+        s = compile_state_transition(S.equations_of_its_own, name, inputs; outputs=(:x, :t), bindings,
+            hints=(; hints..., ordered=x, turned=x))
+        @test isapprox_values(values(run!(s)), (x, expected))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (x, expected))
+        @test inputs.x == x
+    end
+    # Both emitters read the copy by its source, as they read `doubled!`.
+    @testset "in each target" begin
+        s = compile_state_transition(S.doubled_draw, :draw!, (; y=zeros(3), rng=random_stream(7)); outputs=(:y,))
+        @test isapprox_values(values(run!(s)), (2 .* normals,))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (2 .* normals,))
+        @test occursin("def ", jax_source(s))
+        @test occursin("doubled_draw", cpp_source(s; name=:doubled_draw))
+    end
+    # What the text names gets no copy: in each of these lines Julia would write into `x`.
+    @testset "refused: $line" for line in (:(y = sort!(vec(x))), :(y = append!(x, randn(rng, length(x)))),
+            :(y = mul!(vec(x), A, randn(rng, length(x)))),
+            :(y = sort!(isnothing(w) ? x : copy(w))))
+        @test_throws "writes into" macroexpand(S, :(@kernel writes(x, y, A, rng, w) = begin
+            go!() = begin
+                $line
+            end
+        end))
+    end
+    # A refusal shows the line without the call that makes the copy.
+    said = try
+        compile_state_transition(S.into_its_own, :unshaped!,
+            (; x, y=zeros(3), t=0.0, A, rng=random_stream(7), w=nothing); outputs=(:y,), bindings, hints)
+        "a method was built"
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("sort!(", said) && !occursin("_own_value", said)
 end
 
 @testset "a draw from a stream that the call only leads to moves the caller's stream" begin

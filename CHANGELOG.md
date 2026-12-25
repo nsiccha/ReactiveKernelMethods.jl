@@ -58,6 +58,30 @@ this file. An entry that breaks something a dependant relies on says
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
   compiled Julia form does not write out.
 
+### A function `f!` can be given what its own line makes
+
+- **A function whose name ends in `!` can write into an array that the same
+  line makes, in an update and in an equation of a state:**
+  `x = sort!(copy(x))`, `t = sum(sort!(copy(x)))` and
+  `x = mul!(similar(x), A, x)`. So can it where the array is a draw, as in
+  `p = mul!(similar(p), L, randn(rng, length(p)))`, the value of a method, or
+  a choice that the build decides. By reading, 0.1.96 builds these lines too.
+  The package gives the parts of such a line names of their own, and
+  ReactiveKernels refuses a write into a name since 0.2.305. The function
+  now gets a copy there.
+- **What it costs: one copy of each array that `f!` is given under such a
+  name,** also of one that it only reads. A line with a draw, a call of a
+  method or a choice of the build has such names always. Another line has
+  them only where it also calls a function given in `bindings`, or gives one
+  to a call. A function without `!` gets no copy, as in
+  `p = L * randn(rng, length(p))`.
+- **A value that is no array is given as it is.** An array inside a tuple is
+  not copied.
+- **What the text names is not written.** `sort!(x)`, `sort!(vec(x))` and
+  `append!(x, randn(rng, n))` would write into the quantity `x`, and are
+  refused where the text is defined. Give the function a copy, as in
+  `sort!(vec(copy(x)))`.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
