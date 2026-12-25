@@ -4921,6 +4921,14 @@ end
         rescale_told!(F)
         out = sum(diag(F.factors)) - before
     end
+    # Built. `r` is what the update was told: the field is written by another name than `r`.
+    keeps_told!(r) = begin
+        rescale!(m)
+        out = sum(diag(r.factors))
+    end
+    told_beside!() = begin
+        keeps_told!(F)
+    end
     # Built. The whole is read before the write.
     read_before!() = begin
         out = logdet(F)
@@ -5357,6 +5365,49 @@ end
         out = peeks()
     end
 end
+# `made` is written by another name than the one under which the update was told it. What it was told stays, whether the
+# build knows the fields of `made` or not. No line here asks for them.
+@kernel writes_beside(x, out) = begin
+    clear!(r) = begin
+        r.mu = 0.0
+    end
+    by_name!(a) = begin
+        made.mu = 0.0
+        out = a.mu
+    end
+    by_argument!(a, r) = begin
+        r.mu = 0.0
+        out = a.mu
+    end
+    by_default!(a; r=made) = begin
+        r.mu = 0.0
+        out = a.mu
+    end
+    by_update!(a) = begin
+        clear!(made)
+        out = a.mu
+    end
+    named!() = begin
+        made = moments_of(x)
+        by_name!(made)
+        out += made.mu
+    end
+    twice_told!() = begin
+        made = moments_of(x)
+        by_argument!(made, made)
+        out += made.mu
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        by_default!(made)
+        out += made.mu
+    end
+    handed!() = begin
+        made = moments_of(x)
+        by_update!(made)
+        out += made.mu
+    end
+end
 # The default names a part of a value of which the build knows no fields: a named tuple in the result of a kernel, whose
 # text the build asks at the end alone.
 @kernel nested_of(x) = begin
@@ -5378,6 +5429,26 @@ end
     told_nest!() = begin
         nest = nested_of(x)
         read_told!(nest)
+    end
+    # The same where the call names the part.
+    clear_part!(r) = begin
+        r.mu = 0.0
+    end
+    read_beside!(a) = begin
+        clear_part!(nest.part)
+        out = a.part.mu
+    end
+    told_beside!() = begin
+        nest = nested_of(x)
+        read_beside!(nest)
+    end
+    clears_part() = begin
+        clear_part!(nest.part)
+        return nest.part.mu
+    end
+    cleared_part!() = begin
+        nest = nested_of(x)
+        out = clears_part()
     end
     peeks_part() = begin
         wipe_part!()
@@ -5611,6 +5682,58 @@ end
     peeked_number!() = begin
         size_made = counted(x)
         out = peeks_number()
+        out += size_made
+    end
+end
+# A free update has the name `a` to itself, since it assigns it, also where a line has found the fields before.
+@kernel clears_free!(t, a) = begin
+    copy!(t.stats, a)
+    a = (; mu=0.0, n=1.0)
+    t.out = a.mu
+end
+@kernel clears_free_left_out!(t; a=t.made) = begin
+    copy!(t.stats, a)
+    a = (; mu=0.0, n=1.0)
+    t.out = a.mu
+end
+@kernel renames_free_left_out!(t; a=t.made) = begin
+    a = (; mu=0.0, n=1.0)
+    t.out = a.mu
+end
+@kernel refills_free!(t, a) = begin
+    copy!(t.stats, a)
+    copy!(a, (; mu=0.0, n=1.0))
+    t.out = a.mu
+end
+# A number, of which a free update has a copy.
+@kernel doubles_free_left_out!(t; a=t.size_made) = begin
+    a = 2 * a
+    t.out = a
+end
+@kernel learns_free(stats, x, out) = begin
+    told!() = begin
+        made = moments_of(x)
+        clears_free!(__self__, made)
+        out += made.mu
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        clears_free_left_out!(__self__)
+        out += made.mu
+    end
+    left_out_alone!() = begin
+        made = moments_of(x)
+        renames_free_left_out!(__self__)
+        out += made.mu
+    end
+    refilled!() = begin
+        made = moments_of(x)
+        refills_free!(__self__, made)
+        out += made.mu
+    end
+    number!() = begin
+        size_made = counted(x)
+        doubles_free_left_out!(__self__)
         out += size_made
     end
 end
@@ -7829,6 +7952,7 @@ end))
             ("left_out_nowhere", () -> left_out(:first_values!), (4.0,)),
             # A field of a value that is no named tuple is written, and the whole is not read after that: built.
             ("factor_told", () -> factor(:told!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("factor_told_beside", () -> factor(:told_beside!), (sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
             ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
@@ -8274,13 +8398,21 @@ end))
     nesting(update; kw...) = compile_state_transition(S.holds_nest, update, (; x=1.0, out=0.0); outputs=(:out,), kw...)
     nest = (; hints=(; nest=(; part=(; mu=0.0, n=0.0), n=0.0)))
     @testset "a write to the part of a value that a default names: $update" for (update, expected) in (
-            (:of_part!, 0.0), (:told_nest!, 2.0)), kw in ((;), nest)
+            (:of_part!, 0.0), (:told_nest!, 2.0), (:told_beside!, 2.0)), kw in ((;), nest)
         s = nesting(update; kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    @testset "a method without `!` writes no part by an update that it calls" for kw in ((;), nest)
-        @test_throws "the method `peeks_part` writes `nest" nesting(:peeked_part!; kw...)
+    @testset "a method without `!` writes no part by an update that it calls: $method" for (update, method) in (
+            (:peeked_part!, :peeks_part), (:cleared_part!, :clears_part)), kw in ((;), nest)
+        @test_throws "the method `$method` writes `nest" nesting(update; kw...)
+    end
+    # What the update was told is 2.0, and `made.mu` is 0.0 after the call.
+    @testset "an update keeps what it was told where it writes the value by another name: $update" for update in
+            (:named!, :twice_told!, :left_out!, :handed!), kw in ((;), known)
+        s = compile_state_transition(S.writes_beside, update, (; x=1.0, out=0.0); outputs=(:out,), kw...)
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
     end
     # `copy!(r, other)` gives a named tuple the fields of another one, and the caller's is written, whether the build
     # knows its fields by `hints` or by asking `moments_of`. `made` is `(; mu=2.0, n=1.0)` before the call, and takes the
@@ -8386,6 +8518,33 @@ end))
         s = learning(update; known...)
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # A free update has the name to itself, so the line is refused with `hints` too, in the words for a value of known
+    # fields. `copy!` is what the words advise.
+    freed(update; kw...) = compile_state_transition(S.learns_free, update, (; stats=(; mu=4.0, n=2.0), x=1.0, out=0.0);
+        outputs=(:out,), bindings=(; counted=u -> 3 * u), kw...)
+    advised = "A free update has every name that it assigns to itself, so the caller's value would stay as it is. Say which " *
+        "fields `made` has with `hints`, as in `hints=(; made=(; field=0.0))`, and write `copy!(a, ...)` or assign the " *
+        "fields that change, as in `a.field = value`; or give the new value a name of its own"
+    @testset "a free update that gives its argument a named tuple after a line has found the fields: $line" for (update, line) in
+            ((:told!, "clears_free!"), (:left_out!, "clears_free_left_out!"))
+        @test_throws "`a = ...` in `$line` gives a named tuple with the fields (:mu, :n) to `a`, an argument that holds a " *
+            "copy of `made`. The build did not know the fields of `made` where the update was called. $advised" freed(update)
+        @test_throws "`a = ...` in `$line` gives another value to `a`, an argument " freed(update; known...)
+    end
+    @testset "a free update that leaves out the argument, where no line finds the fields" begin
+        @test_throws "`a = ...` in `renames_free_left_out!` gives a named tuple with the fields (:mu, :n) to `a`, an " *
+            "argument that was told `made`. The build does not know that the value there is a named tuple with these " *
+            "fields. $advised" freed(:left_out_alone!)
+        @test_throws "`a = ...` in `renames_free_left_out!` gives another value to `a`, an argument whose default names " *
+            "a named tuple or a stream" freed(:left_out_alone!; known...)
+    end
+    # 0.0 + 0.0, and 2 * 3 + 3.
+    @testset "built in a free update: $update" for (update, expected, hints) in ((:refilled!, 0.0, known.hints),
+            (:number!, 9.0, (; size_made=0.0))), kw in ((;), (; hints))
+        s = freed(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
     end
     @testset "a method without `!` is asked again where a line has found the fields" for kw in ((;), known)
         @test_throws "the method `peeks` writes " learning(:peeked!; kw...)
