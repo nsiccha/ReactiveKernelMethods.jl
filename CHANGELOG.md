@@ -567,7 +567,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1296 texts in `src`, `ext` and `test`
+    without it, and for each of the 1298 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1574,8 +1574,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1381 texts under `@kernel` in this repository, with
-1748 methods of states and 230 free updates. Outside the tests these are
+Julia's parser finds 1383 texts under `@kernel` in this repository, with
+1750 methods of states and 230 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes, and none under
@@ -1853,15 +1853,21 @@ it. This version gives the line one meaning in both forms.
   - What to change: say the fields with `hints`, as the words do. Where only
     the update reads the new value, give it a name of its own.
   - Not refused: a first value, as in `fresh = (; mu=x + 2.0)` for a name
-    that has none yet, and a state that no other holds. Its method returns
-    what the name stands for.
-  - No text has the form. Outside the tests Julia's parser finds five names
-    that a method of a state gives a named tuple written as `(; ...)` and
-    that another line of the state gives something else. By reading, that is
-    a named tuple as well for three of them, `nothing` for the fourth, and
-    the other arm of a condition that the build decides for the fifth. In
-    the tests of 0.1.96 it finds nine, and none of them is in a state that
-    another state holds.
+    that has none yet, unless an equation of the state reads the name, as
+    `double = 2 * fresh.mu` does. That equation has the name's value from
+    the start, and the build knows no fields of it. Nor is a state that no
+    other holds: its method returns what the name stands for. A method
+    without `!` owns the names that it assigns, and none of them is met.
+  - No text has the form. Outside the tests Julia's parser finds four names
+    that a method with `!` gives a named tuple written as `(; ...)`, also as
+    an arm of a condition, and that another line or arm of the state gives
+    something else. By reading, that is a named tuple as well for two of
+    them, `nothing` for the third, and the other arm of a condition that the
+    build decides for the fourth. Three more names are of methods without
+    `!`: `joined` in `nuts`, and `coupling` and `slope` in the state
+    `_stations` of the SVI source. In the tests of 0.1.96 it finds six names
+    of methods with `!`, and none of them is in a state that another state
+    holds.
 - **Breaking: a named tuple inside the one that is given has the fields of
   the one inside the value there.** With `box.inner` of the fields `x` and
   `y`, the line `box = (; inner=(; x=0.0), n=box.n)` is refused, and the

@@ -731,8 +731,9 @@ end
 # asks: its fields were copied by the fields in common.
 # A name of the update's own takes any named tuple. So does a name of the state that holds no named tuple yet, or one
 # of which the build knows no fields: it comes to stand for the new one, as before, but for a value that a held state
-# has to itself (`_check_held_value`). A value that is not made in the line, as in `m.a = other`, is not asked here. Nor is a named tuple that gives another value to a field which the
-# record there fixes when the method is built, as for a table of `constants`: that has a refusal of its own.
+# has to itself (`_check_held_value`). A value that is not made in the line, as in `m.a = other`, is not asked here.
+# Nor is a named tuple that gives another value to a field which the record there fixes when the method is built, as for
+# a table of `constants`: that has a refusal of its own.
 Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @nospecialize(dest), @nospecialize(value), said::String)
     value isa NamedTuple || return
     ctx = s.source
@@ -787,9 +788,10 @@ end
 # (`_kernel_store!`), and the state that holds this one, which reads the quantity by `m.a`, would read the old value
 # without a word. By reading its source, 0.1.96 does that. So it is refused whatever the line has on its right side, also
 # where the holder does not read the value: nothing here knows what comes after the line.
-# Not met: a first value, for which there is no quantity yet; an input that the state was given (`_check_other_record`);
-# and a state that no other holds, whose method returns what the name stands for (`_kernel_bodies`). `left`, `right` and
-# `made` are as in `_check_assigned_fields`.
+# Not met: a first value, for which there is no quantity yet, unless an equation of the state reads the name and has made
+# its quantity when the state was set up; an input that the state was given (`_check_other_record`); a name of a method
+# without `!`, which owns it; and a state that no other holds, whose method returns what the name stands for
+# (`_kernel_bodies`). `left`, `right` and `made` are as in `_check_assigned_fields`.
 Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbol, @nospecialize(value), left::String,
         right::String, made::Bool)
     name, ctx = target.name, s.source
