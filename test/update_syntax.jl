@@ -985,6 +985,17 @@ end
         pick_late!(__self__, v)
     end
 end
+# Here the copy says what `at` is: it is like `rows`. `copy!` asks whether its two sides are named tuples with the same
+# fields, and an input that has nothing to do with the value but the name does not answer that.
+@kernel copy_late!(t, v) = begin
+    at = opaque(v)
+    copy!(t.rows, at)
+end
+@kernel late_copies(at, rows, v) = begin
+    go!() = begin
+        copy_late!(__self__, v)
+    end
+end
 
 # `noise` is a value of these updates, and the state has an input of that name. Its second assignment reads it, at once
 # or through a value between, so that line cannot say what the first one gives.
@@ -4047,7 +4058,48 @@ end
         under_own!(__self__)
     end
 end
-# A name that a method of a state assigns is the state's: it takes a named tuple with the same fields, and no other.
+# A method without `!` owns the names that it assigns, as a free update does, so one of them takes another named tuple.
+@kernel owns_tuple(x, out) = begin
+    fewer(u) = begin
+        mine = (; a=1.0, b=2.0)
+        mine = (; a=u)
+        value = mine.a
+        return value
+    end
+    more(u) = begin
+        slim = (; a=1.0)
+        slim = (; a=u, b=2.0)
+        value = slim.a + slim.b
+        return value
+    end
+    dropped(u) = begin
+        mine = (; a=1.0, b=2.0)
+        mine = (; a=u)
+        value = mine.b
+        return value
+    end
+    under(u) = begin
+        mine = (; a=1.0, b=2.0)
+        if u > 0
+            mine = (; a=u)
+        end
+        value = mine.a
+        return value
+    end
+    fewer!() = begin
+        out = fewer(x)
+    end
+    more!() = begin
+        out = more(x)
+    end
+    dropped!() = begin
+        out = dropped(x)
+    end
+    under!() = begin
+        out = under(x)
+    end
+end
+# A name that a method with `!` assigns is the state's: it takes a named tuple with the same fields, and no other.
 # `new_name!` is what the refusal advises.
 @kernel renames_tuple(x, out) = begin
     fewer_again!() = begin
@@ -6946,7 +6998,21 @@ end))
             "Which fields `kept` has is decided when the method is built, so it takes the same fields there. Give " *
             "the new named tuple a name of its own" renamed_own(:under!)
     end
-    # A name that a method of a state assigns is the state's, and takes another named tuple with the same fields only.
+    # The same for a name of a method without `!`, which owns the names that it assigns.
+    owned_tuple(update) = owned(S.owns_tuple, update, (; x=3.0, out=0.0), (:out,))
+    @testset "a name of a method without `!` takes another named tuple: $update" for (update, expected) in (
+            (:fewer!, 3.0), (:more!, 5.0))
+        s = owned_tuple(update)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    @testset "a name of a method without `!`: a field that it no longer has, and a condition of the run" begin
+        @test_throws "`mine.b` is read after `mine = ...` in `dropped`, which gave `mine` a named tuple with the " *
+            "fields (:a,). `mine` has no field `b` from that line on" owned_tuple(:dropped!)
+        @test_throws "`mine = ...` in `under` gives `mine` a named tuple with the fields (:a,) under a condition or in " *
+            "a loop that the run decides, and `mine` holds a named tuple with the fields (:a, :b)" owned_tuple(:under!)
+    end
+    # A name that a method with `!` assigns is the state's, and takes another named tuple with the same fields only.
     # By reading its source, 0.1.96 builds each of the three texts and writes the fields that both have.
     renamed(update) = owned(S.renames_tuple, update, (; x=3.0, out=0.0), (:out,))
     @testset "a name that holds a named tuple takes the same fields: $update" for (update, line, name, given, held) in (
@@ -8542,6 +8608,15 @@ end
         outputs=(:x, :rows), bindings)
     @test values(run!(late([1, 1]))) == (4.0, [2, 2])
     @test_throws "a line of the text was read by the example of the input `at`, `Int64`" late(1)
+    # A copy does not read its source by such an example: `at` is an array here, or a named tuple with other fields
+    # than those of the input `at`.
+    @testset "a copy says what a value is, whatever the input `at` is: $(repr(at))" for (at, rows, made) in (
+            (1, [1, 1], [2, 2]), ([1, 1], [1, 1], [2, 2]), ((; a=1.0), (; mu=1.0, n=1.0), (; mu=2.0, n=3.0)))
+        s = compile_state_transition(UpdateSyntax.late_copies, :go!, (; at, rows, v=[1.0, 2.0]); outputs=(:rows,),
+            bindings=(; opaque=u -> made))
+        @test values(run!(s)) == (made,)
+        @test values(transition!(prepare_julia(s))) == (made,)
+    end
 end
 
 @testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin
