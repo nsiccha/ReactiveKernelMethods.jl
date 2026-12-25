@@ -1100,6 +1100,24 @@ end
         scale = given((; low=low - 1, high=2high), scale)
     end
 end
+# The by-place line in methods without `!`. The names on its left are the method's own, and the build gives them
+# names of its own; no line gives them a shape.
+@kernel record_calls_own(low, high, scale) = begin
+    spread() = begin
+        left, right = widened((; low=low, high=high), scale)
+        return right - left
+    end
+    spread_dropped() = begin
+        left, _ = widened((; low=low, high=high), scale)
+        return 2 * left
+    end
+    by_place!() = begin
+        scale = spread()
+    end
+    dropped!() = begin
+        scale = spread_dropped()
+    end
+end
 # A result with an integer and a real number, taken by name in another order than the function has: each name has
 # the shape of its own number, where its place would give `mean` that of the integer.
 @traceable tallied(ends, k) = (; count=k + 2, mean=(ends.low + ends.high) / 2)
@@ -6703,6 +6721,95 @@ end
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
 end
 
+@testset "a refusal shows a value that the build named as the text has it" begin
+    R = ReactiveKernelMethods
+    # For each name that the lowering adds to a text, it keeps the expression whose value the name holds, as the
+    # author wrote it. There is none for a result that two `return`s give, for a result that the text drops, for a
+    # draw, which the lowering writes in a form of its own, and for an expression that prints on several lines.
+    made(name, formals, text, methods...) =
+        Dict(R._lower_method(@__MODULE__, name, formals, Meta.parse("begin\n$text\nend"); methods=Set{Symbol}(methods))[5])
+    spread = made(:spread, [:a, :b, :k], "x = a .+ gap(a - k * b)\nreturn x", :gap)
+    @test spread[:argument] == "a - k * b"
+    @test spread[:value_2] == "gap(a - k * b)"
+    @test made(:spread, [:a, :b, :k], "return a - k * b")[:result] == "a - k * b"
+    @test made(:spread, [:a, :b, :k], "k > 0 && return a .+ 1\nreturn b .- 1")[:result] === nothing
+    @test made(:go!, [:s], "left, _ = widened(ends, scale)\nscale = 2 * left")[:dropped] === nothing
+    @test made(:go!, [:s, :rng], "x = x .+ step!(randn(rng))", :step!)[:draw] === nothing
+    @test made(:go!, [:s], "x = x .+ ordered(flag ? x : -x)", :ordered)[:argument] === nothing
+    # The four kinds of words. A name that the author wrote is shown as it is, also the name `dropped`: the lowering
+    # then has another name for a `_`.
+    names = (:dropped => nothing, :value => "a - k * b", :result => nothing, :dropped_2 => nothing)
+    @test R._said_local(:gap, names, :kept) === :kept
+    @test R._said_local(:gap, names, :dropped) === R._said_local(:gap, names, :dropped_2) === :_
+    @test R._said_local(:gap, names, :value) == "the value of `a - k * b` in `gap`"
+    @test R._said_local(:gap, names, :result) == "a value that `gap` computes"
+    @test R._said_argument(:gap, :k) == "the argument `k` of `gap`"
+    own = R._lower_method(@__MODULE__, :own, Symbol[], Meta.parse("begin\ndropped = 1\nleft, _ = pair()\nend"); methods=Set([:pair]))[5]
+    @test first.(own) == (:dropped_2,)
+    @test R._said_local(:own, own, :dropped) === :dropped && R._said_local(:own, own, :dropped_2) === :_
+    # What the build writes down where it expands a call, made by hand: the names of the third call are those of
+    # `gap`, a method without `!`.
+    facts = R._BuildFacts()
+    ctx = (; build=facts)
+    push!(facts.starts, "#gap_3_", "#gap_31_", "#go!_1_")
+    slot(n) = Symbol("#gap_3_", n)
+    foreach(n -> facts.said[slot(n)] = R._said_local(:gap, names, n), (:kept, :dropped, :value, :result))
+    facts.said[slot(:arg_k)] = R._said_argument(:gap, :k)
+    @test R._said_name(ctx, slot(:kept)) == "`kept`" && R._said_bare(ctx, slot(:kept)) == "kept"
+    @test R._said_name(ctx, slot(:dropped)) == "`_`"
+    @test R._said_name(ctx, slot(:value)) == R._said_bare(ctx, slot(:value)) == "the value of `a - k * b` in `gap`"
+    @test R._said_name(ctx, slot(:result)) == "a value that `gap` computes"
+    @test R._said_name(ctx, slot(:arg_k)) == "the argument `k` of `gap`"
+    # A quantity that the build names from one of these, as a field of a record under the name, has what stands
+    # behind the start of its call, in a method with `!` and in one without. The longest start is the call's.
+    @test R._said_name(ctx, slot(:kept_low)) == "`kept_low`"
+    @test R._said_name(ctx, Symbol("#gap_31_far")) == "`far`"
+    @test R._said_name(ctx, Symbol("#go!_1_r_high")) == "`r_high`"
+    # A quantity of the state has its name. A name of a call that this build did not expand is shown as before.
+    @test R._said_name(ctx, :scale) == "`scale`"
+    @test R._said_name(ctx, Symbol("#other!_7_x")) == "`x`"
+    @test R._said_name(ctx, Symbol("#other_7_x")) == "`#other_7_x`"
+    # Where a place takes a name, a value without a name in the text keeps the build's, which is no plain name.
+    @test R._text_name(ctx, slot(:kept)) === :kept && R._text_name(ctx, slot(:dropped)) === :_
+    @test R._text_name(ctx, slot(:value)) === slot(:value) && R._text_name(ctx, slot(:arg_k)) === slot(:arg_k)
+    # The two stops of a name without a shape, asked with these names: the names are the text's and the line is
+    # shown with its left side, and a value without a name is said in words, its line without a left side.
+    words(f) = try
+        f()
+        "nothing was refused"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    line = R._MathLayout(Symbol[], Any[:(widened(ends, scale))], @__MODULE__)
+    rule(outputs...) = R._LayoutRule((), outputs, line)
+    by_place = words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept), slot(:dropped)]))
+    @test startswith(by_place, "cannot infer sampler layout for kept, _: the right side of `kept, _ = widened(ends, scale)` has its " *
+        "values under the names low, high")
+    absent = [slot(:kept), slot(:arg_k), slot(:value), slot(:result)]
+    @test startswith(words(() -> R._refuse_absent(ctx, [rule(slot(:kept))], [0], absent)), "cannot infer sampler layout for " *
+        "kept, the argument `k` of `gap`, the value of `a - k * b` in `gap`, a value that `gap` computes: the build knows " *
+        "no shape for the result of `kept = widened(ends, scale)`. In an update, an earlier line can start the name from a " *
+        "value whose shape is known, as `name = zero(x)` does.")
+    @test startswith(words(() -> R._refuse_absent(ctx, [rule(slot(:value))], [0], [slot(:value)])), "cannot infer sampler " *
+        "layout for the value of `a - k * b` in `gap`: the build knows no shape for the result of `widened(ends, scale)`. ")
+    # A quantity of the state is shown as before, and so are the two ways out with its name.
+    @test words(() -> R._refuse_absent(ctx, [rule(:half)], [0], [:half])) == "cannot infer sampler layout for half: the " *
+        "build knows no shape for the result of `half = widened(ends, scale)`. In an update, an earlier line can start the " *
+        "name from a value whose shape is known, as `half = zero(x)` does. Where the function that builds the method takes " *
+        "`hints`, an example of the value does it too: `hints=(; half=value)`"
+    @test !any(occursin('#', words(f)) for f in (() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept)]),
+        () -> R._refuse_absent(ctx, [rule(slot(:kept))], [0], absent)))
+    # The other refusals that name a quantity ask the same. One of them, of a value whose field the method writes:
+    @test startswith(R._no_parts_said(ctx, slot(:kept), Float64), "the method writes a field of `kept`, and `kept` is read whole")
+    @test startswith(R._no_parts_said(ctx, slot(:arg_k), Float64), "the method writes a field of the argument `k` of `gap`, and " *
+        "the argument `k` of `gap` is read whole")
+    # Emitted code does not ask these words. Its names are the build's with the start of a call of an update with `!`
+    # taken off, and the build's whole for a method without `!`, as before.
+    @test R._local_name(Symbol("#gap!_3_arg_k")) === :arg_k && R._julia_identifier(Symbol("#gap!_3_arg_k")) === :arg_k
+    @test R._local_name(slot(:kept)) === slot(:kept) && R._julia_identifier(slot(:kept)) === :gap_3_kept
+    @test R._local_name(slot(:value)) === slot(:value)
+end
+
 @testset "a named tuple written in the argument of a call" begin
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
@@ -6739,6 +6846,21 @@ end
             (:widen_dropped!, "left, _"), (:widen_twice!, "left, right"))
         @test_throws "cannot infer sampler layout for $lacking: the right side of `" build(name, (:scale,))
         @test_throws way_out build(name, (:scale,))
+    end
+    # The same line in a method without `!`, which the update calls. The names on the left are the method's own, and
+    # the stop shows them as the text has them, with the left side of the line and no name that the build made. Up
+    # to the source of `50847ce` it showed the build's names there, as `#spread_3_left`, and the line without its
+    # left side.
+    @testset "$name" for (name, lacking) in ((:by_place!, "left, right"), (:dropped!, "left, _"))
+        stopped = try
+            compile_state_transition(UpdateSyntax.record_calls_own, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,))
+            "a method was built"
+        catch err
+            err isa ArgumentError ? err.msg : rethrow()
+        end
+        @test startswith(stopped, "cannot infer sampler layout for $lacking: the right side of `$lacking = ")
+        @test occursin(way_out, stopped)
+        @test !occursin('#', stopped)
     end
     # A result with an integer and a real number, by name in another order: 2 * 2.25 and 3 + 1.
     mixed = compile_state_transition(UpdateSyntax.record_mixed, :tally!, (; low=1.0, high=3.5, scale=2.0, steps=1);

@@ -388,7 +388,7 @@ function _entry_conditions(s, bodies)
                 # trace knows the sizes of its inputs and not their values.
                 numbers = made_from!(_EntryPath[], root, Set{Symbol}(), true)
                 isempty(numbers) || throw(ArgumentError(
-                    "a size of `$(_local_name(root))` decided a branch when the method was built, and no array that the " *
+                    "a size of $(_said_name(s, root)) decided a branch when the method was built, and no array that the " *
                     "method is given has that size: it follows from the value of $(join(map(_entry_text, numbers), ", ")), " *
                     "which the method knows only when it runs. Test that value in place of the size, or give it in `constants`"))
             end
@@ -755,8 +755,8 @@ function _kernel_copied(s, d::Symbol, n::Symbol)
         return source
     end
     _declared(ctx, d) || get(ctx.build.kept, d, known) !== known || return nothing
-    target, name = _local_name(d), _local_name(n)
-    throw(ArgumentError("a copy gives `$target` the value of `$name`, " * (known isa _Built ?
+    target, name = _said_name(ctx, d), _said_name(ctx, n)
+    throw(ArgumentError("a copy gives $target the value of $name, " * (known isa _Built ?
         "which is $(repr(value)), fixed when the method is built, and no value of the run" :
         (known === n ? "" : "a copy of `$known`, ") * "and `constants` gives `$known` as $(repr(value)), fixed when the " *
         "method is built, which is no value of the run") *
@@ -833,8 +833,8 @@ function _read_quantity(s, x::Symbol)
         value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x) &&
             push!(s.prologue, _source_literal(ctx, x, value))
     elseif x in ctx.build.rebound && !_declared(ctx, x)
-        throw(ArgumentError("`$(_local_name(x))` is read in the assignment that gives it its first value of the run; " *
-            "until then it is `nothing`, which is no value of the run"))
+        throw(ArgumentError("$(uppercasefirst(_said_name(ctx, x))) is read in the assignment that gives it its first " *
+            "value of the run; until then it is `nothing`, which is no value of the run"))
     end
     x
 end

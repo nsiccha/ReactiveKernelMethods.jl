@@ -28,14 +28,22 @@ struct _KernelRoutine{F,W}
     # For such a method, the names of its arguments into which its text writes, as in `x.a = 1` and `copy!(x, y)`
     # (`_check_given_argument`). Empty for every other routine.
     written::Tuple
+    # The names that the lowering added to the text, each with the expression whose value it holds as the author
+    # wrote it, or `nothing` where there is none to show (`_made_text`). No name of them stands in the text, so a
+    # refusal says such a value by these words (`_said_local`).
+    made::Tuple
 end
+_KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
+        assigned, written) =
+    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
+        assigned, written, ())
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing,
         Pair{Symbol,String}[], (), ())
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open, r.assigned, r.written)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open, r.assigned, r.written, r.made)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -208,10 +216,12 @@ mutable struct _BuildFacts
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
     unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
+    said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
+    starts::Vector{String}           # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` (`_text_name`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
     Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
-    Any[], (), nothing, Dict{Symbol,String}())
+    Any[], (), nothing, Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(), String[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -585,9 +595,27 @@ end
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
 _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 
-# The copy that holds the value argument `name`, bound to `slot`, across a call.
-function _kernel_hold(s, prefix, name, slot)
+# What a refusal says for the quantity of the name `name` of the routine `update`, whose names from the lowering
+# are `made` (`_KernelRoutine.made`, `_said_name`).
+# - A name that the author wrote is that name.
+# - A result that the text drops has the name `dropped` from the lowering, and `_` in the text.
+# - Any other name is the lowering's, for a value that has no name in the text. It is said by its expression, and
+#   where that has no text of one line (`_made_text`), as a value that the routine computes.
+function _said_local(update::Symbol, made::Tuple, name::Symbol)
+    at = findfirst(m -> first(m) === name, made)
+    isnothing(at) && return name
+    occursin(r"^dropped(_[0-9]+)?$", String(name)) && return :_
+    text = last(made[at])
+    isnothing(text) ? "a value that `$update` computes" : "the value of `$text` in `$update`"
+end
+# The value of an argument that the build holds across the call, or that a default gave where the call left the
+# argument out: the text has the argument's name alone, and no name for the copy.
+_said_argument(update::Symbol, name::Symbol) = "the argument `$name` of `$update`"
+
+# The copy that holds the value argument `name` of `f`, bound to `slot`, across a call.
+function _kernel_hold(s, @nospecialize(f::_KernelRoutine), prefix, name, slot)
     saved = Symbol(prefix, :arg_, name)
+    s.source.build.said[saved] = _said_argument(f.name, name)
     _same_type!(s.source,saved,slot)
     known = s.source.build.frame.values
     haskey(known,slot) && (known[saved] = known[slot])
@@ -608,6 +636,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             (formals[name] = _named_default(s, f, formals, name, false))
     end
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
+    # What stands behind the prefix is a name of the update's text, for the words of a refusal (`_text_name`).
+    push!(s.source.build.starts, String(prefix))
     prelude = MethodInstruction[]
     # Passing a structured receiver preserves its reactive fields. For every
     # ordinary value argument, evaluate it now and hold it across the call
@@ -649,7 +679,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 push!(prelude, Materialize(slot))
                 push!(read_first, (name, slot, length(prelude)))
             else
-                push!(prelude, _kernel_hold(s, prefix, name, slot))
+                push!(prelude, _kernel_hold(s, f, prefix, name, slot))
                 formals[name] = last(prelude).destination
             end
         end
@@ -785,6 +815,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             "`$name = ...` in $(f.name) would give the name a value of its own and leave the state that was handed " *
             "whole as it is; assign a field of it, as in `$name.field = value`"))
         slot = scope.arguments[name] = Symbol(prefix, name)
+        s.source.build.said[slot] = _said_local(f.name, f.made, name)
         # An example that the caller gave under the name is the example of the routine's name too (`hints`),
         # unless the state has a value of that name. The two have nothing to do with each other then: the
         # routine's name is one that the lowering gave, as `result` or `value`, or the author's for a value of
@@ -825,6 +856,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         for name in _julia_names(fieldnames(typeof(f.defaults)))
             haskey(formals, name) && continue
             scope.arguments[name] = Symbol(prefix, name)
+            s.source.build.said[Symbol(prefix, name)] = _said_argument(f.name, name)
             push!(prelude, getfield(f.defaults, name)(scope))
         end
     finally
@@ -840,7 +872,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         end
         for (name, slot, at) in read_first
             _kernel_told_affected(s.source, slot, early, _wholes(s.source)) || continue
-            prelude[at] = _kernel_hold(s, prefix, name, slot)
+            prelude[at] = _kernel_hold(s, f, prefix, name, slot)
             scope.arguments[name] = prelude[at].destination
         end
     end
@@ -3220,7 +3252,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
-    body, returns, added, early = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    body, returns, added, early, made = _lower_method(caller,name,[pos;kw],body; methods,pure)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
@@ -3246,7 +3278,8 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
             push!(defaults,n => nothing)
             continue
         end
-        block, _, fresh, held[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        block, _, fresh, held[n], more = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        made = (made..., more...)
         append!(reserved,fresh)
         append!(locals,fresh)
         push!(defaults,n => block)
@@ -3291,7 +3324,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,with_name(n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false))))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(owned),
-        QuoteNode(open),QuoteNode(own_arguments),QuoteNode(written))
+        QuoteNode(open),QuoteNode(own_arguments),QuoteNode(written),QuoteNode(made))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

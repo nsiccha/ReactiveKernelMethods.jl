@@ -20,6 +20,7 @@ struct _SyntaxScope
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
+    texts::Dict{Symbol,Any}       # one of `fresh` => the expression whose value it holds, for the words of a refusal (`_made_text`)
 end
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
@@ -162,8 +163,41 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 
 function _save!(s, out, x, stem=:value)
     name = _fresh!(s, stem)
+    s.texts[name] = x
     _lower_choices!(s, out, name, x)
     name
+end
+# The text of the expression whose value the name `n` of `fresh` holds, as the author wrote it, or `nothing` where
+# there is none to show: a refusal says a value that has no name in the text by its expression (`_said_name`).
+# - The names that this pass put into the expression are written out again, each as its own expression.
+# - There is no text where one of them has none, as the counter of a loop; where the expression holds a form of
+#   this pass or a draw, which the author did not write so; and where it prints on several lines, as a value
+#   with `if` does, which a sentence of a refusal cannot hold.
+struct _NoText end
+const _NO_TEXT = _NoText()
+function _made_text(s::_SyntaxScope, n::Symbol)
+    x = _written_out(s, get(s.texts, n, _NO_TEXT), Symbol[n])
+    x === _NO_TEXT && return nothing
+    text = string(x)
+    occursin('\n', text) ? nothing : text
+end
+# `open` are the added names that are being written out, so that none is written out inside itself.
+function _written_out(s::_SyntaxScope, @nospecialize(x), open::Vector{Symbol})
+    if x isa Symbol
+        Base.isidentifier(x) || Base.isoperator(x) || return _NO_TEXT
+        x in s.fresh || return x
+        haskey(s.texts, x) && x ∉ open || return _NO_TEXT
+        return _written_out(s, s.texts[x], Symbol[open; x])
+    end
+    x isa Expr || return x isa Union{Number,AbstractString,AbstractChar,QuoteNode,Nothing} ? x : _NO_TEXT
+    startswith(String(x.head), "kr_") && return _NO_TEXT
+    args = Any[]
+    for a in x.args
+        a = _written_out(s, a, open)
+        a === _NO_TEXT && return _NO_TEXT
+        push!(args, a)
+    end
+    Expr(x.head, args...)
 end
 
 # ---- A choice that the build decides -------------------------------------
@@ -319,6 +353,7 @@ function _lift!(s, out, x)
         # A local takes its layout from a quantity of the same name, so a draw's
         # result is not named `value`, which states often call a field.
         name = _fresh!(s, first(x.args) in values(_DRAW_METHODS) ? :draw : :value)
+        s.texts[name] = x
         push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
         return name
     elseif _broadcasts_method(s, x)
@@ -355,6 +390,7 @@ function _record_literal(s, out, x)
         _is_copy(v) && return last(v.args)
         if _is_record(v)
             name = _fresh!(s, stem)
+            s.texts[name] = v
             push!(out, Expr(:(=), name, _record_literal(s, out, v)))
             return name
         end
@@ -377,6 +413,7 @@ function _method_call!(s, out, x)
         Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args) && return a
         if _is_record(a) || _is_copy(a)
             name = _fresh!(s, stem)
+            s.texts[name] = a
             _lower_assignment!(s, out, Expr(:(=), name, a))
             return name
         end
@@ -1174,14 +1211,15 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, the
-private names it added, and those of them that `_hold!` made. `reserved` holds
-names the pass must not add again: those of the same update's other parts,
-such as the defaults of its arguments.
+private names it added, those of them that `_hold!` made, and for each added
+name the text of the expression whose value it holds, or `nothing`
+(`_made_text`). `reserved` holds names the pass must not add again: those of
+the same update's other parts, such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
-        Ref{Union{Nothing,Symbol}}(nothing))
+        Ref{Union{Nothing,Symbol}}(nothing), Dict{Symbol,Any}())
     _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
@@ -1195,6 +1233,8 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
             v = only(first(values, 1))
             keep = length(values) == 1 && v isa Symbol && v ∉ s.results
             push!(s.results, keep ? v : _fresh!(s, :result))
+            # What every `return` gives in this place, where it is one expression, is what the result holds.
+            keep || length(values) != 1 || (s.texts[last(s.results)] = v)
         end
     end
     out = Any[]
@@ -1211,5 +1251,5 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(n => _made_text(s, n) for n in s.fresh)
 end

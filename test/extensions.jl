@@ -1334,6 +1334,39 @@ end
         x = x .+ ordered
     end
 end
+# The same value without a shape where the state has no name for it. `half` is the own name of a method without `!`,
+# and the value of its call has no name in the text of `go!`.
+@kernel names_sorted(x) = begin
+    halved() = begin
+        half = sorted_of(x)
+        return half
+    end
+    go!() = begin
+        x = x .+ halved()
+    end
+end
+# `add!` writes `x` before it reads `k`, and `ordered` follows from `x`: the build keeps the value of the argument
+# under a name of its own (`_kernel_hold`).
+@kernel keeps_sorted(x) = begin
+    ordered = sort(x)
+    add!(k) = begin
+        x = x .+ 1
+        x = x .+ k
+    end
+    go!() = begin
+        add!(ordered)
+    end
+end
+# Two `return`s with two expressions: the lowering gives the result a name, and there is no one expression for it.
+@kernel picks_sorted(x, y, flag) = begin
+    picked() = begin
+        flag > 0 && return sorted_of(x)
+        return sorted_of(y)
+    end
+    go!() = begin
+        x = x .+ picked()
+    end
+end
 
 @testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
     x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
@@ -1366,6 +1399,28 @@ end
         "result of `half = sorted_of(x)`. " * ways("half")
     @test refused(holds_sorted, (:x,)) == "cannot infer sampler layout for ordered: the build knows no shape for the " *
         "result of `ordered = sort(x)`. " * ways("ordered")
+    # A value that the build named is shown as the text has it. The names that the stop lists stand before its colon.
+    listed(text) = something(match(r"^cannot infer sampler layout for (.*?): the build knows no shape for ", text), (text,))[1]
+    # The own name of a method without `!`, and a value of an expression that has no name in the text.
+    own = refused(names_sorted, (:x,))
+    @test occursin(r"(^|, )half(, |$)", listed(own))
+    @test occursin("the value of `halved()` in `go!`", listed(own))
+    @test occursin("the build knows no shape for the result of `half = sorted_of(x)`", own)
+    # The value of an argument that the build keeps across a write.
+    kept = refused(keeps_sorted, (:x,))
+    @test occursin("the argument `k` of `add!`", listed(kept))
+    @test occursin("the build knows no shape for the result of `ordered = sort(x)`", kept)
+    # A value that two `return`s give has no one expression.
+    picked = try
+        compile_state_transition(picks_sorted, :go!, (; x, y=x, flag=1.0); outputs=(:x,))
+        "a method was built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    @test occursin("a value that `picked` computes", listed(picked))
+    @test occursin("the value of `picked()` in `go!`", listed(picked))
+    # None of the three shows a name that the build made.
+    @test !any(occursin('#', text) for text in (own, kept, picked))
     # The build writes the equation of a read at a vector of indices itself, with names of its own.
     read = R._MathLayout([:x, :i], Any[:(x[i, :])], R)
     @test R._equation_text(read, (:A, :rows), (:picked,)) == "picked = A[rows, :]"

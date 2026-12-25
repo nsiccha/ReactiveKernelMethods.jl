@@ -329,13 +329,58 @@ refusal of this version meets a text of PreWarmupHMC.
   that writes no field first: keep the values under one name and read each by
   its name, `r = f(x)` and `r.low`.
   - It lists the names on the left that have no shape, as the text has them,
-    and `_` for a result that the text drops. It listed every name of the
-    left side, also one that has a shape.
+    and `_` for a result that the text drops, in a method with `!` and in one
+    without (see the next section). It listed every name of the left side,
+    also one that has a shape.
   - It says "has its values under the names", also of a kernel of the module
     whose one result is a named tuple of arrays, where it said "returns its
     numbers".
   - Where several lines of one update take such a result by place, each is
     asked for the names without a shape. Only the last was asked.
+
+### What a refusal shows for a value of a called method
+
+- **Words: ten refusals show a value of a called method as the text has
+  it.** Where the build expands a call of a method, it gives each value of
+  the method a name of its own, `#method_<number>_name`. Nine refusals took
+  the start of that name off for a method with `!` alone, and the stop of a
+  name without a shape took it off for none. A method without `!` owns the
+  names that it assigns in this version, so its author met `#spread_3_left`
+  there, and a line that the stop showed had no left side. The ten now
+  show, for a method with `!` and for one without:
+  - **a name that the author wrote** as it is, `left`, and the line with its
+    left side;
+  - **`_`** for a result that the text drops. A name `dropped` that the
+    author wrote is shown as `dropped`; the stop of values taken by their
+    place showed it as `_`;
+  - **the value of an argument** that the build keeps across the call, or
+    that a default gave where the call leaves the argument out: "the
+    argument `k` of `gap`". It was shown as `arg_k`, or as `k`;
+  - **a value that has no name in the text** by its expression: "the value
+    of `a - k * b` in `spread`". Where no one expression of one line stands
+    for it, as for a result that two `return`s give, for a draw, and for a
+    value with `if`: "a value that `spread` computes". These were shown by a
+    name that this package made, as `value`, `result` or `argument`.
+- **The ten** are the two stops of a name without a shape (values taken by
+  their place; no equation gives a shape), and the refusals of: an entry of
+  a bank that is fixed when the method is built; a copy that the build
+  decides by, in two places; a field that a copy leaves out, and a whole
+  value read after one of its results; a write of a field of a value that is
+  no named tuple; a size that decided a branch; a name read in the
+  assignment that gives it its first value.
+- **Shown as before:** a value that the build names from one of these, as a
+  field of a record under a name of the method (`r_low`); a name that this
+  package made inside the right side of a line that a stop shows; and the
+  two ways out of the stop of a name without a shape, which are written with
+  `name` for a value of a called method.
+- **No name of emitted code changes.** The Julia driver, the JAX module and
+  the text of a program take their names as before, and none asks these
+  words.
+- **Tested** on the functions that make the words, with names made by hand,
+  for each of the four kinds and both stops; and by builds: `left, right =
+  f(x)` and `left, _ = f(x)` in a method without `!`, and the stop of a name
+  without a shape for an own name, a kept argument, a value of an expression
+  and a result of two `return`s.
 
 ### A named tuple without a `;`, in two more places
 

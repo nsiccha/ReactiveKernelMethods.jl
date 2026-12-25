@@ -46,6 +46,29 @@ function _local_name(slot)
     m = match(r"^#[^#!]+!_\d+_(.+)$", String(slot))
     isnothing(m) ? slot : Symbol(m[1])
 end
+# What a refusal shows for the quantity `n`. The build names the quantities of one call of an update
+# `#update_12_name`, whether the update has a `!` or not, and where it expands the call it writes down what the text
+# has for each (`_kernel_expand`): the author's name, `_` for a result that the text drops, or words for a value
+# that has no name in the text (`_said_local`, `_said_argument`).
+# - `_text_name` is the name alone, for a place that takes a name: the left side of an equation that a refusal
+#   shows, and a line that it advises. A value without a name in the text keeps the build's name there, which is no
+#   plain name, so the equation is shown without its left side (`_equation_text`).
+# - `_said_name` is what stands in a sentence: the name between backticks, or the words. `_said_bare` is the same
+#   without the backticks, for a sentence that lists names so.
+# A quantity that the build names from one of these, as a field of a record under the name, has what stands behind
+# the update's start. Emitted code does not ask here: its names are `_local_name`'s, as they were.
+function _text_name(ctx, n::Symbol)
+    said = get(ctx.build.said, n, nothing)
+    said isa Symbol && return said
+    said isa String && return n
+    name, start = String(n), ""
+    for s in ctx.build.starts
+        length(s) > length(start) && startswith(name, s) && length(name) > length(s) && (start = s)
+    end
+    isempty(start) ? _local_name(n) : Symbol(SubString(name, ncodeunits(start) + 1))
+end
+_said_bare(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : String(_text_name(ctx, n)))
+_said_name(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : "`$(_text_name(ctx, n))`")
 
 # A name for a quantity that the build makes. It is none that `constants` gives, whatever the spelling: where an
 # equation reads a name of `constants`, the run has that value and no other (`_read_quantity`). Nor is it one that the
@@ -772,11 +795,11 @@ function _known_after!(ctx, held, x::_KnownAgain)
     for (n, known, said) in @view ctx.build.returned[x.first:x.last]
         value = _known_value(ctx, known)
         get(held, n, _not_built) === value && continue
-        name = _local_name(n)
-        throw(ArgumentError("a copy gives `$said` the value of `$name`, and the build decides by `$said`, which is " *
-            "$(repr(value)), fixed when the method is built. `$name` was made as a copy of that value, and a statement " *
-            "that can run before this copy gives it another one. Copy the fields that the run gives one by one, as in " *
-            "`gate.field = value`, or give the other value another name"))
+        name = _said_name(ctx, n)
+        throw(ArgumentError("a copy gives `$said` the value of $name, and the build decides by `$said`, which is " *
+            "$(repr(value)), fixed when the method is built. $(uppercasefirst(name)) was made as a copy of that value, " *
+            "and a statement that can run before this copy gives it another one. Copy the fields that the run gives one " *
+            "by one, as in `gate.field = value`, or give the other value another name"))
     end
     held
 end
@@ -917,16 +940,17 @@ end
 function _gap_said(w::_GapWalk, at::_Gaps, d::Symbol)
     haskey(w.others, d) && return w.others[d]
     if haskey(w.results, at.open[d])
-        whole, result = _local_name(at.open[d]), _local_name(d)
-        return "`$whole` takes a whole value, and `$result` is read or returned after that. `$whole` is the named tuple of " *
-            "the results of a kernel. Each result is computed from the kernel's arguments and not from `$whole`, so it " *
-            "would not be that of the whole value. Give the whole value a name of its own"
+        whole, result = _said_name(w.ctx, at.open[d]), _said_name(w.ctx, d)
+        return "$(uppercasefirst(whole)) takes a whole value, and $result is read or returned after that. " *
+            "$(uppercasefirst(whole)) is the named tuple of the results of a kernel. Each result is computed from the " *
+            "kernel's arguments and not from $whole, so it would not be that of the whole value. Give the whole value a " *
+            "name of its own"
     end
-    to, from = _local_name(d), _local_name(at.open[d])
-    "a copy leaves out the field `$to`, which is read or returned after it. A copy takes the fields that have a value " *
-        "in both states where it stands in the text, and there `$from` or `$to` has none. `$from` can have one when " *
-        "the copy runs, as in the next round of a loop, and `$to` would keep what it was. Give both fields a value " *
-        "above the first copy between the two states"
+    to, from = _said_name(w.ctx, d), _said_name(w.ctx, at.open[d])
+    "a copy leaves out the field $to, which is read or returned after it. A copy takes the fields that have a value " *
+        "in both states where it stands in the text, and there $from or $to has none. $(uppercasefirst(from)) can have " *
+        "one when the copy runs, as in the next round of a loop, and $to would keep what it was. Give both fields a " *
+        "value above the first copy between the two states"
 end
 function _asks!(w::_GapWalk, at::_Gaps, names)
     for n in names
@@ -1211,7 +1235,7 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
     for n in partly
         T = _no_parts(ctx, n)
         isnothing(T) && continue
-        others[n] = _no_parts_said(n, T)
+        others[n] = _no_parts_said(ctx, n, T)
         for ((x, field), slot) in ctx.projections
             x === n && hasfield(T, field) && push!(fields, slot)
         end
@@ -1253,10 +1277,10 @@ function _no_parts(ctx, x::Symbol)
     T
 end
 # The refusal of a read of it.
-Base.@nospecializeinfer _no_parts_said(x::Symbol, @nospecialize(T)) =
-    "the method writes a field of `$(_local_name(x))`, and `$(_local_name(x))` is read whole after that or returned, or " *
-        "a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. Give " *
-        "the new value a name of its own"
+Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
+    "the method writes a field of $(_said_name(ctx, x)), and $(_said_name(ctx, x)) is read whole after that or returned, " *
+        "or a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. " *
+        "Give the new value a name of its own"
 # In the place of an output that a method cannot give (`_output_slot`).
 struct _NoOutput
     words::String

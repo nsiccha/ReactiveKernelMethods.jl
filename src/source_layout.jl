@@ -231,7 +231,7 @@ function _resolve_layouts!(s)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
-    isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
+    isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
     empty!(layouts.rules)
     empty!(layouts.spares)
     empty!(layouts.told)
@@ -242,27 +242,31 @@ end
 # `inputs` and `outputs` are the quantities that it reads and gives.
 _equation_text(@nospecialize(infer), inputs, outputs) = nothing
 # A result with a name of the build's own is shown without it. `_` is no name of a quantity: a refusal gives it for a
-# result that the text drops (`_shown_target`).
+# result that the text drops (`_text_name`).
 _equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), outputs) ? "$(join(outputs, ", ")) = $right" : right
 
 # The one refusal of a name without a layout, for every function that builds a
 # method. It shows an equation that the build has every operand of and no answer
 # for. The first way out works in every update; `hints` is not taken by each
 # of those functions, and a builder of a sampler that takes observers has none.
-function _refuse_absent(rules, missing::Vector{Int}, absent::Vector{Symbol})
+# - The names are shown as the text has them, and a value without a name in the text by its words (`_said_bare`).
+# - The two ways out are written with the name of a quantity that the build did not name, and with `name` for
+#   every other, as before: an example under the name of an update's own value is not that value's in every state.
+function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
     name, shown = first(absent), "any of these names"
     length(absent) == 1 && (shown = "this name")
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
-        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, rule.outputs)
+        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         break
     end
     given = _plain_name(name) ? name : :name
+    listed = join(map(n -> _said_bare(s, n), absent), ", ")
     throw(ArgumentError(
-        "cannot infer sampler layout for $(join(absent, ", ")): the build knows no shape for $shown. In an " *
+        "cannot infer sampler layout for $listed: the build knows no shape for $shown. In an " *
         "update, an earlier line can start the name from a value whose shape is known, as `$given = zero(x)` does. Where " *
         "the function that builds the method takes `hints`, an example of the value does it too: `hints=(; $given=value)`"))
 end
@@ -332,18 +336,19 @@ function _more_layouts!(s, waiting, missing, ready)
     # left has its shape from another line, nothing is asked of such a result, and the text is built as up to 0.1.95.
     for (rule, names) in by_name
         lacking = Symbol[n for n in rule.outputs if !haskey(values, n)]
-        isempty(lacking) || _refuse_by_place(rule, names, lacking)
+        isempty(lacking) || _refuse_by_place(s, rule, names, lacking)
     end
 end
 
-# `lacking` are the names on the left that have no shape, shown as the text has them. A local of an update has a slot
-# of the build's (`_local_name`), and a `_` on the left has the name `dropped` there, with a number where the update
-# has several (`_lower_assignment!`). An update's own local of that name is shown as `_` too.
-_shown_target(n::Symbol) = (name = _local_name(n); occursin(r"^dropped(_[0-9]+)?$", String(name)) ? :_ : name)
-function _refuse_by_place(rule::_LayoutRule, names, lacking::Vector{Symbol})
-    text = something(_equation_text(rule.infer, rule.inputs, map(_shown_target, rule.outputs)), "a, b = ...")
+# `lacking` are the names on the left that have no shape, shown as the text has them (`_text_name`): a name of an
+# update has a name of the build's, with a `!` in the update's name and without one, and a `_` on the left has the
+# name `dropped` from the lowering, with a number where the update has several (`_lower_assignment!`). A name
+# `dropped` that the author wrote is shown as it is. A value on the left that has no name in the text is said in
+# words, and the line is then shown without its left side.
+function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
+    text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
     listed = join(names, ", ")
-    throw(ArgumentError("cannot infer sampler layout for $(join(map(_shown_target, lacking), ", ")): the right side of " *
+    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
         "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
         "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
         "`r.$(first(names))`. `(; $listed) = f(x)` takes them by name too, and where the state has a field of one " *
