@@ -279,12 +279,13 @@ end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src, said)
     asked = length(s.source.build.returned)
+    to, from = _kernel_paired(s, dest, src), _kernel_paired(s, src, dest)
     # Two named tuples of values are copied with the same fields, and with no others.
     _check_copied_fields(s, dest, src, said)
     # No field of a state that another state holds which the build knows takes a value of the run.
     _kernel_copy_asked(s, dest, src)
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs, inputs, _kernel_paired(s, dest, src), _kernel_paired(s, src, dest))
+    _kernel_copy_fields!(outputs, inputs, to, from)
     # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
     _kernel_copy_known!(s, outputs, inputs, 1)
     _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs))
@@ -331,10 +332,12 @@ end
 # that both have. Where one of the two is a state, the copy takes the fields that both have, as the samplers of this
 # package copy between a phase point and a named tuple of some of its fields: what an equation of `to` gives follows
 # the copy, the other inputs of `to` stay, and a field that `to` lacks is not copied. `said` is the call and its two
-# sides as the text has them.
+# sides as the text has them. The copy itself says that the two sides are alike, so the example of an input that has
+# the name of one of them alone is not asked. Where one side is a record the copy takes the other apart first
+# (`_kernel_paired`), by such an example too, and the fields that it finds are asked here.
 Base.@nospecializeinfer function _check_copied_fields(s, @nospecialize(dest), @nospecialize(src), said::Tuple)
     (_holds_state(s, dest) || _holds_state(s, src)) && return
-    apart = _fields_apart(s.source, dest, src)
+    apart = _fields_apart(s.source, dest, src; spare=false)
     isnothing(apart) && return
     path, held, given = apart
     update = _kernel_update(s)
@@ -483,10 +486,14 @@ _told_name(s, name::Symbol) = name in s.source.build.frame.told && !_own_name(s,
 # state's own and a state that it holds in turn are none. The held state of this scope is the one whose table of
 # records this is: the table is made once for each held state, and every scope below it passes it on. Two held states
 # can have the same record, as where the second is given the value that the first has as its own.
+# Where a method of the state writes a given input that the holder has as one value, the table has a record under its
+# name (`_kernel_instance!`). While that is the parts of the holder's quantity, the name stands for what was given.
 Base.@nospecializeinfer function _given_name(s, name::Symbol)
-    (haskey(s.arguments, name) || haskey(s.records, name) || haskey(s.members, name)) && return false
+    (haskey(s.arguments, name) || haskey(s.members, name)) && return false
     isdefined(s.groups, name) || return false
-    slots = _record_slots(getfield(s.groups, name))
+    given = getfield(s.groups, name)
+    haskey(s.records, name) && !(given isa Symbol && get(s.source.packed, s.records[name], nothing) === given) && return false
+    slots = _record_slots(given)
     for held in s.source.build.held_states
         member = last(held)
         member.scope.records === s.records || continue
@@ -568,15 +575,20 @@ end
 # Where the named tuple `given` and the one that `held` holds differ in their fields: the fields that lead to the place,
 # the fields that are held there and the fields that are given. `nothing` where the two have the same fields as far
 # down as the build knows them. `held` is a record, a quantity that holds a named tuple as one value, or the type of a
-# field of one, and `given` is a record or such a quantity.
-Base.@nospecializeinfer function _fields_apart(ctx, @nospecialize(held), @nospecialize(given), path::Vector{Symbol}=Symbol[])
-    H = held isa NamedTuple ? typeof(held) : held isa Symbol ? _whole_type(ctx, held) : held isa Type ? _whole_type(held) : nothing
-    G = given isa NamedTuple ? typeof(given) : given isa Symbol ? _whole_type(ctx, given) : nothing
-    (isnothing(H) || isnothing(G)) && return nothing
+# field of one, and `given` is a record or such a quantity. Where `held` is no named tuple nothing is asked of `given`:
+# the build can answer such a question by the example of an input that has the value's name alone, and holds the lines
+# after it to the answer (`_check_told`). `spare` is that of `_layout_found`.
+Base.@nospecializeinfer function _fields_apart(ctx, @nospecialize(held), @nospecialize(given), path::Vector{Symbol}=Symbol[];
+        spare::Bool=true)
+    H = held isa NamedTuple ? typeof(held) : held isa Symbol ? _whole_type(ctx, held; spare) : held isa Type ? _whole_type(held) : nothing
+    isnothing(H) && return nothing
+    G = given isa NamedTuple ? typeof(given) : given isa Symbol ? _whole_type(ctx, given; spare) : nothing
+    isnothing(G) && return nothing
     issetequal(fieldnames(H), fieldnames(G)) || return (path, fieldnames(H), fieldnames(G))
     given isa NamedTuple || return nothing
     for k in _julia_names(fieldnames(G))
-        found = _fields_apart(ctx, held isa NamedTuple ? getfield(held, k) : fieldtype(H, k), getfield(given, k), Symbol[path; k])
+        found = _fields_apart(ctx, held isa NamedTuple ? getfield(held, k) : fieldtype(H, k), getfield(given, k), Symbol[path; k];
+            spare)
         isnothing(found) || return found
     end
     nothing
@@ -945,11 +957,11 @@ function _project!(ctx, x::Symbol, field::Symbol)
 end
 
 # The type of the named tuple that the quantity `x` holds, or `nothing` where it holds none: the one that is known, or
-# that of the example which the equations written so far give it.
+# that of the example which the equations written so far give it. `spare` is that of `_layout_found`.
 _whole_type(ctx, x::_Part) = _whole_type(x.type)
-function _whole_type(ctx, x::Symbol)
+function _whole_type(ctx, x::Symbol; spare::Bool=true)
     haskey(ctx.types, x) && return _whole_type(ctx.types[x])
-    found = _declared(ctx, x) ? _layout_found(ctx, x) : nothing
+    found = _declared(ctx, x) ? _layout_found(ctx, x; spare) : nothing
     isnothing(found) ? nothing : _whole_type(typeof(something(found)))
 end
 _whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing

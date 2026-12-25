@@ -581,10 +581,11 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
         (known || x isa NamedTuple && !isnothing(_kernel_held(s, x))) && return _kernel_copy_record(s, dest, src, said)
     end
     dest isa Symbol && src isa Symbol && (src = _known_quantity(s, src))
+    to, from = _kernel_paired(s,dest,src), _kernel_paired(s,src,dest)
     # Two named tuples of values are copied with the same fields, and with no others.
     _check_copied_fields(s, dest, src, said)
     outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(outputs,inputs,_kernel_paired(s,dest,src),_kernel_paired(s,src,dest))
+    _kernel_copy_fields!(outputs,inputs,to,from)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
 end
 

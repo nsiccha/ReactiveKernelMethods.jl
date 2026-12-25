@@ -582,8 +582,9 @@ function _layout_so_far(s, name::Symbol)
 end
 # The same in `Some`, since the example of a part that is not there is `nothing`,
 # and by the rules of the first pass alone unless `again` says otherwise. A value
-# that no rule gives a layout takes its spare example after that (`_next_spare`).
-function _layout_found(s, name::Symbol; again::Bool=false)
+# that no rule gives a layout takes its spare example after that (`_next_spare`),
+# unless `spare` is `false`: then only the equations answer.
+function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
     layouts = s.layouts
     isnothing(layouts) && return nothing
     haskey(layouts.values, name) && return Some(layouts.values[name])
@@ -614,7 +615,7 @@ function _layout_found(s, name::Symbol; again::Bool=false)
         else
             # No rule can go on, and no equation is left that `again` asks once more: the example of an input whose
             # name the value has, as at the end (`_more_layouts!`).
-            n = _next_spare(s, seen, found, rules)
+            n = spare ? _next_spare(s, seen, found, rules) : nothing
             isnothing(n) && return nothing
             input, example = layouts.spares[n]
             found[n] = _kept_example(example)
