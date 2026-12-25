@@ -48,7 +48,7 @@ struct QuorumMethod
     # Source quantities that nothing writes and no chain carries: the data of a run.
     data::Vector{Symbol}
     # The examples of the inputs that the builder's caller added for an
-    # extension, by name (not public yet, kernel_extensions.jl). Each is the
+    # extension, by name (`inputs`, kernel_extensions.jl). Each is the
     # input's value in a chain's state, unless the prototype that the state is
     # made from has a field of the name.
     inputs::NamedTuple

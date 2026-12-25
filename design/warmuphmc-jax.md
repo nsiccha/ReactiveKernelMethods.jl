@@ -195,7 +195,7 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      names as `ad_backend`, in emitted JAX with `jax.value_and_grad`. The
      target is evaluated once per change, for the current point. The trial
      frames of the whole-chain comparison of level walks use the same rule.
-     Through 0.1.95 the method evaluated the target at every moved row
+     Through 0.1.96 the method evaluated the target at every moved row
      instead: up to 1,000 evaluations per change with the default
      `recording_target`, and up to 2,000 per group of walks in the trial
      frames, none of them counted in `evaluations`.

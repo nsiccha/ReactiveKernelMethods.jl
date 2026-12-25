@@ -6,8 +6,9 @@ Each row of the specification names an emitted module, the entry values of
 its transition by name, and Python source that may define `bindings`, the
 JAX functions of the module's black boxes. A row is called once as it is and
 once under `jax.vmap` for `CHAINS` equal chains. Integer and Boolean scalars
-are settings: every chain shares them. Results return as nested lists with
-floats written as text, so that infinities and NaN survive JSON.
+are settings: every chain shares them. The numbers of a record, such as a
+stream's key and counter, are values of a chain. Results return as nested
+lists with floats written as text, so that infinities and NaN survive JSON.
 """
 import importlib.util
 import json
@@ -36,6 +37,8 @@ def decode(x):
         return float(x["v"])
     if kind == "tuple":
         return tuple(decode(v) for v in x["v"])
+    if kind == "record":
+        return {name: jnp.asarray(decode(v)) for name, v in x["v"].items()}
     values = [float(v) for v in x["v"]] if x["dtype"].startswith("float") else x["v"]
     return jnp.asarray(np.array(values, dtype=x["dtype"]).reshape(x["shape"]))
 
@@ -43,6 +46,8 @@ def decode(x):
 def encode(x):
     if isinstance(x, (tuple, list)):
         return {"k": "tuple", "v": [encode(v) for v in x]}
+    if isinstance(x, dict):
+        return {"k": "record", "v": {name: encode(v) for name, v in x.items()}}
     a = np.asarray(x)
     flat = a.reshape(-1)
     if a.dtype == np.bool_:

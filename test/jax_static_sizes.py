@@ -143,8 +143,8 @@ rowed = importlib.import_module("rowed_data")
 rows = [[1, 2], [3]]
 assert total(rowed, rows) == total(rowed, (row for row in rows)) == total(rowed, map(tuple, rows)) == 3.0
 refused("`rows[1]` holds 2.5, which int64 does not hold", rowed.prepare_data, iter([[1], [2.5]]))
-# 1.5 is refused for every integer scalar, because this package cannot tell the ways apart. 0.1.95 made 1 of it in
-# `k` above, which sets a size, and in `shift`, which the transition is handed. It read 1.5 in `step`, with which
+# 1.5 is refused for every integer scalar, because this package cannot tell the ways apart. Up to 0.1.96 a module made
+# 1 of it in `k` above, which sets a size, and in `shift`, which the transition is handed. It read 1.5 in `step`, with which
 # `prepare_data` computes, and in `moves.by`, an entry of a record: a later rule that takes those two starts here.
 shifted = importlib.import_module("shifted_data")
 assert shifted.DATA == ("shift", "step", "moves"), shifted.DATA

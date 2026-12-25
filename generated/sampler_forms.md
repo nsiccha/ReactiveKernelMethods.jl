@@ -41,6 +41,10 @@ C++ and the one kernel read them with graph kernels
 functions (`:injected`) and takes the target kernel with its input types
 declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
+MCLMC and its tuning take such a kernel too. They draw inside the method from a
+stream, a record of a key and a counter, which is an input and an output of
+every form. The tuning's stages of 4, 15 and 8 steps are long enough for both
+of its estimates.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel. Its random draws are kernels of the package
@@ -56,6 +60,8 @@ carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
+| MCLMC | matches | generated | matches | generated | built | no entry | matches | no entry |
+| MCLMC tuning | matches | generated | matches | generated | built | no entry | matches | no entry |
 | WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | built | matches | not tried [2] | no entry |
 | SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
 
