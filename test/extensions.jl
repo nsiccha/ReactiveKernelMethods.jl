@@ -4803,7 +4803,9 @@ end
 @testset "probe, nothing asserted: what the second example adds to the build of a method" begin
     added = (; limit=0.5)
     build = nuts_build((error_count,), added)
-    seconds(extended) = (R._nuts_from(build, added, extended); minimum(@elapsed(R._nuts_from(build, added, extended)) for _ in 1:5))
+    # No array is added, so `axes` has nothing to say.
+    timed(extended) = @elapsed(R._nuts_from(build, added, extended, (;)))
+    seconds(extended) = (timed(extended); minimum(timed(extended) for _ in 1:5))
     one_example, two_examples = seconds(false), seconds(true)
     @info "probe: seconds for the build of a method with an observer" one_example two_examples ratio = two_examples / one_example
 end
