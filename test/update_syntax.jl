@@ -1148,6 +1148,19 @@ end
         advance!(path)
     end
 end
+# A holder that repeats the default of the walk's header, and one that gives `nothing` where an update is required.
+@kernel observed_by_nothing(x, n; step) = begin
+    path = walk(x, n; step, observe! = nothing)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel required_by_nothing(x, n; step) = begin
+    path = choosy_walk(x, n; step, keep! = nothing)
+    run!() = begin
+        advance!(path)
+    end
+end
 @kernel update_for_value(x, n; step) = begin
     path = walk(run!, n; step)
     run!() = begin
@@ -5195,6 +5208,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         S.unobserved, :run!, walking, (:x,))
     @test_throws "the input keep! of path is an update; give it one by its name, as in `keep! = see!`" owned(
         S.observed_by_value, :run!, walking, (:x,))
+    # `nothing` is how a state's header says that it needs no update. A holder gives none by leaving the input out.
+    @test_throws "the input observe! of path is an update, and `nothing` is none: path is given no update by leaving " *
+        "`observe!` out" owned(S.observed_by_nothing, :run!, walking, (:x,))
+    @test_throws "path has no update for its input keep!, and `nothing` is none; give it one, as in " *
+        "`keep! = see!`" owned(S.required_by_nothing, :run!, walking, (:x,))
     @test_throws "the input x of path is a value, and an update was given for it" owned(
         S.update_for_value, :run!, walking, (:x,))
     # The words advise an update of the holder, as `watched` gives its walks, or a free one that is defined before
@@ -5227,6 +5245,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
     @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
         "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
+    # Julia's parser gives the same expression for `observe!=see!` and for a comparison. What stands on the right
+    # tells them apart: an update is a name that ends in `!`, and `nothing` says that none is given. Any other
+    # comparison is an expression, which no input of a held state takes, and is refused as one.
+    unspaced(given) = expanded("@kernel unspaced(x, n; step) = begin\n path = walk($given)\n run!() = begin\n " *
+        "advance!(path)\n end\nend")
+    @test_throws "`observe!=nothing` reads as `observe != nothing`; a state is given no update `observe!` by leaving " *
+        "the input out" unspaced("x, n; step, observe!=nothing")
+    for given in ("x, n != 0; step", "x, n; step, n != 0", "x, n; step, n!=step")
+        @test_throws "expected a reactive field or method argument, got n != " unspaced(given)
+    end
     # A carried count would stay what it was at entry, so the words say where a count is kept.
     @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`. " *
         "A carried value that no update writes stays what it was at entry. A value that the state only reads and that " *
