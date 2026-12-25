@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1321 texts in `src`, `ext` and `test`
+    without it, and for each of the 1324 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1406 texts under `@kernel` in this repository, with
-1837 methods of states and 238 free updates. Outside the tests these are
+Julia's parser finds 1409 texts under `@kernel` in this repository, with
+1843 methods of states and 240 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2002,13 +2002,19 @@ text had two results, by whether `hints` named the caller's quantity.
   - A line that writes the whole of the argument is no such line. A named
     tuple is refused there as above, also after a line that writes a field,
     and `r = 2 * r` for a number changes the copy, as before.
+  - The same with the argument written out, where the update also changes
+    what the value is made of. With `x += 1.0` and `q.mu = 0.0` in `move!(q)`,
+    and `kept = moments_of(x)` among the equations, `move!(kept)` sets
+    `kept.mu` to 0.0. By reading its source, 0.1.96 held the argument in a
+    copy there where the build knows no fields of `kept`, and the line wrote
+    the copy.
   - **Breaking: a method without `!` that calls such an update is refused,**
     as it is with `hints`: "the method `peeks` writes `made`".
   - **What to make again:** results of a method that leaves out such an
     argument, where `hints` does not name the value.
   - No text has the form. Outside the tests Julia's parser finds no update
     with an argument whose default is a name. In the tests it finds six
-    beside the nine of this section, and two of them write a field: one of a
+    beside the eight of this section, and two of them write a field: one of a
     stream and one of a phase point, both of which the build knows.
 - **Breaking: the same line in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
@@ -2450,6 +2456,10 @@ the write, and `var` is gone without a word. The same for a spread, as in
   - An example that `hints` give for a name says the fields of each value of
     that name, as before. That holds for one that a free update or a method
     without `!` has to itself, also where the state assigns the name too.
+  - A stream that a function of `bindings` returned keeps its fields in a
+    draw. By reading its source, 0.1.96 gave it those of an input that shares
+    its name, and one that it had beside `key` and `counter` was gone after
+    the draw.
 - **Breaking: where no line of the text says the fields, such a value is not
   read whole after a write of one of them.** That is what a function of
   `bindings` returned, and what a function of the module returned that takes
@@ -2461,27 +2471,27 @@ the write, and `var` is gone without a word. The same for a spread, as in
 - **Breaking: nor is it spread.** "`made` is not a named tuple whose fields
   are known here. Say which fields `made` has with `hints`, as in ...". This is
   said of every value whose fields the build does not know at that line, as it
-  was where no input has the name. For a value that a free update or a method
+  was where no input has the name. A function of the module that returns a
+  named tuple, as in `made = summed(x)` above, is among them: the build asks
+  it for the fields after that line. For a value that a free update or a method
   without `!` has to itself, the advice is: "Give the value a name that no
   input has, as in `drawn = f(x)`, also where a method returns it, and give
   its example by that name, `hints=(; drawn=...)`".
   - **A text that is right is refused with these two:** where the value has
     the same fields as the input, 0.1.96 builds both, by reading its source.
-    The build cannot know that they are the same.
+    The build cannot know that they are the same. For such a value it builds
+    two more, which are refused now as they are where no input has the name:
+    `t = made` and `copy!(t, made)`, where `t` holds a named tuple.
   - What to change: give `hints` for the value. Where the value has the name
     of the input itself, give it a name that no input has first.
 - What stays as it was: a read of single fields after the write, as
   `made.mu + made.n`, and the example of an input for a number or an array that
   no equation gives a shape.
-- **Two places still take the example of such an input for the value,** where no
-  line of the text and no hint says its fields. By reading its source, 0.1.96
-  does the same.
-  - A condition that the build decides: `if isnothing(made.extra)` is decided
-    by the `extra` of the input.
-  - A draw from a stream that a function of `bindings` returned: the stream has
-    the fields of the input from the draw on, and one that it has beside them
-    is gone.
-  - What to change: give `hints` for the value, under a name that no input has.
+- **One place still takes the example of such an input for the value,** where no
+  line of the text and no hint says its fields: a condition that the build
+  decides. `if isnothing(made.extra)` is decided by the `extra` of the input.
+  By reading its source, 0.1.96 does the same. What to change: give `hints` for
+  the value, under a name that no input has.
 - No text has the form. Julia's parser finds two states outside the tests with
   an input of a name that the build gives too, `count` of `shifted_sums` and
   `index` of `stan_windows`, and both are numbers. No free update outside the

@@ -132,16 +132,19 @@ end
 
 _draw_kind(name::Symbol) = keys(_DRAW_METHODS)[findfirst(==(name), values(_DRAW_METHODS))]
 
+_has_stream_fields(@nospecialize(T)) = !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
 # Whether a draw can take its number from `generator`, as far as the build knows it.
 Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
     if generator isa Symbol
         # A stream that reaches the draw as one value is held as a record from here on, also a copy of one, as `mine` of
-        # `mine = rng`, whose type is known by what it copies.
-        generator = _parts!(s.source, generator; spare=true)
+        # `mine = rng`, whose type is known by what it copies. The example of an input that has only the name in common
+        # with it says that it can be a stream, and not which fields it has. So it stays one value then.
+        record = _parts!(s.source, generator)
+        record isa Symbol && return _has_stream_fields(_whole_type(s.source, generator; spare=true))
+        generator = record
     elseif generator isa _Part
         # While what a call can write is collected, a stream that no quantity holds by itself: its fields are asked for.
-        T = _whole_type(s.source, generator; spare=true)
-        return !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
+        return _has_stream_fields(_whole_type(s.source, generator; spare=true))
     end
     generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter)
 end

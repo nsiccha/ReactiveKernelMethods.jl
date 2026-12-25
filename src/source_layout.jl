@@ -592,6 +592,8 @@ end
 # The same in `Some`, since the example of a part that is not there is `nothing`,
 # and by the rules of the first pass alone unless `again` says otherwise. A value
 # that no rule gives a layout takes its spare example after that (`_next_spare`).
+# Before one is taken the equations are asked again, as at the end
+# (`_more_layouts!`): what a line is read by has to be true there (`_check_told`).
 # With `spare=false` the example of an input is not taken, and only what the
 # equations and `hints` say is an answer (`_spare_hinted`).
 function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
@@ -610,6 +612,7 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
             append!(pending, rule.inputs)
         end
     end
+    among = Symbol[n for n in seen if haskey(layouts.spares, n) && (spare || _spare_hinted(s, n))]
     found, unanswered, input = copy(layouts.values), _LayoutRule[], nothing
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
@@ -617,7 +620,7 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
             rule = popat!(rules, k)
             result = rule.infer(_operands(rule, found))
             _layout_known(result) || !(rule.infer isa _EquationLayout) || push!(unanswered, rule)
-        elseif again && !isempty(unanswered)
+        elseif !isempty(unanswered) && (again || any(n -> !haskey(found, n), among))
             rule = popfirst!(unanswered)
             # Another equation may have given its results by now, as in `_more_layouts!`.
             all(n -> haskey(found, n), rule.outputs) && continue
@@ -625,7 +628,7 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
         else
             # No rule can go on, and no equation is left that `again` asks once more: the example of an input whose
             # name the value has, as at the end (`_more_layouts!`).
-            n = _next_spare(s, spare ? seen : Symbol[m for m in seen if _spare_hinted(s, m)], found, rules)
+            n = _next_spare(s, among, found, rules)
             isnothing(n) && return nothing
             input, example = layouts.spares[n]
             found[n] = _kept_example(example)

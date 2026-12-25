@@ -505,9 +505,9 @@ struct _Part
     of::Symbol
     type::Any
 end
-# The type of the mark for the whole of a value of which the build knows nothing and that the default of an argument
-# names. An update that is told none has a copy of it under the argument's name, so a write to the whole is its own. A
-# write to a field is one to the value, which has fields then (`_unknown_default`).
+# The type of the mark for the whole of a value of which the build knows nothing and that an update is told, by the call
+# or by the default of an argument that the call leaves out. The update can hold a copy of it under the argument's name,
+# so a write to the whole is its own. A write to a field is one to the value, which has fields then (`_writes_told`).
 abstract type _Unheld end
 _part_type(@nospecialize(T), field::Symbol) =
     T <: NamedTuple && isconcretetype(T) && field in fieldnames(T) ? fieldtype(T, field) : Any
@@ -747,9 +747,7 @@ Base.@nospecializeinfer function _default_names(s, @nospecialize(f), formals::Di
     scope = _kernel_subscope(s, formals, nothing)
     x = _kernel_ref(scope, root)
     for field in default.path
-        of, x = x, peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
-        # A field of a quantity of which the build knows nothing: what is written there is written to the quantity.
-        x === () && of isa Symbol && (x = _Part(of, Any))
+        x = peek ? _kernel_peek(scope, x, field) : _kernel_field(scope, x, field)
     end
     x
 end
@@ -917,8 +915,9 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # has the name of one is held like any other (`_kernel_is_function`).
     # A named tuple that stands as one value is handed over as a record is if the
     # method writes it under the name of the argument: the write is the caller's,
-    # however the build holds the value. One that the method changes by another
-    # way only is held, and stays the value of the call.
+    # however the build holds the value, and also where it knows no fields of it
+    # and the method writes one. One that the method changes by another way only
+    # is held, and stays the value of the call.
     byvalue = [n for n in order if formals[n] isa Symbol && formals[n] !== :self]
     read_first = Tuple{Symbol,Symbol,Int}[]
     # What the caller holds under each of them, before the value is held in a copy across the call.
@@ -944,8 +943,10 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             end
             callers[name] = slot
             name in f.locals && continue # its private binding is initialized below
+            told = !isnothing(_whole_type(s.source,slot; spare=true)) ? slot :
+                _unknown_value(s.source,slot) ? _Part(slot,_Unheld) : nothing
             if !_kernel_told_affected(s.source,slot,writes,whole) ||
-                    (!isnothing(_whole_type(s.source,slot; spare=true)) && _writes_told(s,f,formals,handed,name,slot))
+                    (!isnothing(told) && _writes_told(s,f,formals,handed,name,told))
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
