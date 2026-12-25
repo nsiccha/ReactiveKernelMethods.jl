@@ -374,7 +374,7 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
         throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
-        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s.layouts,n)
+        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s,n)
         _give_layout!(s, n, value, waiting, missing, ready)
     end
 end
@@ -391,9 +391,10 @@ end
 
 # Two examples of `n` do not agree. Of `e = zero(c)` and `e = r * y` with a transposed vector `r`, the second one is
 # at fault, whichever is read first, and its refusal says what to write.
-function _name_row(layouts::_SourceLayouts, n::Symbol)
+function _name_row(s, n::Symbol)
+    layouts = s.layouts::_SourceLayouts
     for rule in layouts.rules
-        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(layouts, rule)
+        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(s, rule)
     end
 end
 

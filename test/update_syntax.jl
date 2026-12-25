@@ -9614,6 +9614,15 @@ end))
                     y = a + b + c
                 end
             end)),
+        # `t` can have a `b` of its own, which Julia takes then, so no equation for `b` is named.
+        "the names of fields inside a larger left side of an equation with a splat" => ("Write an equation for each part, " *
+            "as `a = u` and `(; b, c) = (; b = v, c = u, t...)`",
+            :(@kernel fields_of_a_splat_part(u, v, t, y) = begin
+                a, (; b, c) = u, (; b=v, c=u, t...)
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
         "the names of fields inside a larger left side of an equation with a call" => ("Give that part a name of its own, " *
             "as in `a, part = ...`, and take it apart in a line of its own, `(; b, c) = part`",
             :(@kernel fields_in_a_part_of_a_call(x, rate, y) = begin

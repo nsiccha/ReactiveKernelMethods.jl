@@ -775,7 +775,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1420 texts in `src`, `ext` and `test`
+    without it, and for each of the 1421 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1892,8 +1892,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1505 texts under `@kernel` in this repository, with
-1974 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1506 texts under `@kernel` in this repository, with
+1975 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -4289,8 +4289,8 @@ the write, and `var` is gone without a word. The same for a spread, as in
   several names the parts of its result, or one name all its results as a
   tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
   kernel of 1 arguments and 1 results", in any method. The two numbers may
-  differ now where one of them is 1. Two results for three names are still
-  refused.
+  differ now where one of them is 1. Still refused are two results for three
+  names, and several names for a named tuple of results or for a slice.
   - The scheduler asks the same check whether a field that it computes a
     second time is needed there. Beside such a call it had no answer, so a
     computation that no path needs could stay, and `program_notes` gave an

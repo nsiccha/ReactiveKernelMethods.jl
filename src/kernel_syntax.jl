@@ -907,12 +907,13 @@ _with_name(x, part, name::Symbol) = x === part ? name :
     Meta.isexpr(x, :tuple) ? Expr(:tuple, Any[_with_name(a, part, name) for a in x.args]...) : x
 # The equations that stand for `place = value`, a part of an equation between two tuples. Among a state's equations a named
 # tuple as it is written goes to one name and not to names of fields (`_kr_assign_leaf`), so each name takes its field.
+# Behind `r...` the text does not tell whose field a name gets, and the equation stays as it is.
 function _part_equations(place, value)
     if Meta.isexpr(place, :tuple, 1) && Meta.isexpr(only(place.args), :parameters) && _is_record(value)
         entries = Meta.isexpr(first(value.args), :parameters) ? first(value.args).args : value.args
         fields = Dict{Any,Any}(_entry_pair(e) for e in entries)
         names = only(place.args).args
-        !isempty(names) && all(n -> n isa Symbol && haskey(fields, n), names) &&
+        !isempty(names) && !haskey(fields, nothing) && all(n -> n isa Symbol && haskey(fields, n), names) &&
             return ["`$n = $(_kr_written(fields[n]))`" for n in names]
     end
     ["`$place = $(_kr_written(value))`"]
