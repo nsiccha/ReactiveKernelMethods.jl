@@ -113,6 +113,36 @@ this file. An entry that breaks something a dependant relies on says
     of several rows, given and computed, from the interpreter and from
     compiled Julia.
 
+### A 32-bit JAX module takes the stream of a transition, its key as a typed JAX key
+
+- **Repaired: the key of `random_stream(seed, t, 0)` in a 32-bit JAX module,
+  as one of JAX's typed keys.** 0.1.96 lists the form under "Broken in this
+  version": the `hmc` module of a `Float32` position, run without JAX's
+  64-bit mode, refused such a key with "ValueError: Cannot
+  convert_element_type from key<fry> to int32". The repair is in
+  ReactiveKernels 0.2.345, and this version's floor for ReactiveKernels is at
+  or above it. No code of this package changes.
+  - What was wrong: a `Float32` module converted every 64-bit integer that a
+    step returns to JAX's 32-bit integer, unless the step itself draws. The
+    step that reads the key out of the stream draws nothing, and so does the
+    one that joins the stream of its key and its counter. From 0.2.345 such
+    a step hands a typed key on.
+  - A caller changes nothing. The typed key is made as `docs/src/draws.md`
+    shows: of the key's two 32-bit words, the high word first.
+  - `test/random_draws.jl` gives the `hmc` module two such streams and asks,
+    without `broken=`, that each step agrees with compiled Julia: the
+    decision exactly, the position and the logarithm of the acceptance
+    probability to `Float32` rounding.
+  - By ReactiveKernels' account of 0.2.345, not run here: a `Float32` module
+    no longer refuses a typed key where it enters as an argument that a
+    kernel declares an integer. A key given by mistake in the place of a
+    count is then refused by JAX, at the first arithmetic on it.
+- **`rkm_stream.stream_key` gives another reason where JAX's 64-bit mode is
+  off.** It said that a chain's key is a 64-bit integer "and a 32-bit module
+  holds a typed JAX key instead". No test runs a chain with a stream without
+  that mode, and no builder makes its state. It now says that JAX has no
+  64-bit integer without that mode. The docstring says the same.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
