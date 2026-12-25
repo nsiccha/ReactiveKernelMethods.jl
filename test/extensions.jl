@@ -1308,18 +1308,6 @@ end
     @test out.heard == 2
 end
 
-# A probe is for a text whose outcome no test held yet: it says in the log what the text meets, and asserts
-# nothing of it. Its line is what `f` returns, or "refused:" with the words of a refusal, or "failed" with
-# an error that is no refusal, which would be a fault. A probe is for one round: its line in the log begins
-# "probe:" and says what it tries, and after the round it becomes a test of what was seen, or goes.
-# The label goes by the type of the error alone, so the words decide. They are cut at 480 characters:
-# the logger prints a longer value with its middle left out.
-ext_probe(f) = try
-    f()
-catch err
-    (err isa ArgumentError ? "refused: " : "failed ($(typeof(err))): ") * first(sprint(showerror, err), 480)
-end
-
 # How many equations the builds in `f` asked a second time for the shape of their result.
 function asked_again(f)
     before = R._LAYOUTS_ASKED_AGAIN[]
@@ -1827,12 +1815,8 @@ end
     @test only(values(run!(splits_five))) == 210
     turns = compile_state_transition(turns_inside, :go!, (; x=0.3); outputs=(:up, :along))
     @test all(isapprox.(Tuple(values(run!(turns))), (sin(0.3), cos(0.3))))
-    # A probe, nothing asserted: whether the package writes a JAX module that calls the two functions. The
-    # package has no translation of its own for either, and no page says what a caller meets.
-    integers = ext_probe(() -> (jax_source(splits_five); "written"))
-    angles = ext_probe(() -> (jax_source(turns); "written"))
-    @info "probe: two results of a function of Julia, as text of a JAX module" divrem = integers sincos = angles
-    @test integers isa String && angles isa String
+    # ReactiveKernels has a translation of `divrem` for JAX, so the module is written.
+    @test jax_source(splits_five) isa String
 end
 
 # A kernel whose own text has a form of the second pass, and calls a kernel. One whose result has no shape.
@@ -2186,30 +2170,18 @@ end
     end
 end
 
-@testset "probe, nothing asserted: an observer copies the low-rank metric, and the phase point at a leaf" begin
-    owned(method, stem) = join(sort!([String(n) for n in keys(method.graph.index) if startswith(String(n), stem)]), ", ")
-    metric = ext_probe() do
-        method = nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(copies_metric,))
-        "built, with the quantities under `metric_copy`: (" * owned(method, "metric_copy") * ")"
-    end
-    copied = Ref{Any}(nothing)
-    point = ext_probe() do
-        copied[] = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(copies_point,))
-        "built, with the quantities under `held`: (" * owned(copied[], "held") * ")"
-    end
-    # An entry that is asked by name for a field of the copy of the phase point which the observer does not write.
+@testset "an observer's copy of the phase point has fields of its own, and its copy of a low-rank metric is refused" begin
+    @test_throws "cannot infer sampler layout for metric_copy: the build knows no shape for the result of " *
+        "`metric_copy = copy(inverse_mass)`" nuts_segment_method(; value_and_gradient=TARGET, metric=:lowrank,
+        observers=(copies_metric,))
+    method = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(copies_point,))
+    @test issubset((:held_position, :held_momentum, :held_logdensity, :held_gradient, :held_velocity, :held_energy),
+        keys(method.graph.index))
+    # An entry can be asked by name for a field of the copy which the observer does not read.
     # The observer writes at a leaf alone, so the entry is the one for these outputs (`nuts_inputs(method; outputs)`): the entry
     # for the method's own outputs holds no value of `seen`, and would be refused for that and not for the copy.
-    named = isnothing(copied[]) ? "not asked: the method was not built" : ext_probe() do
-        local method, outputs
-        method = copied[]
-        outputs = (nuts_outputs(method)..., :seen, :held_position)
-        resolve_method(method; valid=nuts_inputs(method; outputs), outputs)
-        "an entry with the outputs `seen` and `held_position` is made"
-    end
-    @info "probe: an observer copies the low-rank metric" outcome = metric
-    @info "probe: an observer copies the phase point at a leaf" outcome = point entry = named
-    @test all(outcome -> outcome isa String, (metric, point, named))
+    outputs = (nuts_outputs(method)..., :seen, :held_position)
+    @test issubset(outputs, resolve_method(method; valid=nuts_inputs(method; outputs), outputs).outputs)
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----
@@ -3158,40 +3130,13 @@ end
     @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
     @test R._LAYOUTS_ASKED_AGAIN[] == asked
 
-    # Probes, nothing asserted: `counts_unstarted` updates a field that its text never starts. No test and
-    # no page said what that meets on a builder that is no chain. One line of the log for each builder.
-    # The names inside each probe are its own (`local`): this set has `prototypes` and `outputs` already.
-    one_transition = ext_probe() do
-        local method, state, once, states
-        method = reactive_nuts_method(; value_and_gradient=target, observers=(counts_unstarted,))
-        state = reactive_nuts_state(method; EXT_ARGS...)
-        run!(state, method)
-        once, states = read!(state, :unstarted), read!(state, :n_states)
-        run!(state, method)
-        "built and run twice on one state: unstarted = $once with n_states = $states, then unstarted = " *
-            "$(read!(state, :unstarted)) with n_states = $(read!(state, :n_states))"
+    # `counts_unstarted` updates a field that its text never starts, so nothing gives the field a type and a shape.
+    # The words name the field, and the line that the text lacks.
+    @testset "$build" for build in (reactive_nuts_method, nuts_segment_method, nuts_advance_method)
+        @test_throws "cannot infer sampler layout for unstarted: the build knows no shape for this name. In an update, an " *
+            "earlier line can start the name from a value whose shape is known, as `unstarted = zero(x)` does" build(;
+            value_and_gradient=target, observers=(counts_unstarted,))
     end
-    whole_segment = ext_probe() do
-        local method, prototypes, outputs, out
-        method = nuts_segment_method(; value_and_gradient=target, observers=(counts_unstarted,))
-        prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
-        outputs = (nuts_segment_outputs(method)..., :unstarted)
-        out = run_program(method, prototypes, nuts_segment_inputs(method; outputs), outputs)
-        "built and run for $n transitions: unstarted = $(out.unstarted), gradient_counts = $(out.gradient_counts)"
-    end
-    one_leaf = ext_probe() do
-        local method, prototypes, outputs, out
-        method = nuts_advance_method(; value_and_gradient=target, observers=(counts_unstarted,))
-        prototypes = nuts_advance_prototypes(method; a...)
-        outputs = (nuts_advance_outputs(method)..., :unstarted)
-        out = run_program(method, prototypes, nuts_advance_inputs(method; outputs), outputs)
-        "built; the prototypes " * (haskey(prototypes, :unstarted) ? "have unstarted = $(prototypes.unstarted)" : "have no `unstarted`") *
-            "; after one leaf unstarted = $(out.unstarted) with n_states = $(out.n_states)"
-    end
-    @info "probe: a field that is never started, over two transitions on one state" outcome = one_transition
-    @info "probe: a field that is never started, over a segment" outcome = whole_segment
-    @info "probe: a field that is never started, at one leaf of the leaf step" outcome = one_leaf
-    @test all(outcome -> outcome isa String, (one_transition, whole_segment, one_leaf))
 
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
@@ -5812,6 +5757,8 @@ end
     @test size(source.layouts.values[value]) == (1, 2)
 end
 
+# A probe asserts nothing. It is for one round: its line in the log begins "probe:", and after the round it becomes a
+# test of what was seen, or goes.
 @testset "probe, nothing asserted: what the second example adds to the build of a method" begin
     added = (; limit=0.5)
     build = nuts_build((error_count,), added)
