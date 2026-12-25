@@ -77,6 +77,31 @@ this file. An entry that breaks something a dependant relies on says
   may reuse its result arrays, and that it writes none of its arguments,
   stood nowhere a user of `hamiltonian_monte_carlo` reads; its docstring
   and the one of `BlackBoxKernel` say it now.
+- **Fixed: a known gradient that is the target's own array.** A step built
+  with `cached` takes the target's value and gradient at a new position
+  from the call, as in `lp, g = target(q, ())` and then
+  `run!(step; position=q, logdensity=lp, gradient=g)`. `run!` kept the
+  array `g`, and no copy of it. Where the target fills and returns one
+  array at every call, its next call inside the step changed the gradient
+  that the step had saved for a rejection: a rejected step returned the
+  position of the start with the gradient of a later trial point, and
+  raised no error. `reactive_nuts_state(method; ..., logdensity, gradient)`
+  kept the array in the same way, as the gradient of the start, and the
+  target's next call changed it, the first leaf of the tree at the latest.
+  Both keep their own copy of the given gradient now. The cost is that
+  copy, for a call of `run!` that gives a gradient and for each
+  `reactive_nuts_state` that is given one: 8 bytes for each entry of a
+  `Float64` position, 4 for `Float32`, and the header of one array. A call
+  that gives no gradient costs what it did. `transition!` and `cached=`
+  are not touched, and were right: a compiled step writes its results into
+  storage of its own, and a constructor copies what it is given. Under
+  `run!` the copy goes by the name of the input, so a transition of one's
+  own that has an input `gradient` gets it too. Every other value that a
+  caller gives is held as it is given, as before:
+  `MethodState(graph; x=value)`, `assign!` and the other inputs of a
+  transition take an array as it is. The docstring of `BlackBoxKernel`
+  says that now, and that an array which a bound function returned to the
+  caller is given to them as a copy.
 - **Changed text of a refusal: the statement of an ordinary function in an
   update.** A statement such as `sort!(s.x)` is refused, since `sort!` is
   no update of a state. The refusal ended "assign the value it returns",
