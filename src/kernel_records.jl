@@ -61,12 +61,21 @@ function _text_name(ctx, n::Symbol)
     said = get(ctx.build.said, n, nothing)
     said isa Symbol && return said
     said isa String && return n
-    name, start = String(n), ""
-    for s in ctx.build.starts
-        length(s) > length(start) && startswith(name, s) && length(name) > length(s) && (start = s)
-    end
-    isempty(start) ? _local_name(n) : Symbol(SubString(name, ncodeunits(start) + 1))
+    start = _said_start(ctx, n)
+    isnothing(start) ? _local_name(n) : Symbol(SubString(String(n), ncodeunits(first(start)) + 1))
 end
+# The start of the name `n` with the update whose call the build named it in, or `nothing` for a quantity that no
+# call named: the longest start is the call's. `_said_update` is that update.
+function _said_start(ctx, n::Symbol)
+    name, found = String(n), nothing
+    for start in ctx.build.starts
+        s = first(start)
+        startswith(name, s) && length(name) > length(s) && (isnothing(found) || length(s) > length(first(found))) &&
+            (found = start)
+    end
+    found
+end
+_said_update(ctx, n::Symbol) = (start = _said_start(ctx, n); isnothing(start) ? nothing : last(start))
 _said_bare(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : String(_text_name(ctx, n)))
 _said_name(ctx, n::Symbol) = (said = get(ctx.build.said, n, nothing); said isa String ? said : "`$(_text_name(ctx, n))`")
 

@@ -356,8 +356,9 @@ refusal of this version meets a text of PreWarmupHMC.
   - **the value of an argument** that the build keeps across the call, or
     that a default gave where the call leaves the argument out: "the
     argument `k` of `gap`". It was shown as `arg_k`, or as `k`;
-  - **a value that has no name in the text** by its expression: "the value
-    of `a - k * b` in `spread`". Where no one expression of one line stands
+  - **a value that has no name in the text** by its expression, as Julia
+    prints it: "the value of `a - k * b` in `spread`". A long expression of
+    one line is shown whole. Where no one expression of one line stands
     for it, as for a result that two `return`s give, for a draw, and for a
     value with `if`: "a value that `spread` computes". These were shown by a
     name that this package made, as `value`, `result` or `argument`.
@@ -368,22 +369,38 @@ refusal of this version meets a text of PreWarmupHMC.
   value read after one of its results; a write of a field of a value that is
   no named tuple; a size that decided a branch; a name read in the
   assignment that gives it its first value.
+- **Words: the ways out of the stop of a name without a shape are written
+  with what the author can type.** For a value of a called method they were
+  written with `name`.
+  - For a name that the author wrote in a method which the built method
+    calls: "In the text of `halved`, an earlier line can start the name from
+    a value whose shape is known, as `half = zero(x)` does", and an example
+    under that name, `hints=(; half=value)`, which reaches the method's own
+    value. Where an input has that name, an example under it is the
+    input's, and the first way stands alone.
+  - For a value without a name in the text, no key of `hints` reaches it.
+    The words give the first way alone: a name for the value in that
+    method's text, which an earlier line starts.
+  - For a quantity of the state, as before.
+- **Words: the stop of values taken by their place** no longer says that
+  `(; low, high) = f(x)` writes a field of the state where the names on the
+  left are a called method's own. It says so where one of them is the
+  state's.
 - **Shown as before:** a value that the build names from one of these, as a
-  field of a record under a name of the method (`r_low`); a name that this
-  package made inside the right side of a line that a stop shows; and the
-  two ways out of the stop of a name without a shape, which are written with
-  `name` for a value of a called method. Two kinds of value keep the
-  build's name, `#name_<number>`, which has no method in it: an argument
-  that was `nothing` when the method was built and is assigned, and a name
-  that takes a record with other fields.
+  field of a record under a name of the method (`r_low`); and a name that
+  this package made inside the right side of a line that a stop shows. Two
+  kinds of value keep the build's name, `#name_<number>`, which has no
+  method in it: an argument that was `nothing` when the method was built
+  and is assigned, and a name that takes a record with other fields.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.
 - **Tested** on the functions that make the words, with names made by hand,
   for each of the four kinds and both stops; and by builds: `left, right =
-  f(x)` and `left, _ = f(x)` in a method without `!`, and the stop of a name
+  f(x)` and `left, _ = f(x)` in a method without `!`; the stop of a name
   without a shape for an own name, a kept argument, a value of an expression
-  and a result of two `return`s.
+  and a result of two `return`s; and both ways out for an own name of a
+  method without `!`, the earlier line and the example in `hints`.
 
 ### A named tuple without a `;`, in two more places
 

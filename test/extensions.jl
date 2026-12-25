@@ -1345,6 +1345,17 @@ end
         x = x .+ halved()
     end
 end
+# The same with the first way out that the stop names: an earlier line of `halved` starts the name.
+@kernel starts_own_sorted(x) = begin
+    halved() = begin
+        half = zero(x)
+        half = sorted_of(x)
+        return half
+    end
+    go!() = begin
+        x = x .+ halved()
+    end
+end
 # `add!` writes `x` before it reads `k`, and `ordered` follows from `x`: the build keeps the value of the argument
 # under a name of its own (`_kernel_hold`).
 @kernel keeps_sorted(x) = begin
@@ -1406,10 +1417,21 @@ end
     @test occursin(r"(^|, )half(, |$)", listed(own))
     @test occursin("the value of `halved()` in `go!`", listed(own))
     @test occursin("the build knows no shape for the result of `half = sorted_of(x)`", own)
+    # The ways out are written with the name as `halved` has it, and say in whose text the earlier line goes. Both
+    # build the method: the earlier line, and an example under the name of the method's own value.
+    @test endswith(own, "In the text of `halved`, an earlier line can start the name from a value whose shape is known, " *
+        "as `half = zero(x)` does. Where the function that builds the method takes `hints`, an example of the value does " *
+        "it too: `hints=(; half=value)`")
+    started_own = compile_state_transition(starts_own_sorted, :go!, (; x); outputs=(:x,))
+    @test only(values(run!(started_own))) == [4.0, 3.0, 5.0]
+    hinted_own = compile_state_transition(names_sorted, :go!, (; x); outputs=(:x,), hints=(; half=x))
+    @test only(values(run!(hinted_own))) == [4.0, 3.0, 5.0]
     # The value of an argument that the build keeps across a write.
     kept = refused(keeps_sorted, (:x,))
     @test occursin("the argument `k` of `add!`", listed(kept))
     @test occursin("the build knows no shape for the result of `ordered = sort(x)`", kept)
+    # The ways out are those of `ordered`, the state's name for the value that the call hands over.
+    @test endswith(kept, ways("ordered"))
     # A value that two `return`s give has no one expression.
     picked = try
         compile_state_transition(picks_sorted, :go!, (; x, y=x, flag=1.0); outputs=(:x,))
@@ -1419,6 +1441,10 @@ end
     end
     @test occursin("a value that `picked` computes", listed(picked))
     @test occursin("the value of `picked()` in `go!`", listed(picked))
+    # Such a value has no key of `hints`. The one way out is a name for it in the text of `picked`, started on an
+    # earlier line, which is the form of `starts_own_sorted`.
+    @test endswith(picked, "In the text of `picked`, the value can have a name, which an earlier line starts from a value " *
+        "whose shape is known, as `name = zero(x)` does")
     # None of the three shows a name that the build made.
     @test !any(occursin('#', text) for text in (own, kept, picked))
     # The build writes the equation of a read at a vector of indices itself, with names of its own.

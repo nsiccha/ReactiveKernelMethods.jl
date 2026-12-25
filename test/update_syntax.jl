@@ -6755,8 +6755,8 @@ end
     # What the build writes down where it expands a call, made by hand: the names of the third call are those of
     # `gap`, a method without `!`.
     facts = R._BuildFacts()
-    ctx = (; build=facts)
-    push!(facts.starts, "#gap_3_", "#gap_31_", "#go!_1_")
+    ctx = (; build=facts, entries=Set{Symbol}())
+    push!(facts.starts, "#gap_3_" => :gap, "#gap_31_" => :gap, "#go!_1_" => :go!, "#own_4_" => :own)
     slot(n) = Symbol("#gap_3_", n)
     foreach(n -> facts.said[slot(n)] = R._said_local(:gap, names, n), (:kept, :dropped, :value, :result))
     facts.said[slot(:arg_k)] = R._said_argument(:gap, :k)
@@ -6790,13 +6790,40 @@ end
     by_place = words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept), slot(:dropped)]))
     @test startswith(by_place, "cannot infer sampler layout for kept, _: the right side of `kept, _ = widened(ends, scale)` has its " *
         "values under the names low, high")
+    # The names of a called update are its own, and `(; low, high) = f(x)` writes no field of the state there. Where
+    # a name on the left is the state's, the words say that it does, as before.
+    @test endswith(by_place, "as in `r = f(x)` and `r.low`. `(; low, high) = f(x)` takes them by name too")
+    @test endswith(words(() -> R._refuse_by_place(ctx, rule(:left, slot(:dropped)), (:low, :high), [:left])), "`(; low, high) = f(x)` " *
+        "takes them by name too, and where the state has a field of one of these names, it writes that field")
+    # A name `dropped` that the author wrote is shown as `dropped`, beside a `_` of the same line, which the lowering
+    # then names `dropped_2`.
+    theirs(n) = Symbol("#own_4_", n)
+    foreach(n -> facts.said[theirs(n)] = R._said_local(:own, own, n), (:dropped, :dropped_2))
+    @test startswith(words(() -> R._refuse_by_place(ctx, rule(theirs(:dropped), theirs(:dropped_2)), (:low, :high),
+        [theirs(:dropped), theirs(:dropped_2)])), "cannot infer sampler layout for dropped, _: the right side of " *
+        "`dropped, _ = widened(ends, scale)` has")
+    # The ways out of the stop of a name without a shape are written with what the author can type. For a name of
+    # a called update: an earlier line in that update's text, and an example in `hints` under the name.
     absent = [slot(:kept), slot(:arg_k), slot(:value), slot(:result)]
-    @test startswith(words(() -> R._refuse_absent(ctx, [rule(slot(:kept))], [0], absent)), "cannot infer sampler layout for " *
+    @test words(() -> R._refuse_absent(ctx, [rule(slot(:kept))], [0], absent)) == "cannot infer sampler layout for " *
         "kept, the argument `k` of `gap`, the value of `a - k * b` in `gap`, a value that `gap` computes: the build knows " *
-        "no shape for the result of `kept = widened(ends, scale)`. In an update, an earlier line can start the name from a " *
-        "value whose shape is known, as `name = zero(x)` does.")
-    @test startswith(words(() -> R._refuse_absent(ctx, [rule(slot(:value))], [0], [slot(:value)])), "cannot infer sampler " *
-        "layout for the value of `a - k * b` in `gap`: the build knows no shape for the result of `widened(ends, scale)`. ")
+        "no shape for the result of `kept = widened(ends, scale)`. In the text of `gap`, an earlier line can start the " *
+        "name from a value whose shape is known, as `kept = zero(x)` does. Where the function that builds the method " *
+        "takes `hints`, an example of the value does it too: `hints=(; kept=value)`"
+    # Where an input of the build has that name, an example under it is the input's, and the words give the first
+    # way alone.
+    with_input = (; build=facts, entries=Set([:kept]))
+    @test endswith(words(() -> R._refuse_absent(with_input, [rule(slot(:kept))], [0], absent)), "the result of `kept = " *
+        "widened(ends, scale)`. In the text of `gap`, an earlier line can start the name from a value whose shape is " *
+        "known, as `kept = zero(x)` does")
+    # A value without a name in the text has no key of `hints`: the first way alone, for a name that the author gives.
+    @test words(() -> R._refuse_absent(ctx, [rule(slot(:value))], [0], [slot(:value)])) == "cannot infer sampler " *
+        "layout for the value of `a - k * b` in `gap`: the build knows no shape for the result of `widened(ends, scale)`. " *
+        "In the text of `gap`, the value can have a name, which an earlier line starts from a value whose shape is known, " *
+        "as `name = zero(x)` does"
+    @test endswith(words(() -> R._refuse_absent(ctx, Any[], Int[], [slot(:arg_k)])), "the build knows no shape for this " *
+        "name. In the text of `gap`, the value can have a name, which an earlier line starts from a value whose shape is " *
+        "known, as `name = zero(x)` does")
     # A quantity of the state is shown as before, and so are the two ways out with its name.
     @test words(() -> R._refuse_absent(ctx, [rule(:half)], [0], [:half])) == "cannot infer sampler layout for half: the " *
         "build knows no shape for the result of `half = widened(ends, scale)`. In an update, an earlier line can start the " *
@@ -6864,7 +6891,10 @@ end
             err isa ArgumentError ? err.msg : rethrow()
         end
         @test startswith(stopped, "cannot infer sampler layout for $lacking: the right side of `$lacking = ")
-        @test occursin(way_out, stopped)
+        # The names are the method's own, so `(; low, high) = f(x)` writes no field of the state, and the words do
+        # not say that it does.
+        @test endswith(stopped, "Keep the values under one name and read each by its name, as in `r = f(x)` and `r.low`. " *
+            "`(; low, high) = f(x)` takes them by name too")
         @test !occursin('#', stopped)
     end
     # A result with an integer and a real number, by name in another order: 2 * 2.25 and 3 + 1.

@@ -217,11 +217,11 @@ mutable struct _BuildFacts
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
     unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
     said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
-    starts::Vector{String}           # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` (`_text_name`)
+    starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
     Set{Symbol}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
-    Any[], (), nothing, Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(), String[])
+    Any[], (), nothing, Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(), Pair{String,Symbol}[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -637,7 +637,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     end
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     # What stands behind the prefix is a name of the update's text, for the words of a refusal (`_text_name`).
-    push!(s.source.build.starts, String(prefix))
+    push!(s.source.build.starts, String(prefix) => f.name)
     prelude = MethodInstruction[]
     # Passing a structured receiver preserves its reactive fields. For every
     # ordinary value argument, evaluate it now and hold it across the call

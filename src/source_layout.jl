@@ -250,8 +250,7 @@ _equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), ou
 # for. The first way out works in every update; `hints` is not taken by each
 # of those functions, and a builder of a sampler that takes observers has none.
 # - The names are shown as the text has them, and a value without a name in the text by its words (`_said_bare`).
-# - The two ways out are written with the name of a quantity that the build did not name, and with `name` for
-#   every other, as before: an example under the name of an update's own value is not that value's in every state.
+# - The ways out are written for one of the names, with what the author can type (`_ways_out`).
 function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
     name, shown = first(absent), "any of these names"
     length(absent) == 1 && (shown = "this name")
@@ -263,12 +262,36 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         name, shown = rule.outputs[at], "the result of `$text`"
         break
     end
-    given = _plain_name(name) ? name : :name
     listed = join(map(n -> _said_bare(s, n), absent), ", ")
-    throw(ArgumentError(
-        "cannot infer sampler layout for $listed: the build knows no shape for $shown. In an " *
-        "update, an earlier line can start the name from a value whose shape is known, as `$given = zero(x)` does. Where " *
-        "the function that builds the method takes `hints`, an example of the value does it too: `hints=(; $given=value)`"))
+    throw(ArgumentError("cannot infer sampler layout for $listed: the build knows no shape for $shown. $(_ways_out(s, name))"))
+end
+# The ways out of that refusal for the quantity `name`. Each is written with a name that the author can type at the
+# place that the words say.
+# - A quantity that no call of an update named is the state's or the built method's: an earlier line of an update
+#   starts it, and an example in `hints` under its name is its own.
+# - A name that the author wrote in an update which the method calls is a name of that update's text, so the words
+#   say in whose text the earlier line goes. An example in `hints` under the name reaches the value
+#   (`_kernel_expand`), unless an input of the build has that name: the example under it is then the input's.
+# - Any other value of a called update has no name in the text: a kept argument, a value of an expression. No key
+#   of `hints` that the author could know reaches it, so the words give the first way alone, for a name that the
+#   author gives the value.
+function _ways_out(s, name::Symbol)
+    update = _said_update(s, name)
+    hinted(given) = "Where the function that builds the method takes `hints`, an example of the value does it too: " *
+        "`hints=(; $given=value)`"
+    if isnothing(update)
+        given = _plain_name(name) ? name : :name
+        return "In an update, an earlier line can start the name from a value whose shape is known, as " *
+            "`$given = zero(x)` does. " * hinted(given)
+    end
+    said = get(s.build.said, name, nothing)
+    if said isa Symbol && said !== :_
+        earlier = "In the text of `$update`, an earlier line can start the name from a value whose shape is known, as " *
+            "`$said = zero(x)` does"
+        return said in s.entries ? earlier : earlier * ". " * hinted(said)
+    end
+    "In the text of `$update`, the value can have a name, which an earlier line starts from a value whose shape is " *
+        "known, as `name = zero(x)` does"
 end
 
 # Record the layouts that `rule` gives, and wake the rules that waited for them.
@@ -345,14 +368,17 @@ end
 # name `dropped` from the lowering, with a number where the update has several (`_lower_assignment!`). A name
 # `dropped` that the author wrote is shown as it is. A value on the left that has no name in the text is said in
 # words, and the line is then shown without its left side.
+# In an update that the method calls and that owns its names, `(; low, high) = f(x)` assigns names of that update
+# and writes no field of the state, so the words do not say that it does.
 function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
     text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
     listed = join(names, ", ")
+    writes = any(n -> isnothing(_said_update(s, n)), rule.outputs) ?
+        ", and where the state has a field of one of these names, it writes that field" : ""
     throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
         "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
         "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
-        "`r.$(first(names))`. `(; $listed) = f(x)` takes them by name too, and where the state has a field of one " *
-        "of these names, it writes that field"))
+        "`r.$(first(names))`. `(; $listed) = f(x)` takes them by name too$writes"))
 end
 
 # The layout of `name` as far as the equations written so far give it, or
