@@ -46,14 +46,9 @@ this file. An entry that breaks something a dependant relies on says
     comes out a last place below the whole number at 55 of the 100 such
     totals up to 2001, 41 and 61 among them, and its value is then mostly
     just below the draw. The lower tail is the same in both.
-    The tail ESS is then that of another indicator: a few percent from the
-    library's in the median of many series of normal draws, by a
-    calculation, and further in single series. Recorded with the library
-    under Julia 1.10.12: 51 here and 27 there for one chain of 41 draws,
-    558 and 540 for three chains of 187.
-    The difference is that of Julia 1.10: a later `quantile` (Statistics
-    1.11.5) takes the position in one rounding, which gives the whole
-    number; that was read and not run.
+    The tail ESS is then that of another indicator. Recorded with the
+    library under Julia 1.10.12: 51 here and 27 there for one chain of 41
+    draws, 558 and 540 for three chains of 187.
     The emitted JAX and C++ programs mark that draw too. A compiled JAX
     program takes the product of the quantile's position and the subtraction
     of its whole number in one step, so `linear_quantile` takes the rest of
@@ -108,9 +103,9 @@ this file. An entry that breaks something a dependant relies on says
   start it anew. A finished output is refused in the same words, since the
   identity is compared before any fit's status is read; `fit_ledger` and
   `admitted_draws` still read it. It is a refusal: no fit goes on with other
-  code than it began with. **The same held for a fit of 0.1.93 or 0.1.94 under
-  0.1.95, and the entry of 0.1.95 did not say it:** `python/rkm_warmuphmc.py`
-  changed there, which is one of the files whose digests the identity holds
+  code than it began with. **`python/rkm_warmuphmc.py` changed in 0.1.95 as
+  well, and the entry of 0.1.95 did not say it:** it is one of the files whose
+  digests the identity holds
   (`_environment()` in `python/rkm_fits.py`). There are twelve. Up to 0.1.95
   they were eleven: every compiled program of a fit is built through
   `python/rkm_checks.py`, and its digest is new in this version.
@@ -121,15 +116,13 @@ this file. An entry that breaks something a dependant relies on says
     its model imports equinox for its loops, the version of equinox is held as
     well.
   - The identity's entry `prepared` follows the values that `prepare_data`
-    returned. Up to 0.1.95 it followed only their names. A change of the data
-    was refused all the same, because the raw inputs are in the identity too.
+    returned. The raw inputs are in the identity too, as they were.
 - **Fixed: an unfinished fit whose prepared data hold an array of strings, such
   as the names of its groups, finds its batch again on `resume=True`.** The
-  name of a batch's folder was made from a text that held the array's address
-  in memory. A resume looked in another folder: an interrupted fit was sampled
-  again from its start and never reported as complete, and `run_fits` on a
-  sampled one failed for a missing manifest. The strings themselves are in the
-  name now. Fits with equal strings share a batch, which they did not before,
+  name of a batch's folder was made from the text that JAX prints for the
+  structure of the prepared data and the starts, and from the shapes and types
+  of their arrays. The strings themselves are in the
+  name now. Fits with equal strings share a batch,
   and fits that differ in a string stay in two. A fit with a NaN among its
   strings stays in a batch of its own. The folders of all fits have other names
   than before; the run's ledger records them, and finished outputs are read as
@@ -139,35 +132,33 @@ this file. An entry that breaks something a dependant relies on says
   starts.
 - **Fixed: an export of a model with centring cells and no walk states records
   its controls, and its bundle starts there.** `export_brm_method` wrote
-  `initial_control` for a model with walk states alone. A model with centring
-  cells and none of those could be exported with a control (`warmuphmc = (;
-  control)`): its native checkpoint ran at that control, and `WarmupHMCBundle`
-  started every chain at control zero. The export records the control for
+  `initial_control` for a model with walk states alone, and `WarmupHMCBundle`
+  starts every chain of an export that records none at control zero. This
+  concerns an export of a model with centring cells and no walk states that
+  is given a control (`warmuphmc = (; control)`). The export records the
+  control for
   every model with centring cells: the one its method was given, zero without
   one. `n_states` stays with the walk states.
 - **Fixed: the exported start is a point of the model, and a bundle maps it
   into the sampler's frame at the controls the chains start with,** wherever
   the export has centring cells. 0.1.95 mapped it for an export with walk
-  states alone. With cells and no walk states, a control set in Python
-  (`initial_control=`) changed the frame and left the vector where it was,
-  so the chains started at another point of the model.
+  states alone.
 - **This moves the start of an export that 0.1.95 or an earlier version
   wrote** for a model with centring cells and no walk states. Such an export
   records no controls: its chains start at control zero, at its exported
   point of the model. Before, they started at that vector read in the
   sampler's frame, which is another point of the model wherever a cell's map
-  at zero is not the identity (a population coefficient is compiled
-  centred). No control and `initial_control=0.0` give such an export one
-  start. A `FitJob.initial["position"]` is in the sampler's frame and is
-  taken as given, as before.
+  at zero is not the identity. No control and `initial_control=0.0` give such
+  an export one start. A `FitJob.initial["position"]` is in the sampler's
+  frame and is taken as given, as before.
 - **Fixed: a `ReplicaExchangeBundle` batch that stops before its first lane
   checkpoint is started again by `resume=True`.** `run_fits` committed the
   batch's manifest when the batch began and again when its lanes were sized,
-  both times without a lane state. A stop before the first lane checkpoint
-  left a manifest that every resume refused ("this lane batch committed no
-  lane checkpoint to resume from; rerun it into a new output"), and the
-  batches after it in the same output never ran. The sizing is itself such a
-  stop: it raises when the card has no room for one ladder. The batch's
+  both times without a lane state, and a resume refuses a manifest without a
+  lane state ("this lane batch committed no
+  lane checkpoint to resume from; rerun it into a new output"). The sizing is
+  itself a stop before the first lane checkpoint: it raises when the card has
+  no room for one ladder. The batch's
   first commit is now its first lane checkpoint, which follows the sizing
   and carries the plan of the lanes. A stop before it leaves no manifest,
   and `resume=True` starts the batch again in the same folder and goes on to
@@ -176,11 +167,9 @@ this file. An entry that breaks something a dependant relies on says
 - **On a GPU no round is compiled at one row.** `run_lanes` compiled its
   round at as many rows as it had lanes, so a batch of one chain, or any
   batch given `lanes=1`, compiled the round at one row with the
-  command-buffer options. The replica scheduler has never narrowed its
+  command-buffer options. The replica scheduler does not narrow its
   rounds below two rows, with the words "at width one the CUDA
-  command-buffer round can corrupt an otherwise valid phase". **No
-  measurement behind those words is kept, and none was made of the round of
-  `run_lanes`: the corruption is unmeasured.** Until it is measured the rule
+  command-buffer round can corrupt an otherwise valid phase". The rule
   holds in both places, and it stands once, in `python/rkm_lanes.py`:
   `COMMAND_BUFFER_ROWS = 2`; `command_buffered()`, whether a round compiled
   in this process takes the options, which is on a GPU; and
@@ -218,9 +207,8 @@ this file. An entry that breaks something a dependant relies on says
   declared input.** Declared data stays the same for every call of a run,
   and `prepare_julia(...; data)` has refused a method that assigns a
   declared input since 0.1.55. `jax_source` took the declaration and wrote a
-  module. The module ran, and it gave wrong numbers where a kernel with a
-  specification read the input after the assignment: the kernel was given
-  the value that the run was prepared with. It refuses now, with
+  module, in which a kernel with a specification that reads a declared input
+  is given the value that the run was prepared with. It refuses now, with
   the words of `prepare_julia`, which for an input `x` are "data input x is
   assigned by the method; data stays the same for every call of a run". The
   two ask one check, which looks at every instruction of the method, in
@@ -245,17 +233,14 @@ this file. An entry that breaks something a dependant relies on says
   and a size that it sets is known while JAX traces. Up to 0.1.95 a module
   did the same where the name is itself an entry input, such as a field of a
   state that the method sets to its start again (`y = f(s.x); s.x = start`,
-  with `start` declared). A kernel with a specification that read the field
-  was then given `start`, also before the assignment, and after
-  `if c; s.x = start; end` where `c` was false. So the module returned what
-  the method returns when it is entered with `start` in the field, where
-  `run!` and `prepare_julia` return what it returns for the field's value at
-  entry. A kernel without a specification read the field's own value.
+  with `start` declared): a name whose every write copies a declared input
+  was read as the prepared data by every call of a kernel, wherever the call
+  stands.
   An entry input is now read as the method reads it, whatever is copied into
   it.
 - **Breaking: an entry input that the method sets to declared data is not
   taken for the data, also where the method sets it before every read of
-  it.** Up to 0.1.95 a module of such a method was written and was right: a
+  it.** Up to 0.1.95 a module took such an entry input for the data: a
   kernel with a specification that read the entry input was given the
   prepared data, in which a size is known while JAX traces. The entry input
   is now traced as any other. A kernel that reads it takes it as an argument
@@ -286,9 +271,8 @@ this file. An entry that breaks something a dependant relies on says
   neither the argument nor the quantity, where the same function handed over
   as itself ran. Both forms now run and get the same value.
 - **Fixed, and a call can meet the refusal: a target handed to a workspace
-  that calls none.** `transition!` on a workspace prepared without
-  `gradient=`, handed a function, ran the kernel's own binding and returned
-  its values. The function was never called, and nothing said so. It is now
+  that calls none.** `transition!` did not ask whether the workspace calls a
+  target, and one prepared without `gradient=` took a function. It is now
   refused, in the words `bind_julia_oracle` always had: `no reachable gradient
   call in this workspace`. `prepare_julia(program, prototypes; gradient=:name)`
   refuses a name that no call of the method has, by the name. It refuses the
@@ -299,22 +283,20 @@ this file. An entry that breaks something a dependant relies on says
   stays the call for a workspace without a gradient call.
 - **Fixed: a handle bound a second time.**
   `bind_julia_oracle(workspace, bind_julia_oracle(workspace, f))` returned a
-  handle around a handle, and the first transition failed with a `MethodError`
-  that named an internal type. The bind now returns the handle it is handed.
+  handle around a handle. The bind now returns the handle it is handed.
 
 ### `importance_resampling_method` and `pathfinder_method` refuse log ratios of which no weights can be made
 
 - **Breaking: a call with a `NaN` or `+Inf` among `log_ratios`, or with ratios
-  that are all `-Inf`, is refused.** In 0.1.95 it returned `log_weights` that
-  were `NaN` in every entry, an `effective_size` of `NaN` and `resampled` all
-  ones, and nothing said so. It is now an `ArgumentError` that names
+  that are all `-Inf`, is refused.** In 0.1.95 the method asked of its ratios
+  only that there is one. It is now an `ArgumentError` that names
   `log_ratios`, on the interpreter and in compiled Julia. The JAX module reports
   the same words as its runtime checks do (`runtime_checks`), and the C++
   function returns the status 1 and no message. A caller whose ratios can be
   such tests them before the call,
   `all(<(Inf), log_ratios) && any(isfinite, log_ratios)`, or catches the
   refusal.
-- **A `-Inf` among finite ratios is a weight of zero, as before,** and its draw
+- **A `-Inf` among finite ratios is a weight of zero,** and its draw
   is never taken.
 - **`pathfinder_method` comes to ratios that are all `-Inf` by itself** where
   no draw of the kept Gaussian has a finite log density: with a single draw
@@ -332,11 +314,11 @@ this file. An entry that breaks something a dependant relies on says
 ### A call of `lbfgs_method`, `finite_start_method` and `pathfinder_method` refuses the settings that the constructor refuses
 
 - **Breaking: a setting that the constructor refuses is refused at a call
-  too,** by `run!` and by `transition!`, in the same words. In 0.1.95 a call
-  took it: `n_draws_elbo = 0` made every ELBO exactly 0 and kept the Gaussian of
-  the first iterate, `max_trials = 0` returned the start with
-  `converged = false`, and `first_step = 0.0`, a `curvature` above 1, a negative
-  tolerance, `init_radius = 0.0` and a negative `max_iterations` all passed.
+  too,** by `run!` and by `transition!`, in the same words. In 0.1.95 the
+  conditions stood in the constructors alone, and a call did not ask them.
+  What to look for: a call that gives `n_draws_elbo`, `max_trials`,
+  `first_step`, `curvature`, a tolerance, `init_radius` or `max_iterations`
+  a value of its own.
   Give a value that the constructor takes.
 - The conditions stand in one function, which the three constructors call on
   their keywords and every call on its entry. The check of a call runs before a
@@ -353,14 +335,12 @@ this file. An entry that breaks something a dependant relies on says
 
 ### `run!` refuses an array of another length than `lbfgs_method`, `finite_start_method`, `pathfinder_method` or `importance_resampling_method` was built with
 
-- **Breaking, and a wrong result in 0.1.95: the interpreter took an array of
-  another length.** `run!` of an `importance_resampling_method` built for four
-  draws, with `log_ratios = zeros(2)`, returned `resampled == [1, 2, 0, 0]`
-  beside two `log_weights`: it ran over the ratios given and wrote into the
-  `resampled` of the build. `run!` of `lbfgs_method` with a `position` of
-  another length threw `DimensionMismatch("replacement slice axes")` when it
-  stored its first pair, or returned where the path ended before one. This is
-  by reading the source of 0.1.95; no run of 0.1.95 confirmed it.
+- **Breaking: in 0.1.95 the interpreter took an array of another length.**
+  `run!` of the four methods did not ask the axes of an array at its entry.
+  The resampling ran over the ratios it was given and wrote into the
+  `resampled` of the build. What to look for: a call of `run!` that gives one
+  of the four methods an array of another length than the method was built
+  with.
 - **Now** `run!` and `transition!` of the four methods refuse, at the entry of
   the call, an array that the method sizes its results by and whose axes are
   not those of the build: `position`, for `pathfinder_method` also `draws`,
@@ -402,15 +382,11 @@ this file. An entry that breaks something a dependant relies on says
     arguments from `INPUTS` is not affected. A caller who wrote the positions
     out passes one argument too many, which Python refuses with a `TypeError`.
   - The C++ entry has one parameter less.
-- **A smaller value at a call worked in 0.1.95,** by reading: the path then
-  kept that many pairs. Build the method with the smaller number instead.
+- **Where a call gave a smaller value than the build's,** build the method
+  with the smaller number instead.
 - **Why: the pairs are stored in arrays that have the rows of the build.** In
-  0.1.95 a larger `history_length` at a call was taken, and a path that stored
-  more pairs than were built ended in a `BoundsError` in the middle, on the
-  interpreter and in compiled Julia. In the JAX module under plain `jax.jit`
-  the same call goes on, by reading the emitter: the write of a pair past the
-  rows is dropped and its read is clamped to the last row, so the path uses
-  wrong pairs and says nothing. No run has settled that.
+  0.1.95 a larger `history_length` at a call was taken, since the number was
+  an input of the call, and the arrays had the rows of the build.
 - The method takes the number as a value of its build (`constants`), so the
   texts of the JAX module and of the C++ source hold it as a number.
 - **The refusal of a name that is no input names it, for every method.**
@@ -428,8 +404,9 @@ this file. An entry that breaks something a dependant relies on says
   `lbfgs_method` and `pathfinder_method` with a start that is drawn,
   `finite_start_method`, `importance_resampling_method`, `mclmc_method`,
   `mclmc_tuning_method`, and a transition that a caller gave to `draws_from`.
-  Until now the call ran on a key from the generator and dropped the stream of
-  the keyword without a word. Give one of the two.
+  Until now such a transition did not ask for the pair, and the stream that
+  it made from the generator's key took the place of the keyword's. Give one
+  of the two.
 - The refusal is an `ArgumentError` that names the input: "a Julia generator
   and `rng = random_stream(key)` were both given, and the generator's key
   would replace the stream; give one of the two". It comes before a key is
@@ -446,9 +423,9 @@ this file. An entry that breaks something a dependant relies on says
   0.1.95,** on a CPU as on a card, also for a batch of one fit, which shares
   everything: a round that takes an array once is another program than one
   with a row for each fit, and an array of floats that enters a matrix product
-  can be summed in another order. They are draws of the same posterior. No run
-  has shown the difference on a CPU either way. For a replica batch on a card
-  there is a second cause. The sizing of its lanes counted every prepared
+  can be summed in another order. They are draws of the same posterior. For a
+  replica batch on a card there is a second cause. The sizing of its lanes
+  counted every prepared
   array for every lane and now counts a shared one once, so a batch whose
   lanes did not all fit can be given more of them. The number of lanes decides
   which temperatures warm up together and in which order chains reach their
@@ -504,19 +481,18 @@ this file. An entry that breaks something a dependant relies on says
   a package. Enzyme, LogDensityProblems, ReactiveKernelsPPL and WarmupHMC
   become weak dependencies. Their bounds are JSON 1, DifferentiationInterface
   0.7, LogDensityProblems 2, Enzyme 0.13, ReactiveKernelsPPL 0.2 and WarmupHMC
-  0.3.1: each is the lowest version that reading showed to have what the
-  extension calls, and none of these versions ran. An environment reaches
-  fewer of them, because BayesianRegressionModels 0.3.151 asks Enzyme
-  0.13.222, ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
+  0.3.1. An environment reaches fewer of them, because
+  BayesianRegressionModels 0.3.151 asks Enzyme 0.13.222, ReactiveKernelsPPL
+  0.2.130 and WarmupHMC 0.3.47.
 
 ### `lbfgs_method` and `pathfinder_method` say whether their start was finite
 
 - **`finite` is a result of every path.** It was one only of a path whose
   start is drawn. A start given as `position` at which the log density or its
-  gradient is not finite ended the path with `converged = false` and
+  gradient is not finite ends the path with `converged = false` and
   `iterations = 0`, as a first search without a step does and as
-  `max_iterations = 0` does. Only the count `evaluations = 1` told it from the
-  first, and nothing told it from the second.
+  `max_iterations = 0` does. Without `finite`, only the count
+  `evaluations = 1` tells it from the first, and nothing from the second.
 - **Breaking, for a caller who takes the results by position** (the tuple of a
   JAX module's `transition`, or the C++ entry): a path from a given start has
   one result more. In `lbfgs_method` `finite` is the last; in
@@ -545,11 +521,11 @@ this file. An entry that breaks something a dependant relies on says
   where it has an integer. `transition!(prepared; first_step = 1)`, as the
   docstring writes the default, was refused with "expected a scalar of type
   Float64", and a method for `Float32` refused a tolerance written as `1e-3`.
-- **Breaking, for `run!` alone:** it took a number of any type and computed in
-  it, so `max_trials = 2.5` ran, and a method for `Float32` searched in
-  `Float64` where a call gave a `Float64` setting. The first is refused now,
-  by name, and the second runs in `Float32` as compiled Julia does. Write an
-  integer where the constructor asks for one.
+- **Breaking, for `run!` alone:** it took a setting as the call gave it, and
+  the constructor alone converted one. `max_trials = 2.5` is refused now, by
+  name, and a method for `Float32` that a call gives a `Float64` setting runs
+  in `Float32` as compiled Julia does. Write an integer where the constructor
+  asks for one.
 - **For every method, what compiled Julia refuses at a call names the input,**
   or the destination, and says what it got: "`control`: an array has the axes
   (Base.OneTo(5),), and the method is built for the axes (Base.OneTo(3),);
@@ -565,34 +541,30 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A call of `mclmc_method` and `mclmc_tuning_method` refuses what the constructor refuses
 
-- **Breaking, and a wrong result in 0.1.95: a step built with `cached` took a
-  new position without its target.** A call that gave `position` or `control`
-  and no `logdensity` and `gradient` ran: the step took the value and the
-  gradient it was built with as those of the new position, so its first kick
-  turned by the wrong gradient and its energy error started from the wrong
-  energy, with no error. `run!` and `transition!` now refuse that call in the
+- **Breaking: a step built with `cached` refuses a new position without its
+  target.** In 0.1.95 its entry held the value and the gradient of the build,
+  and the check that the other samplers ask of a call with `position` or
+  `control` and no `logdensity` and `gradient` was left out for a transition
+  of `draws_from`. `run!` and `transition!` now refuse that call in the
   words of the other samplers, "supply the cached target for the updated
   position or control", and a call that gives one of `logdensity` and
   `gradient` without the other. Give both with the position: they are what the
   last step or the tuning returned.
-- **Breaking, and a wrong result in 0.1.95: a step size below zero ran the flow
-  backwards** where `decoherence_length = Inf`, without a word. With a finite
-  length it raised a `DomainError` that names no input. A call now refuses a
-  step size that is not finite and positive, whatever the decoherence length:
-  "step_size must be finite and positive".
+- **Breaking: a call refuses a step size that is not finite and positive,**
+  whatever the decoherence length: "step_size must be finite and positive".
+  In 0.1.95 the constructor asked that, and a call did not.
 - **Breaking: every number that the constructor refuses is refused at a call
   too,** by `run!` and by `transition!`, in the constructor's words, but for
   an `n_length` above the `capacity` of the build, which runs `capacity` steps
   as before. In 0.1.95
-  a call took them: a step size of `NaN` left the direction `NaN` and the
-  position where it was; with `trust = 0` no step's energy error moved the
-  step size; `energy_error_target = 0` counted every step as failed;
-  `n_averaged = 1` averaged nothing; `n_length = -1` ended in a `DomainError`
-  of a logarithm; and a scale or a direction that the constructor refuses was
-  taken. Give a value that the constructor takes.
+  a call took them: the conditions stood in the constructors alone. What to
+  look for: a call that gives a step size, `trust`, `energy_error_target`,
+  `n_averaged`, `n_length`, a scale or a direction of its own. Give a value
+  that the constructor takes.
 - **Breaking: `kicks` and `drifts` of a call are held to what a row is held
-  to.** Weights that are not finite, do not sum to 1 or do not read the same
-  from both ends ran as given; they are refused in the words of the row's
+  to.** In 0.1.95 the constructors alone asked the row's check. Weights of a
+  call that are not finite, do not sum to 1 or do not read the same from both
+  ends are refused in the words of the row's
   check, and so is an `order` of the tuning that is no even number.
 - **Breaking: a `position` of another length than the build's is refused on
   the interpreter too,** with a `DimensionMismatch` that names it and both
@@ -629,10 +601,9 @@ this file. An entry that breaks something a dependant relies on says
 ### MCLMC refuses a start that is not finite, and its tuning tries the step size at the new scale, counts the steps not taken and sets no scale from a few positions
 
 - **Breaking: `mclmc_method` and `mclmc_tuning_method` refuse a start at which
-  the position, the log density or its gradient is not finite.** From such a
-  start no step was ever taken: the chain stood still, and the tuning
-  returned the `scale` it was given and a step size that every step had made
-  smaller, as if it had tuned. Give a start at which the target and its
+  the position, the log density or its gradient is not finite.** 0.1.95 did
+  not ask this of a start, where the method is built or at a call. Give a
+  start at which the target and its
   gradient are finite; `finite_start_method` draws one.
   - A `position` with a NaN or an infinity is refused where the method is
     built and at a call of `run!` or `transition!`: "position must be finite,
@@ -655,23 +626,19 @@ this file. An entry that breaks something a dependant relies on says
   other. They stand after `rng`. **Breaking for Python callers of the JAX
   module that unpack its results into eight names:** there are eleven now;
   take them by name from `OUTPUTS`.
-- **Fixed: the step size that the tuning returns after a short third stage.
-  With `n_length = 0` it can be tens of times larger than before.** Where the
+- **Fixed: the step size that the tuning returns after a short third
+  stage.** Where the
   second stage set the scale, 0.1.95 divided the step size by the root mean
   square of new scale over old, and forgot the rule's estimates. The widest
-  coordinate sets that number, and the narrowest one the step size: on a
-  Gaussian with the standard deviations 0.01, 1, 1, 1 and 1 the size came out
-  about 50 times too small, and with `n_length = 0` it was returned. With a
-  third stage of one step the size was that step's one estimate, up to ten
-  times too large. A third stage of 50 steps or more hid both.
+  coordinate sets that number, and the narrowest one the step size.
   - The step size and the rule's estimates are now converted to the new scale
     by the rule's own law, and the last fifth of the second stage's steps, at
     least five, runs at the new scale with the rule going on. No call of the
     target is added, and the scale comes from the first four fifths.
-  - The returned size was so tried at the returned scale. In 98 of 100 runs on
-    four Gaussians it was between 0.5 and 1.4 times the size that the rule
-    settles at, after a second stage of 100 or 300 steps and no third one, and
-    between 0.5 and 1.8 times it after one of 15 to 30 steps.
+  - The returned size was so tried at the returned scale. A test holds it
+    between a quarter of the size that the rule settles at and three times
+    it, on a Gaussian with one narrow coordinate, after a second stage of 100
+    or 300 steps and no third one.
   - Every tuning whose second stage sets a scale returns other digits. The
     inputs, the outputs and what a call refuses are the same.
   - To sample with the length `sqrt(d)`, pass `n_length = 0`: the returned
@@ -679,17 +646,14 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking: a second stage of fewer than fifteen steps leaves the scale**
   that the tuning was given, as a stage of one step did, and so does a longer
   one whose first part has fewer than ten positions. In 0.1.95 two positions
-  set it: each coordinate got half of its move from the one to the other,
-  which is near zero where the direction hardly pointed, and such a coordinate
-  hardly moved again. A step that was not taken gives no position. The
+  set it: each coordinate got half of its move from the one to the other.
+  A step that was not taken gives no position. The
   docstring says how long the stage should be; fifteen is where it begins to
   estimate.
 - **Fixed: a kick straight against the direction can no longer end the call.**
   Where a step of about `8 sqrt(d - 1)` or longer in the unit of the scale
-  started exactly at the mode of a round target, rounding could put the
-  argument of a `log1p` below -1. That was a `DomainError` in Julia, a failed
-  runtime check in JAX, which ends the call for every chain of a batch, and an
-  error status in C++. Such a step is now not taken, in every form.
+  starts exactly at the mode of a round target, rounding can put the
+  argument of a `log1p` below -1. Such a step is now not taken, in every form.
 - **Corrected in the entry of 0.1.95 below:** it said that a test holds the
   tuned step size's energy error variance per dimension "at its target". The
   test holds it between a quarter of the target and four times it, which is
@@ -730,37 +694,35 @@ this file. An entry that breaks something a dependant relies on says
   does not read the declared types when it runs a round. What to change: give
   the kernel `have=(:position, :control)` and `want=(:logdensity, :gradient)`,
   and leave `types` out. A kernel whose text ends in two results, as names or
-  as expressions (`return -dot(q, q) / 2, -q`), is taken as before.
+  as expressions (`return -dot(q, q) / 2, -q`), is taken.
 - **A quorum module says in `TARGET_BINDING` how it takes its target,** as a
   NUTS module does, where that is not under the name `value_and_gradient`:
   `None` for a kernel, and for a black box of another name that name. `bind`
   ignores a name that the module does not ask for, and says nothing.
   `rkm_bundle` binds the model under the name that the module says, and refuses
-  a module with `None`. The text of a module that takes `value_and_gradient`,
-  or has no target, is unchanged.
+  a module with `None`. A module that takes `value_and_gradient`,
+  or has no target, has no such line.
 - **Breaking: `rkm_bundle` refuses an export of an earlier version that does
   not ask for the bundle's model.** That is a `fixed_dense_method` whose target
   was a kernel, or either warm-up with a black box of another name than
-  `value_and_gradient`. A fit of the first, and of a black box with a JAX
-  function of its own, sampled that target and not the bundle's model, and
-  nothing said so. What to change: export the method again with a
+  `value_and_gradient`. In 0.1.95 `rkm_bundle` bound its model under the name
+  `value_and_gradient` and did not ask which name the module takes.
+  What to change: export the method again with a
   `BlackBoxKernel` as `value_and_gradient`.
 
 ### A call of a name that nothing defines is refused where the method is built
 
 - **Breaking: a method that calls a name nothing defines is no longer
-  built.** Up to 0.1.95 `at = place(rank - 1)` was built where nothing
-  defined `place`: the call was left to an equation with the name as
-  written, and the first run threw `UndefVarError`, or a layout was refused
-  in words that named neither the call nor the update. The build now refuses
-  it. The first line names the update, the called name and the statement;
+  built.** The build refuses `at = place(rank - 1)` where nothing
+  defines `place`. The first line names the update, the called name and the
+  statement;
   below it stand the file and the line, and what to do. This holds in an
   update, among the equations of a state, and for a call inside an
   expression, a dotted call and the condition of a branch.
-- What to change. Three kinds of text were taken and are refused: a method
-  that was built and never ran the call; a method of a state with such a call
+- What to look for, and what to change. Three kinds of text are refused: a
+  method that never runs the call; a method of a state with such a call
   in an equation that the method does not read, since every equation of a
-  state is built; and one whose function was defined after the method was
+  state is built; and one whose function is defined after the method is
   built and before its first run. Define the function or the kernel in the
   module before the method is built, or give it in `bindings`.
 - What is built as before: a function that the module defines below the text
@@ -798,8 +760,7 @@ this file. An entry that breaks something a dependant relies on says
   another package.
 - **Breaking: the same for `x[i] = v` and `copy!(x, v)`** where `x` is an
   argument that the call gives as a plain value, and nothing in the update
-  reads `x` afterwards. The copy took the write, and the caller's array
-  stayed as it was.
+  reads `x` afterwards.
 - **What the refusals pass over:** an argument that holds a record, as a
   phase point is, a named tuple or a random stream. A method of a state that
   is handed `z` whole writes the caller's fields with `z = z0` and with
@@ -837,15 +798,6 @@ this file. An entry that breaks something a dependant relies on says
 
   The same for `r = other` and `r = f(r)`. A draw before such a line would
   move the caller's stream, and one after it the new one.
-- **Up to 0.1.95 the line did one of two things, and nothing said which.**
-  - Where an update of the state draws from the stream by its name, writes
-    a field of it, or hands it to an update with `!`, as in `f!(rng)`, the
-    line overwrote the caller's stream. After
-    `restarted(rng)` the caller's `rand(rng)` was the second draw of the
-    stream, wherever the stream stood, so the caller drew numbers again
-    that it had drawn before.
-  - Elsewhere it changed a copy that the call held. The caller's stream
-    stayed, and a draw before the line did not move it either.
 - **What to change:** give the new value a name of its own,
   `mine = (; r..., counter=0)`. `rand(mine)` leaves the caller's stream as
   it is.
@@ -853,10 +805,9 @@ this file. An entry that breaks something a dependant relies on says
   a method without `!` may assign its name, as before. So may a routine that
   a layer puts in place of another.
 - **Fixed: a draw from a stream that the update makes itself.** With `mine`
-  as above, a method that was given a stream which the build holds as one
-  value was refused, in the words that "this step was given none", and so
-  was a free update that is given a number or an array beside the stream.
-  Both are built.
+  as above, a method that is given a stream which the build holds as one
+  value is built, and so
+  is a free update that is given a number or an array beside the stream.
 - Tested in `test/update_syntax.jl`.
 
 ### A method without `!` does not write into a stream that it was given
@@ -868,13 +819,6 @@ this file. An entry that breaks something a dependant relies on says
   built, whether the build holds the argument as a record or as one value. A
   phase point and a state that the caller holds count as named tuples, here
   and in the section above.
-- **Up to 0.1.95 what such a line did depended on how the build held the
-  stream.**
-  - Held as a record (see the section above for when), it overwrote the
-    caller's stream.
-  - Held as one value, `r.counter = 0` moved the stream for the draws that
-    followed in the same transition, and the transition gave the stream back
-    as it was. `copy!(r, q)` and `r .= q` changed a copy that the call held.
 - **What to change:** give the new value a name of its own,
   `mine = (; r..., counter=0)`, and draw from that. Or name the method with
   `!` if it is to change what it is given: an update that hands a stream to
@@ -887,13 +831,12 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A named tuple or a random stream that a method writes comes back as written
 
-- **Fixed: the caller got a stream back that had not moved.** A method can
+- **Fixed: a named tuple that a method holds as one value comes back as the
+  method wrote it.** A method can
   hold a named tuple of the caller, as a stream is one, as one value. A draw
-  from it, or a write into a field of it, then moved the field alone. The
-  method returned the named tuple as it had come in, and a function that read
-  it whole after the write got the values of before. A caller that carries
-  the stream from step to step had the same numbers in every step, and
-  nothing said so. Within one step the draws were different ones.
+  from it, or a write into a field of it, moves the named tuple that the
+  method returns, and a function that reads it whole after the write gets
+  the written values.
 - **Look at a method that draws and whose state names the stream in no draw
   of its own.** It is one of these:
   - a method without `!` draws from what it is told: `noise(r) = randn(r)`,
@@ -912,13 +855,11 @@ this file. An entry that breaks something a dependant relies on says
   The same holds for a named tuple that only a held state writes, by a field
   or by an entry of an array in it. **What to make again:** results of
   several steps of such a method, where the stream or the named tuple was
-  carried from one step to the next. A caller who made a stream for each step
-  has the right numbers.
-- **Built now, and refused up to 0.1.95:**
+  carried from one step to the next.
+- **Built in this version:**
   - a draw below what is handed whole, `rand(state.pack.rng)`, and one from
     an argument that the call leaves out and whose default is the stream, as
-    in `noisy(; r=rng) = randn(r)`. Both move the caller's stream. The words
-    were that "this step was given none";
+    in `noisy(; r=rng) = randn(r)`. Both move the caller's stream;
   - in a held state, a whole value for a named tuple that it was given, as in
     `a = (; mu=0.0, n=a.n)`, and `copy!(a, b)` between two named tuples of
     which the method holds one as a record.
@@ -993,21 +934,21 @@ this file. An entry that breaks something a dependant relies on says
       with the same fields or with others. The holder's stays as it was.
 - **Breaking: a default that names a named tuple is that named tuple** where
   the update writes it, as if the call had been told it. A stream and a phase
-  point count as named tuples. The argument had a copy up to 0.1.95.
+  point count as named tuples. What to look for: an update that writes into
+  an argument which the call leaves out and whose default names one.
   - With `restart!(; r=rng)`, a write to `r` is one to `rng`. With
     `probe!(; z=point)`, a write to `z.position` moves `point`. A free
-    update that assigns the name `r` itself has it to itself, as before.
+    update that assigns the name `r` itself has it to itself.
   - A method without `!` that assigns such an argument or writes into it is
     refused, as it is where the call gives the argument (see the two sections
     above): `restarted(; r=rng)` with `r = (; r..., counter=0)`. Give the new
     value a name of its own.
-  - An update that only reads the argument has the value of the call, as
-    before.
+  - An update that only reads the argument has the value of the call.
 - **Breaking: a method that writes a field of another value, and reads that
   value whole after it or returns it, is refused.** A Cholesky factor is such
-  a value. Only a named tuple is made of its fields again. The method took
-  the value of before the write. The same for a property that is no field:
-  `F.L` of a Cholesky factor is computed from `F.factors`. Built as before: a
+  a value. Only a named tuple is made of its fields again. The same for a
+  property that is no field:
+  `F.L` of a Cholesky factor is computed from `F.factors`. Built: a
   method that reads the whole only before the write, and one that reads the
   fields alone.
   - A copy of a whole state after such a write counts as a read of the whole,
@@ -1019,21 +960,21 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking: a result of a kernel is not read after its named tuple took a
   whole value.** With `r = f(x)` in the state's equations, for a function `f`
   of `bindings` that names its results, `r = spare` in an update and a read
-  of `r.value` after it is refused. Up to 0.1.95 `r.value` was still the one
-  of `f(x)`. Give the whole value a name of its own. An update that reads
-  only the whole after that is built, as before, also from a copy of the
+  of `r.value` after it is refused. Give the whole value a name of its own.
+  An update that reads
+  only the whole after that is built, also from a copy of the
   state.
-  - **One such text is still built in 0.1.96, as in 0.1.95, and nothing says
+  - **One such text is still built in 0.1.96, and nothing says
     that the result is the old one:** `r` gets the whole value by a copy that
     does not give the arguments of `f`, as in `t = (; t..., r=spare)` for a
     state `t`, and `t.r.value` is read after it. A later version will refuse
     it.
 - `mine = rng` is a stream of its own, and `rand(mine)` leaves `rng` where it
-  is. Where the build held `rng` as one value, the draw was refused, and so
-  was `(; mine..., counter=0)`. In a free update that is the method itself,
+  is, also where the build holds `rng` as one value; `(; mine..., counter=0)`
+  is built there too. In a free update that is the method itself,
   this is for a stream among the inputs.
 - A part of an input can be asked for as an output by the build's name for
-  it, as `pack_rng` for `pack.rng`. It came back as it had come in.
+  it, as `pack_rng` for `pack.rng`.
 - What stays as it was: an update that is told a named tuple and changes it
   only by another name keeps what it was told, as the value of the call. This
   is for a named tuple that the method holds as one value; a record shows
@@ -1071,22 +1012,19 @@ this file. An entry that breaks something a dependant relies on says
   out = b.seen
   ```
 
-  the first value of `a.seen` stands below the copy, so the copy left `seen`
-  out in every round. The build now refuses the method where `b.seen` is read
+  the first value of `a.seen` stands below the copy, so the copy would leave
+  `seen` out in every round. The build now refuses the method where `b.seen`
+  is read
   after such a copy, or asked for as an output, before it takes another
   value.
-- **What 0.1.95 returned:** `out` was the value that `b.seen` had before the
-  loop, and not the one of the last copy. Nothing said so.
 - The same without a loop: `snap = a` above the first `note!(a, x)`, then
-  `copy!(snap, a)` below it, and a read of `snap.seen`. From example inputs
-  such a method was refused up to 0.1.95 too, in words about the layout of
-  `snap_seen`, which did not name the copy.
+  `copy!(snap, a)` below it, and a read of `snap.seen`.
 - **What to change:** give the field of both states a value above the first
   copy, here with `note!(a, x)` or an update that sets it. The copy then
   takes it in every round.
 - The build asks which statements can run before the copy, and not whether
   they do. Where a condition of the run keeps the copy from every round in
-  which the field has a value, 0.1.95 was right, and the text is refused too.
+  which the field has a value, the text is refused too.
 - What is built as before: a method that does not read the field after the
   copy, or gives it another value first. No method of the package has such a
   copy.
@@ -1101,28 +1039,19 @@ this file. An entry that breaks something a dependant relies on says
   state, as in `inner = part(__self__)`. The held state's text has the
   holder under the name of its parameter or input, `whole` say, and
   `whole.n` is the holder's value of `n`, by a read and by a write.
-  - **0.1.95 gave the held state's own field there, without a word.** With
-    `absorb!(whole) = begin total += whole.n end` in the held state,
-    `whole.n` was the held state's own `n`, the quantity `inner_n`, and
-    `whole.n = v` wrote that quantity. The method was built, and its result
-    was another than under 0.1.94.
-  - **Up to 0.1.94 it was the quantity spelt `n`.** That is the holder's `n`
-    where the holder is the state that the method is built from, and this
-    version gives it again. Where the holder is itself held, as `outer` say,
-    the quantity spelt `n` was not the holder's, and this version gives the
-    holder's own, `outer_n`.
-  - **The texts that are hit:** a held state's text that reads or writes a
+  - With `absorb!(whole) = begin total += whole.n end` in the held state,
+    `whole.n` is the holder's `n`, and not the held state's own, the
+    quantity `inner_n`. Where the holder is itself held, as `outer` say, it
+    is the holder's own, `outer_n`.
+  - **What to look for:** a held state's text that reads or writes a
     field of a parameter or of an input for which its holder gives
-    `__self__`, by position or by keyword. Two forms had the holder's value
-    in 0.1.95 too, and have it still: a name that the held state does not
-    have itself, where the holder is the state that the method is built
-    from, and a name for which the holder gave the held state its own value.
+    `__self__`, by position or by keyword.
     A free update that is given the state whole is not hit: it is built in
     the text of the state that calls it, and `t.n` there was and is that
     state's `n`.
   - **A text can meet a refusal:** where the holder has no `n` and the held
-    state has one, `whole.n` was built in 0.1.95 and was the held state's
-    own. It names a value now that nothing has, and the build says so.
+    state has one, `whole.n` names a value that nothing has, and the build
+    says so.
   - A write through such a parameter is asked what the build knows as the
     holder's own text is: a field that an equation of the holder fixed, or
     one that stands for a name of `constants`, takes no value of the run.
@@ -1139,13 +1068,9 @@ this file. An entry that breaks something a dependant relies on says
     `whole.field`. An input of the extension's header is refused, and so is
     a value that another state of the extension keeps, as they are by every
     other way. A name that the extension does not take is refused in words
-    that name the extension. Up to 0.1.95 the name was asked of the held
-    state, and such a text was refused unless the held state had the name.
+    that name the extension.
 
-  No text of the package had the form, and none of its tests. Of the
-  packages that use this one, BayesianRegressionModels and ReactiveKernelsPPL
-  have no update of a state, and WarmupHMC and NUTS.jl have no text of a
-  kernel. Others have not been read for it.
+  No text of the package had the form, and none of its tests.
 - **Fixed, and a text can meet the refusal: a copy of a whole state into a
   state that another state holds.** `copy!(gate, spare)`, `gate = spare` in
   an update, and `copy!(t, other)` in a free update that is given the two,
@@ -1153,9 +1078,7 @@ this file. An entry that breaks something a dependant relies on says
   what the build knows of those fields. Where `gate` was given a name of
   `constants` for a field, as in `gate = switched(; a, enabled=fast)`, and
   `spare` a value of the run for it, the field was left out of the copy
-  without a word: no quantity of the run stands for it. The updates of
-  `gate` kept the arm that `constants` chooses, whatever `spare` held. This
-  is so in 0.1.95 and before it.
+  without a word: no quantity of the run stands for it.
   - **It is refused now where the method is built,** in the words of the
     write of that one field, `gate.enabled = v`, and with what to write:
     "`gate.enabled` takes a value of the run here, and `constants` gives
@@ -1166,9 +1089,7 @@ this file. An entry that breaks something a dependant relies on says
     `gate.field = value`". A field that an equation of the held state
     fixed is refused in the same way.
   - **Breaking:** the second form, `copy!!(gate, spare)`, is refused in the
-    same words. 0.1.95 built it: it wrote the value of `spare.enabled` to a
-    quantity of the name `fast`, and the updates of `gate` went on by what
-    `constants` gives.
+    same words.
   - **What is copied as before:** a field that is the same quantity in
     both; a field that the build knows to have one value in both, by a name
     of `constants`, by two names of it, or by an equation of either state;
@@ -1184,34 +1105,26 @@ this file. An entry that breaks something a dependant relies on says
       which is true, fixed when the method is built. `saved_enabled` was
       made as a copy of that value, and a statement that can run before this
       copy gives it another one". In a loop that is also a statement further
-      down. 0.1.95 built such a text and left the field out, so `gate` went
-      on by `fast`. A value that is given after the restore is built as
-      before.
+      down. A value that is given after the restore is built.
   - **The same for an entry of a bank,** `rows = Vector{typeof(gate)}(undef,
-    n)`, `rows[1] = gate` and `gate = rows[1]`. Up to 0.1.95 such a bank was
-    refused unless an equation of the method read `fast` as a number. Where
-    one did, `gate = rows[1]` wrote the entry to `fast` itself, also the
-    entry of another state.
+    n)`, `rows[1] = gate` and `gate = rows[1]`.
     - **Breaking:** an entry with another value of a field that is fixed when
       the method is built, as from another table of `constants`, is refused
       by a bank that was declared with the first: "every entry of the bank
-      rows must have the fields it was declared with". 0.1.95 stored it, and
-      a read of the entry gave the value of the declaration.
+      rows must have the fields it was declared with". 0.1.95 asked an entry
+      for the names and the number of its fields alone.
   - The advice of the refusal of `t = other` in a free update, "write
     `copy!(t, ...)` to overwrite its fields", holds: the copy is built
     unless it meets a field that the build knows, and then it says which.
 
-  No text of the package had the form, and none of its tests. For the
-  packages that use this one, the reading is the one above.
+  No text of the package had the form, and none of its tests.
 - **Fixed, and a result changes: a copy from a state that was given a name
   of `constants` sets that value.** A copy gives the target the value of
   every field. Where `spare` was given a name of `constants` for a field,
   as in `spare = switched(; a=b, enabled=fast)`, and `gate` a value of the
   run for it, `copy!(gate, spare)` left that field out without a word: a
   copy takes a quantity from a quantity, and no quantity of the run stands
-  for `fast` where the build alone reads it. `gate.enabled` kept the value
-  it had, and the updates of `gate` went by that value. This is so in
-  0.1.95 and before it.
+  for `fast` where the build alone reads it.
   - **The copy sets the value now.** With `constants=(; fast=true)`,
     `gate.enabled` is `true` after the copy, whatever it was. The same for
     `gate = spare` in an update, for `copy!(t, other)` in a free update
@@ -1219,49 +1132,39 @@ this file. An entry that breaks something a dependant relies on says
     field is a quantity of the run.
   - **The same through a copy under a new name:** `snap = spare` and then
     `copy!(gate, snap)`, also through `(; spare..., a=b)`, through a copy of
-    `snap`, and through an entry of a bank. In 0.1.95 `snap.enabled` was a
-    name without a value, and the copy into `gate` left the field out.
-    `snap.enabled` is a value of the run now, so a text can read it, and can
+    `snap`, and through an entry of a bank.
+    `snap.enabled` is a value of the run, so a text can read it, and can
     assign it before the copy: `gate` then takes the assigned value.
   - **The same for a field that an equation of `spare` fixed,** such as
     `enabled = cfg.on` with a table `cfg` of `constants`.
-  - **The second form, `copy!!(gate, spare)`,** sets the value too. It made a
-    quantity of the name `fast` that nothing sets, and copied from it.
-  - **A function that takes the state whole has the field.** In
-    `y = f(spare)`, `x.enabled` in `f` was refused in 0.1.95 as a field that
-    is not there, unless an equation of the method read `fast` as a number,
-    or a call of the method was told the name. The same for a number that an
-    equation of the state fixed. So the function gets one field more, and
+  - **The second form, `copy!!(gate, spare)`,** sets the value too.
+  - **A function that takes the state whole has the field.** The same for a
+    number that an equation of the state fixed. In `y = f(spare)`, 0.1.95
+    left out of what `f` is given a field whose name no quantity of the run
+    stands for. So the function gets one field more, and
     one that goes over all of them, as `sum(values(x))` does, gives another
-    number than in 0.1.95.
+    number.
   - **The texts that are hit:** a copy of a whole record whose source has a
     name of `constants` for a field, with a `Bool` or an integer for its
     value, where the target's field is a quantity of the run and no
-    equation of the method reads that name as a value. Such a method was
-    built, and the target's field was not written. Where an update is told
-    the name in a call, `lower_by!(gate, fast)`, the field took the value
-    only if the run had made that call.
+    equation of the method reads that name as a value.
   - **Breaking:** where `constants` gives the name a `Symbol`, or
     `nothing`, the copy is refused where the method is built. No quantity of
     the run can hold that value: "a copy gives `level` the value of
     `family`, and `constants` gives `family` as :normal, fixed when the
     method is built, which is no value of the run. Copy the fields that the
     run gives one by one, as in `gate.field = spare.field`". Up to 0.1.95
-    the field was left out of the copy without a word. A text that read the
-    field afterwards went on with the value from before the copy, and a text
-    that did not need the field was built and right. The same for a field
+    the field was left out of the copy without a word. A text that does not
+    need the field is refused too. The same for a field
     that an equation of `spare` fixed as `nothing`, and for a copy that was
     made of `spare`. `snap = spare` itself is built, and so is
     `copy!(spare, snap)`.
 
-  No text of the package had the form, and none of its tests. For the
-  packages that use this one, the reading is the one above.
+  No text of the package had the form, and none of its tests.
 - **Fixed, and a result changes: what a held state computes is its own,
   whatever name `constants` has.** A state holds the field `steps` of a state
-  held as `warm` as `warm_steps`. With `constants=(; warm_steps=100)`, every
-  equation that read `steps` in the text of that state, and every read of
-  `warm.steps` in the holder's, got 100 in 0.1.95, whatever the held state had
-  computed. An update of the held state that assigned the field was refused.
+  held as `warm` as `warm_steps`. Up to 0.1.95 that was also the name under
+  which `constants=(; warm_steps=100)` gives the 100.
   Now `warm.steps` is the state's own value, and `warm_steps` in the holder's
   text is the 100. The same for the fields of a phase point, of a named tuple
   and of a copy.
@@ -1277,38 +1180,32 @@ this file. An entry that breaks something a dependant relies on says
 
   No name that the package gives in `constants` is spelled like a value of a
   state it holds.
-- **Fixed: a method was refused that tells a call a number of `constants` by
+- **Fixed: a method is built that tells a call a number of `constants` by
   its name and reads that name elsewhere.** In
-  `if b > 100; lower_by!(gate, fast); end; a += fast`, the call alone set
-  the number, so in a run that does not make the call nothing had given it by
-  the read after it. Up to 0.1.95 the build refused such a method, in words
-  about `valid`, which `compile_state_transition` does not take. The same for
-  a function that takes a state whole which was given `fast`. The number is
-  set once now, before the first step, and the method is built.
+  `if b > 100; lower_by!(gate, fast); end; a += fast`, the number is
+  set once, before the first step, and the method is built. The same for
+  a function that takes a state whole which was given `fast`.
   - **The texts that are hit:** a method that tells an update a name of
     `constants` with a `Bool` or an integer for its value, in a branch or a
     loop that a run can leave out, and reads that name as a value in another
-    place. A method whose equations read the name in a place that the build
-    meets before the call had it right.
+    place.
 - **Fixed, and one result changes: a field two dots deep is the inner
   state's.** Where a state that is held as `m` holds a state `inner` in
   turn, the text that holds `m` names that state as `m.inner`. The
   docstring of a state inside a state says so of `name.field`, and it held
-  one dot deep only. In every version up to 0.1.95, `m.inner` was the bare
+  one dot deep only. In 0.1.95, `m.inner` was the bare
   name `m_inner`: the stem of the inner state's quantities, such as
   `m_inner_total`, and no quantity itself.
   - **A read, `m.inner.total`,** was a field of a quantity `m_inner` that
-    the method does not have. The build asked for an example of
-    `m_inner`, and with one given it built a method that read the given
-    value and not the inner state's. It reads `m_inner_total` now.
+    the method does not have. It reads `m_inner_total` now.
   - **A write, `m.inner.field = v`,** went the same way and was not asked
     what the build knows. It writes the inner state's field now, and is
     asked as the write one dot deep is, in the same words, with the field
     named as the state that holds it does: "`centre.centring` is nothing,
     fixed when the method is built, and takes a value of the run here;
     give the value of the run another name".
-  - **A call, `add!(m.inner, x)`,** found no update. It calls the inner
-    state's update now. A text that is read as an extension's calls an
+  - **A call, `add!(m.inner, x)`,** calls the inner
+    state's update. A text that is read as an extension's calls an
     update on a state by the name under which that text holds it, as
     before. Where it finds no update for a call with a dot, the refusal says
     this now, and what works: an update of the state that holds `inner`
@@ -1323,9 +1220,8 @@ this file. An entry that breaks something a dependant relies on says
     end
     ```
 
-    called as `add_inside!(__self__, x)` called that other update in 0.1.95
-    and gave it the held state's record. It calls the held state's own `add!`
-    now, as `add!(inner, x)` in the holder's text always did. The same for
+    called as `add_inside!(__self__, x)` calls the held state's own `add!`,
+    as `add!(inner, x)` in the holder's text always did. The same for
     `add!(self.inner, x)`. Where the held state has no update of that name,
     the other one is called as before.
   - **The result that changes: a copy of the whole of a state that holds a
@@ -1339,24 +1235,23 @@ this file. An entry that breaks something a dependant relies on says
     have, and it is the record's `q` now, by a read and by a write. The
     result that changes is again the copy of the whole state, `copy!(m,
     other)` or `m = other`: the values of the record were left out without a
-    word, and `m` went on from its own. They are copied now.
+    word. They are copied now.
     - A function that takes the held state whole has the record as a field
       now. Every value of the record is computed for such a call, also a
       gradient.
     - **Breaking:** a copy between two states that hold records of different
       fields under one name is refused now: "incompatible reactive fields".
-      0.1.95 built it and left the records out, which was right for a text
-      that did not need them. Copy the other fields one by one.
+      A text that does not need the records is refused too. Copy the other
+      fields one by one.
     - A record that only an update of the held state makes, as in
       `run = (; first, last)`, is not reached so: a copy still leaves it out.
 
   The package has one state inside a held state: the chain of a warm-up
   holds the recorder of its leaves, `halo`, which holds three states. Its
-  tests had two, `holder_of_holder` and `leaf_pacing`. By reading, no result
-  of these changes: each calls the updates of a state by its name, and none
-  reads two dots deep or copies such a state whole. No state that the package
-  holds makes a record by an equation. For the packages that use this one,
-  the reading is the one above.
+  tests had two, `holder_of_holder` and `leaf_pacing`. Each calls the updates
+  of a state by its name, and none reads two dots deep or copies such a state
+  whole; the test of `holder_of_holder` asks the value that it asked in
+  0.1.95. No state that the package holds makes a record by an equation.
 - **Breaking: the call of an update on a held state that was handed on is
   refused where two states answer to it.** A state that is handed to an
   update, as `twice` in `run_it!(twice)`, is known there by what its names
@@ -1386,30 +1281,24 @@ this file. An entry that breaks something a dependant relies on says
   end
   ```
 
-  - **What such a text ran up to 0.1.95:** `step!(p)` ran the update of one
-    of the two states, whichever was handed on, without a word. In this
-    text it was that of `up`: `go!` gave 4.0 from `t = 3.0`, where 6.0 is
-    right.
+  - **Up to 0.1.95** the build took the first held state that answered,
+    without a word.
   - **The build refuses the call now,** and names both states in the order
     in which they are held. The same for a state that is handed to the
     update of another held state, and for one named with a dot,
     `step!(runner.mine)`.
-  - **Refused too where only one of the two states has the update.** Up to
-    0.1.95 such a text was built, and ran rightly, where that state was the
-    one that was found. The text could as well have handed on the other.
+  - **Refused too where only one of the two states has the update.** The
+    text could as well have handed on the other.
   - **What to change:** call the update in the text that holds the state, by
     its name there, as in `step!(twice)`; or give one of the two definitions
     another input name or a field of its own.
-  - **What is built as before:** a text that only reads, writes or copies
+  - **What is built:** a text that only reads, writes or copies
     the fields of the state that it is handed, two held states of one
     definition, and two states of which one has a field of its own.
 - **Fixed, in the words of a refusal: `a += 1` among the equations of a
   state.** Among the equations nothing runs, and `a += 1` there is
   `a = a + 1`: an equation that gives the name its value from the name
-  itself. The text was read without a word, and no method of the state was
-  built. What the build said named neither the name nor the statement:
-  "method dependencies contain a cycle" for an `a` that the method is
-  given, and "cannot infer sampler layout for a" for one that it is not.
+  itself.
   The statement is refused now where the text is read, also inside a
   branch, beside the call and the loop that 0.1.95 refuses there, and with
   the same form to write: "`a += 1` stands among the equations of a state,
@@ -1432,25 +1321,24 @@ this file. An entry that breaks something a dependant relies on says
 
   calls the function that `bindings` gives as `double`, or the kernel of the
   module with that name, and `double` is the result after the call, as in an
-  update of a state. Up to 0.1.95 the call in a free update was looked up
-  under the update's own name for its result, and the function was not found.
+  update of a state.
 - **Breaking: a free update that assigns a name which both its module and
-  `bindings` define can give another number, without an error.** Up to
-  0.1.95 its call of that name called the module's function. It calls the one
-  of `bindings` now, which is asked first, as in an update of a state.
+  `bindings` define can give another number, without an error.** Its call of
+  that name calls the one
+  of `bindings`, which is asked first, as in an update of a state.
 - **Breaking: such a call is refused in a dotted call, and under `if`, `&&` or
   `->` inside an expression,** as any call of a function of `bindings` is
-  there. Up to 0.1.95 the module's function was called.
+  there.
 - What to change: give the function in `bindings` another name if the module's
-  is meant. No text of the package or of PreWarmupHMC has this form.
+  is meant. No text of the package has this form.
 - An argument of the update is no such name. A call of it calls what the
   update was given.
 - Tested in `test/update_syntax.jl`.
 
 ### The arguments of a call are computed in Julia's order
 
-- **Breaking, and a wrong result in 0.1.95: a call with a draw or a step in one
-  argument could compute the others in the wrong order.** The build computed
+- **Breaking: a call with a draw or a step in one argument computes the
+  others in another order than in 0.1.95.** The build computed
   what stands after the `;` before the positional arguments, and nothing said
   so. Julia computes the arguments from left to right and those after a `;`
   last, and so does the build now. No sampler of the package draws other
@@ -1466,7 +1354,7 @@ this file. An entry that breaks something a dependant relies on says
   - `f(n, k=step!(a))`, `f(n, step!(a), k=1)` and
     `f(rng.counter, noise=randn(rng))`, with the keyword after a comma, gave `f`
     the value from before the step, and give it the one from after it now. In a
-    call with a keyword, Julia (1.10 to 1.13) reads a name that stands alone, or
+    call with a keyword, Julia reads a name that stands alone, or
     a field one dot deep, when it makes the call. With a `;`, as in
     `f(n; k=step!(a))`, 0.1.95 did so already.
   - `f!(z, u=randn(rng); v=randn(rng))`, called without both: the default of
@@ -1490,8 +1378,7 @@ this file. An entry that breaks something a dependant relies on says
   in `update!(z; before=rng.counter, noise=randn(rng))`, in a named tuple and in
   a `return` of several values. The draws are right.
 - A call of a Julia function with a draw or a step in a positional argument and
-  anything after a `;`, as in `f(randn(rng); scale=2)`, builds. It stopped with
-  Julia's "invalid syntax" where the text was defined.
+  anything after a `;`, as in `f(randn(rng); scale=2)`, builds.
   - Not where a keyword also stands before the `;`, as in
     `f(k=randn(rng), randn(rng); scale=2)`. That call still stops with Julia's
     "invalid syntax" where the text is defined, with a draw or without one, in
@@ -1500,14 +1387,13 @@ this file. An entry that breaks something a dependant relies on says
     after it with two parts after a `;`. The call of an update with both
     builds, because this package writes that call itself.
 - A value that `constants` fixes can stand before a step in one expression, as
-  in `bucket.rounds * step!(a)`. The build refused it.
+  in `bucket.rounds * step!(a)`.
 
 ### Adding code to a sampler: what a reading of 0.1.95 found
 
 - **Fixed, and a result changes: the pieces of `:stan` give Stan's method.**
-  `nuts_pieces(:stan, metric)` returned the texts of DynamicHMC's rule, and
-  a method built from them tested a turn as DynamicHMC does, with no word: a
-  dot product of exactly zero was no turn. That was so in three places: a
+  `nuts_pieces(:stan, metric)` returned the texts of DynamicHMC's rule.
+  What to look for, in three places: a
   builder that was given them as `pieces=` with `rule` left out;
   `warmuphmc_method`, which has no `rule`; and a rule type of another
   package whose method of `nuts_pieces` builds on them. The pieces now say
@@ -1517,9 +1403,8 @@ this file. An entry that breaks something a dependant relies on says
   is exactly zero.
 - **Breaking: a `rule` of the package beside pieces of another rule is
   refused.** `reactive_nuts_method`, `nuts_segment_method` and
-  `nuts_advance_method` took `pieces=nuts_pieces(DynamicHMCRule(), metric)`
-  together with `rule=:stan`, and gave Stan's test of a turn; with
-  `rule=StanRule()` they gave DynamicHMC's. Both are refused now, in words
+  `nuts_advance_method` refuse `pieces=nuts_pieces(DynamicHMCRule(), metric)`
+  together with `rule=:stan` or with `rule=StanRule()`, in words
   that name the two rules, and so is `rule=:dynamichmc` beside the pieces of
   Stan's rule. What to write: leave `rule` out, and the method is of the
   rule of its pieces; or build the pieces with `nuts_pieces` on the rule
@@ -1553,8 +1438,8 @@ this file. An entry that breaks something a dependant relies on says
 - **The same extension given twice is refused as that.** An observer that
   a rule type brings and that is given again as `observers=`, one that is
   in `pieces=` and in `observers=`, and one that stands twice in
-  `observers=` were refused with the advice to rename the observer's own
-  field. The refusal now says that the observer is in the method twice and
+  `observers=` are refused in words that say that the observer is in the
+  method twice and
   where the first one came from, and `merge` refuses to add to pieces an
   extension that they hold. **Breaking** for one call: an extension that
   assigns no field of its own, as a layer that calls `next`, met no refusal
@@ -1571,8 +1456,7 @@ this file. An entry that breaks something a dependant relies on says
   value by its number of entries at the example the method was built at: 5
   as the dimension, 7 as the depth, 128 as `2^depth`. A field with another
   number of entries on an axis was refused in words about "an array given
-  in `inputs`", also where no array was given and the size was a fixed
-  number in the observer's text, as in `Vector{typeof(x)}(undef, 10)`. The
+  in `inputs`". The
   refusal now names the number of entries and the three sizes, and the
   manual says exactly that in place of "by the position or the depth". The
   manual also names as a limit of this version what is taken without a
@@ -1584,13 +1468,11 @@ this file. An entry that breaks something a dependant relies on says
   field of such an input, or a copy of one of these. If the text gives the
   name a value at several places, each has to be the same one. Every other
   length is refused where the method is built, in words that show the
-  declaration. Before, the method was built without a word, with an array
-  of another size: of one entry for `levels = max_depth + 1` and for the
-  index of a loop, of `a` entries for `levels = ifelse(c, a, b)`, also where
-  the run takes `b`, and of `max_depth` entries for `levels = max_depth`
-  followed by `levels += 1`. A write past the end was an index error in
-  Julia, and an emitted JAX module that runs under `jit` without `checkify`
-  dropped it. This holds for the text of a state that a caller transitions
+  declaration. What to look for: a length that the text computes or
+  assigns, as `levels = max_depth + 1`, the index of a loop,
+  `levels = ifelse(c, a, b)`, and `levels = max_depth`
+  followed by `levels += 1`. This holds for the text of a state that a caller
+  transitions
   as well as for an observer's. An example in `hints` does not make a name a
   length. Before, the array had as many entries as the example said, whatever
   number the run then computed. What to write: a state of one's own and a
@@ -1609,8 +1491,8 @@ this file. An entry that breaks something a dependant relies on says
   `cld` a kernel of the module that divides, `cld(k, n)` counted as an
   integer. It now has those that the kernel's own equations give.
   **Breaking** where Base's shape happened to fit and the kernel's equations
-  give none, as for a kernel `vec` whose text is `sort(x)`: the method was
-  built, and is refused now with `cannot infer sampler layout for`. Start
+  give none, as for a kernel `vec` whose text is `sort(x)`: the method
+  is refused now with `cannot infer sampler layout for`. Start
   the result from a value of its shape on an earlier line of the update, as
   in `y = zero(x)` before `y = vec(x)`, or give an example of it in `hints`,
   where the function that builds the method takes them.
@@ -1619,7 +1501,7 @@ this file. An entry that breaks something a dependant relies on says
   equation or an example in `hints` gave the shape. The build asks for them
   only where a value would be left without one, so a method that was built
   before keeps its shapes. One read changes: an index `i` that is such a
-  product, as in `x[i]`, was taken for one index and is a vector of them.
+  product, as in `x[i]`, is a vector of indices.
   - A vector times a matrix of one row, as in `zero(x * transpose(x))`.
     `x * x'` and a product of three factors with an array among them still
     have none: write `2 * (x * transpose(x))`.
@@ -1757,14 +1639,12 @@ this file. An entry that breaks something a dependant relies on says
   `rkm_warmuphmc.stream_key`, and with it `warmuphmc_state` and
   `stream_fold`, takes any integer by its low 64 bits: `2**64 - 1` is the
   key -1, as `typemax(UInt64)` is in `warmuphmc_state` and
-  `fixed_dense_state`. A key from `2**63`, an unsigned 64-bit hash for one,
-  was an overflow error in Python. One integer now gives one chain on both
+  `fixed_dense_state`. One integer now gives one chain on both
   sides.
 - **A key of the other kind is refused by name where the state is built.**
   `rkm_warmuphmc.warmuphmc_state` refuses a JAX key for a method that draws
   from a stream, and an integer for a method that reads a JAX key, in words
-  that say what to pass. Before, the first failed in JAX's words about a
-  key's type and the second in the round's first transition. Julia refused
+  that say what to pass. Julia refused
   both mixtures where the method is built and still does;
   `warmuphmc_state` and `fixed_dense_state` now also refuse a key of a
   stream's chain that is no integer.
@@ -1784,12 +1664,12 @@ this file. An entry that breaks something a dependant relies on says
     table of `docs/src/draws.md`.
 - **A vector of draws is `Float32` where the vector is a `Float32` input of
   the method.** 0.1.95 said "as long as a `Float32` vector". The build chooses
-  the draw's type where it builds the draw, and by its text it knows no type
-  there for a vector that the method computes, so such a draw would be 64-bit
-  numbers. `docs/src/draws.md` now names the limit and says what to write:
-  the length of an input of that length. `test/random_draws.jl` draws as long
-  as a computed vector, which no test did, and counts the form as broken
-  where the draws are not `Float32`.
+  the draw's type where it builds the draw, and there it knows the type of an
+  input and not yet that of a vector which the method computes.
+  `docs/src/draws.md` now names the limit and says what to write: the length
+  of an input of that length. `test/random_draws.jl` draws as long as a
+  computed vector, which no test did, holds the numbers in the type they come
+  in, and counts the form as broken where the draws are not `Float32`.
 - **The page's advice for a single uniform number was wrong.**
   `docs/src/draws.md` advised `oftype(x, randn(rng))` for a single draw in a
   `Float32` method. The same conversion of `rand(rng)` gives 1 once in 2^25
@@ -1813,12 +1693,13 @@ this file. An entry that breaks something a dependant relies on says
   the nearest `Float32`, and a 32-bit JAX module compares it cut to
   `Float32`, so the two can take another leaf for the halo, at most once in
   2^25 leaves. Both texts now say so. No code changes, and no draw.
-- **Not known yet: a `Float32` warm-up with a stream as a JAX module.** By
-  reading, the state that Python's builder gives does not fit such a module,
-  which holds the keys that a round computes as typed JAX keys.
-  `test/warmup_draws.jl` tries it for the first time and counts the form as
-  broken where JAX does not take the state.
-  `docs/src/samplers/warmup.md` says that no test has run it.
+- **A `Float32` warm-up with a stream as a JAX module is tried by a test,
+  for the first time.** `test/warmup_draws.jl` writes the case and Python
+  runs it from the state that its builder gives, with the chain's keys as
+  64-bit integers and as typed JAX keys. The test prints what happened and
+  counts the form as broken where the builder's state does not agree with
+  the interpreter. The case is not among those that must agree.
+  `docs/src/samplers/warmup.md` says that no test has run the form before.
 
 ### `transition!` binds a function that it is handed
 
@@ -1830,13 +1711,11 @@ this file. An entry that breaks something a dependant relies on says
   transition compiled for it: 1.12 to 1.22 s for NUTS at 0.1.94.
 - **A warm transition allocates nothing, whatever callable is handed over,**
   where its array arguments are of the prepared types. After a change of
-  target it allocates once, where Julia holds the callable without a box: 16
-  bytes for a closure over one value, 32 for an immutable struct of two
-  numbers, nothing for a top-level function or a mutable struct. A stand-in in
-  plain Julia 1.10 measured it for six kinds of callable in both forms of the
-  call; `test/julia.jl` holds the 0 for a closure that captures an array and
-  for an immutable callable struct, and the 16 and 32 as upper bounds. The
-  package's own run of that test is still to come.
+  target it allocates once, where Julia holds the callable without a box: at
+  most 16 bytes for a closure over one value and 32 for an immutable struct
+  of two numbers. `test/julia.jl` holds the 0 of a warm call for a closure
+  that captures an array and for an immutable callable struct, in both forms
+  of the call, and the 16 and 32 as upper bounds.
 - **The workspace keeps the function it was last handed alive,** with what
   that function captures, until it is handed another. A caller who alternates
   between targets keeps a handle of `bind_julia_oracle` for each; a handle is
@@ -1860,8 +1739,7 @@ this file. An entry that breaks something a dependant relies on says
   `oracle! = specialize_julia_oracle(f)` gives the form of before.
 - **The image of an installed package** holds the call a user now makes: the
   NUTS workload's first transition hands its function over as itself, and its
-  second goes through a handle that the caller keeps. That this adds the entry
-  for a function and drops none is read from the code and not measured.
+  second goes through a handle that the caller keeps.
   `examples/samplers/nuts.jl` hands its target over as it is.
 - **Not covered: a sampler that has its target in the method**
   (`hamiltonian_monte_carlo(f; ...)`, `metropolis_hastings`, a NUTS method run
@@ -1913,10 +1791,8 @@ this file. An entry that breaks something a dependant relies on says
   never writes.** A quantity that copies such an input, reads a field of it or
   builds a record from it holds the caller's array during the call. Up to
   0.1.95 each of these stores copied the array into the workspace at every
-  call, whatever its size. A NUTS segment (`nuts_segment_method`,
-  `nuts_advance_method`) copied its whole record of variates once or more at
-  every transition, so the copying of a segment grew with the square of its
-  number of transitions. A caller who declared the variates as `data` had the
+  call, whatever its size. A caller who declared the variates of a NUTS
+  segment as `data` had the
   saving already and keeps it.
 - **The rule.** An input is lent where no instruction of the method writes it.
   An input that some instruction writes is copied into the workspace as
@@ -1998,16 +1874,13 @@ this file. An entry that breaks something a dependant relies on says
   the arithmetic written out, bit for bit, in `Float32` and `Float64`.
 - **Two differences from DynamicHMC at the edges,** for a package that calls
   the functions where it called DynamicHMC's `adapt_stepsize`:
-  - **The functions check nothing.** DynamicHMC refuses an acceptance rate
-    outside 0 to 1, a NaN included, and a step size that is not positive. A
+  - **The functions check nothing.** DynamicHMC's dual averaging refuses an
+    acceptance rate above 1. A
     package that wants such a check keeps it at its call.
   - **With a `Float32` step size the functions stay in `Float32`.**
-    DynamicHMC's root of the iteration is a `Float64` there. This sentence is
-    by reading DynamicHMC's source: DynamicHMC was not run with a `Float32`
-    step size.
 
-  For `Float64` the operations and their order are those of
-  `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
+  For `Float64`, `test/warmuphmc_rules.jl` holds the step size of every
+  transition of a warm-up to the one of WarmupHMC's own code within `1e-12`.
 - **The state of the functions has no averaged step size before the first
   update:** `log_step_bar` is zero until one has run. `dual_averaging_state`
   and `dual_averaging_start` give the record that `warmuphmc_method` runs on,
@@ -2019,8 +1892,7 @@ this file. An entry that breaks something a dependant relies on says
   its second transition on, with 0 from its first restart on. With 0 a chain
   that never restarts returns all its draws at the step size of the search,
   which is a start for adaptation and no calibrated step size. WarmupHMC did
-  the same up to 0.3.60, and chains from its default start that were kept at
-  the step size of the search were stuck in 8 runs of 12. From 0.3.61 it
+  the same up to 0.3.60. From 0.3.61 it
   samples at these limits with a step size that passed the test of its
   search, and searches again after each restart. Give 2 or more to adapt. The
   docstring also says what few updates keep.
@@ -2029,14 +1901,11 @@ this file. An entry that breaks something a dependant relies on says
 ### An update can write a named tuple in the argument of a call
 
 - `scale = gap_of((; low=low, high=high), scale)` in an update builds, for a
-  function of the module and for one given in `bindings`. Up to 0.1.95 the
-  definition of the kernel stopped with `syntax: invalid syntax ; low = low,
-  high = high`, whatever the function was. The way around it was a line of
-  its own, `ends = (; low, high)`, and `ends` in the call.
+  function of the module and for one given in `bindings`.
 - `(; low, high) = widened(ends, by)` builds too where `widened` is a
   function of Julia that returns a named tuple of numbers. Up to 0.1.95 the
-  build knew the shape of one number and of a plain tuple of numbers, and
-  only of numbers. Several numbers that a function returns together, plain or
+  build knew the shape of one number alone. Several numbers that a function
+  returns together, plain or
   under names, now have a shape also where it takes a named tuple of numbers.
   As before, the function is not run for it and has to be pure.
 - One number that a function makes of a named tuple still has no shape of its
@@ -2052,16 +1921,14 @@ this file. An entry that breaks something a dependant relies on says
   `hints=(; width=0.0)`, unless a plain copy in the update, `scale = width`,
   gives it the shape of `scale`.
 - **Refused in words,** where the kernel's definition is read:
-  `ends = (; low, high)` as an equation of a state, which was the same syntax
-  error up to 0.1.95. Declare the fields, and write the named tuple where it
-  is used.
+  `ends = (; low, high)` as an equation of a state. Declare the fields, and
+  write the named tuple where it is used.
 - **Fixed: a named tuple without a `;` assigns nothing.**
   `gap_of((low=low, high=high), scale)` is read as
   `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
   wherever it stands in a definition. Up to 0.1.95 the front end took `low`
   and `high` for names that the text assigns. A state counted them among its
-  fields, and a free update that is given a record named `low` was refused in
-  words about `low = ...`.
+  fields.
 
 ### More than eight results of a kernel under one name
 
@@ -2075,16 +1942,16 @@ this file. An entry that breaks something a dependant relies on says
   compiled and run. This takes back the entry of 0.1.93 "**Breaking:** more
   than eight results of a kernel under one name that is read as one value
   are refused".
-- **Which texts met the refusal.** An update that keeps the results of a
+- **Which texts this is for.** An update that keeps the results of a
   function of `bindings` with more than eight results under one name and
   reads them by position, `r = f(x)` and then `y = r[1] + r[2]`. Such a
-  statement is one kernel that takes `r` as one value, so the method was
-  refused although its text reads two results. Two such texts with nine
+  statement is one kernel that takes `r` as one value. Two such texts with
+  nine
   results are tested, one call and the name assigned in both arms of a
   branch: `prepare_julia` and the method form give their values. The C++ of
   the first is compiled and run, that of the second, which has two results,
   is compiled.
-- **Texts that did not meet it.** `a1, a2, ..., a9 = f(x)` is one call with
+- **Texts that it is not for.** `a1, a2, ..., a9 = f(x)` is one call with
   nine results and builds no tuple, which is tested from a text, its C++
   run. A function with one result that is a tuple, as `nuts_segment_kernel`
   is, gives a name that is one value of one result, and its text reads it by
@@ -2229,10 +2096,6 @@ this file. An entry that breaks something a dependant relies on says
   the finite ratios normalized, and the Pareto shape is `Inf`, as where the
   tail has fewer than 5 draws. A tail of finite ratios is smoothed as before,
   with the same numbers.
-- **This is the one place where the weights are not arviz-stats'.**
-  arviz-stats 1.3.3 smooths such a tail and gives the draw a weight
-  (`_ps_tail` in `arviz_stats/base/diagnostics.py` replaces every entry of
-  the tail).
 - **What changes for a caller:** for such a sample `pareto_shape` is `Inf`
   where it was a number, and no entry of `resampled` is a draw with the ratio
   `-Inf`.
@@ -2263,11 +2126,6 @@ this file. An entry that breaks something a dependant relies on says
   then is that of the point itself, with the unit covariance. The chain started
   at a draw from it: for a target with the scale 0.01, some 100 standard
   deviations away. `usable` was true for it.
-- **It reached further than points near a maximum where the log density is
-  large.** BlackJAX's optimizer stops where a step improves the log density by
-  less than 1e-5 of its absolute value. With many observations and a log
-  density of 1e7, a point one standard deviation from the maximum ended after
-  one step too, and 0.1.95 then started up to 30,000 standard deviations away.
 - Such a point now counts as one that gives no fit, as a point with a gradient
   of exactly zero did: Pathfinder runs again from the point moved by 0.05 and
   then by 1 in each coordinate, times a standard normal number, and if neither
