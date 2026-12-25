@@ -32,6 +32,17 @@ end
 (c::_CallLayout)(args; again::Bool=false) = c.own isa _EquationLayout ? c.own(args; again) :
     c.own isa _CallableLayout ? c.own(args) : _unknown_layout
 
+# The copy that the method `method` without `!` has of `given`, what the call gave for its argument `name`, where it assigns
+# that name as well. A value that the build knows to be a named tuple is refused at the call. A line that gives the name
+# another value ends that: `since` is the number of branches and loops of the run around such a line (`_own_given!`), and
+# `typemax(Int)` while there was none.
+struct _OwnedCopy
+    method::Symbol
+    name::Symbol
+    given::Symbol
+    since::Int
+end
+_OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, since)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
@@ -45,9 +56,19 @@ struct _SourceLayouts
     rows::Dict{Symbol,Any}      # the names that are given a transposed vector, with Julia's own row (`_Row`)
     asked::Vector{_LayoutRule}  # the rules that have been asked, for other examples (`_layouts_at`)
     handed::Vector{Any}         # the names that took an example without a rule, each `name => function` (`_hand_example!`)
+    # What an update had a copy of where it copies onto the whole of an argument, and the build did not know whether the
+    # value is a named tuple: the quantity, the update and the argument (`_check_copied_onto`).
+    copied::Vector{Tuple{Symbol,Symbol,Symbol}}
+    # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
+    # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
+    unsure::Dict{Symbol,Symbol}
+    # The copy under a name that a method without `!` assigns, and has to itself, also of a value that the build knows. Such
+    # a name takes any named tuple. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
+    owned::Dict{Symbol,_OwnedCopy}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
-    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[])
+    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol}[],
+    Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -278,6 +299,7 @@ function _resolve_layouts!(s)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
+    foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
     _find_rows!(s)
     isempty(layouts.rows) || _check_rows(s)
@@ -285,6 +307,9 @@ function _resolve_layouts!(s)
     empty!(layouts.rules)
     empty!(layouts.spares)
     empty!(layouts.told)
+    empty!(layouts.copied)
+    empty!(layouts.unsure)
+    empty!(layouts.owned)
     nothing
 end
 
@@ -1127,6 +1152,14 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
     T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
 end
 
+# What `sum(y -> ..., range)` runs over. `1:n` and `eachindex(x)` have no shape: an array of one entry of their type
+# stands for them.
+function _layout_run_over(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
+    Meta.isexpr(range, :call) && first(range.args) in (:(:), :eachindex, :axes) || return _layout_expr(range, env, author)
+    entry = _layout_range_entry(range, env, author)
+    entry isa Number ? [entry] : _unknown_layout
+end
+
 # What a sum starts from. `zero(eltype(x))` and `one(eltype(x))` are numbers of
 # the type of the entries of `x`; the value of a call does not tell that, since
 # `eltype(x)` is no number.
@@ -1268,7 +1301,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     operands = dotted ? last(x.args).args : x.args[2:end]
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-        arrays = Any[_layout_expr(a,env,author) for a in operands[2:end]]
+        arrays = Any[f === :map ? _layout_expr(a,env,author) : _layout_run_over(a,env,author) for a in operands[2:end]]
         value = _layout_entry(first(operands), arrays, env, author)
         value isa Number || return _unknown_layout
         ax = axes(first(arrays))
