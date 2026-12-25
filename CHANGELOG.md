@@ -819,6 +819,27 @@ each with what to write. No default of a keyword changes.
 - The build of a method with an extension takes a little longer, since it
   works out every shape a second time. A method without one does not.
 
+### A chain carries every field of an observer, also one that is only noted
+
+- **`warmuphmc_carried` lists every field of the caller's texts** that is a
+  real number or an array of them: the fields of an observer and of a layer,
+  those of a state that one of them holds, and those of a step-size rule given
+  in place of the standard one, as `da_<name>`. Up to 0.1.96 it listed a field
+  only if a round reads the value that the round before left, as a count does.
+  By reading, the module of `jax_source(method, warmuphmc_carried(method))`
+  therefore had no value for a field that is only noted, as in
+  `last_error = energy_error`. A chain's state in Julia kept it, and the manual
+  said of both that a field keeps its value from one round to the next.
+  - Such a field is in `QUANTITIES` of the module and in
+    `warmuphmc_state_spec`, and is zero in a new state. A state for a module
+    of this version is made from the list of this version.
+  - A method without an observer, a layer and a rule of the caller's has the
+    list that it had.
+  - A field of another kind, such as a named tuple that a function returns as
+    one value, is listed as before, where a round reads what the round before
+    left. The values of a named tuple that the text writes with `(; ...)` are
+    fields of their own, as `last_pair_position`.
+
 ### The build of a method
 
 - **Breaking: `transpose(x) * y` of two vectors is a number, as in Julia.**

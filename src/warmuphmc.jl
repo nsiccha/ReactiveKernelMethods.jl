@@ -1418,11 +1418,13 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
         kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept, settings,
             stored_outside) :
         (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept, settings, stored_outside), nothing)
+    prototypes = method_prototypes(ctx)
     # A round is the same number of evaluations in every chain of a batch.
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
-        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
+        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes,
         between, between_when=isnothing(between) ? nothing : :transport_pending,
-        common=(:segment_evaluations,), data=holds_data ? (:data,) : (), inputs=added)
+        common=(:segment_evaluations,), data=holds_data ? (:data,) : (), inputs=added,
+        extension_fields=_extension_fields(ctx, prototypes))
 end
 
 """
@@ -1543,6 +1545,9 @@ target evaluation at the current point, and the locals that a round reads before
 it writes them, which are the NUTS tree a round can end inside of. They are the
 resolved quorum module's entry (`jax_source(method, carried)`). Every other
 local is scratch of one round. JAX would copy it for every chain in every round.
+A field of an observer, of a layer or of a step-size rule that the caller gave
+is no scratch: it is carried whether a round reads it or not, if it is a real
+number or an array of them.
 The data of the method (`method.data`) are an input of a round that no chain
 carries, and are not among them.
 """
@@ -1555,5 +1560,5 @@ function warmuphmc_carried(q::QuorumMethod)
     read = union!(_entry_reads(q.method, entry, entry), (:logdensity, :gradient),
         _entry_reads(MethodSpec(graph, Sequence()), entry, (q.summary,)))
     isnothing(q.between) || union!(read, _entry_reads(MethodSpec(graph, q.between), entry, entry))
-    carried(n for n in entry if !haskey(graph.layouts, n) || n in read)
+    carried(n for n in entry if !haskey(graph.layouts, n) || n in read || n in q.extension_fields)
 end

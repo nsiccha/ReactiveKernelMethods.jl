@@ -165,6 +165,8 @@ code("test/extensions.jl"; from=r"^@kernel chain_moments", to=r"^end$", limit=12
 - The warm-up does not call the point when it restarts. An observer that begins again there names `restarts` in its header and compares it with the number it saw last.
 - A builder that takes examples refuses an observer that defines this point.
 
+The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps the same fields, also one that no text reads, if it is a real number or an array of them.
+
 `welford` reads `eye` beside its matrix, so `chain_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
 ## Another implicit step for Riemannian HMC

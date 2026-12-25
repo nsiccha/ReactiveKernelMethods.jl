@@ -172,12 +172,13 @@ python_literal(x::Union{Tuple,AbstractVector}) = "[" * join((python_literal(v) f
 python_literal(x::NamedTuple) = "{" * join(("$(repr(String(k))): $(python_literal(v))" for (k, v) in pairs(x)), ", ") * "}"
 
 # Rounds of the emitted JAX module of a warm-up whose observers are
-# `run_moments`, `run_sums`, `chain_moments`, `counts_starts` and
-# `leaves_of_epoch` (below), for three chains from the state list `spec`: what
-# a new state holds of the observers' fields, whether the count of leaves is
-# kept from round to round, how far Welford's moments are from the same
-# statistic of the plain sums at the end, and whether each chain called the
-# point of its start once, with moments that agree with those of the flag.
+# `run_moments`, `run_sums`, `chain_moments`, `counts_starts`,
+# `leaves_of_epoch` and `notes_only` (below), for three chains from the state
+# list `spec`: what a new state holds of the observers' fields, whether the
+# count of leaves is kept from round to round, whether what is only noted is
+# there, how far Welford's moments are from the same statistic of the plain
+# sums at the end, and whether each chain called the point of its start once,
+# with moments that agree with those of the flag.
 function chain_jax(python, source, spec; rounds=60)
     mktempdir() do directory
         write(joinpath(directory, "chain.py"), source)
@@ -208,7 +209,8 @@ function chain_jax(python, source, spec; rounds=60)
 
             fields = ("begun", "run_n", "run_centre", "run_scatter", "counting", "trees", "plain_n", "plain_sum",
                       "plain_outer", "chain_n", "chain_centre", "chain_scatter", "started", "starts", "trees_since",
-                      "start_position", "seen_restarts", "epoch_leaves")
+                      "start_position", "seen_restarts", "epoch_leaves", "noting", "leaves", "noted_leaf",
+                      "noted_error", "noted_pair_twice", "noted_pair_position", "noted_energy", "keeper_newest")
             print("new_zero", int(all(not np.any(read(batch, name)) for name in fields)))
             run, judge = jax.jit(bound.round_quorum), jax.jit(bound.judge_quorum)
             carry = jax.jit(bound.begin_quorum, static_argnums=1)(batch, 2, quorum_thresholds())
@@ -228,6 +230,11 @@ function chain_jax(python, source, spec; rounds=60)
                                    and np.all(read(carry.states, "start_position") == np.array([0.3, -0.2]))))
             print("start_gap", max(float(np.max(np.abs(read(carry.states, "chain_" + name) - read(carry.states, "run_" + name))))
                                    for name in ("centre", "scatter")))
+            print("noted", int(all(np.array_equal(read(carry.states, name), n)
+                                   for name in ("leaves", "noted_leaf", "keeper_newest"))
+                               and np.array_equal(read(carry.states, "noted_pair_twice"), 2 * n)
+                               and all(np.all(np.isfinite(read(carry.states, name))) and np.any(read(carry.states, name))
+                                       for name in ("noted_error", "noted_pair_position", "noted_energy"))))
             centre = read(carry.states, "plain_sum") / n[:, None]
             scatter = read(carry.states, "plain_outer") - n[:, None, None] * centre[:, :, None] * centre[:, None, :]
             print("centre_gap", float(np.max(np.abs(read(carry.states, "run_centre") - centre))))
@@ -3958,6 +3965,8 @@ end
     @test read!(watched.state, :position) == read!(plain.state, :position)
     @test read!(watched.state, :visited) == read!(watched.state, :n_states) > 0
     @test :visited in warmuphmc_carried(watched.method) && :visited ∉ warmuphmc_carried(plain.method)
+    # The standard chain's own values are none of these: it carries what its rounds read.
+    @test isempty(plain.method.extension_fields)
 
     kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
         step_size_start=(; log_step=0.0, told=0))
@@ -4828,6 +4837,43 @@ end
         plain_outer = plain_outer .+ z.position * transpose(z.position)
     end
 end
+# Fields that are only noted: no text reads `noted_leaf`, `noted_error`, `noted_pair` and `noted_energy`, nor `newest`
+# of the state that the observer holds. `leaves` is a count, which each leaf reads.
+@kernel keeps_last() = begin
+    keep!(x) = begin
+        newest = x
+    end
+end
+@kernel notes_only() = begin
+    keeper = keeps_last()
+    observe_initial!(; z) = begin
+        if !noting
+            noting = true
+            leaves = 0
+        end
+        noted_energy = z.energy
+    end
+    observe_leaf!(; z, energy_error) = begin
+        leaves += 1
+        noted_leaf = leaves
+        noted_error = energy_error
+        noted_pair = (; twice=2 * leaves, position=z.position)
+        keep!(keeper, leaves)
+    end
+end
+# A step-size rule with a field that only notes what the chain told it last.
+@kernel notes_acceptance(log_step, told; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        told += 1
+        last_told = told
+        last_acceptance = acceptance
+    end
+end
 # Gives a state it holds names that its own text never assigns.
 @kernel forgets_start(eye) = begin
     moments = welford(lone_n, lone_centre, lone_scatter; eye)
@@ -5696,10 +5742,14 @@ end
         segment_evaluations=8, segment_length=8)
     eye = Matrix(1.0I, 2, 2)
     method = warmuphmc_method(; value_and_gradient=unit, prototype,
-        observers=(run_moments, run_sums, chain_moments, counts_starts, leaves_of_epoch), inputs=(; eye))
+        observers=(run_moments, run_sums, chain_moments, counts_starts, leaves_of_epoch, notes_only), inputs=(; eye))
+    # Values that no text reads: each is for whoever reads the chain's state.
+    noted = (:noted_leaf, :noted_error, :noted_pair_twice, :noted_pair_position, :noted_energy, :keeper_newest)
     fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer,
-        :chain_n, :chain_centre, :chain_scatter, :started, :starts, :trees_since, :start_position, :seen_restarts, :epoch_leaves)
-    # A chain keeps them between its rounds.
+        :chain_n, :chain_centre, :chain_scatter, :started, :starts, :trees_since, :start_position, :seen_restarts, :epoch_leaves,
+        :noting, :leaves, noted...)
+    # A chain keeps them between its rounds, also those that nothing in a round reads. Up to 0.1.96 the list had only
+    # what a round reads before it writes it, so the emitted module had no value for the others.
     carried = warmuphmc_carried(method)
     @test issubset(fields, carried)
     # In a new state each is zero, and a flag is `false`.
@@ -5752,10 +5802,16 @@ end
     @test read!(restarted, :restarts) > 0 && read!(restarted, :starts) == 1
     @test read!(restarted, :chain_n) == read!(restarted, :plain_n) > read!(restarted, :epoch_leaves) > 0
     @test read!(restarted, :seen_restarts) > 0
+    # What is only noted is there as it was noted last.
+    @test read!(state, :leaves) == n
+    @test read!(state, :noted_leaf) == read!(state, :keeper_newest) == n && read!(state, :noted_pair_twice) == 2n
+    @test all(name -> all(isfinite, read!(state, name)) && !all(iszero, read!(state, name)), noted)
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype,
-        observers=(run_sums, chain_moments, counts_starts), inputs=(; eye))
+        observers=(run_sums, chain_moments, counts_starts, notes_only), inputs=(; eye))
+    @test issubset((:trees, :plain_n, :plain_sum, :plain_outer, :start_position, :noting, :leaves, noted...),
+        warmuphmc_carried(dense))
     chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(chain, :counting) == false
     @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer, :starts, :chain_scatter))
@@ -5795,6 +5851,15 @@ end
     ruled = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
         observers=(leaf_averaging,), inputs=(; aim=0.8))
     @test :pace_hbar in warmuphmc_carried(ruled)
+    # A rule of the caller's keeps what it notes too, under the name that the chain has for the rule's values.
+    noting = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=8, segment_length=8, step_size_rule=notes_acceptance, step_size_start=(; log_step=0.0, told=0))
+    pacing = warmuphmc_method(; value_and_gradient=unit, prototype=noting, step_size_rule=notes_acceptance)
+    @test issubset((:da_last_told, :da_last_acceptance), warmuphmc_carried(pacing))
+    paced = warmuphmc_state(pacing, noting; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+    foreach(_ -> R._run!(paced, pacing.method.body), 1:60)
+    @test read!(paced, :da_last_told) == read!(paced, :da_told) > 0
+    @test 0 < read!(paced, :da_last_acceptance) <= 1
     # The accumulator counts from one at the start of a tree and is told every leaf. A round that ends inside a
     # tree shows it, which the first such round does.
     function counted_inside(built, count)
@@ -5830,6 +5895,7 @@ end
         # The chains call the point of their start once, with the position that they start from.
         @test values["one_start"] == 1
         @test values["start_gap"] < 1e-10
+        @test values["noted"] == 1
         @test values["centre_gap"] < 1e-10
         @test values["scatter_gap"] < 1e-8
     end
