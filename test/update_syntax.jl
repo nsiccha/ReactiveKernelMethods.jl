@@ -5258,6 +5258,74 @@ end
     end
 end
 @traceable total_moment(x) = moments_of(x).mu + moments_of(x).n
+@traceable nested_moments(x) = (; part=moments_of(x), n=x)
+# An update that writes one field of what the default names, itself or in an update that it hands the argument to.
+@kernel writes_left_out(stats, x, out) = begin
+    reset!(r=made) = begin
+        r.mu = 0.0
+        out = r.mu
+    end
+    clear!(q) = begin
+        q.mu = 0.0
+    end
+    hand_on!(; r=made) = begin
+        clear!(r)
+        out = r.mu
+    end
+    refill!(; r=made) = begin
+        r.mu = 0.0
+        r = (; mu=r.mu, n=1.0)
+        out = r.mu
+    end
+    reset_input!(; r=stats) = begin
+        r.mu = 0.0
+        out = r.mu
+    end
+    reset_part!(; r=nest.part) = begin
+        r.mu = 0.0
+        out = r.mu
+    end
+    wipe!(; r=made) = begin
+        r.mu = 0.0
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        reset!()
+        out += made.mu
+    end
+    written_out!() = begin
+        made = moments_of(x)
+        reset!(made)
+        out += made.mu
+    end
+    handed_on!() = begin
+        made = moments_of(x)
+        hand_on!()
+        out += made.mu
+    end
+    refilled!() = begin
+        made = moments_of(x)
+        refill!()
+        out += made.mu
+    end
+    of_part!() = begin
+        nest = nested_moments(x)
+        reset_part!()
+        out += nest.part.mu
+    end
+    of_input!() = begin
+        reset_input!()
+        out += stats.mu
+    end
+    peeks() = begin
+        wipe!()
+        return made.mu
+    end
+    peeked!() = begin
+        made = moments_of(x)
+        out = peeks()
+    end
+end
 # A value that has the name of an input, which is a named tuple with fewer fields: the build calls what `summed` and
 # `opened` return `result`. The build can ask `spread_of` for its fields. `opaque` is a function of `bindings`, which it
 # cannot ask. The two free updates give the name of the input to a value of their own.
@@ -7749,6 +7817,42 @@ end))
         s = left_out(; hints=(; made=(; mu=0.0, n=0.0)))
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # A line that writes one field of the argument shows that the value has fields. So leaving the argument out is giving
+    # it what the default names, with `hints` and without: `made.mu` is 0.0 after the call. By reading its source, 0.1.96
+    # wrote a copy without `hints`, and `out` was the 2.0 of `made.mu` as it was before.
+    writes_one(update; outputs=(:out,), kw...) =
+        compile_state_transition(S.writes_left_out, update, (; stats=(; mu=2.0, n=3.0), x=1.0, out=0.0); outputs, kw...)
+    known = (; hints=(; made=(; mu=0.0, n=0.0)))
+    @testset "an update that leaves out an argument writes a field of what its default names: $update" for
+            update in (:left_out!, :written_out!, :handed_on!), kw in ((;), known)
+        s = writes_one(update; kw...)
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # The default names a field of such a value.
+    @testset "the field of a part that the default names" begin
+        s = writes_one(:of_part!)
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # A default that names an input, whose fields the build knows: the input is written.
+    @testset "the field of an input that the default names" begin
+        s = writes_one(:of_input!; outputs=(:out, :stats))
+        @test isapprox_values(values(run!(s)), (0.0, (; mu=0.0, n=3.0)))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (0.0, (; mu=0.0, n=3.0)))
+    end
+    # A named tuple for the whole of it needs the fields, also after a line that writes one of them.
+    @testset "a field and then the whole of what the default names" begin
+        @test_throws "`r = ...` in `refill!` gives a named tuple with the fields (:mu, :n) to `r`, an argument that was " *
+            "told `made`. The build does not know that the value there is a named tuple with these fields" writes_one(:refilled!)
+        s = writes_one(:refilled!; known...)
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # The write is one of the state's value, so a method without `!` does not call the update.
+    @testset "a method without `!` changes nothing by an argument that it leaves out" for kw in ((;), known)
+        @test_throws "the method `peeks` writes `made" writes_one(:peeked!; kw...)
     end
     # A number that a default names stays as it was: the update has a copy. `out` is 2 * 3 + 3.
     @testset "a number given to such an argument changes the update's copy" begin
