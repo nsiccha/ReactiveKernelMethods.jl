@@ -3061,8 +3061,7 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         entries = Meta.isexpr(first(rhs.args),:parameters) ? first(rhs.args).args : rhs.args
         length(rhs.args) == 1 || entries === rhs.args || throw(ArgumentError("write the record `$lhs` as `(; a, b = x)`"))
         fields = map(entries) do e
-            k, v = e isa Symbol ? (e,e) : Meta.isexpr(e,:.,2) && e.args[2] isa QuoteNode ? (e.args[2].value,e) :
-                Meta.isexpr(e,(:kw,:(=)),2) && first(e.args) isa Symbol ? (e.args[1],e.args[2]) : (nothing,e)
+            k, v = _entry_pair(e)
             # The value of `(; a, b) = c ? (; a=x, b=y) : z` has a name of the build's making (`_kr_field_equations`).
             k isa Symbol && _is_dotted_name(v) || throw(ArgumentError(
                 (startswith(String(lhs),'#') ? "the record `$(_kr_written(rhs))`" : "the record `$lhs`") *

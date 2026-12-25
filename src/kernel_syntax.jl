@@ -394,6 +394,10 @@ end
 # The fields of `(; a, z.b, c=x, r...)`, each with the name of its value.
 _is_record(x) = Meta.isexpr(x, :tuple) && !isempty(x.args) &&
     (Meta.isexpr(first(x.args), :parameters) || all(a -> Meta.isexpr(a, :(=)), x.args))
+# The field and the value of one entry of a named tuple as it is written, `a`, `z.a` or `a = x`. Another entry, as `r...`,
+# names no field here: `(nothing, entry)`.
+_entry_pair(e) = e isa Symbol ? (e, e) : Meta.isexpr(e, :., 2) && e.args[2] isa QuoteNode ? (e.args[2].value, e) :
+    Meta.isexpr(e, (:kw, :(=)), 2) && first(e.args) isa Symbol ? (e.args[1], e.args[2]) : (nothing, e)
 function _record_literal(s, out, x)
     entries = Meta.isexpr(first(x.args), :parameters) ? first(x.args).args : x.args
     length(x.args) == 1 || entries === x.args || _refuse("`$x`", "write a named tuple as `(; a, b=x)`")
@@ -901,6 +905,18 @@ function _fields_part(lhs)
 end
 _with_name(x, part, name::Symbol) = x === part ? name :
     Meta.isexpr(x, :tuple) ? Expr(:tuple, Any[_with_name(a, part, name) for a in x.args]...) : x
+# The equations that stand for `place = value`, a part of an equation between two tuples. Among a state's equations a named
+# tuple as it is written goes to one name and not to names of fields (`_kr_assign_leaf`), so each name takes its field.
+function _part_equations(place, value)
+    if Meta.isexpr(place, :tuple, 1) && Meta.isexpr(only(place.args), :parameters) && _is_record(value)
+        entries = Meta.isexpr(first(value.args), :parameters) ? first(value.args).args : value.args
+        fields = Dict{Any,Any}(_entry_pair(e) for e in entries)
+        names = only(place.args).args
+        !isempty(names) && all(n -> n isa Symbol && haskey(fields, n), names) &&
+            return ["`$n = $(_kr_written(fields[n]))`" for n in names]
+    end
+    ["`$place = $(_kr_written(value))`"]
+end
 # `values` is the right side of an equation. The equations of a state have no order, so a right side that is written as
 # a tuple gives one equation for each part. The lines of an update have one, and there every value is read before a name
 # takes one, so the part gets a name in the same line.
@@ -910,9 +926,14 @@ function _refuse_fields_part(part, lhs, values=nothing)
         "line. "
     each = Meta.isexpr(values, :tuple, length(lhs.args)) && !_is_record(values) && any(p -> p === part, lhs.args)
     each && throw(ArgumentError(said * "Write an equation for each part, as " *
-        join(["`$l = $(_kr_written(r))`" for (l, r) in zip(lhs.args, values.args)], ", ", " and ")))
-    throw(ArgumentError(said * "Give that part a name of its own, as in `$(left(_with_name(lhs, part, :part))) = ...`, " *
-        "and take it apart in a line of its own, `$part = part`"))
+        join(reduce(vcat, map(_part_equations, lhs.args, values.args)), ", ", " and ")))
+    # A name that the left side does not have: `part` may stand there for another part already.
+    own, k = :part, 1
+    while _mentions(lhs, own)
+        own = Symbol(:part_, k += 1)
+    end
+    throw(ArgumentError(said * "Give that part a name of its own, as in `$(left(_with_name(lhs, part, own))) = ...`, " *
+        "and take it apart in a line of its own, `$part = $own`"))
 end
 
 # The left side with a name of its own for each `_`, also in a tuple inside a tuple.

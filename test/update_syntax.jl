@@ -6818,6 +6818,10 @@ end
         r, rest = two
         low = r.x
     end
+    tuple_beside!() = begin
+        r, rest = (u, v), u
+        low = r.x
+    end
     # In place of `lead, (; x, y) = u, s`, as the refusal of that line says.
     by_part!() = begin
         s = (; y=10 * u, x=10 * v)
@@ -9573,11 +9577,39 @@ end))
                 a, (d, (; b, c)) = t.k
                 t.k = a + b
             end)),
+        # A left side that has `part` already gets another name for the next part.
+        "the names of fields in two parts" => ("`(; a, b)` on the left of `(; a, b), (; c, d) = ...` is not built: the " *
+            "names of fields are the whole left side of a line. Give that part a name of its own, as in " *
+            "`part, (; c, d) = ...`, and take it apart in a line of its own, `(; a, b) = part`",
+            :(@kernel fields_in_two_parts(p, q, y) = begin
+                go!() = begin
+                    (; a, b), (; c, d) = p, q
+                    y = a + b + c + d
+                end
+            end)),
+        "the names of fields beside a part with a name" => ("Give that part a name of its own, as in " *
+            "`part, part_2 = ...`, and take it apart in a line of its own, `(; c, d) = part_2`",
+            :(@kernel fields_beside_a_part(p, q, y) = begin
+                go!() = begin
+                    part, (; c, d) = p, q
+                    (; a, b) = part
+                    y = a + b + c + d
+                end
+            end)),
         "the names of fields inside a larger left side of an equation" => ("`(; b, c)` on the left of " *
             "`a, (; b, c) = ...` is not built: the names of fields are the whole left side of a line. Write an equation " *
             "for each part, as `a = p` and `(; b, c) = q`",
             :(@kernel fields_in_a_part_of_an_equation(p, q, y) = begin
                 a, (; b, c) = p, q
+                go!() = begin
+                    y = a + b + c
+                end
+            end)),
+        # Among equations a named tuple as it is written goes to one name, so each name of a field gets an equation.
+        "the names of fields inside a larger left side of an equation with a named tuple" => ("Write an equation for each " *
+            "part, as `a = u`, `b = v` and `c = u`",
+            :(@kernel fields_of_a_written_part(u, v, y) = begin
+                a, (; b, c) = u, (; b=v, c=u)
                 go!() = begin
                     y = a + b + c
                 end
@@ -11167,6 +11199,8 @@ end
             "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
             "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)
     end
+    # A tuple of two numbers is no named tuple under any name.
+    @test_throws "cannot assign one value to a record; assign its fields, or a record with the same fields" build(:tuple_beside!)
 end
 
 # Up to 0.1.96, by reading its source, the build stopped here with a `BoundsError` that names no line: it asked for the

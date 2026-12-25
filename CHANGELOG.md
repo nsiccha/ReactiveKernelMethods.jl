@@ -560,7 +560,9 @@ What each of the last nine of the same list meets is counted in its section.
     stays refused, in an equation and in an update. Up to 0.1.96 the words
     showed an expression of the package's own. Now they show the line and say
     what to write: `a = p` and `(; b, c) = q` among the equations, and in an
-    update `a, part = p, q` and then `(; b, c) = part`.
+    update `a, part = p, q` and then `(; b, c) = part`. Where such a part of
+    an equation is given a named tuple as it is written, they say an equation
+    for each name of it, `b = v` and `c = u` for `(; b=v, c=u)`.
   - Where the value on the right is a held state that lacks an input, the
     refusal shows the names on the left, as in `(; wide) has no value for its
     input b`. To carry a value for that input, name the state in the text.
@@ -768,7 +770,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1415 texts in `src`, `ext` and `test`
+    without it, and for each of the 1418 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1885,8 +1887,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1500 texts under `@kernel` in this repository, with
-1966 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1503 texts under `@kernel` in this repository, with
+1970 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
