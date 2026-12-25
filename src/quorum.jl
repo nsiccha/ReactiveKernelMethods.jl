@@ -24,7 +24,10 @@ name. A quorum refuses a batch whose chains differ in one of them. A target
 that runs the batch as one program gives the chains one value for each: in
 emitted JAX a loop that counts to a common quantity then runs equally long in
 every chain, and `jax.vmap` does not select every value the loop carries at
-each of its steps.
+each of its steps. The chains are asked once, where a quorum begins, so no
+text of the method writes a common quantity: a method whose round, step
+between rounds or synchronization writes one is refused where it is made, by
+the name of that text.
 
 `data` names source quantities that stay the same for a whole run, such as a
 model's data. The method may not write one. Every chain of a batch holds the
@@ -60,9 +63,14 @@ struct QuorumMethod
     # input's value in a chain's state, unless the prototype that the state is
     # made from has a field of the name.
     inputs::NamedTuple
+    # The quantities that hold what the texts of the builder's caller keep, as
+    # the fields of an observer (`_extension_fields`). A chain carries them
+    # between its rounds, whether the method reads them or not.
+    extension_fields::Vector{Symbol}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing, common=(), data=(), inputs=(;))
+            prototypes=nothing, between=nothing, between_when=nothing, common=(), data=(), inputs=(;),
+            extension_fields=())
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -92,22 +100,24 @@ struct QuorumMethod
         # One name stands for itself, as in `common=:steps`: it can mean nothing else here.
         common = collect(Symbol, common isa Symbol ? (common,) : common)
         allunique(common) || throw(ArgumentError("a common quantity is named once"))
+        # No text of the method writes a common quantity or a data quantity, and `writers` has the text that writes
+        # a name. A method that names neither kind is not walked.
+        writers = isempty(common) ? nothing : _quorum_writers(method.body, between, synchronize)
         for name in common
             _require_quantity(method.graph, name)
             method.graph.quantities[method.graph.index[name]].kernel === nothing ||
                 throw(ArgumentError("the common quantity $name must be a source quantity"))
             name == verdict && throw(ArgumentError("the verdict is each chain's own, not common"))
+            # A batch is asked once, where a quorum begins, whether its chains agree. After a write the native round
+            # would run each chain on a value of its own, and an emitted round gives every chain the first chain's.
+            haskey(writers, name) && throw(ArgumentError(
+                "$(writers[name]) writes $name, and a common quantity is one that no text of the method writes: " *
+                "the chains of a batch are asked once, where a quorum begins, whether they hold the same $name"))
         end
         data = collect(Symbol, data isa Symbol ? (data,) : data)
         allunique(data) || throw(ArgumentError("a data quantity is named once"))
         if !isempty(data)
-            written = Set{Symbol}()
-            for body in (method.body, between)
-                isnothing(body) && continue
-                _each_write(n -> push!(written, n), body)
-                _each_copy((destination, _) -> push!(written, destination), body)
-            end
-            isnothing(synchronize) || union!(written, synchronize.outputs)
+            isnothing(writers) && (writers = _quorum_writers(method.body, between, synchronize))
             for name in data
                 _require_quantity(method.graph, name)
                 method.graph.quantities[method.graph.index[name]].kernel === nothing ||
@@ -115,16 +125,34 @@ struct QuorumMethod
                 name == verdict && throw(ArgumentError("the verdict is each chain's own, and no data"))
                 name in common && throw(ArgumentError(
                     "the data quantity $name is the same for every chain of a batch already, and is not `common` too"))
-                name in written && throw(ArgumentError(
-                    "the method writes $name, and data stays the same for a whole run"))
+                haskey(writers, name) && throw(ArgumentError(
+                    "$(writers[name]) writes $name, and data stays the same for a whole run"))
             end
         end
         inputs isa NamedTuple || throw(ArgumentError(
             "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
             "it is a `$(typeof(inputs))`"))
+        extension_fields = collect(Symbol, extension_fields)
+        foreach(n -> _require_quantity(method.graph, n), extension_fields)
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs)
+            synchronize, synchronize_when, prototypes, between, between_when, common, data, inputs, extension_fields)
     end
+end
+
+# The text of a quorum method that writes each quantity which one of its texts writes, in the words of a refusal: the
+# round, the step between rounds or the synchronization, and the first of them in this order where several write the
+# name. A copy of fields into a quantity writes it. `rounds` is the body of the method and `between` the step's
+# instruction, or `nothing`.
+Base.@nospecializeinfer function _quorum_writers(@nospecialize(rounds), @nospecialize(between),
+        @nospecialize(synchronize))
+    writers = Dict{Symbol,String}()
+    for (text, body) in (("the round", rounds), ("the step between rounds", between))
+        isnothing(body) && continue
+        _each_write(name -> get!(writers, name, text), body)
+        _each_copy((destination, _) -> get!(writers, destination, text), body)
+    end
+    isnothing(synchronize) || foreach(name -> get!(writers, name, "the synchronization"), synchronize.outputs)
+    writers
 end
 
 # What sets the data `value` of a run apart from `example`, the data that the method was built with: one sentence
@@ -200,6 +228,8 @@ run!(state::MethodState, q::QuorumMethod; kwargs...) = (run!([state], q; min_com
 Construct with [`quorum_state`](@ref), then call [`advance!`](@ref). A budget
 boundary does not judge or settle the chains. Treat `states` as owned by this
 carry until it finishes; modifying them externally invalidates its decision.
+After a round that throws, the carry and its chains hold the last complete round;
+after a call of [`advance_streaming!`](@ref) that throws, what they held before the call.
 """
 mutable struct QuorumState
     states::Vector{MethodState}
@@ -245,7 +275,8 @@ end
 Each chain needs a distinct `MethodState`. Separate chains may use identical
 inputs and keys. The chains must agree in the method's `common` quantities and
 in its `data`, which are of the kind that the method was built with. Chains that
-hold the same arrays agree without a comparison of their entries.
+hold the same arrays agree without a comparison of their entries. If the judging
+throws, the chains are as they were given.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states),
@@ -263,6 +294,9 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         first_index = get!(seen, state, i)
         first_index == i || throw(ArgumentError("chains $first_index and $i share the same MethodState"))
     end
+    # `isequal` here, and `==` in the text that a module is emitted with (`_emit_quorum_common`). The two differ for
+    # a floating-point quantity alone: a batch whose chains all hold NaN is taken here and refused there, and one
+    # with 0.0 beside -0.0 the other way round. A count, which is what the warm-up names, meets neither.
     for name in q.common
         value = read!(first(states), name)
         all(state -> isequal(read!(state, name), value), states) ||
@@ -280,26 +314,41 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction,
         max_admitted_log_mass_gap, log_mass_gap_standard_errors, warmup_stepsize_margin, running_reference)
     carry = QuorumState(collect(states), q, min_completed, thresholds, 0, true, false, 0)
-    _settle!(_judge!(carry, false))
+    # The judging writes a verdict to every chain. If it throws, the chains are as the caller gave them.
+    _or_as_it_was(() -> _settle!(_judge!(carry, false)), carry)
 end
 
 """Advance by at most `max_rounds` complete rounds (default: run to completion).
 
 Zero is a no-op. Only reaching the quorum or exhausting all chains settles
 verdicts; reaching the budget leaves the carry resumable without re-judging.
+
+A round that throws, by an error of a kernel or by an interrupt, leaves the
+carry and every chain as the last complete round left them, and the rounds
+before it stand. `advance!` can be called again and starts with that round.
 """
 function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     max_rounds >= 0 || throw(ArgumentError("max_rounds must be nonnegative"))
     conditions = carry.method.method.graph.conditions
     for _ in 1:max_rounds
         carry.finished && break
-        # A branch that the build decided by a size or a type: what each chain
-        # holds at the start of a round decides it the same way, as `run!` tests it.
-        isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
-        foreach(s -> _run!(s, carry.method.method.body), carry.states)
-        foreach(s -> _between!(s, carry.method), carry.states)
-        _finish_round!(carry)
+        _or_as_it_was(carry) do
+            # A branch that the build decided by a size or a type: what each chain
+            # holds at the start of a round decides it the same way, as `run!` tests it.
+            isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
+            foreach(s -> _run!(s, carry.method.method.body), carry.states)
+            foreach(s -> _between!(s, carry.method), carry.states)
+            _finish_round!(carry)
+        end
     end
+    carry
+end
+
+# The carry and its chains as they are now (`_saved` of a state, state.jl).
+_saved(carry::QuorumState) = (map(_saved, carry.states), carry.admitted, carry.active, carry.finished, carry.rounds)
+function _restore!(carry::QuorumState, saved)
+    states, carry.admitted, carry.active, carry.finished, carry.rounds = saved
+    foreach(_restore!, carry.states, states)
     carry
 end
 

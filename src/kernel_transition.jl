@@ -75,20 +75,22 @@ Base.@nospecializeinfer function _own_layout(@nospecialize(kernel::PureKernel))
     wants isa Tuple && all(n -> n isa Symbol, wants) || return nothing
     spec = getfield(kernel, :spec)
     plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
-    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), kernel.want isa Symbol)
+    # One result is handed as it is, also where its name is given in a tuple.
+    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), length(wants) == 1)
 end
 _own_layout(kernel::BlackBoxKernel) = _CallableLayout(getfield(getfield(kernel, :native), :callable))
 _own_layout(@nospecialize(kernel)) = nothing
 
 # The rule of `dest = name(deps...)` for a bound `kernel`. Every call has one, also
 # where its results have examples already: a transposed vector is looked for there.
-Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize(dest), @nospecialize(deps), @nospecialize(kernel))
+Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize(dest), @nospecialize(deps),
+        @nospecialize(kernel), results::Union{Nothing,_NamedResults}=nothing)
     isnothing(ctx.layouts) && return
     outputs, own = _source_names(ctx, dest), nothing
     all(n -> haskey(ctx.layouts.values, n), outputs) || (own = _own_layout(kernel))
     # `a, b = f(x)` takes the results of a kernel, each by its name.
     dest isa Symbol || own isa _CutLayout && length(own.wants) == length(outputs) || (own = nothing)
-    _layout_rule!(_CallLayout(name, something(own, kernel)), ctx, outputs, _source_names(ctx, deps))
+    _layout_rule!(_CallLayout(name, something(own, kernel), results), ctx, outputs, _source_names(ctx, deps))
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
@@ -247,8 +249,11 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
     end
     # An `@recipe` declares a second producer of a field. The plan reads the
     # field from a joint result; a read that needs no other part of it can take
-    # the second producer instead (`_choose_producers`).
+    # the second producer instead (`_choose_producers`). A recipe marked
+    # `effectful = true` is no such producer: ReactiveKernels' planner never
+    # chooses one, so the plan above holds none, and neither does this loop.
     for recipe in graph.recipes
+        recipe.effectful && continue
         (length(recipe.outputs) != 1 || any(r -> r === recipe, plan.recipes)) && continue
         v = only(recipe.outputs)
         producer = get(plan.producer, id(v), nothing)
@@ -416,8 +421,12 @@ For a named array the branch only notes the index and the entry, and one store
 follows the outermost branch, so the branch selects an index and an entry. The
 values are the same when the array holds at least one entry, every path
 through the branch writes it at most once, by index, and nothing in the branch
-reads it after the write. A text for which that does not hold is refused, with
-the write named. An array that is not named is written where the text says. A
+reads it after the write. The index is an `Int`, and the entry has the type
+and the size of the one it replaces: where a write stands in its branch the
+store converts what it is given, and the store after the branch takes the
+index and the entry as the branch noted them. A text for which that does not
+hold is refused, with the write named. An array that is not named is written
+where the text says. A
 quantity that no branch writes by index may be named too: there is no write to
 move, and nothing says so.
 
@@ -425,7 +434,8 @@ Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
 `r.value`, `(; value, slope) = f(x)` names them, and `value, slope = f(x)`
 takes them in that order. An equation `r = f(x)`, of the state or of a pure
-kernel that is given `f`, holds them as a named tuple.
+kernel that is given `f`, holds them as a named tuple, and an equation
+`value, slope = f(x)` takes them in that order too.
 A kernel that the calling module defines is the same thing in an update as
 that kernel given in `bindings`: a name is looked up in `bindings` first and
 in the module second, and the several results of such a kernel are a record

@@ -1164,6 +1164,23 @@ end
     @test RandomDraws.hmc_chain(joint, POSITION, seed, n; Base.tail(HMC_OPTIONS)...) == position
 end
 
+@testset "the example's step and the package's treat a start alike, also one that a chain cannot leave" begin
+    # The log density is -Inf where the first coordinate is 3, NaN where it is 4, and the gradient has a NaN where it is 5.
+    edge(x, c) = (x[1] == 3 ? -Inf : x[1] == 4 ? NaN : -sum(abs2, x) / 2, x[1] == 5 ? [NaN, -x[2], -x[3]] : -x)
+    steps = map(make -> prepare_julia(make(edge; HMC_OPTIONS..., rng=random_stream(0))),
+        (hamiltonian_monte_carlo, RandomDraws.hmc_in_body))
+    from(first, key) = map(step -> transition!(step; position=[first, 0.5, -0.5], rng=random_stream(key)), steps)
+    for key in KEYS
+        ours, example = from(3.0, key)
+        @test ours.accepted && ours.position[1] != 3 && isfinite(ours.logdensity)
+        @test same(HMC_OUTPUTS, example, ours)
+    end
+    for step in steps
+        @test_throws "the log density at `position` is NaN or Inf" transition!(step; position=[4.0, 0.5, -0.5])
+        @test_throws "the gradient at `position` is not finite" transition!(step; position=[5.0, 0.5, -0.5])
+    end
+end
+
 @testset "a Julia generator at the call gives the step its key" begin
     for step in (hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0)),
             RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0)))

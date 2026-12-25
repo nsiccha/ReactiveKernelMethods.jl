@@ -306,7 +306,7 @@ end
 _schedule!(s, x::Assign, _) = _schedule!(s, Publish((x.destination,), (x.source,)), nothing)
 function _schedule!(s, x::Transition, _)
     _emit_write!(s, ResolvedCall(x.outputs, x.kernel, x.inputs), x.outputs, x.inputs)
-    _learn!((c, i) -> _literal_bool(x.kernel, i), s, x.outputs)
+    _learn!((c, i) -> _literal_bool(x.kernel, i, length(x.outputs)), s, x.outputs)
 end
 function _schedule!(s, x::SetValue, _)
     _emit_write!(s, ResolvedConst(x.destination, x.value), (x.destination,), ())
@@ -387,10 +387,13 @@ end
 # for all of them, by the rule at the head of bindings.jl: `getfield` reads the kernel, and no closure holds
 # its specification. `_field_id` takes a `KernelSpec` and nothing else, and the `getproperty` of a `KernelSpec`
 # answers `ports` and `graph` with the fields of those names.
-Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
-    kernel isa PureKernel || return nothing
+# `count` is the number of quantities that the call gives a value. Where the kernel has another number of results,
+# several quantities take the parts of one result, as in `half, rest = divrem(k, 2)`, or one quantity has all of them
+# as a tuple, and none holds a literal (as in `_literal_bools` of the checker).
+Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int, count::Int)
+    kernel isa PureKernel && _procedure_results(kernel) == count || return nothing
     want = getfield(kernel, :want)
-    name = want isa Symbol ? (want,)[i] : want isa Tuple ? getfield(want, i) : want[i]
+    name = want isa Symbol ? want : want isa Tuple ? getfield(want, i) : want[i]
     spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
     id = _field_id(spec, getfield(spec, :ports)[name])
     for recipe in getfield(spec, :graph).recipes
@@ -411,7 +414,7 @@ function _const_bool_recipe(graph, name)
     # The same field: a specification of another kind is read as before.
     recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
-    _literal_bool(kernel, 1)
+    _literal_bool(kernel, 1, 1)
 end
 
 function _known_bool_condition(s, name)
@@ -637,10 +640,9 @@ _each_observer(f, ::MethodInstruction) = nothing
 # each walk is one method for all of them, by the rule at the head of
 # bindings.jl: the instruction is `@nospecialize`, its kind is asked with
 # `isa`, no closure and no tuple takes its type, and names are read by index,
-# because a tuple's type holds its length. Written as a method for each kind
-# with a `zip` of the names, a first resolve of a NUTS method compiled 31
-# methods for the two walks, 29 of them for one type of instruction or one
-# count of names each, and more with every new count.
+# because a tuple's type holds its length. For a method of each kind with a
+# `zip` of the names, Julia would compile one for each type of instruction and
+# each count of names.
 #
 # The instructions that stand directly inside `x`, pushed onto `inner` in the
 # order of the text.
@@ -915,8 +917,8 @@ end
 # there, and for any other quantity, pull just the prefix through the reading
 # instruction into both arms, or set the first round of a loop apart: without
 # a run-time flag only a copy can tell the paths apart, and a flag at each
-# read was measured to give more call sites than the copies. Replay is purely
-# symbolic: no binding has been called.
+# read was tried and gave more call sites than the copies (commit a66a747e).
+# Replay is purely symbolic: no binding has been called.
 #
 # The read can name a quantity that did not differ at the join: a copy of
 # fields gives its destination the fact of its source. Computing the
@@ -1296,7 +1298,8 @@ end
 # goes more rounds over a loop that assigns such a source, and keeps apart
 # paths that differ in one. Its instructions are the same as long as that does
 # not carry it past the limit of path groups, where it would take a copy more.
-# On the 18 NUTS forms of 0.1.95 the two are the same program.
+# `test/resolve_method.jl` holds the two to the same program for five NUTS
+# forms.
 struct _KeptSchedule
     code::Vector{ResolvedInstruction}
     repeated::Set{Symbol}
@@ -1425,7 +1428,8 @@ every source without an entry value had to stand there, and a resolve without
 one of them raised `missing source quantity`.
 
 One kind of source needs an entry value although the method may write it
-first: an entry whose size or type decided a branch when the method was built.
+first: an entry whose size or type decided a branch when the method was built,
+or a number that has a range, as the depth limit of NUTS.
 The program tests that on the value it is given, so the resolve still raises
 `missing source quantity` where such an entry is neither in `valid` nor in
 `locals`.
@@ -1510,8 +1514,8 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     for name in _condition_entries(graph)
         haskey(graph.index, name) || continue
         isnothing(graph.quantities[graph.index[name]].kernel) && name ∉ supplied && name ∉ locals &&
-            throw(ArgumentError("missing source quantity $name: a size or the type of $name decided a branch " *
-                "when the method was built, so the program takes $name as an input. Give it an entry value in `valid`"))
+            throw(ArgumentError("missing source quantity $name: $(_entry_reason(graph.conditions, name)), " *
+                "so the program takes $name as an input. Give it an entry value in `valid`"))
     end
     # Every other source with no entry value is the method's scratch, listed
     # in `locals` or not. The schedule refuses it by name where some path reads

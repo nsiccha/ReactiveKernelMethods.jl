@@ -66,10 +66,11 @@ const PYTHON_NUMERICS = Dict(
             "jax.scipy.linalg.cholesky", "jax.scipy.linalg.solve_triangular", "jnp.any", "jnp.broadcast_to",
             "jnp.dot", "jnp.eye", "jnp.sqrt", "jnp.where"]),
     "rkm_replica.py" => (computes="runs replica exchange: one HMC step per temperature on a fresh target " *
-            "evaluation, and even-odd pair swaps with label and visit bookkeeping",
+            "evaluation, which a chain at a point that HMC cannot start from sits out, the log likelihood that an " *
+            "exchange reads, with NaN and Inf as -Inf, and even-odd pair swaps with label and visit bookkeeping",
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
-            "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
-            "jnp.zeros", "jnp.zeros_like"]),
+            "jax.value_and_grad", "jnp.all", "jnp.arange", "jnp.inf", "jnp.isfinite", "jnp.minimum", "jnp.tile",
+            "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
@@ -189,7 +190,7 @@ const RK_FIELD_READS = Dict(
     "src/kernel_methods.jl" => [:call_signature => 1, :graph => 1, :have_names => 4, :port_order => 2, :ports => 6,
         :want_names => 2],
     # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
-    "src/kernel_records.jl" => [:have_names => 1, :port_order => 1, :ports => 3],
+    "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
@@ -197,16 +198,18 @@ const RK_FIELD_READS = Dict(
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
-    # `_kernel_example`, which asks a kernel of one result for the layout of
-    # that result.
     # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
+    # `_kernel_example`, which asks a kernel of one result for the layout of
+    # that result.
     "src/source_layout.jl" => [:graph => 1, :have_names => 1, :ports => 1, :want_names => 1],
     # `_name_returned` and `_known_result`, which ask the type of the port that
     # holds what a target returns, and the second also the layout of that
-    # result for examples of the inputs; and `_check_chain_types`, which asks
-    # the type that a kernel declares for an input.
-    "src/warmup_target.jl" => [:graph => 1, :ports => 5],
+    # result for examples of the inputs; `_check_chain_types`, which asks the
+    # type that a kernel declares for an input; `_model_boundary`, which reads
+    # the inputs and the result of a model's kernel; and `_join_part!`, which
+    # names the ports of a kernel that it joins to others.
+    "src/warmup_target.jl" => [:graph => 1, :have_names => 1, :port_order => 1, :ports => 6, :want_names => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the

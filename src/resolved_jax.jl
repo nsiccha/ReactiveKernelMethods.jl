@@ -40,8 +40,10 @@ const _JAX_RESERVED = union(_JAX_KEYWORDS, split("""
     __debug__ float jax jnp checkify bindings callbacks SimpleNamespace transition
     INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
 
+# `##joint#225` is `joint`: the number is the session's. So is `##joint#225#2`, the name that the same equation has where
+# the method builds it a second time (`_kernel_scratch!`).
 function _jax_stem(name)
-    s = replace(String(name), r"^##([^#]+)#\d+$" => s"\1")
+    s = replace(String(name), r"^##([^#]+)(#\d+)+$" => s"\1")
     s = replace(s, r"[^A-Za-z0-9_]+" => "_")
     isempty(s) && return "value"
     occursin(r"^[A-Za-z_]", s) ? s : "value_" * s
@@ -1319,6 +1321,13 @@ function _entry_python_check(io, indent, condition, read)
     println(io, indent, "except (TypeError, KeyError, IndexError):")
     println(io, indent, "    _entry_holds = False")
     println(io, indent, "if not _entry_holds:")
+    println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
+end
+# A number that is not known while JAX traces is not asked: no text says at the head what it will be. A `jnp` array that
+# a traced function holds is known, but a comparison of it is traced, so the check asks its `int`.
+function _entry_python_check(io, indent, condition::_EntryRange, read)
+    x, low, high = _entry_python(condition.value, read), first(condition.range), last(condition.range)
+    println(io, indent, "if not isinstance($x, jax.core.Tracer) and not $low <= int($x) <= $high:")
     println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
 end
 

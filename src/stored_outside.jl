@@ -22,8 +22,11 @@
 # This is the same program when, inside that outermost branch, the array has
 # at most one indexed write on every path, nothing else writes it, and nothing
 # reads it after the write. A loop inside the branch may not write it at all:
-# its store would stay inside the branch. A text for which this does not hold
-# is refused, with the write named.
+# its store would stay inside the branch. And the index is an `Int` and the row
+# has the type and the size of the one it replaces: a store in its branch
+# converts what it is given, and the store after the branch takes the index and
+# the row as the branch noted them. A text for which this does not hold is
+# refused, with the write named.
 
 struct _StoredSlots
     index::Symbol
@@ -41,7 +44,13 @@ end
 _stored_write(p::_StoredOutside, x::Transition) = x.kernel isa _ReplaceSlice && length(x.outputs) == 1 &&
     only(x.outputs) in p.arrays && first(x.inputs) === only(x.outputs)
 _stored_write(p::_StoredOutside, ::MethodInstruction) = false
-_stored_text(x::Transition) = "the write of `$(x.inputs[3])` to `$(only(x.outputs))` at index `$(x.inputs[2])`"
+# The write as its author made it. A value or an index that the statement computes, as the `1` of
+# `weights[slot] = 1`, has a name of the build's own, which is not shown.
+function _stored_text(x::Transition)
+    index, value = x.inputs[2], x.inputs[3]
+    "the write of $(_plain_name(value) ? "`$value`" : "a computed value") to `$(only(x.outputs))` at " *
+        (_plain_name(index) ? "index `$index`" : "a computed index")
+end
 _stored_refusal(array, text) = ArgumentError(
     "`$array` is stored outside its branch (`stored_outside`), but $text")
 
@@ -166,9 +175,42 @@ _stored_note(p, x::Sequence) = Sequence(MethodInstruction[_stored_note(p, i) for
 _stored_note(p, x::Choose) = Choose(x.condition, _stored_note(p, x.yes), _stored_note(p, x.no))
 function _stored_note(p, x::MethodInstruction)
     _stored_write(p, x) || return x
-    slots = _stored_slots!(p, only(x.outputs))
-    Sequence(_source_copy(p.source, slots.index, x.inputs[2]), _source_copy(p.source, slots.value, x.inputs[3]))
+    array, index, value = only(x.outputs), x.inputs[2], x.inputs[3]
+    slots = _stored_slots!(p, array)
+    # A source of types alone has no layouts to compare.
+    isnothing(p.source.layouts) &&
+        return Sequence(_source_copy(p.source, slots.index, index), _source_copy(p.source, slots.value, value))
+    # The two names of the build have a layout of their own: the index that of the first index, which is recorded
+    # before any write is noted, and the value that of what a read of the array gives there (`_store_outside`). A
+    # copy as `_source_copy` records it gives each side the layout of the other, so a write of another type was
+    # refused by `_record_layout!` under one of the build's names or under the author's value, whichever rule
+    # came first. Here the write gives its layout to the build's name alone, and one that differs is refused first,
+    # by the write. What the value is must be known without the note, as it must where the write stands in its branch.
+    layouts, read = p.source.layouts.values, _stored_read_kernel(x.kernel)
+    _layout_rule!(p.source, (slots.index,), (index,)) do given
+        at, noted = only(given), layouts[slots.index]
+        typeof(at) === typeof(noted) || throw(_stored_refusal(array,
+            "$(_stored_text(x)) has an index of type `$(typeof(at))`, and the index that is stored after the " *
+            "branch is an `$(typeof(noted))`. Give the index as an `$(typeof(noted))`, or leave `$array` out of " *
+            "`stored_outside`"))
+        at
+    end
+    _layout_rule!(p.source, (slots.value,), (array, value)) do given
+        whole, entry = given
+        replaced = whole isa AbstractArray ? _slice_example(read, whole, layouts[slots.index]) : _unknown_layout
+        # A vector whose entries are no plain numbers has no example of an entry. Then another write's is asked.
+        replaced === _unknown_layout && (replaced = get(layouts, slots.value, entry))
+        _same_layout(replaced, entry) || throw(_stored_refusal(array,
+            "$(_stored_text(x)) gives $(_stored_kind(entry)), and what it replaces in `$array` is " *
+            "$(_stored_kind(replaced)). Stored after the branch, the value is not converted. Give it that type" *
+            (replaced isa AbstractArray ? " and size" : "") * " where it is written, or leave `$array` out of " *
+            "`stored_outside`"))
+        entry
+    end
+    Sequence(Assign(slots.index, index), Assign(slots.value, value))
 end
+# A layout in the words of a refusal: the type, and for an array its size.
+_stored_kind(@nospecialize(x)) = "a value of type `$(typeof(x))`" * (x isa AbstractArray ? " and size $(size(x))" : "")
 
 _stored_read_kernel(k::_ReplaceSlice{D}) where D = _ReadSlice{D}(k.origin)
 

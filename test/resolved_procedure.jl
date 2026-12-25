@@ -42,6 +42,12 @@ end
 @kernel form_ends(q, stiffness) = begin
     result = (stiffness * q * q / 2, -stiffness * q)
 end
+# Two results, and one that is a tuple of the two.
+@kernel form_low_and_high(x) = begin
+    low = x / 2
+    high = x + low
+    ends = (low, high)
+end
 # A kernel that declares the types of its inputs, with a value `w` of its own.
 @kernel form_moved(x::Vector{Float64}, h::Float64) = begin
     w = x .+ h
@@ -432,6 +438,28 @@ end
     @test agrees(first_and_last, example(x=0.0), 1.0)
     @test by_cpp(ReactiveKernelMethods.cpp_source(first_and_last, example(x=0.0); name=:many_under_one_name),
         :many_under_one_name, 1.0) == (0, 27.0)
+end
+
+# Up to 0.1.96, by reading, the first four were called malformed, although the interpreter runs them.
+@testset "the checker on a call with another number of results than quantities" begin
+    function found(want, places)
+        program = RKM.ResolvedMethod(graph(:x, :one, :two, :three), (:x,), places,
+            seq(call(places, pure(form_low_and_high, (:x,); want), (:x,))))
+        problems = RKM._program_problems(program)
+        @test problems == RKM._program_problems(program; all_facts=true)
+        Symbol[p.rule for p in problems]
+    end
+    # Several quantities take the parts of one result, and one quantity has several results as a tuple.
+    @test isempty(found(:ends, (:one, :two)))
+    @test isempty(found((:ends,), (:one, :two)))
+    @test isempty(found((:low, :high), (:one,)))
+    @test isempty(found((:low, :high, :ends), (:one,)))
+    @test isempty(found((:low, :high), (:one, :two)))
+    # Two results have no parts for three quantities.
+    @test :malformed in found((:low, :high), (:one, :two, :three))
+    # Results under names are one named tuple: one quantity takes it, and two do not.
+    @test isempty(found((; low=:low, high=:high), (:one,)))
+    @test :malformed in found((; low=:low, high=:high), (:one, :two))
 end
 
 @testset "an update reads more than eight results of a function by position" begin

@@ -6,12 +6,15 @@ Usage: python test/warmuphmc_lanes.py <bundle from test/warmuphmc_bundle.jl> <ne
 Eight Gaussian fits with different scales, four chains each, run on 12 lanes:
 every fit must settle its quorum, chains must be refilled onto released lanes,
 and each fit's admitted draws must have the fit's scales. Each batch is then run
-again into `<output>-resumed`, stopped after a third of its rounds and resumed:
-it must reproduce the uninterrupted batch exactly.
+again into `<output>-resumed`, with a checkpoint after every round, stopped
+after a third of its rounds and resumed: it must reproduce the uninterrupted
+batch exactly.
 
 A fit of one chain on one lane is checked beside them (`check_one_lane`): the
 rows its round is compiled at where command buffers apply, without a card,
-and the run with the idle row that such a round has. On a card it also runs
+and the run with the idle row that such a round has. That run is stopped and
+resumed too, and once more into `<output>-idle-row-resumed-from-the-start`
+with no checkpoint but the one before its first round. On a card it also runs
 that fit with the same round compiled without command buffers; equal bits are
 not required of the two.
 
@@ -27,6 +30,7 @@ sys.dont_write_bytecode = True
 
 from functools import partial
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -111,42 +115,63 @@ class Stop(Exception):
     """Stands in for a stop (`kill`, a compute-token deadline) between two commits."""
 
 
-def check_resume(bundle, jobs, output, reference, **options):
+def check_resume(bundle, jobs, output, reference, *, checkpoints=True, **options):
     """Stop the batch of `reference` after a third of its rounds, then resume it.
 
     The stop comes after a round's traces are written and before the round
-    commits, so the resume must ignore those blocks and run the round again.
-    The resumed batch must reproduce every trace block (content-addressed, so
-    a reference names its bytes), every chain outcome and diagnostic, and the
-    round count, and must leave no lane checkpoint behind.
+    commits. Which rounds it loses is set here: a run spaces its checkpoints
+    by the clock (`rkm_lanes.COMMIT_SPACING`), and a check that left them to
+    it would hold what the clock gave. While the stopped batch runs, either a
+    checkpoint follows every round (`checkpoints=True`), and the stop loses
+    the round it comes in, or none follows the one before the first round
+    (`checkpoints=False`), and the stop loses every round. The saved state
+    must then name the trace files of the rounds it kept and no other, and
+    the folder must hold beside them the trace files of the lost rounds and no
+    other. The resume spaces its checkpoints as every run does. It must ignore
+    the lost files and run their rounds again: the resumed batch must
+    reproduce every trace block (content-addressed, so a reference names its
+    bytes), every chain outcome and diagnostic, and the round count, and must
+    leave no lane checkpoint behind.
     """
-    resumed = Path(f"{output}-resumed")
+    resumed = Path(f"{output}-resumed" if checkpoints else f"{output}-resumed-from-the-start")
     group = next(iter(fit_ledger(output)["attempts"].values()))["group"]
     store = Store(resumed / group)
     stop_at = max(1, reference["rounds"] // 3)
-    writes = 0
+    # The trace files of each round that wrote any, in the order of the rounds.
+    written = []
     write_round = Store.write_round
 
     def stopping(self, blocks):
-        nonlocal writes
         references = write_round(self, blocks)
-        writes += 1
-        if writes == stop_at:
-            raise Stop(f"stopped after {writes} rounds with traces")
+        written.append({ref["file"] for ref in references.values()})
+        if len(written) == stop_at:
+            raise Stop(f"stopped after {len(written)} rounds with traces")
         return references
 
-    with patch.object(Store, "write_round", stopping):
+    # At 0 a checkpoint is due after every round. At infinity none is due: the
+    # one before the first round is made whatever the spacing.
+    spacing = 0 if checkpoints else math.inf
+    with patch.object(rkm_lanes, "COMMIT_SPACING", spacing), patch.object(Store, "write_round", stopping):
         with np.testing.assert_raises(Stop):
             run_fits(bundle, jobs, resumed, segment_draws=bundle.segment_length, **options)
     attempts = fit_ledger(resumed)["attempts"]
     assert all(a["status"] == "interrupted" for a in attempts.values()), attempts
     saved = store.manifest()
     state = saved["lane_state"]
-    assert 0 < state["rounds"] < reference["rounds"], (state["rounds"], reference["rounds"])
+    if checkpoints:
+        kept, lost = written[:-1], written[-1:]
+        assert 0 < state["rounds"] < reference["rounds"], (state["rounds"], reference["rounds"])
+    else:
+        kept, lost = [], written
+        assert state["rounds"] == 0, state["rounds"]
     # Superseded checkpoints are removed after each commit.
     assert {p.name for p in store.directory.glob("*.npz")} == {state["checkpoint"]["block"]["file"]}
     committed = {ref["file"] for refs in state["traces"].values() for ref in refs}
-    assert committed < {p.name for p in store.directory.glob("*.npzpack")}, "no uncommitted round to repeat"
+    uncommitted = {p.name for p in store.directory.glob("*.npzpack")} - committed
+    assert committed == set().union(*kept), (sorted(committed), kept)
+    # Each lost round wrote one file, and they are the files that no state names.
+    assert all(len(files) == 1 for files in lost), lost
+    assert uncommitted == set().union(*lost), (sorted(uncommitted), lost)
 
     with np.testing.assert_raises(FileExistsError):
         run_fits(bundle, jobs, resumed, segment_draws=bundle.segment_length, **options)
@@ -163,8 +188,10 @@ def check_resume(bundle, jobs, output, reference, **options):
     for fit_id, fit in reference["fits"].items():
         assert final["fits"][fit_id] == fit, fit_id
         assert ledger["attempts"][fit_id] == fit_ledger(output)["attempts"][fit_id], fit_id
-    print(f"stopped after {writes} of {reference['rounds']} rounds, resumed from the commit after round "
-          f"{state['rounds']}: the resumed batch reproduced every trace block and outcome")
+    print(f"stopped after {len(written)} rounds with traces, with "
+          + ("a checkpoint after every round" if checkpoints else "no checkpoint after the one before the first round")
+          + f", and resumed from the checkpoint after {state['rounds']} of {reference['rounds']} rounds, which had "
+          f"not kept {len(lost)} of the rounds with traces: the resumed batch reproduced every trace block and outcome")
 
 
 def check_starts(bundle_dir, job):
@@ -285,8 +312,11 @@ def check_one_lane(bundle_dir, job, output):
     Whether the two wrote the same trace blocks is printed and not held: two
     compiled shapes are not promised the same rounding. On a card both fits
     have the idle row, so they are one program run twice, and the printed line
-    says that. The run with the idle row is then stopped and resumed, and the
-    resume must reproduce it exactly, so a checkpoint carries the idle row.
+    says that. The run with the idle row is then stopped and resumed twice
+    (`check_resume`): from the checkpoint after the round before the stop, and
+    from the one before the first round, so that the resume runs every round
+    again. Each resume must reproduce the run exactly, so a checkpoint carries
+    the idle row.
 
     On a card the fit is also run with its round compiled without command
     buffers, at the same rows. That fit is held to what every fit here is held
@@ -380,6 +410,7 @@ def check_one_lane(bundle_dir, job, output):
             print(f"a round of one lane has {own} rows on this backend, so the fit beside an idle row ran twice, as "
                   "one program: admitted with all its draws both times; the second run against the first,", words)
         check_resume(bundle, [job], path, padded, batch_size=1, lanes=1)
+        check_resume(bundle, [job], path, padded, batch_size=1, lanes=1, checkpoints=False)
 
     if jax.default_backend() != "gpu":
         print("no card in this process: the one-lane fit with command buffers was not run")

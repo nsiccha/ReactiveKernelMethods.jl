@@ -121,6 +121,9 @@ end
     @test !isnothing(advice)
     backend = include_string(Module(:FollowsTheRefusal), "$(advice[2])\n$(advice[1])")
     @test build(; ad_backend=backend) isa QuorumMethod
+    # The module in place of a backend is refused by this package, with what was given.
+    @test_throws "`ad_backend` is a DifferentiationInterface backend, as in `ad_backend=AutoEnzyme()` after " *
+        "`using DifferentiationInterface, Enzyme`; this call gives `Enzyme`, a `Module`" build(; ad_backend=Enzyme)
 end
 
 # The first case of "centring selection and transport match WarmupHMC's own
