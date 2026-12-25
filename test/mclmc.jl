@@ -843,15 +843,20 @@ end
 #
 # - The effective sample size. In 0.1.95 it was numpyro's rule on one chain,
 #   with Stan's bound; in 0.1.96 `effective_sample_size` is the rule of
-#   MCMCDiagnosticTools 0.3.20 with every lag summed (src/diagnostics.jl). It
-#   counts the effective draws of the slowest square, and in the tuning's
-#   third stage it sets the decoherence length of each of the two chains. So
-#   every percentage is of a chain that ran with a length that its version's
-#   estimator gave.
-# - The second stage. In 0.1.95 it set the scale after its last step. In
-#   0.1.96 it sets the scale before the last fifth of its steps, and those
-#   try the step size at that scale. The step size takes no effective sample
-#   size, so its move is this stage's and not the estimator's.
+#   MCMCDiagnosticTools 0.3.20 on the same one chain (its `ess` with
+#   `kind = :basic` and `split_chains = 1`), with every lag summed
+#   (src/diagnostics.jl). It counts the effective draws of the slowest
+#   square, and in the tuning's third stage it sets the decoherence length of
+#   each of the two chains. So every percentage is of a chain that ran with a
+#   length that its version's estimator gave.
+# - The second stage. In 0.1.95 it set the scale after its last step, divided
+#   the step size by the root mean square of new scale over old, and began
+#   the rule of the step size again. In 0.1.96 it sets the scale before the
+#   last fifth of its steps, carries the step size and the rule's estimates
+#   over to it (`carry`, src/mclmc.jl), and those steps try the size at that
+#   scale. The step size takes no effective sample size, so its move is not
+#   the estimator's. By the two texts it is this stage's: no run has changed
+#   the stage and kept the estimator.
 #
 # A step of a chain draws from the same stream in both runs, and so does the
 # tuning. So the second run is no independent measurement of the first one's
