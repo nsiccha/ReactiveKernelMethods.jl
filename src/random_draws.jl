@@ -124,24 +124,29 @@ const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normal
 # The same vector where the build finds no type for the length-giver as it
 # builds the draw: neither a recorded type nor the lines before the draw give
 # one (`_vector_draws`). These convert when the method runs, to the float type
-# of the length-giver's elements. `zero(eltype(like)) / 1` is a number of that
-# type: `Float32` for `Float32` elements, and `Float64` for `Float64` ones,
-# for integers and for Bools. So a `Float32` vector gets the numbers of the two
-# updates above, and a `Float64` vector and a vector of integers the 64-bit
-# numbers as they are. `oftype.(like, …)` would give a vector of integers its
-# draws as integers, and it sets `like` against a vector of as many numbers,
-# which a matrix does not broadcast with. A number does, and it cannot tell
-# a vector from a matrix: a `Float32` array of any shape gets `Float32`
-# numbers here.
+# of the length-giver's elements. `vec(like) ./ 1` is a vector of that type,
+# as long as the draws: `Float32` for `Float32` elements, and `Float64` for
+# `Float64` ones, for integers and for Bools. So a `Float32` vector gets the
+# numbers of the two updates above, and a `Float64` vector and a vector of
+# integers the 64-bit numbers as they are.
+#   * `oftype.(like, …)` would give a vector of integers its draws as
+#     integers.
+#   * Without `vec`, a matrix would be set against a vector of as many
+#     numbers, and the two do not broadcast to that vector. With it a
+#     `Float32` array of any shape gets `Float32` numbers here.
+#   * A number of the element's type, `zero(eltype(like)) / 1`, would do for
+#     Julia, and the build has no layout for it: `eltype(like)` is no number
+#     (`_layout_start`, source_layout.jl). It has one for `vec` and for a
+#     dotted division.
 @kernel counter_uniforms_like!(rng, like) = begin
     exact = random_uniforms(rng.key, rng.counter, length(like))
-    nearest = oftype.(zero(eltype(like)) / 1, exact)
+    nearest = oftype.(vec(like) ./ 1, exact)
     drawn = ifelse.(nearest .> exact, nearest .* 0.99999994f0, nearest)
     rng.counter += length(like)
     return drawn
 end
 @kernel counter_normals_like!(rng, like) = begin
-    drawn = oftype.(zero(eltype(like)) / 1, random_normals(rng.key, rng.counter, length(like)))
+    drawn = oftype.(vec(like) ./ 1, random_normals(rng.key, rng.counter, length(like)))
     rng.counter += length(like)
     return drawn
 end
