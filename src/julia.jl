@@ -352,6 +352,26 @@ function _julia_check(::_JuliaDataArray{T,N}, value, place) where {T,N}
         " dimensions, got a value of type ", typeof(value))
     nothing
 end
+# A data input by its name, and an example of it without the entries of its arrays: what the refusal of another kind
+# of data says (`_data_fault`).
+struct _JuliaData{L}
+    layout::L
+    name::String
+    example::Any
+end
+_julia_data(name::Symbol, @nospecialize(x)) = _JuliaData(_julia_data_layout(x), String(name), _julia_data_example(x))
+_julia_data_example(@nospecialize(x)) = x
+_julia_data_example(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_data_example, x)
+_julia_data_example(::AbstractArray{T,N}) where {T,N} = Array{T,N}(undef, ntuple(_ -> 0, N))
+function _julia_check(data::_JuliaData, value, place)
+    try
+        _julia_check(data.layout, value, place)
+    catch
+        fault = _data_fault(data.name, data.example, value)
+        isnothing(fault) ? rethrow() : throw(_other_data(fault))
+    end
+    nothing
+end
 
 # The arrays of the declared data inputs, as the driver loaded them. Every
 # copy, field read or record of them holds these same arrays, which the
@@ -1401,7 +1421,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     check = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
     validate = (ws, out, args) -> check(ws, out, args, seen)
-    inputs = Any[n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
+    inputs = Any[n in data ? _julia_data(n, prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
     outputs = Any[_julia_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
         Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate,_BoundJuliaOracle(nothing))
@@ -1453,10 +1473,10 @@ the arrays it is called with are of the prepared types. The workspace keeps
 the function that it was last handed alive, with what that function captures,
 until it is handed another. A call with another function than the last
 allocates once where Julia holds the callable without a box: 16 bytes for a
-closure over one value, 32 for an immutable struct of two numbers, nothing for
-a top-level function or a mutable struct. A caller who alternates between
-targets keeps a handle of `bind_julia_oracle` for each. Two tasks never share
-a workspace.
+closure over one value, 32 for an immutable struct of two numbers
+(`test/julia.jl`), nothing for a top-level function or a mutable struct. A
+caller who alternates between targets keeps a handle of `bind_julia_oracle` for
+each. Two tasks never share a workspace.
 """
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::Union{Nothing,_BoundJuliaOracle,_OwnJuliaOracle},
         inputs::Vararg{Any,N}) where N
@@ -1476,9 +1496,7 @@ end
 # box it and the result at every transition. For the same reason the two carry
 # no `Base.@nospecializeinfer`: it makes the function `Any` also in a caller
 # that is compiled for it, and all it saves is the inference of one line for a
-# new function. A stand-in of 24 December 2026 measured 80 to 112 bytes at
-# every call for a method that carried it and handed the function on, and 0
-# for this text. `test/julia.jl` holds the 0.
+# new function. `test/julia.jl` holds a warm call of this text to 0 bytes.
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, @nospecialize(oracle), inputs::Vararg{Any,N}) where N
     transition!(ws, out, _julia_handle!(ws, oracle); inputs)
 end

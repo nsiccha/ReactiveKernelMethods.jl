@@ -311,6 +311,8 @@ emitted_text(x) = sprint(show, Base.remove_linenums!(deepcopy(x)))
     @test_throws ErrorException RKM._recording_emitter_fallbacks(() -> error("stop"))
     @test isnothing(RKM._EMITTER_FALLBACKS[])
     @test stable(Symbol("##joint#225")) === Symbol("##joint") && stable(:logdensity) === :logdensity
+    # The name of an equation that a method builds a second time, as that of two held states of one text.
+    @test RKM._jax_stem(Symbol("##joint#225#2")) == RKM._jax_stem(Symbol("##joint#225")) == "joint"
     case = metropolis_case(2)
     for emit in (() -> julia_expr(prepared_sampler(case)), () -> jax_source(case.sampler))
         @test emitted_text(first(RKM._recording_emitter_fallbacks(emit))) == emitted_text(emit())
@@ -522,7 +524,7 @@ function warmup_window(workspace, first_round, case)
 end
 # The rounds of a chain that hold draws. The window above ends before the step
 # size is fitted (50 transitions by default), so none of its rounds holds a
-# draw: `record_draw!` and `store_draw!` keep nothing, and `join_blocks!` does
+# draw: `record_draw!` keeps nothing, and `join_blocks!` does
 # not call the kernel of the chain's blocks. Here the same prepared round
 # starts with a `stepsize_adaptation_limit` of 2. The third transition then
 # keeps a draw, and the chain runs until it has its draws, any restart
