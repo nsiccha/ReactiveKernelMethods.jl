@@ -222,7 +222,7 @@ end
 # Each line gives a function `f!` what the line itself makes. The front end gives those parts names of their own: the
 # copy where the line calls a function of `bindings`, and a draw, a choice of the build and a method's value always.
 @traceable width!(ends) = ends[2] - ends[1]
-@kernel into_its_own(x, y, t, A, rng, w) = begin
+@kernel into_its_own(x, y, t, A, rng, w, order) = begin
     doubled_x() = begin
         return 2 .* x
     end
@@ -249,6 +249,30 @@ end
     end
     returned!() = begin
         y = sort!(doubled_x())
+    end
+    # A view of what the line makes: a stream draws vectors, so this is how a line gets a matrix of draws.
+    matrix_of_draws!() = begin
+        A = lmul!(2.0, reshape(randn(rng, length(A)), 3, 3))
+    end
+    viewed!() = begin
+        y = sort!(vec(doubled_x()))
+    end
+    viewed_choice!() = begin
+        y = sort!(vec(isnothing(w) ? copy(x) : copy(w)))
+    end
+    viewed_by_module!() = begin
+        y = sort!(Base.vec(copy(x)))
+    end
+    # `x[order]` is an array of its own, which the line makes before the draw.
+    picked!() = begin
+        y = mul!(x[order], A, randn(rng, length(x)))
+    end
+    # A function that writes into what `sum` gives it.
+    columns!() = begin
+        t = sum(c -> maximum(sort!(c)), eachcol(copy(A)))
+    end
+    drawn_columns!() = begin
+        t = sum(c -> maximum(sort!(c)), eachcol(reshape(randn(rng, length(A)), 3, 3)))
     end
     # `same` and `ends` are functions of `bindings`.
     handed_back!() = begin
@@ -5338,20 +5362,25 @@ end
 @testset "a function `f!` is given what its own line makes" begin
     S = UpdateSyntax
     x, A = [3.0, 1.0, 2.0], [0.0 1.0 0.0; 2.0 0.0 0.0; 0.0 0.0 4.0]
-    normals = [ReactiveKernels.random_normal(Int64(7), Int64(k)) for k in 0:2]
+    nine = [ReactiveKernels.random_normal(Int64(7), Int64(k)) for k in 0:8]
+    normals, order = nine[1:3], [3, 1, 2]
     # `same` hands back its argument, so that only the copy keeps `sort!` from the quantity `x`. A tuple has no `copy`.
     bindings = (; same=v -> v, ends=v -> (minimum(v), maximum(v)), turn! = reverse)
     hints = (; same=x, ends=(0.0, 0.0))
     @testset "$name" for (name, changed) in (
             (:copied!, (; x=sort(x))), (:summed!, (; t=6.0)), (:multiplied!, (; x=A * x)), (:qualified!, (; x=A * x)),
             (:drawn!, (; y=sort(normals))), (:multiplied_draw!, (; y=A * normals)), (:chosen!, (; y=sort(x))),
-            (:returned!, (; y=2 .* sort(x))), (:handed_back!, (; y=sort(x))), (:spread!, (; t=2.0)))
-        inputs = (; x=copy(x), y=zeros(3), t=0.0, A, rng=random_stream(7), w=nothing)
-        expected = values(merge((; x, y=zeros(3), t=0.0), changed))
-        s = compile_state_transition(S.into_its_own, name, inputs; outputs=(:x, :y, :t), bindings, hints)
+            (:returned!, (; y=2 .* sort(x))), (:handed_back!, (; y=sort(x))), (:spread!, (; t=2.0)),
+            (:matrix_of_draws!, (; A=2 .* reshape(nine, 3, 3))), (:viewed!, (; y=2 .* sort(x))),
+            (:viewed_choice!, (; y=sort(x))), (:viewed_by_module!, (; y=sort(x))), (:picked!, (; y=A * normals)),
+            (:columns!, (; t=sum(maximum, eachcol(A)))),
+            (:drawn_columns!, (; t=sum(maximum, eachcol(reshape(nine, 3, 3))))))
+        inputs = (; x=copy(x), y=zeros(3), t=0.0, A=copy(A), rng=random_stream(7), w=nothing, order)
+        expected = values(merge((; x, y=zeros(3), t=0.0, A), changed))
+        s = compile_state_transition(S.into_its_own, name, inputs; outputs=(:x, :y, :t, :A), bindings, hints)
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(prepare_julia(s))), expected)
-        @test inputs.x == x
+        @test inputs.x == x && inputs.A == A
     end
     @testset "an equation of a state: $name" for (name, expected) in ((:smallest!, 1.0), (:last_one!, 2.0))
         inputs = (; x=copy(x), t=0.0)
@@ -5371,9 +5400,10 @@ end
     end
     # What the text names gets no copy: in each of these lines Julia would write into `x`.
     @testset "refused: $line" for line in (:(y = sort!(vec(x))), :(y = append!(x, randn(rng, length(x)))),
-            :(y = mul!(vec(x), A, randn(rng, length(x)))),
-            :(y = sort!(isnothing(w) ? x : copy(w))))
-        @test_throws "writes into" macroexpand(S, :(@kernel writes(x, y, A, rng, w) = begin
+            :(y = mul!(vec(x), A, randn(rng, length(x)))), :(y = mul!(x[1], A, randn(rng, length(x)))),
+            :(y = sort!(isnothing(w) ? x : copy(w))), :(y = sort!(vec(isnothing(w) ? x : copy(w)))),
+            :(t = sum(c -> maximum(sort!(c)), eachcol(A))))
+        @test_throws "writes into" macroexpand(S, :(@kernel writes(x, y, t, A, rng, w) = begin
             go!() = begin
                 $line
             end
@@ -5382,7 +5412,7 @@ end
     # A refusal shows the line without the call that makes the copy.
     said = try
         compile_state_transition(S.into_its_own, :unshaped!,
-            (; x, y=zeros(3), t=0.0, A, rng=random_stream(7), w=nothing); outputs=(:y,), bindings, hints)
+            (; x, y=zeros(3), t=0.0, A, rng=random_stream(7), w=nothing, order); outputs=(:y,), bindings, hints)
         "a method was built"
     catch err
         sprint(showerror, err)

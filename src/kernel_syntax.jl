@@ -152,49 +152,80 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 # takes parts out of a statement and gives them names: this pass a draw, the value of a method, what is read before a
 # step and a choice that the build decides, and `_kr_assign` the calls of a right side. An equation reads such a name
 # as an input, and ReactiveKernels refuses a kernel that writes into one. So `f!` is given `_own_value(name)`: an array
-# in a copy, and any other value as it is, as a tuple, which has no `copy`. No refusal shows the call
-# (`_without_own_values`).
+# in a copy, and any other value as it is, as a tuple, which has no `copy`. The refusals of this package leave the call
+# out (`_without_own_values`). That of ReactiveKernels for a write shows it, beside the names of the parts.
 #
-# A name of the text gets no copy. `sort!(x)` writes into the quantity `x`, and stays refused.
+# A name of the text gets no copy. `sort!(x)` writes into the quantity `x`, and stays refused. Both follow what
+# ReactiveKernels takes for a write into a name (its `src/statement_writes.jl`).
 @traceable _own_value(x) = x
 @traceable _own_value(x::AbstractArray) = copy(x)
 const _OWN_VALUE = GlobalRef(@__MODULE__, :_own_value)
 
-function _is_writing_name(f)
-    name = f isa GlobalRef ? f.name : Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode ? f.args[2].value : f
-    name isa Symbol && name ∉ (:!, :.!) && endswith(String(name), "!")
+# The name of a function that is called by its name, as `f` or `M.f`; or what stands there instead.
+_called_name(f) = f isa GlobalRef ? f.name : Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode ? f.args[2].value : f
+_is_writing_name(f) = (name = _called_name(f); name isa Symbol && name ∉ (:!, :.!) && endswith(String(name), "!"))
+# Does the call with the parts `args`, the function first, write into an argument? `f!(a)` does by Julia's convention,
+# and so does one that is handed such a function, as `map(f!, a)` and `sum(v -> maximum(f!(v)), a)`.
+function _writes_arguments(args)
+    _is_writing_name(first(args)) && return true
+    given = findfirst(a -> !Meta.isexpr(a, (:parameters, :kw)), args[2:end])
+    isnothing(given) && return false
+    f = args[given + 1]
+    _is_writing_name(f) || (Meta.isexpr(f, :->) && _has_write(last(f.args)))
 end
-# `x` with its calls `f!(a, ...)` and `f!.(a, ...)`, where each argument that is one of the names `made`, or is read
-# from one, is a value of its own. Every argument is asked: `map!(f, a, b)` writes into its second.
+_has_write(x) = x isa Expr && ((x.head in (:call, :.) && _is_writing_name(first(x.args))) ||
+    ((x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) &&
+        (startswith(String(x.head), ".") || Meta.isexpr(first(x.args), (:ref, :.)))) || any(_has_write, x.args))
+# `x` with its calls that write into an argument, where each argument that is one of the names `made`, or is read from
+# one, is a value of its own. Every argument is asked: `map!(f, a, b)` writes into its second. An anonymous function and
+# a generator run more than once and hold no such name.
 function _own_writes(x, made)
-    x isa Expr && x.head ∉ (:quote, :inert, :macrocall) || return x
+    x isa Expr && x.head ∉ (:quote, :inert, :macrocall, :->, :generator) || return x
     args = Any[_own_writes(a, made) for a in x.args]
-    if x.head in (:call, :.) && _is_writing_name(first(args))
-        if x.head === :call
-            args = Any[first(args), (_own_argument(a, made) for a in args[2:end])...]
-        elseif Meta.isexpr(last(args), :tuple)
-            args[2] = Expr(:tuple, (_own_argument(a, made) for a in args[2].args)...)
-        end
+    if x.head === :call
+        _writes_arguments(args) && (args = Any[first(args), (_own_argument(a, made) for a in args[2:end])...])
+    elseif x.head === :. && Meta.isexpr(last(args), :tuple)
+        given = last(args).args
+        _writes_arguments(Any[first(args), given...]) &&
+            (args[2] = Expr(:tuple, (_own_argument(a, made) for a in given)...))
     end
     Expr(x.head, args...)
 end
-_own_argument(a, made) = Meta.isexpr(a, Symbol("'"), 1) ? Expr(a.head, _own_argument(only(a.args), made)) :
-    _kr_root(a) in made ? Expr(:call, _OWN_VALUE, a) : a
+# Functions whose value is a view of an argument, or that argument: a write into the one is a write into the other.
+const _VIEWS = (:view, :reshape, :vec, :transpose, :adjoint, :parent, :identity, :selectdim, :eachcol, :eachrow,
+    :eachslice, :PermutedDimsArray, :reinterpret, :Transpose, :Adjoint, :Symmetric, :Hermitian, :Diagonal,
+    :LowerTriangular, :UpperTriangular, :UnitLowerTriangular, :UnitUpperTriangular)
+# Which part of `x` is what `x` is a view of, as the second of `vec(a)`; nothing where `x` is no view.
+function _viewed_place(x)
+    Meta.isexpr(x, Symbol("'"), 1) && return 1
+    Meta.isexpr(x, :call) && _called_name(first(x.args)) in _VIEWS || return nothing
+    # The array follows a type in `reinterpret(T, a)`.
+    find = _called_name(first(x.args)) === :reinterpret ? findlast : findfirst
+    place = find(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
+    isnothing(place) ? nothing : place + 1
+end
+# `a` with `change` made of what it is a view of: `vec(change(x))` for `vec(x)`, and `change(x)` for `x`.
+function _change_viewed(change, a)
+    place = _viewed_place(a)
+    isnothing(place) && return change(a)
+    Expr(a.head, Any[i == place ? _change_viewed(change, part) : part for (i, part) in enumerate(a.args)]...)
+end
+_own_argument(a, made) = _change_viewed(x -> _kr_root(x) in made ? Expr(:call, _OWN_VALUE, x) : x, a)
 # The argument as it was before, for a function of `bindings`, which is called and not written into an equation.
-_given_argument(a) = Meta.isexpr(a, Symbol("'"), 1) ? Expr(a.head, _given_argument(only(a.args))) :
-    Meta.isexpr(a, :call, 2) && first(a.args) == _OWN_VALUE ? last(a.args) : a
+_given_argument(a) = _change_viewed(x -> Meta.isexpr(x, :call, 2) && first(x.args) == _OWN_VALUE ? last(x.args) : x, a)
 _without_own_values(x) = !(x isa Expr) ? x : Meta.isexpr(x, :call, 2) && first(x.args) == _OWN_VALUE ?
     _without_own_values(last(x.args)) : Expr(x.head, Any[_without_own_values(a) for a in x.args]...)
 
 # The rewritten `body` of an update, in which `fresh` are the names that this pass added. A name that holds what the
-# text names, as `x` before the draw in `append!(x, randn(rng, n))`, gets no copy, and the line is refused like
+# text names, as `x` before the draw in `append!(x, randn(rng, length(x)))`, gets no copy, and the line is refused like
 # `append!(x, y)`.
 function _own_arguments(body, fresh)
-    named = Set{Symbol}()
+    named, counting = Set{Symbol}(), Set{Symbol}()
     function look(x)
         x isa Expr || return
-        x.head === :(=) && first(x.args) in fresh && !_is_made(last(x.args), n -> n in fresh && n ∉ named) &&
-            push!(named, first(x.args))
+        x.head === :for && Meta.isexpr(first(x.args), :(=)) && _syntax_names!(counting, first(first(x.args).args))
+        x.head === :(=) && first(x.args) in fresh &&
+            !_is_made(last(x.args), n -> n in fresh && n ∉ named, counting) && push!(named, first(x.args))
         foreach(look, x.args)
     end
     look(body)
@@ -210,28 +241,31 @@ function _own_statements(x, made)
         for (i, a) in enumerate(x.args)]...)
 end
 # Does the statement itself make the value of `x`? It does not where `x` is a name, a field, one entry or a view of
-# what the text names. `made(n)` answers for a name.
-const _VIEWS = (:view, :reshape, :vec, :transpose, :adjoint, :parent, :identity, :selectdim, :eachcol, :eachrow,
-    :eachslice, :PermutedDimsArray, :reinterpret, :Transpose, :Adjoint, :Symmetric, :Hermitian, :Diagonal,
-    :LowerTriangular, :UpperTriangular, :UnitLowerTriangular, :UnitUpperTriangular)
-function _is_made(x, made)
+# what the text names. `made(n)` answers for a name, and `counting` are the names that count a loop.
+function _is_made(x, made, counting)
     x isa Symbol && return made(x)
     x isa Expr || return true
+    place = _viewed_place(x)
+    isnothing(place) || return _is_made(x.args[place], made, counting)
     if x.head in (:if, :elseif)
-        return all(a -> _is_made(a, made), x.args[2:end])
+        return all(a -> _is_made(a, made, counting), x.args[2:end])
     elseif x.head === :block
-        return _is_made(last(x.args), made)
-    elseif x.head === :ref       # `A[:, 1]` and `x[1:2]` are arrays of their own
-        whole(i) = i === :(:) || Meta.isexpr(i, :call) && first(i.args) === :(:)
-        return any(whole, x.args[2:end]) || _is_made(first(x.args), made)
-    elseif x.head === Symbol("'") || (x.head === :. && !Meta.isexpr(last(x.args), :tuple))
-        return _is_made(first(x.args), made)
-    elseif x.head === :call && length(x.args) > 1
-        f = first(x.args)
-        name = Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode ? f.args[2].value : f
-        return name ∉ _VIEWS || _is_made(x.args[name === :reinterpret ? end : 2], made)
+        return _is_made(last(x.args), made, counting)
+    elseif x.head === :ref       # `x[1:2]`, `A[:, 1]` and `x[order]` are arrays of their own
+        return !all(i -> _is_one_index(i, counting), x.args[2:end]) || _is_made(first(x.args), made, counting)
+    elseif x.head === :. && !Meta.isexpr(last(x.args), :tuple)       # `bank[i].p` is a field of one entry
+        return _is_made(_kr_root(x), made, counting)
     end
     true
+end
+# Whether the index `i` takes one entry, as far as its spelling says, by the rule of ReactiveKernels.
+function _is_one_index(i, counting)
+    i isa Symbol && return i in counting || i in (:end, :begin)
+    Meta.isexpr(i, :call) || return i isa Integer
+    name = _called_name(first(i.args))
+    name in (:length, :firstindex, :lastindex) || (name === :size && length(i.args) == 3) ||
+        (name in (:+, :-, :*, :÷, :%, :div, :rem, :mod, :mod1, :min, :max) &&
+            all(a -> _is_one_index(a, counting), i.args[2:end]))
 end
 
 # ---- Expressions ---------------------------------------------------------
