@@ -180,9 +180,12 @@ struct _GivenMethod{S,F}
     routine::F
 end
 # An update among a state's inputs that was given nothing and is `nothing` by
-# default: a call of it does nothing.
+# default: a call of it does nothing. `held` says where it was left out: where
+# another state holds the state, or where the state itself is compiled. A state
+# that hands on what it was given itself hands this on as it is.
 struct _NoUpdate
     name::Symbol
+    held::Bool
 end
 # A name that ends in `!`, as a state's equations give it to a phase point or to
 # another state, with what the module of the text has under it. The input that
@@ -826,8 +829,9 @@ end
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
 _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 _kernel_routine(@nospecialize(f::_GivenMethod)) = f.routine
-_kernel_routine(f::_NoUpdate) = throw(ArgumentError(
-    "the state was given no update `$(f.name)` here, so the call returns no value; give it one where the state is held"))
+_kernel_routine(f::_NoUpdate) = throw(ArgumentError("the state was given no update `$(f.name)` here, so the call returns " *
+    "no value; " * (f.held ? "give it one where the state is held" :
+    "bind one where the state is compiled, as in `bindings=(; $(f.name) = ...)`")))
 
 # What a refusal says for the quantity of the name `name` of the routine `update`, whose names from the lowering
 # are `made` (`_KernelRoutine.made`, `_said_name`).
@@ -1463,7 +1467,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
             _names_update(n) && !isdefined(members, n) && !isdefined(bindings, n) || continue
             isdefined(spec.defaults, n) || throw(ArgumentError(
                 "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`"))
-            members = merge(members, NamedTuple{(n,)}((_NoUpdate(n),)))
+            members = merge(members, NamedTuple{(n,)}((_NoUpdate(n, false),)))
         end
     end
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())

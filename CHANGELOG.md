@@ -567,7 +567,7 @@ What each of the last six of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1328 texts in `src`, `ext` and `test`
+    without it, and for each of the 1333 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1087,7 +1087,12 @@ each with what to write. No default of a keyword changes.
   free update. With `observe! = nothing` in the state's inputs a state that is
   given none calls nothing; without that default the update is required. A
   holder gives none by leaving the input out: `observe! = nothing` where the
-  state is held is refused, and the refusal says so.
+  state is held is refused, and the refusal says so. A call that takes a value
+  from an update has none to take there, and is refused in words that say
+  where to give one: "the state was given no update `measure!` here, so the
+  call returns no value; bind one where the state is compiled, as in
+  `bindings=(; measure! = ...)`", and for a state that another state holds,
+  "give it one where the state is held".
   Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
   comparison, and that spelling is refused with the way to write it. A state
   that is compiled alone takes the update from `bindings`. The samplers of
@@ -1642,8 +1647,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1413 texts under `@kernel` in this repository, with
-1779 methods of states and 233 free updates. Outside the tests these are
+Julia's parser finds 1418 texts under `@kernel` in this repository, with
+1783 methods of states and 234 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names

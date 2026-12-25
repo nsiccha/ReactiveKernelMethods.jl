@@ -1169,7 +1169,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
                 "$name has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
             _given_update(s, given)
         elseif isdefined(state.defaults, n)
-            _NoUpdate(n)
+            _NoUpdate(n, true)
         else
             throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
         end
