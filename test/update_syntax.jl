@@ -4415,10 +4415,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:grown!, "grow!", "(:mu, :n, :extra)", (1.0, (; mu=1.0, n=3))),
             # What a function returned in the call itself, which nobody else holds. `clear!` is refused by the rule for an
             # argument that was told as a value and that nothing reads, in that rule's words. `widen!` reads its `r` and
-            # is built.
+            # is built. No refusal is wanted there, so no fields are named: nothing of a caller's is lost.
             (:fewer_of_result!, "clear!", "(:mu,)", "`clear!` assigns `r`, the name of one of its arguments, in " *
                 "`r = (; mu = 0.0)`, and nothing else in it reads `r` after that"),
-            (:more_of_result!, "widen!", "(:mu, :n, :extra)", (7.0, (; mu=1.0, n=3))))
+            (:more_of_result!, "widen!", nothing, (7.0, (; mu=1.0, n=3))))
         wanted = "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
             "named tuple with the fields (:mu, :n)"
         built = try
@@ -4429,7 +4429,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         if comes isa String
             @test built isa String && occursin(comes, built)
         else
-            @test_broken built isa String && occursin(wanted, built)
+            fields === nothing || @test_broken built isa String && occursin(wanted, built)
             @test !(built isa String) && isapprox_values(values(run!(built)), comes)
             @test !(built isa String) && isapprox_values(values(transition!(prepare_julia(built))), comes)
         end
