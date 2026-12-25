@@ -232,8 +232,12 @@ end
     # `station_terms`. `anchor` is the mean of the global factor, where the
     # baseline of the coupling update is taken. The baseline is the station
     # term alone, without what a field adds: also with learned field centering
-    # it is the term without the mapped values of fields.
-    batch_terms(; g, anchor, batch, epsilon, eta, target, packed, readers, sweeps, frame) = begin
+    # it is the term without the mapped values of fields. Only the coupling's
+    # step reads the baseline, and that step does nothing unless
+    # `coupling_rate` is positive: an iteration at rate zero takes no baseline,
+    # and the record holds zeros. BRM holds the rate at zero while a fit
+    # explores with `coupling_warmup`.
+    batch_terms(; g, anchor, batch, epsilon, eta, coupling_rate, target, packed, readers, sweeps, frame) = begin
         B, d, D = length(batch.index), size(stations.mean, 1), length(g)
         if bucket.structured
             pairs = 1
@@ -268,7 +272,7 @@ end
                 rows = bucket.rows[:, i]
                 zeta[:, k] = coupling_noise(epsilon, bucket.columns[:, i], eta)
                 around[rows] = coupled_mean(around[rows], coupling.loading[:, :, i], zeta[:, k])
-                if bucket.baseline
+                if bucket.baseline && coupling_rate > 0
                     baseline[:, k] = station_baseline(target, anchor, stations.mean[:, i], i, logits[:, k]).baseline
                 end
             end
@@ -656,8 +660,8 @@ end
 
         # The terms of the stations. A slot belongs to one group, so the sums
         # over the groups put each station's terms at its slot, in batch order.
-        visited = map((group, target, batch) -> batch_terms(group; g, anchor=factor.mean, batch, epsilon, eta, target,
-            packed, readers, sweeps, frame), groups, targets, batches)
+        visited = map((group, target, batch) -> batch_terms(group; g, anchor=factor.mean, batch, epsilon, eta,
+            coupling_rate=rates.coupling_rate, target, packed, readers, sweeps, frame), groups, targets, batches)
         value, slope = zeros(B), zeros(D, B)
         for (group, bucket, target, batch, terms) in zip(groups, buckets, targets, batches, visited)
             # A dense station on an orthogonal design can re-optimize a copy of
