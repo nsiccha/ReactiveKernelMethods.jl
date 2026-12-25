@@ -5190,6 +5190,29 @@ end
 end
 # The same where an input of the state has nothing to do with the value but its name: `stats` of `hand_on!` is what a
 # function returned, and so is `result`, which is what the build calls the value that `summed` returns.
+@traceable spread_of(x) = (; mu=2 * x, n=x, var=x * x)
+@kernel hands_on_wider(result, x, out) = begin
+    summed(u) = begin
+        return spread_of(u)
+    end
+    reset!(r) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu
+    end
+    reset_all!(r) = begin
+        r = (; mu=0.0, n=1.0, var=out)
+        out = r.mu
+    end
+    go!() = begin
+        made = summed(x)
+        reset!(made)
+    end
+    all!() = begin
+        made = summed(x)
+        reset_all!(made)
+        out += made.n
+    end
+end
 @kernel reset_whole!(t, r) = begin
     r = (; mu=0.0, n=1.0)
     t.out = r.mu
@@ -7445,9 +7468,21 @@ end))
             (S.hands_on_result, :go!, (; result=2.0), "`r = ...` in `reset!` gives a named tuple with the fields " *
                 "(:mu, :n) to `r`, an argument that was told `made`"),
             (S.hands_on_other, :go!, (; other=2.0), "`r = ...` in `reset!` gives a named tuple with the fields " *
-                "(:mu, :n) to `r`, an argument that was told `made`"))
+                "(:mu, :n) to `r`, an argument that was told `made`"),
+            # The example is a named tuple itself: the caller's value has `var` too, which would be gone without a word.
+            (S.hands_on_wider, :go!, (; result=(; mu=2.0, n=3.0)), "`r = ...` in `reset!` gives a named tuple with the " *
+                "fields (:mu, :n) to `r`, an argument that was told `made`"),
+            (S.hands_on_wider, :all!, (; result=(; mu=2.0, n=3.0)), "`r = ...` in `reset_all!` gives a named tuple with " *
+                "the fields (:mu, :n, :var) to `r`, an argument that was told `made`"))
         @test_throws "$whose. The build does not know that the value there is a named tuple with these fields" compile_state_transition(
             state, update, (; input..., x=1.0, out=0.0); outputs=(:out,))
+    end
+    # What the words advise is built, whatever the input holds.
+    @testset "with `hints` for the caller's value the example of the input is not asked" begin
+        s = compile_state_transition(S.hands_on_wider, :all!, (; result=(; mu=2.0, n=3.0), x=1.0, out=0.0); outputs=(:out,),
+            hints=(; made=(; mu=0.0, n=0.0, var=0.0)))
+        @test values(run!(s)) == (1.0,)
+        @test values(transition!(prepare_julia(s))) == (1.0,)
     end
     # With `hints` the update of the state writes the caller's value. The free update is then refused in the words that
     # it has for a named tuple, which advise the same.

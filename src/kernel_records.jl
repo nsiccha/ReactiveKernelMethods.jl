@@ -440,11 +440,14 @@ end
 # named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
 # what a held state was given or keeps, or a field that is written with a dot. Any other name comes to stand for another
 # record (`_kernel_store!`). For the name of an argument that the call gave, that would leave the caller's value as it is
-# without a word, so there a record of other fields is refused.
+# without a word, so there a record of other fields is refused. Such an argument is not known by the example of an input
+# that has only the name in common with the caller's value: a field that the value has and the example has not would be
+# gone without a word. The line is then refused as for any value of unknown fields (`_check_told_unknown`).
 Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
     ctx = s.source
     value isa NamedTuple && dest !== :self || return dest
-    T = _whole_type(ctx, dest)
+    told = target isa _Name && _told_name(s, target.name)
+    T = _whole_type(ctx, dest; spare=!told)
     isnothing(T) && return dest
     shared(n) = haskey(s.arguments, n) ? !_own_name(s, n) : isdefined(s.groups, n)
     # What the call itself made, which a free update holds as one value under a name of its own, takes the same fields
@@ -460,7 +463,7 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
         fixed = _fixed_apart(record, value)
         isempty(fixed) && return record
     end
-    target isa _Name && _told_name(s, target.name) && dest ∉ ctx.entries || return dest
+    told && dest ∉ ctx.entries || return dest
     throw(ArgumentError(_other_record_said(s, target.name, true, fieldnames(T), value, fixed, nothing)))
 end
 # The fields in which the records `a` and `b` differ in what the build fixed (`_differs_built`).
@@ -700,7 +703,7 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     ctx = s.source
     caller = get(ctx.build.frame.callers, name, nothing)
     isnothing(caller) && return
-    isnothing(_whole_type(ctx, caller)) && _unknown_value(ctx, caller) || return
+    isnothing(_whole_type(ctx, caller; spare=false)) && _unknown_value(ctx, caller) || return
     update = _kernel_update(s)
     said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
@@ -747,9 +750,11 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     line = "`$said = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
     # Whether the fields of the value itself are asked, and not only those of a named tuple inside it.
     whole = true
+    # An argument that was told is not known by the example of an input that has its value's name (`_kernel_taking`).
+    spare = !(target isa _Name && _told_name(s, target.name))
     if target isa _Name
         name = target.name
-        if _told_name(s, name) || _given_name(s, name)
+        if !spare || _given_name(s, name)
             whole = false
         elseif haskey(s.arguments, name) || _own_name(s, name)
             return
@@ -765,7 +770,7 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
         # advice below would lead to them.
         _fixes_given(dest, value) && return
     elseif dest isa Symbol && dest !== :self
-        if isnothing(_whole_type(ctx, dest))
+        if isnothing(_whole_type(ctx, dest; spare))
             # A name is asked where it would come to stand for the new one (`_check_held_value`). A field that holds what
             # the build knows to be no named tuple keeps its older answer: the words of `_kernel_store!` are true of it.
             (target isa _Name || !_unknown_value(ctx, dest)) && return
@@ -774,7 +779,7 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     else
         return
     end
-    found = _fields_apart(ctx, dest, value)
+    found = _fields_apart(ctx, dest, value; spare)
     isnothing(found) && return
     path, has, given = found
     whole || !isempty(path) || return
