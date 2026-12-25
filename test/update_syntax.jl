@@ -3214,6 +3214,13 @@ end
         rescale!(m)
         out = sum(diag(F.L))
     end
+    # A copy of the whole of `m` after the write. Nothing reads the factor from the copy: without the copy this is
+    # `by_other_field!`, which is built.
+    copied!() = begin
+        rescale!(m)
+        snap = m
+        out = 1.0 + F.info
+    end
 end
 # An update that gives the name of an argument a named tuple with other fields than the one it was told. No method of
 # this state hands `stats` to an update by its name, writes a field of it or assigns it a named tuple, so the build
@@ -4380,9 +4387,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
     # `out`, `size_of` or `F` would be that of the factor before the write. So it was for `by_property!` up to 0.1.95.
+    # `copied!` reads nothing from its copy of the whole state: the copy counts as a read of the whole.
     @testset "a value that is no named tuple is not read whole after a write: $update, $outputs" for (update, outputs) in (
             (:rescaled!, (:out,)), (:in_rounds!, (:out,)), (:by_field!, (:out, :size_of)), (:read_before!, (:F,)),
-            (:by_property!, (:out,)))
+            (:by_property!, (:out,)), (:copied!, (:out,)))
         @test_throws "only a named tuple is made of its fields again" factor(update; outputs)
     end
     # Up to 0.1.95 `replaced!` gave `out` the kernel's own result, and `one_of_whole!` that of 1.0 and the kernel's slope.

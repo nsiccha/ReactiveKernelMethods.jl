@@ -934,17 +934,19 @@ this file. An entry that breaks something a dependant relies on says
 
   `settle!(stats)` gives `stats` the new `mu`. The same for `p = q`, for
   `copy!(p, q)` and for a stream.
-  - **Up to 0.1.95** it did so where the build held `stats` as a record.
-    Where it held `stats` as one value, the update changed a copy: `out` was
-    the same, and `stats` came back as it was. Nothing said which.
+  - **What to look for:** a text that reads `stats` after the call and
+    counts on it being as it was. The manual of 0.1.95 said of every
+    argument that such an assignment "changes the update's copy of what it
+    was told, and not the caller's value". A text that relied on that for a
+    named tuple or a stream has to change.
   - An update that a method without `!` calls does the same: `restart!(r)`
     there changes the caller's stream.
   - A free update is not hit. A name that it assigns is its own, and the
     caller's named tuple stays as it was; told a record in the call, it is
     refused, as before, in the words that it "would name another record".
   - **What to change:** where the caller's value is to stay, give the new one
-    a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number or
-    an array is handed over in a copy, as before.
+    a name of its own, as in `moved = (; p..., mu=p.mu + 1.0)`. A number is
+    handed over in a copy, as before. An array is handed over in a copy.
 - **Breaking: such an assignment has to have the fields of the named tuple
   that was told, where the build holds the caller's as one value.**
   `r = (; mu=0.0)` in an update that was told one with `mu` and `n` is
@@ -1009,11 +1011,11 @@ this file. An entry that breaks something a dependant relies on says
   method that reads the whole only before the write, and one that reads the
   fields alone.
   - A copy of a whole state after such a write counts as a read of the whole,
-    also where nothing reads the value from the copy. Up to 0.1.95 that was
-    built, and was right there. The copy would hold the value of before the
-    write, and the build cannot tell a later read of one of its fields. Copy
-    what is needed by its name, as in `x = m.x`, or give the new value a name
-    of its own. No `@kernel` text of this repository has such a copy.
+    also where nothing reads the value from the copy: a text with such a copy
+    is refused, and has to change. The copy would hold the value of before
+    the write, and the build cannot tell a later read of one of its fields.
+    Copy what is needed by its name, as in `x = m.x`, or give the new value a
+    name of its own. No `@kernel` text of this repository has such a copy.
 - **Breaking: a result of a kernel is not read after its named tuple took a
   whole value.** With `r = f(x)` in the state's equations, for a function `f`
   of `bindings` that names its results, `r = spare` in an update and a read

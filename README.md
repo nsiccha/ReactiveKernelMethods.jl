@@ -198,13 +198,21 @@ and a method's name says what the method does:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
   and its line.
-- An assignment to the name of an argument changes the update's own copy of
-  what it was told, and not the caller's value. An update that assigns the
-  name and then neither reads it for anything else nor returns it is refused
-  when the method is built, and so is `x[i] = v` or `copy!(x, v)` where the
-  call gives `x` as a plain value. To change the caller's value, return the
-  new one (`x = add!(x, y)`), or hand the update the state and write through
-  a dot (`s.x = ...`, `s.x[i] = ...`).
+- Where the call gives a plain value, a number or an array, an assignment to
+  the name of the argument changes the update's own copy of what it was told,
+  and not the caller's value. An update that assigns the name and then
+  neither reads it for anything else nor returns it is refused when the
+  method is built, and so is `x[i] = v` or `copy!(x, v)` where the call gives
+  `x` as a plain value. To change the caller's value, return the new one
+  (`x = add!(x, y)`), or hand the update the state and write through a dot
+  (`s.x = ...`, `s.x[i] = ...`).
+- A named tuple or a random stream that is handed whole to an update of a
+  state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
+  `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
+  field, and a random stream moves with each draw. Where the caller's value
+  is to stay, give the new one a name of its own, as in
+  `moved = (; r..., counter=0)`. A name that a free update assigns is its
+  own.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
