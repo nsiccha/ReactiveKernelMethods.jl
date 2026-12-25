@@ -3862,6 +3862,20 @@ const ARGUMENT_TEXTS = (;
         go!() = begin
             total = orders(transpose(x))
         end
+    end)),
+    # A call of a kernel in an arm of a choice, with a splat and with a keyword. The line before starts the name: the
+    # build has no shape for a choice.
+    splat_in_arm=argument_text(:(@kernel splat_in_arm(x, y, flag, other) = begin
+        go!() = begin
+            total = zero(other)
+            total = flag ? weighs((transpose(x), y)...) : other
+        end
+    end)),
+    keyword_in_arm=argument_text(:(@kernel keyword_in_arm(x, flag) = begin
+        go!() = begin
+            total = zero(x)
+            total = flag ? times_sum(v=x) : x
+        end
     end)))
 # A keyword and a splat among the arguments, each with a name and with an expression. ReactiveKernels gives no
 # argument of such a call a recipe, and this package refuses the call where the text is defined, in words that name
@@ -5352,6 +5366,30 @@ end
     unordered, said = built(:unordered, (; x))
     @test isnothing(unordered) && occursin("cannot infer sampler layout for total: the build knows no shape for the " *
         "result of `total = orders(transpose(x))`", said)
+
+    # A call of a kernel in an arm of a choice is no call that ReactiveKernels takes out of its statement, so neither
+    # package refuses it where the text is defined: the two texts are among those that are defined, above. What follows
+    # is read from the two packages and from Julia, and no run has shown it yet. It is for the interpreter alone.
+    #   - The kernel is called when the arm is taken. With a splat it gets the entries of the tuple and gives what
+    #     plain Julia gives, here x'y. Where the arm is not taken the statement has the other value.
+    #   - With a keyword the call finds no method of the kernel, which takes its arguments by position, and the run
+    #     stops there in Julia's words for it. Where the arm is not taken the method runs.
+    @test transpose(x) * y == 6.5
+    for (flag, expected) in ((true, 6.5), (false, 0.25))
+        in_arm, why_in_arm = built(:splat_in_arm, (; x, y, flag, other=0.25))
+        @test why_in_arm == ""
+        isnothing(in_arm) || @test only(values(run!(in_arm))) == expected
+    end
+    left_alone, why_left_alone = built(:keyword_in_arm, (; x, flag=false))
+    @test why_left_alone == ""
+    isnothing(left_alone) || @test only(values(run!(left_alone))) == x
+    taken, why_taken = built(:keyword_in_arm, (; x, flag=true))
+    @test why_taken == ""
+    if !isnothing(taken)
+        ran, stopped = attempt(() -> run!(taken))
+        @test isnothing(ran)
+        @test occursin("MethodError", stopped) && occursin("unsupported keyword argument \"v\"", stopped)
+    end
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
