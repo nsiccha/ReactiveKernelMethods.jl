@@ -54,6 +54,10 @@ this file. An entry that breaks something a dependant relies on says
     The difference is that of Julia 1.10: a later `quantile` (Statistics
     1.11.5) takes the position in one rounding, which gives the whole
     number; that was read and not run.
+    The emitted JAX and C++ programs mark that draw too. A compiled JAX
+    program takes the product of the quantile's position and the subtraction
+    of its whole number in one step, so `linear_quantile` takes the rest of
+    a position as zero where the position is a whole number.
   - What to change: a number that an ESS of this package is compared with,
     if it was chosen for the earlier rule. Vehtari, Gelman, Simpson,
     Carpenter and Bürkner (2021) recommend an ESS above 400 for four chains,
