@@ -3939,6 +3939,33 @@ const REFUSED_ARGUMENT_TEXTS = (;
             total = flag ? times_sum(v=x) : x
         end
     end)),
+    # The same arm under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes
+    # such a choice apart before the build reads the text, into an `if` with an assignment in each arm, so the call is
+    # refused there too. In the last the choice stands inside a larger right side, and the syntax pass names it first.
+    keyword_in_absent_arm=argument_text(:(@kernel keyword_in_absent_arm(x, other) = begin
+        go!() = begin
+            total = zero(x)
+            total = isnothing(other) ? x : times_sum(v=x)
+        end
+    end)),
+    keyword_in_typed_arm=argument_text(:(@kernel keyword_in_typed_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = x isa AbstractVector ? times_sum(v=x) : x
+        end
+    end)),
+    keyword_in_sized_arm=argument_text(:(@kernel keyword_in_sized_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = length(x) > 2 ? times_sum(v=x) : x
+        end
+    end)),
+    keyword_in_named_arm=argument_text(:(@kernel keyword_in_named_arm(x, y, other) = begin
+        go!() = begin
+            total = zero(x)
+            total = y .+ (isnothing(other) ? times_sum(v=x) : x)
+        end
+    end)),
     # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
     keyword_in_keyword=argument_text(:(@kernel keyword_in_keyword(x, y) = begin
         go!() = begin
@@ -5334,9 +5361,19 @@ end
             "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
         keyword_in_known_arm=(arm_line("times_sum(v = x)", "flag ? times_sum(v = x) : x", "`times_sum` with the keyword `v = x`"),
             "\nWrite the value by position, as in `times_sum(x)`."),
+        # The syntax pass made each of these arms an assignment before the build read it, and handed over nothing of
+        # the author's statement: the words have the arm's assignment, and in the last the name the pass gave the choice.
+        keyword_in_absent_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_typed_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_sized_arm=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
+            "\nWrite the value by position, as in `times_sum(x)`."),
+        keyword_in_named_arm=("`choice = times_sum(v = x)` calls the kernel `times_sum` with the keyword `v = x`, and a " *
+            "kernel takes its arguments by position\n", "\nWrite the value by position, as in `times_sum(x)`."),
         keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
-                "`weighs` with the keyword `r = transpose(times_sum(v = x))`"),
-            "\nWrite the value by position, as in `weighs(transpose(times_sum(x)), y)`."),
+                "`weighs` with the keywords `r = transpose(times_sum(v = x)), y = y`"),
+            "\nWrite the values by position, as in `weighs(transpose(times_sum(x)), y)`."),
         keyword_of_a_view=(by_position("(times_sum(; want = :whole))(x)", "`times_sum` with the keyword `; want = :whole`"),
             "\n`want` names no input of `times_sum`. Outside a text, `have` and `want` ask ReactiveKernels for a kernel " *
             "that takes other inputs or gives other results than `times_sum`; a text calls a kernel with the inputs and " *
@@ -5351,8 +5388,8 @@ end
         @test occursin(advice, said)
         @test !occursin("graph ports", said)
     end
-    # In an arm the words name no assignment that the build made of the arm, and where a keyword names no input or
-    # the kernel has a keyword of its own they say nothing to write.
+    # In an arm that the build took for a statement the words name no assignment that it made of the arm, and where a
+    # keyword names no input or the kernel has a keyword of its own they say nothing to write.
     @test !occursin("`total = times_sum(v = x)`", REFUSED_ARGUMENT_TEXTS.keyword_in_known_arm)
     @test !occursin("`total = weighs((transpose(x), y)...)`", REFUSED_ARGUMENT_TEXTS.splat_in_known_arm)
     for name in (:keyword_of_no_input, :keyword_of_a_view, :keyword_of_its_own)
@@ -5379,6 +5416,15 @@ end
     @test words(:(weighs(; have=(:r,))), [:r, :y], Symbol[], true) == "`have` names no input of `weighs`. Outside a " *
         "text, `have` and `want` ask ReactiveKernels for a kernel that takes other inputs or gives other results than " *
         "`weighs`; a text calls a kernel with the inputs and the result of its definition."
+    # Every keyword of the call is said, with a `;` between them or without one.
+    kinds(call) = first(split(ReactiveKernelMethods._kr_unplaced_said(call, [:r, :y], Symbol[], true, :(total = $call),
+        nothing, K), '\n'))
+    @test kinds(:(weighs(r=x, y=y))) == "`total = weighs(r = x, y = y)` calls the kernel `weighs` with the keywords " *
+        "`r = x, y = y`, and a kernel takes its arguments by position"
+    @test kinds(:(weighs(r=x; y=y))) == "`total = weighs(r = x; y = y)` calls the kernel `weighs` with the keywords " *
+        "`r = x; y = y`, and a kernel takes its arguments by position"
+    @test kinds(:(weighs(x, y=y))) == "`total = weighs(x, y = y)` calls the kernel `weighs` with the keyword `y = y`, " *
+        "and a kernel takes its arguments by position"
     # Where the text does not say which value an input of the inner call takes, no call is given, and none where a
     # call with a keyword is left in an arm.
     @test words(:(weighs(r=times_sum(both...), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
@@ -5402,7 +5448,7 @@ end
     end
     # The call that the words give holds no call that is refused in its turn.
     calls_given = [match(r"as in `([^`]*)`", REFUSED_ARGUMENT_TEXTS[name]) for name in keys(REFUSED_ARGUMENT_TEXTS)]
-    @test count(!isnothing, calls_given) == 8
+    @test count(!isnothing, calls_given) == 12
     for call in calls_given
         isnothing(call) || @test isnothing(unplaced(Meta.parse(only(call.captures))))
     end
@@ -5415,6 +5461,13 @@ end
     @test said_as(:(a = (c ? d : e) ? 1 : 2)) == "a = (c ? d : e) ? 1 : 2"
     @test said_as(:(a = -(c ? 1 : 2))) == "a = -(c ? 1 : 2)"
     @test said_as(:(y = 2 * nowhere(x))) == "y = 2 * nowhere(x)"
+    # Where Julia prints a call in parentheses of its own, the choice has that one pair.
+    @test said_as(:(y = (c ? a : b)')) == "y = (c ? a : b)'"
+    @test said_as(:(y = (c ? a : b)[1] + (c ? a : b).field)) == "y = (c ? a : b)[1] + (c ? a : b).field"
+    @test said_as(:(y = (c ? f : g)(x))) == "y = (c ? f : g)(x)"
+    # The words have a statement as Julia prints it, which is not always as it is written: a number before a name is
+    # printed without the `*`.
+    @test said_as(:(y = (fast ? x : 2 * x) + nowhere(x))) == "y = (fast ? x : 2x) + nowhere(x)"
     built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
     x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]
     # By position the kernel with a keyword of its own is refused too, in the words of ReactiveKernels, where the text

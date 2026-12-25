@@ -232,14 +232,22 @@ this file. An entry that breaks something a dependant relies on says
     a function of the statement, nor a kernel that is defined below the
     text. A kernel without methods is a text of ReactiveKernels and keeps
     its words.
-- **Corrected words: a refusal names the statement as it is written where
-  the build took an arm of `c ? a : b` for an assignment of its own.** For
-  `y = fast ? nowhere(x) : x` with `fast` in `constants`, the refusal of the
-  undefined `nowhere` named `y = nowhere(x)`, an assignment that the text
-  does not have. It now names the arm `nowhere(x)` of
+- **Corrected words: a refusal names the author's statement where the
+  build took an arm of `c ? a : b` on a name for an assignment of its
+  own.** For `y = fast ? nowhere(x) : x` with `fast` in `constants`, the
+  refusal of the undefined `nowhere` named `y = nowhere(x)`, an assignment
+  that the text does not have. It now names the arm `nowhere(x)` of
   `y = fast ? nowhere(x) : x`, and so does the refusal of a keyword or a
-  splat in an arm. A choice in a statement is said as it is written,
-  `c ? a : b`; it was printed as an `if`, its lines joined into one.
+  splat in an arm. A choice in a statement is said `c ? a : b`; it was
+  printed as an `if`, its lines joined into one.
+  - **For which conditions:** a name, `!` of one, a comparison of names,
+    integers and quoted names, and `&&` or `||` with one of these on a
+    side. On `isnothing(x)`, `x isa T` and a size compared with an integer
+    a refusal still names the arm's assignment, as `y = nowhere(x)`, and
+    for a choice inside a larger right side under a name that the build
+    gave the choice, as `choice = nowhere(x)`.
+  - **The words have a statement as Julia prints it,** which is not
+    always as it is written: `2 * x` is printed `2x`.
 
 ## 0.1.96
 
