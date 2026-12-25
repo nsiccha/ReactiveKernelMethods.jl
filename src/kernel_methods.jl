@@ -645,11 +645,17 @@ Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_Kerne
     else
         isdefined(f.defaults, name) && !isnothing(_named_default(s, f, formals, name, true)) || return
     end
-    whose = given ? "that was told a named tuple or a stream" : "whose default names a named tuple or a stream"
-    stays = given ? "the caller's value" : "the value that the default names"
+    # A state that another state holds is a record too, and is called what it is.
+    held = given && formals[name] isa NamedTuple && !isnothing(_kernel_held(s, formals[name]))
+    whose = held ? "that was told a state that another state holds" :
+        given ? "that was told a named tuple or a stream" : "whose default names a named tuple or a stream"
+    stays = held ? "the caller's state" : given ? "the caller's value" : "the value that the default names"
+    # `copy!` first: for `to = from` it is what the text means, and it writes the caller's in a free update
+    # (`_kernel_expand`).
     throw(ArgumentError("`$name = ...` in `$(f.name)` gives another value to `$name`, an argument $whose. A free update " *
-        "has every name that it assigns to itself, so $stays would stay as it is. Assign the fields that change, as in " *
-        "`$name.field = value`, or give the new value a name of its own, as in `mine = (; $name..., field=value)`"))
+        "has every name that it assigns to itself, so $stays would stay as it is. Write `copy!($name, ...)` to give it " *
+        "the fields of another value, assign the fields that change, as in `$name.field = value`, or give the new " *
+        "value a name of its own, as in `mine = (; $name..., field=value)`"))
 end
 # Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
 Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))

@@ -20,8 +20,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1086 texts under `@kernel` in this repository, with
-1221 methods of states and 201 free updates. Outside the tests these are
+Julia's parser finds 1088 texts under `@kernel` in this repository, with
+1222 methods of states and 202 free updates. Outside the tests these are
 274 texts with 165 methods and 52 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes, and none under
@@ -121,17 +121,23 @@ The points, each with the point of 0.1.96 that it answers:
   stream, as in `start_anew!(z; r=z.rng)` with `r = (; r..., counter=0)`.
   - What 0.1.95 and 0.1.96 gave, told a record in the call: the refusal,
     in other words, "`to = ...` in name_another! would name another record
-    and leave the caller's as it is". The source of 0.1.95 has that line.
+    and leave the caller's as it is; write `copy!(to, ...)` to overwrite
+    its fields". The source of 0.1.95 has that line. A state that another
+    state holds is such a record; the words call it a state now.
   - What they gave, told a named tuple that the build holds as one value:
     the name was the update's own, with a copy of the caller's to start
     from, and the caller's stayed as it was. The source of both versions
     has it so; no test of either held such a text that reads the name
-    after the assignment.
+    after the assignment. A text that does not read the name after it, as
+    `name_another!` itself, was refused in 0.1.96 by the rule for an
+    argument that is assigned and not read after that; this is by reading
+    the source.
   - What 0.1.96 gave where the default names the stream: the text was
     built, the draw after the assignment took its number from the new
     stream, and the state's stream stayed where it was.
-  - What to change: assign the fields that change, as in `r.counter = 0`,
-    or give the new value a name of its own, as in
+  - What to change: write `copy!(to, from)` where the caller's is to take
+    the fields of another value, assign the fields that change, as in
+    `r.counter = 0`, or give the new value a name of its own, as in
     `mine = (; r..., counter=0)`. A free update that assigns the name of an
     argument which holds a number, a `Bool` or an array is as it was.
   - Not decided: whether a free update should write the caller's with such

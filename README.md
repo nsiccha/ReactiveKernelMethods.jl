@@ -215,7 +215,8 @@ and a method's name says what the method does:
   new one a name of its own, as in `moved = (; r..., counter=0)`. A free
   update has every name that it assigns to itself, so there an assignment
   to the name of an argument that holds a named tuple or a random stream is
-  refused: assign the fields, or give the new value a name of its own.
+  refused: write `copy!(r, q)`, assign the fields, or give the new value a
+  name of its own.
 
 A method is built for the example it is given. Where its text asks
 `isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
