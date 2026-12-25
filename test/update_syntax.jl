@@ -3288,14 +3288,14 @@ end
     end
     # Told a named tuple that the call itself made: one that is written in the call, and a copy. Nobody else holds it.
     more_of_literal!() = begin
-        widen!((; mu=5.0, n=3))
+        widen!((; mu=5.0, n=3.0))
     end
     more_of_copy!() = begin
         widen!(copy(stats))
     end
     # The same literal under a name of the text is the caller's.
     more_of_named!() = begin
-        named = (; mu=5.0, n=3)
+        named = (; mu=5.0, n=3.0)
         widen!(named)
     end
     fewer_of_copy!() = begin
@@ -3364,17 +3364,17 @@ end
     # Told a named tuple that the call itself made and of which the build knows the fields: one that is written in the
     # call, and a copy. `more_of_named!` has the same literal under a name of the text, which makes it the caller's.
     more_of_literal!() = begin
-        widen!((; mu=5.0, n=3))
+        widen!((; mu=5.0, n=3.0))
     end
     more_of_copy!() = begin
         widen!(copy(stats))
     end
     more_of_named!() = begin
-        named = (; mu=5.0, n=3)
+        named = (; mu=5.0, n=3.0)
         widen!(named)
     end
     fewer_of_literal!() = begin
-        clear!((; mu=5.0, n=3))
+        clear!((; mu=5.0, n=3.0))
     end
     widen_if!(r) = begin
         if out > 0.0
@@ -3383,7 +3383,7 @@ end
         out = r.mu
     end
     more_if_of_literal!() = begin
-        widen_if!((; mu=5.0, n=3))
+        widen_if!((; mu=5.0, n=3.0))
     end
     same!() = begin
         best = stats
@@ -4820,11 +4820,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(transition!(prepare_julia(s))), (7.0, (; mu=1.0, n=3)))
     end
     # The same for a named tuple that the call itself made and of which the build knows the fields: one that is written
-    # in the call, `widen!((; mu=5.0, n=3))`, and a copy, `widen!(copy(stats))`. The name of the argument comes to stand
+    # in the call, `widen!((; mu=5.0, n=3.0))`, and a copy, `widen!(copy(stats))`. The name of the argument comes to stand
     # for a named tuple of the update's own, as plain Julia has it, and `stats` stays as it is: `out` is 5 + 1 + 1 for
     # the literal and 1 + 1 + 1 for the copy. By reading its source, 0.1.96 refuses the literal in the words of an
     # argument that was told a caller's named tuple, and the copy where the build knows its fields. A literal is a
-    # record in both states. The copy is one in `clears_mean`, and one value in `clears_copy`.
+    # record in both states. The copy is one in `clears_mean`, and one value in `clears_copy`. The literal is
+    # written without an integer: these tests are not about a field that is fixed when the method is built.
     made_copy(update) = owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     @testset "an update takes other fields for a named tuple that the call made: $update, $held" for (held, build) in
             (("as a record", clears), ("where a copy is one value", made_copy)),
