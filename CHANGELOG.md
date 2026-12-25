@@ -40,13 +40,19 @@ or a draw.
   a quantity there, stops the build where a step follows it,** as in
   `(y -> y * n)(2.0) + tick!()` or `steps[n](2.0) + tick!()`. The build knows
   no shape for such a call, and names it. By its source, 0.1.96 takes the
-  module's value of `n`. What to change: make it a function of the module
-  that takes `n` as an argument. No text of the package has the form.
-- **What is left:** where a method is built from several states, a quantity
-  of another state that has the name of a function and is handed on by its
-  name alone, as in `total_with(position, move!())`, is still read after the
-  step if the text itself neither declares nor assigns it. Name it in the
-  header of the state.
+  module's value of `n`. No text of the package has the form. What to
+  change: write the function's text in its place, as `x = 2.0 * n + tick!()`,
+  or call a function of the module that takes `n` as an argument, as
+  `x = scaled_by(2.0, n) + tick!()` with `scaled_by(y, n) = y * n`.
+- **Breaking: a quantity of another state that the module of the text also
+  defines is refused where the build would read it after a step that changes
+  it.** It is so where a method is built from several states, and a text
+  hands such a quantity on by its name alone, as in
+  `total_with(position, move!())`, or reads it in an anonymous function,
+  and itself neither declares nor assigns it. Read in the source of 0.1.96,
+  and not run: it computes with the value after the step, without a word.
+  What to change: `before = position` in a statement before it, and then
+  `total_with(before, move!())`. No text of the package has the form.
 
 How this is known: the part of 0.1.95 and of 0.1.96 that orders the
 statements was run alone, on these texts. No method of either version was

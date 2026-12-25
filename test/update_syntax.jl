@@ -4557,6 +4557,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         unread = (:(sum(y -> 2y, 1:3)), :((y -> y * NAMED_FACTOR)(2.0)), :(offsets(NAMED_FACTOR)(2.0)), :(sum(abs2, (1.0, 2.0))))
         @test all(x -> held(x; fields=(:n,)), read)
         @test !any(x -> held(x; fields=(:n,)), unread)
+        # What is left where it stands and has a name of the module is asked about where the method is built.
+        asked(x; fields=()) = Any[last(a.args) for a in lowered(:(z.x = combined($x, step!())); fields) if a.head === :kr_unheld]
+        @test asked(:position) == [(:position,)] && isempty(asked(:position; fields=(:position,)))
+        @test asked(:(sum(y -> y * NAMED_FACTOR, 1:3))) == [(:NAMED_FACTOR,)] && isempty(asked(:(sum(position))))
     end
     # What takes a named tuple whole is given the caller's own quantity, unless the method writes a field of it. Then it
     # is given one that is made of the fields.

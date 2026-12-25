@@ -2217,6 +2217,15 @@ function _kr_block(x, env, line, caller, derived)
         names, statements = x.args
         code = _kr_block(statements,env,line,caller,derived)
         return isempty(names) ? code : Expr(:block,_kr_call(:_kernel_early!,env,QuoteNode(names)),code)
+    elseif x.head === :kr_unheld
+        # What the steps can write is collected as for the update that makes them.
+        steps, names = x.args
+        writes = gensym(:writes)
+        return :(let $writes = Set{Symbol}()
+            $(_kr_effects(steps,env,writes,caller))
+            $(_kr_call(:_kernel_unheld,env,writes,QuoteNode(names)))
+            $(_kr_block(steps,env,line,caller,derived))
+        end)
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)
@@ -2304,6 +2313,8 @@ function _kr_effects(x, env, writes, caller)
         return _kr_effects(last(x.args),env,writes,caller)
     elseif x.head === :kr_while
         return Expr(:block,_kr_effects(first(x.args),env,writes,caller),_kr_effects(last(x.args),env,writes,caller))
+    elseif x.head === :kr_unheld
+        return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :kr_call
         targets, call = x.args
         return Expr(:block,_kr_effects(call,env,writes,caller),

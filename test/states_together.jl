@@ -5,6 +5,7 @@ module TestStatesTogether
 # value in closed form and runs on the interpreter and as compiled Julia.
 using Test, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
 
 # A running mean, written once.
 @kernel tally(amount, seen) = begin
@@ -50,6 +51,43 @@ end
             entry = kept[n + 1 - i]
             weighed += entry / i
         end
+    end
+end
+# `position`, `count` and `rows` are quantities of the first state, and each has the name of something that the module of
+# the second has: `position` and `count` are functions of Base, and `rows` is a number here. The second state's texts
+# read them and do not say that they are quantities.
+const rows = 100.0
+@traceable total_with(v, c) = sum(v) + c
+@kernel moved(position, count, rows) = begin
+    move!() = begin
+        position = position .+ 1
+        rows += 1
+        return 1.0
+    end
+    tick!() = begin
+        count += 1
+        return 1.0
+    end
+end
+@kernel totalled(x) = begin
+    by_name!() = begin
+        x = total_with(position, move!())
+    end
+    other_step!() = begin
+        x = total_with(position, tick!())
+    end
+    in_expression!() = begin
+        x = sum(position) + move!()
+    end
+    by_function!() = begin
+        x = sum(y -> y * rows, 1:3) + move!()
+    end
+    named_before!() = begin
+        before = position
+        x = total_with(before, move!())
+    end
+    in_arm!(whole=false) = begin
+        x = whole ? total_with(position, move!()) : 7.0
     end
 end
 # A second method named as one of `tally`.
@@ -218,6 +256,27 @@ end
     alone = compile_state_transition(tally, :add!, inputs; outputs=(:mean, :seen))
     as_tuple = compile_state_transition((tally,), :add!, inputs; outputs=(:mean, :seen))
     @test both(alone) == both(as_tuple) == ((4.0, 2), (4.0, 2))
+end
+
+@testset "another state's quantity with a function's name, before a step" begin
+    inputs = (; position=[1.0, 2.0], count=1.0, rows=2.0, x=0.0)
+    built(update) = compile_state_transition((moved, totalled), update, inputs; outputs=(:x, :position))
+    # Julia reads each before the step: 3 + 1, where the step leaves `position` alone, in an expression, and by a name of
+    # its own.
+    for (update, expected) in (:other_step! => (4.0, [1.0, 2.0]), :in_expression! => (4.0, [2.0, 3.0]),
+            :named_before! => (4.0, [2.0, 3.0]))
+        for result in both(built(update))
+            @test result == expected
+        end
+    end
+    # Read after the step, the first would be 6 for 4 and the second 19 for 13.
+    for (update, name) in (:by_name! => "position", :by_function! => "rows")
+        text = something(refused(() -> built(update)), "")
+        @test occursin("`$name` is read before a later step of the same statement", text)
+        @test occursin("`before = $name`", text)
+    end
+    # The arm that is not built asks nothing.
+    @test both(built(:in_arm!)) == ((7.0, [1.0, 2.0]), (7.0, [1.0, 2.0]))
 end
 
 @testset "what a tuple of states refuses" begin

@@ -568,6 +568,23 @@ Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple))
     union!(s.source.build.frame.early, _julia_names(names))
     nothing
 end
+# Julia reads `names` before a later step of the same statement, and the module of the text defines each of them. The text
+# does not say that one is a quantity, so the syntax pass left it where it stands and the equation reads it after the
+# step (`_hold!`). `writes` are the quantities that the step can write. A name that is a quantity here, as one of another
+# state of the build is, and that changes with them is refused.
+Base.@nospecializeinfer function _kernel_unheld(s, writes::Set{Symbol}, @nospecialize(names::Tuple))
+    whole = _wholes(s.source)
+    for name in _julia_names(names)
+        slots = Set{Symbol}()
+        _kernel_write!(slots, _kernel_ref(s, name))
+        any(slot -> _kernel_affected(s.source, slot, writes, whole), slots) || continue
+        throw(ArgumentError("`$name` is read before a later step of the same statement, and that step can change it. " *
+            "`$name` is a quantity of this method, and the module of the text defines the name too. The text does not say " *
+            "which of the two it reads, so the build would compute with the value after the step. Give the value a name in " *
+            "a statement before it, as in `before = $name`"))
+    end
+    nothing
+end
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that
 # update, until the update assigns it (`_kernel_target`).
