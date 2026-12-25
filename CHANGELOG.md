@@ -504,8 +504,11 @@ What each of the last nine of the same list meets is counted in its section.
   no one value"): `r, c = f(x)`, `a, r = p + 1, s`, and `r = f(x)` of a
   function that does not name its results, where the state holds `r` with the
   fields `x` and `y`. A kernel with the results `x` and `y` still gives them
-  to `r` by their names. What is said here of 0.1.96 is read in its source;
-  no build of such a line has run.
+  to `r` by their names. What the three lines did in 0.1.96 is read in its
+  source, except for `r = f(x)`, which has a run in that section.
+  - **In a method that copies a named tuple, or has a loop that can end
+    early, the build stopped,** with a `BoundsError` that names no line. The
+    points below are of the other methods.
   - **`r, c = f(x)` could give wrong values without a word.** Where `f`, a
     function of Julia, returns three numbers, `r.x`, `r.y` and `c` took them
     in a row. In Julia `r` is the first number and `c` the second. So did
@@ -513,7 +516,7 @@ What each of the last nine of the same list meets is counted in its section.
   - `r = f(x)`, where `f` returns a named tuple, stopped in Julia when the
     update ran, in any order of the fields. Generated C++ took the fields by
     their order.
-  - `a, r = p + 1, s` stopped: the line has two values for three places.
+  - `a, r = p + 1, s` stopped too: the line has two values for three places.
   - What to write: `made = f(x)`, and then `r = (; x=made.x, y=made.y)`, or
     a line for each field, as `r.x = made.x`.
   - **Met:** no text outside the tests, and none of the 74 of PreWarmupHMC.
