@@ -900,7 +900,7 @@ function _common_part(@nospecialize(T), @nospecialize(U))
     T <: Tuple && U <: Tuple && fieldcount(T) > 0 && fieldcount(U) > 0 ? x -> Expr(:ref, x, 1) : nothing
 end
 # A part of the text in the words of a refusal. Julia prints `c ? a : b` as an `if` of five lines, and `a -> 2a` with a
-# `begin` around its body.
+# `begin` around its body. A draw stands in the text as the call of an update that is named by its form (`_DRAW_METHODS`).
 function _text_said(@nospecialize(x))
     choices = Pair{String,String}[]
     function named(y)
@@ -911,6 +911,7 @@ function _text_said(@nospecialize(x))
         end
         y isa Expr || return y
         y = Expr(y.head, Any[named(a) for a in y.args]...)
+        y.head === :call && first(y.args) in values(_DRAW_METHODS) && return _draw_said(y)
         Meta.isexpr(y, :->, 2) && return Expr(:->, y.args[1], _strip_block(y.args[2]))
         Meta.isexpr(y, :if, 3) && !any(a -> Meta.isexpr(a, :block), y.args) || return y
         push!(choices, "choice_$(length(choices) + 1)_of_the_text" => "($(y.args[1]) ? $(y.args[2]) : $(y.args[3]))")
@@ -921,6 +922,11 @@ function _text_said(@nospecialize(x))
         said = replace(said, name => choice)
     end
     said
+end
+# The draw `x` as its author wrote it: its form with the generator, the vector or the count of the call.
+function _draw_said(x::Expr)
+    given(y) = y === :rng ? x.args[2] : y in (:x, :n) ? x.args[3] : y isa Expr ? Expr(y.head, Any[given(a) for a in y.args]...) : y
+    given(Meta.parse(String(first(x.args))))
 end
 
 # `a === b` where one of the two names stands for a record of several quantities. That is no value of an equation, so
@@ -1477,6 +1483,44 @@ Base.@nospecializeinfer function _kernel_keeps(s, @nospecialize(value))
     value isa Symbol || return _holds_record(value) || value isa Union{_Built,_KernelWhole}
     value === :self || !_declared(s.source, value) || !isnothing(_whole_type(s.source, value))
 end
+
+"""
+Ask whether what `name` stands for, `value`, is what Julia hands on where the name stands before `step`, the
+call of an update or a draw.
+
+`writes` are the quantities that the step can write. `held` says that the syntax pass holds the value of the name in a
+name of its own, made before the step. `read` says that the pass has read the text of the step: it gives the name
+another value on some path, and writes into the old one at most where that is a record.
+
+- **Read:** a number or an array that is held is the value from before, which is Julia's. The hold of a record is a copy,
+  and what the step or the call writes into the record would be lost or would come too late. It is refused.
+- **Not read:** the step can write into the value, which Julia's call sees, or give the name another one, which it does
+  not. A held number is the value from before in both cases. Anything else is refused if the step can change it.
+"""
+Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(value), held::Bool,
+        read::Bool, step::String)
+    # No step changes what the build fixed. One that assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
+    (value isa _Built || value isa Symbol && _constant_value(s, value) !== _not_built) && return nothing
+    of_run = value isa Symbol && !_kernel_keeps(s, value)       # a number or an array of the run, which a hold copies
+    words = "`$name` is read before the later step `$step` of the same statement, which "
+    if read
+        held && of_run && return nothing
+        throw(ArgumentError(words * "gives the name another value, and `$name` holds a named tuple, a stream or a state here; " *
+            _say_which(name)))
+    end
+    slots = Set{Symbol}()
+    _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
+    whole = _wholes(s.source)
+    any(slot -> _kernel_affected(s.source, slot, writes, whole), slots) || return nothing
+    words *= "can write into it or give the name another value; " * _say_which(name)
+    held && of_run || throw(ArgumentError(words))
+    # Whether it is a number is known with the layouts.
+    _layout_rule!(_BesideRule(words), s.source, (), (value::Symbol,))
+end
+struct _BesideRule <: Function
+    words::String
+end
+(r::_BesideRule)(examples) = only(examples) isa Number ? () : throw(ArgumentError(r.words))
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that
 # update, until the update assigns it (`_kernel_target`).

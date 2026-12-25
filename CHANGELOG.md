@@ -178,10 +178,55 @@ this file. An entry that breaks something a dependant relies on says
     built, and is refused there.
   - No text of the package or of PreWarmupHMC has the form, by Julia's
     parser.
-- **What the name before the step is.** A number or an array is copied before
-  the step. A stream, a named tuple that the state holds, a state and a
-  function are handed on as themselves, as Julia hands on the same object: in
-  `update!(rng, randn(rng))` the update gets the stream after the draw.
+- **What the call gets for such a name is what Julia's call gets,** at every
+  place where Julia reads the name before the step: in the call of a Julia
+  function and of an update, in a named tuple and in a `return`. Julia hands
+  on what the name held there. A later step that writes into that array or
+  record is seen through it, and one that gives the name another value is
+  not. The steps are read from the texts of the state's methods.
+  - The steps write into it and do not give the name another value: the call
+    gets it with what they wrote. In `x = total(w, poke!())`, where `poke!`
+    does `w[1] = 5.0`, the total has the 5. 0.1.96 gave the total of before
+    the step. In `update!(rng, randn(rng))` the update gets the stream after
+    the draw, as before.
+  - They give the name another value and do not write into the old one: the
+    call gets the value of before, a number, an array or a named tuple. In
+    `x = total(w, renew!())`, where `renew!` does `w = 0 .* w`, it is the
+    total of the old `w`. What a step does after it gave the name another
+    value is done to the new one.
+  - A step that the state has no text of, such as an update defined outside
+    it: the name is held as before the step, and the build asks what the
+    update can write. Where that cannot change what the name holds, the call
+    is built, and so it is for a number, which is the value of before in any
+    case.
+- **Breaking: where no value of the name is Julia's, the text is refused.**
+  Give the value a name in a statement before the call, as in `before = w`,
+  or write the step in a statement before it.
+  - Where it is defined, if the steps of one statement can write into the
+    array or the record and also give the name another value, on one path or
+    on two: `total(w, poke!(), renew!())`, or one step with `w[1] = 5.0` in
+    one arm of an `if` and `w = 0 .* w` in the other. Julia's call has the
+    old array with the write in it, which no name of the state holds any
+    more.
+  - Where the method is built, if an update that writes into a record is
+    given its name before a step that gives the name another value under a
+    condition: `put!(m, renew_if!())`. The write is the caller's on one path
+    and on the other it is not.
+  - Where the method is built, if one step is given the record and assigns
+    its argument, and a later one gives the name another value, as in
+    `f(m, reset!(m), renew!())`.
+  - Where the method is built, if a step that the state has no text of can
+    change the array or the record: `total(m.w, poke!(m))` with a `poke!`
+    that is defined outside the state and writes `m.w[1]`. That is so too
+    for `update!(m, poke!(m))`, although the step only writes into the
+    record there: the build knows that `m.w` is written, and not how.
+- **Breaking: a named tuple before a step that gives its name another value**
+  is the one of before the step also in the call of an update. In 0.1.96 the
+  update got the new one. Read in the source of 0.1.96, and not run.
+- No update of this package has one of these texts, and none of PreWarmupHMC:
+  the pass that reads the updates makes the same statements of each of them
+  with this rule and without it, and refuses none by it. The tests of this
+  entry have the texts.
 - **Breaking: a method that changes the state, or a draw, in a chained
   comparison is refused** where the text is read, as in `a < step!() < b`.
   The refusal says to write the comparisons with `&&`. Julia gives the
@@ -216,8 +261,8 @@ this file. An entry that breaks something a dependant relies on says
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
     function or a generator in the expression binds itself.
   - The last line of an update is such a statement too, also with a block or
-    `.=` after the `&&`, as in `flag && (w .= 2.0)`. Up to now such a line was
-    read as the value of the update.
+    `.=` after the `&&`, as in `flag && (w .= 2.0)`. Up to 0.1.96 such a line
+    was read as the value of the update.
   - A kernel without methods is as before: there such a name is the
     expression's own.
   - No update and no equation of a state of this package that is built has

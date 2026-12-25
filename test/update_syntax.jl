@@ -1305,27 +1305,318 @@ end
     comma_after_step!()
     (x, y, m.n)
 end
-# An array that a later step writes in place. Julia hands the function the array itself, so it sees the new entry.
+# A name before a step that writes into what the name holds, or that gives the name another value. Julia hands the call
+# what the name held where it stands: a write into that array or record is seen through it, and another value of the name
+# is not. The methods stand once, for the state and for Julia. `poke!` writes, `renew!` gives another value, and both
+# return 1.
 @traceable total_with(v, c) = sum(v) + c
-const IN_PLACE = quote
+@traceable total_three(v, a, b) = sum(v) + a + b
+@traceable total_scaled(v, c; by) = by * (sum(v) + c)
+const BESIDE_ARRAY = quote
     poke!() = begin
         w[1] = 5.0
         return 1.0
     end
+    renew!() = begin
+        w = 0 .* w
+        return 1.0
+    end
+    renew_then_poke!() = begin
+        w = 0 .* w
+        w[1] = 5.0
+        return 1.0
+    end
+    renew_then_call!() = begin
+        w = 0 .* w
+        c = poke!()
+        return c
+    end
+    renew_if!() = begin
+        if flag
+            w = 0 .* w
+        end
+        return 1.0
+    end
+    read_total!(v, c) = begin
+        x = sum(v) + c
+    end
+    with_poke!() = begin
+        return w, poke!()
+    end
+    with_renew!() = begin
+        return w, renew!()
+    end
     in_place!() = begin
         x = total_with(w, poke!())
     end
+    anew!() = begin
+        x = total_with(w, renew!())
+    end
+    anew_then_in_place!() = begin
+        x = total_with(w, renew_then_poke!())
+    end
+    anew_then_called!() = begin
+        x = total_with(w, renew_then_call!())
+    end
+    anew_if!() = begin
+        x = total_with(w, renew_if!())
+    end
+    two_steps!() = begin
+        x = total_with(w, renew!() + poke!())
+    end
+    two_arguments!() = begin
+        x = total_three(w, renew!(), poke!())
+    end
+    # What is computed from the array is computed where it stands.
+    summed!() = begin
+        x = total_with(sum(w), poke!())
+    end
+    copied!() = begin
+        x = total_with(copy(w), poke!())
+    end
+    entry!() = begin
+        x = total_with(w[1], poke!())
+    end
+    dotted!() = begin
+        x = total_with(w .+ 1, poke!())
+    end
+    # With a keyword in the call, a name before the `;` is read when the call is made.
+    keyword_in_place!() = begin
+        x = total_scaled(w, poke!(); by=1.0)
+    end
+    keyword_anew!() = begin
+        x = total_scaled(w, renew!(); by=1.0)
+    end
+    # The places that keep a name as a name: an argument of an update, a named tuple and a `return` of several values.
+    handed_in_place!() = read_total!(w, poke!())
+    handed_anew!() = read_total!(w, renew!())
+    literal_in_place!() = begin
+        r = (; a=w, b=poke!())
+        x = sum(r.a) + r.b
+    end
+    literal_anew!() = begin
+        r = (; a=w, b=renew!())
+        x = sum(r.a) + r.b
+    end
+    returned_in_place!() = begin
+        v, c = with_poke!()
+        x = sum(v) + c
+    end
+    returned_anew!() = begin
+        v, c = with_renew!()
+        x = sum(v) + c
+    end
 end
-@eval @kernel beside_in_place(w, x) = begin
-    $(IN_PLACE.args...)
+@eval @kernel beside_array(w, x, flag) = begin
+    $(BESIDE_ARRAY.args...)
 end
-@eval function julia_in_place(w, x)
-    $(IN_PLACE.args...)
-    in_place!()
-    (x,)
+@eval function julia_beside_array(update, w, x, flag)
+    $(BESIDE_ARRAY.args...)
+    (; in_place!, anew!, anew_then_in_place!, anew_then_called!, anew_if!, two_steps!, two_arguments!, summed!, copied!,
+        entry!, dotted!, keyword_in_place!, keyword_anew!, handed_in_place!, handed_anew!, literal_in_place!,
+        literal_anew!, returned_in_place!, returned_anew!)[update]()
+    (x, w)
+end
+# A tuple of names holds what each of its names held. A state of its own, so that a refusal costs these two alone.
+@traceable total_first(t, c) = sum(t[1]) + t[2] + c
+const BESIDE_GROUP = quote
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 1.0
+    end
+    in_place!() = begin
+        x = total_first((w, n), poke!())
+    end
+    anew!() = begin
+        x = total_first((w, n), renew!())
+    end
+end
+@eval @kernel beside_group(w, n, x) = begin
+    $(BESIDE_GROUP.args...)
+end
+@eval function julia_beside_group(update, w, n, x)
+    $(BESIDE_GROUP.args...)
+    (; in_place!, anew!)[update]()
+    (x, w)
+end
+# A number: every update has its own, so what a method does to the argument that it was given reaches no caller.
+const BESIDE_NUMBER = quote
+    renew!() = begin
+        n = 7.0
+        return 1.0
+    end
+    renew_if!() = begin
+        if flag
+            n = 7.0
+        end
+        return 1.0
+    end
+    bump!(v) = begin
+        v = v + 10
+        return v
+    end
+    add!(v, c) = begin
+        v = v + c
+        x = v
+    end
+    anew_if!() = begin
+        x = total_with(n, renew_if!())
+    end
+    handed_anew_if!() = add!(n, renew_if!())
+    own!() = begin
+        x = total_three(n, bump!(n), renew!())
+    end
+end
+@eval @kernel beside_number(n, x, flag) = begin
+    $(BESIDE_NUMBER.args...)
+end
+@eval function julia_beside_number(update, n, x, flag)
+    $(BESIDE_NUMBER.args...)
+    (; anew_if!, handed_anew_if!, own!)[update]()
+    (x, n)
+end
+# A record and its fields. `made(n, w, v)` is the text of a new record: a named tuple in a kernel text, and an object with
+# these fields on the Julia side, where a method writes the fields of `m`.
+mutable struct BesideFields
+    n::Float64
+    w::Vector{Float64}
+    v::Vector{Float64}
+end
+beside_fields(made) = quote
+    poke_w_renew_v!() = begin
+        m.w[1] = 5.0
+        m.v = 0 .* m.v
+        return 1.0
+    end
+    poke_v!() = begin
+        m.v[1] = 5.0
+        return 1.0
+    end
+    renew_w!() = begin
+        m.w = 0 .* m.w
+        return 1.0
+    end
+    write_n!() = begin
+        m.n = 5.0
+        return 1.0
+    end
+    renew_m!() = begin
+        m = $(made(5.0, :(0 .* m.w), :(m.v)))
+        return 1.0
+    end
+    renew_m_if!() = begin
+        if flag
+            m = $(made(5.0, :(0 .* m.w), :(m.v)))
+        end
+        return 1.0
+    end
+    read_fields!(p, c) = begin
+        x = sum(p.w) + p.n + c
+    end
+    put_field!(p, c) = begin
+        x = p.n + c
+        p.n = 20.0
+    end
+    field_in_place!() = begin
+        x = total_with(m.w, poke_w_renew_v!())
+    end
+    field_anew!() = begin
+        x = total_with(m.w, renew_w!())
+    end
+    other_field!() = begin
+        x = total_with(m.w, poke_v!())
+    end
+    above_anew!() = begin
+        x = total_with(m.w, renew_m!())
+    end
+    field_assigned!() = read_fields!(m, renew_w!())
+    in_place!() = read_fields!(m, write_n!())
+    anew!() = read_fields!(m, renew_m!())
+    anew_if!() = read_fields!(m, renew_m_if!())
+    in_place_and_put!() = put_field!(m, write_n!())
+    anew_and_put!() = put_field!(m, renew_m!())
+end
+@eval @kernel beside_field(m, x, flag) = begin
+    $(beside_fields((n, w, v) -> :((; n=$n, w=$w, v=$v))).args...)
+end
+@eval function julia_beside_fields(update, m, x, flag)
+    $(beside_fields((n, w, v) -> :(BesideFields($n, $w, $v))).args...)
+    (; field_in_place!, field_anew!, other_field!, above_anew!, field_assigned!, in_place!, anew!, anew_if!,
+        in_place_and_put!, anew_and_put!)[update]()
+    (x, m.n, m.w)
+end
+# A step whose text the state does not have: an update that is defined outside it. The build knows what the update can
+# write, and refuses the call where that can change what the name holds.
+const GIVEN_STEPS = (:(count_given!(p) = begin
+    p.n += 1
+    return 1.0
+end), :(poke_given!(p) = begin
+    p.w[1] = 5.0
+    return 1.0
+end))
+for step in GIVEN_STEPS
+    @eval @kernel $step
+end
+const BESIDE_GIVEN = quote
+    read_fields!(p, c) = begin
+        x = sum(p.w) + p.n + c
+    end
+    array!() = begin
+        x = total_with(m.w, count_given!(m))
+    end
+    number!() = begin
+        x = total_with(m.n, count_given!(m))
+    end
+    record!() = read_fields!(m, count_given!(q))
+end
+@eval @kernel beside_given(m, q, x) = begin
+    $(BESIDE_GIVEN.args...)
+end
+@eval function julia_beside_given(update, m, q, x)
+    $(GIVEN_STEPS...)
+    $(BESIDE_GIVEN.args...)
+    (; array!, number!, record!)[update]()
+    (x, m.n, q.n)
+end
+# What is refused where the method is built.
+@kernel beside_refused(m, q, x, flag) = begin
+    renew_m!() = begin
+        m = (; n=5.0, w=0 .* m.w, v=m.v)
+        return 1.0
+    end
+    renew_m_if!() = begin
+        if flag
+            m = (; n=5.0, w=0 .* m.w, v=m.v)
+        end
+        return 1.0
+    end
+    reset!(p) = begin
+        p = (; n=0.0, w=0 .* p.w, v=p.v)
+        return 1.0
+    end
+    read_fields!(p, c) = begin
+        x = sum(p.w) + p.n + c
+    end
+    put_field!(p, c) = begin
+        x = p.n + c
+        p.n = 20.0
+    end
+    take_two!(p, a, b) = begin
+        x = p.n + a + b
+    end
+    anew_if_and_put!() = put_field!(m, renew_m_if!())
+    own!() = take_two!(m, reset!(m), renew_m!())
+    given_array!() = begin
+        x = total_with(m.w, poke_given!(m))
+    end
+    given_record!() = read_fields!(m, count_given!(m))
 end
 # A record before a later step, handed to an update that reads it and then writes it. Julia hands on the object itself:
-# the update sees what the step wrote, and its write is the caller's. The held name stands for the record, and is no copy.
+# the update sees what the step wrote, and its write is the caller's.
 const BESIDE_RECORD = quote
     tick!() = begin
         m.n += 1
@@ -5296,20 +5587,121 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test (out.x, out.y) == (2.0, 21.0)
         end
     end
-    @testset "an array that a later step writes in place" begin
-        # Julia hands `total_with` the array itself, which has the new entry: 5 + 2 + 1. By reading, the build holds a
-        # copy from before the step and gives 1 + 2 + 1, as 0.1.96 does. Broken until the build tells an assignment of a
-        # name from a write into it: the lines turn red by themselves once the value is Julia's. Not run when this was
-        # written.
-        @test S.julia_in_place([1.0, 2.0], 0.0) == (8.0,)
-        s = owned(S.beside_in_place, :in_place!, (; w=[1.0, 2.0], x=0.0), (:x,))
-        @test_broken only(values(run!(s))) == 8.0
-        @test_broken only(values(transition!(prepare_julia(s)))) == 8.0
+    # A name before a step that writes into what it holds, or that gives the name another value. The values are those of
+    # the same text in plain Julia, 1.10.12 to 1.14.0-beta2: `x`, and what the state holds after the call. 0.1.96 gave
+    # `in_place!` 4, the total from before the step.
+    built(expected, s) = for out in (run!(s), transition!(prepare_julia(s)))
+        @test isapprox_values(values(out), expected)
+    end
+    old, poked, zeroed = [1.0, 2.0], [5.0, 2.0], [0.0, 0.0]
+    @testset "beside_array_$(chop(string(update)))_$flag" for (update, x, w) in ((:in_place!, 8.0, poked), (:anew!, 4.0, zeroed),
+            (:anew_then_in_place!, 4.0, [5.0, 0.0]), (:anew_then_called!, 4.0, [5.0, 0.0]), (:anew_if!, 4.0, nothing),
+            (:two_steps!, 5.0, [5.0, 0.0]), (:two_arguments!, 5.0, [5.0, 0.0]), (:summed!, 4.0, poked), (:copied!, 4.0, poked),
+            (:entry!, 2.0, poked), (:dotted!, 6.0, poked), (:keyword_in_place!, 8.0, poked), (:keyword_anew!, 1.0, zeroed),
+            (:handed_in_place!, 8.0, poked), (:handed_anew!, 4.0, zeroed), (:literal_in_place!, 8.0, poked),
+            (:literal_anew!, 4.0, zeroed), (:returned_in_place!, 8.0, poked), (:returned_anew!, 4.0, zeroed)),
+            flag in (isnothing(w) ? (true, false) : (true,))
+        expected = (x, something(w, flag ? zeroed : old))
+        @test S.julia_beside_array(update, copy(old), 0.0, flag) == expected
+        built(expected, owned(S.beside_array, update, (; w=old, x=0.0, flag), (:x, :w)))
+    end
+    @testset "beside_group_$(chop(string(update)))" for (update, expected) in ((:in_place!, (11.0, poked)), (:anew!, (7.0, zeroed)))
+        @test S.julia_beside_group(update, copy(old), 3.0, 0.0) == expected
+        built(expected, owned(S.beside_group, update, (; w=old, n=3.0, x=0.0), (:x, :w)))
+    end
+    @testset "beside_number_$(chop(string(update)))_$flag" for (update, x) in ((:anew_if!, 4.0), (:handed_anew_if!, 4.0), (:own!, 17.0)),
+            flag in (true, false)
+        expected = (x, flag || update === :own! ? 7.0 : 3.0)
+        @test S.julia_beside_number(update, 3.0, 0.0, flag) == expected
+        built(expected, owned(S.beside_number, update, (; n=3.0, x=0.0, flag), (:x, :n)))
+    end
+    fields = (; n=1.0, w=old, v=[7.0])
+    object() = S.BesideFields(1.0, copy(old), [7.0])
+    @testset "beside_field_$(chop(string(update)))_$flag" for (update, x, n, w) in ((:field_in_place!, 8.0, 1.0, poked),
+            (:field_anew!, 4.0, 1.0, zeroed), (:other_field!, 4.0, 1.0, old), (:above_anew!, 4.0, 5.0, zeroed),
+            (:field_assigned!, 2.0, 1.0, zeroed), (:in_place!, 9.0, 5.0, old), (:anew!, 5.0, 5.0, zeroed),
+            (:anew_if!, 5.0, nothing, nothing), (:in_place_and_put!, 6.0, 20.0, old), (:anew_and_put!, 2.0, 5.0, zeroed)),
+            flag in (isnothing(n) ? (true, false) : (true,))
+        expected = (x, something(n, flag ? 5.0 : 1.0), something(w, flag ? zeroed : old))
+        @test S.julia_beside_fields(update, object(), 0.0, flag) == expected
+        s = owned(S.beside_field, update, (; m=fields, x=0.0, flag), (:x, :m))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.m.n, out.m.w) == expected
+        end
+    end
+    @testset "beside_given_$(chop(string(update)))" for (update, expected) in ((:array!, (4.0, 2.0, 1.0)),
+            (:number!, (2.0, 2.0, 1.0)), (:record!, (5.0, 1.0, 2.0)))
+        @test S.julia_beside_given(update, object(), object(), 0.0) == expected
+        s = owned(S.beside_given, update, (; m=fields, q=fields, x=0.0), (:x, :m, :q))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.m.n, out.q.n) == expected
+        end
+    end
+    # Where the build knows that the call would not get what Julia hands it, the method is refused. A record that a step
+    # gives another value on some path, before an update that writes into it. A record that one step writes through its
+    # own argument, and another gives a new value. And two steps from outside the state that write what the name holds.
+    advice(name) = "say which of the two the call takes: give the value a name in a statement before the call, as in " *
+        "`before = $name`, or write the step in a statement before the call"
+    beside(name, step, what) = "`$name` is read before the later step `$step(...)` of the same statement, which $what; " * advice(name)
+    @testset "beside_refused_$(chop(string(update)))" for (update, words) in (
+            (:anew_if_and_put!, beside("m", "renew_m_if!", "gives the name another value, and `m` holds a named tuple, a stream or a state here")),
+            (:own!, beside("m", "reset!", "gives the name another value, and `m` holds a named tuple, a stream or a state here")),
+            (:given_array!, beside("m.w", "poke_given!", "can write into it or give the name another value")),
+            (:given_record!, beside("m", "count_given!", "can write into it or give the name another value")))
+        @test_throws words owned(S.beside_refused, update, (; m=fields, q=fields, x=0.0, flag=true), (:x, :m))
+    end
+    # Where the steps of one statement can write into the array and also give the name another one, no value of the name
+    # is Julia's: the call would need the old array with the write in it. The text is refused where it is defined.
+    @testset "a write beside a new value of the name is refused: $shown" for (call, shown) in (
+            (:(x = total_with(w, poke_then_renew!())), "total_with(w, poke_then_renew!())"),
+            (:(x = total_with(w, either!())), "total_with(w, either!())"),
+            (:(x = total_with(w, call_then_renew!())), "total_with(w, call_then_renew!())"),
+            (:(x = total_three(w, poke!(), renew!())), "total_three(w, poke!(), renew!())"),
+            (:(x = total_three(w, either!(), randn(rng))), "total_three(w, either!(), randn(rng))"),
+            (:(read_total!(w, either!())), "read_total!(w, either!())"),
+            (:(r = (; a=w, b=either!())), "(; a = w, b = either!())"),
+            (:(return w, either!()), "return (w, either!())"))
+        text = :(@kernel written_beside_anew(w, x, flag, rng) = begin
+            poke!() = begin
+                w[1] = 5.0
+                return 1.0
+            end
+            renew!() = begin
+                w = 0 .* w
+                return 1.0
+            end
+            poke_then_renew!() = begin
+                w[1] = 5.0
+                w = 0 .* w
+                return 1.0
+            end
+            call_then_renew!() = begin
+                c = poke!()
+                w = 0 .* w
+                return c
+            end
+            either!() = begin
+                if flag
+                    w = 0 .* w
+                else
+                    w[1] = 5.0
+                end
+                return 1.0
+            end
+            read_total!(v, c) = begin
+                x = sum(v) + c
+            end
+            go!() = begin
+                $call
+            end
+        end)
+        @test_throws "a kernel update cannot use `w` before a later step of `$shown` that writes into it and also assigns it " *
+            "anew; " * advice("w") macroexpand(S, text)
     end
     @testset "a record before a later step is handed to an update as itself" begin
         # `tick!` leaves `m.n` 2, which `put_n!` reads through its argument, and the 20 that `put_n!` writes is the
-        # state's. Julia 1.10.12 to 1.14.0-beta2 and, by reading, 0.1.96 give this. A copy of the record from before
-        # the step would give `x` 1 and leave `m.n` 2.
+        # state's. Julia gives this from 1.10.12 to 1.14.0-beta2. A copy of the record from before the step would give `x`
+        # 1 and leave `m.n` 2.
         expected = S.julia_beside_record(S.BesideRecord(1.0), 0.0)
         @test expected == (2.0, 20.0)
         s = owned(S.beside_a_record, :step_after_record!, (; m=(; n=1.0), x=0.0), (:x, :m))

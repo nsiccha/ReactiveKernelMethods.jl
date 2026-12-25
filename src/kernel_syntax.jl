@@ -5,6 +5,12 @@
 #
 # Four private forms carry what Julia's syntax has no head for:
 #   Expr(:kr_call, targets, call)       assign the values a method returns
+#   Expr(:kr_call, targets, call, names)
+#                                       the same, with the names that stand before
+#                                       this call in one statement and that the build
+#                                       asks of it, each as `(name, held, read)`
+#                                       (`_riding`); without targets it is a call that
+#                                       stands as a statement
 #   Expr(:kr_while, test, flag, body)   run `test` before each check of `flag`
 #   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`
 #   Expr(:kr_map, cell, arguments, ranks, results, numbers)
@@ -22,6 +28,8 @@ struct _SyntaxScope
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
     written::Dict{Symbol,Any}     # what the author wrote where one of `fresh` stands now, for the words of a refusal (`_as_written`)
+    texts::Dict{Symbol,Any}       # the methods of the enclosing state as they are written (`_method_texts`)
+    beside::Vector{Any}           # the names before the step that is being lowered which go to the build with it
 end
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
@@ -79,12 +87,12 @@ const _DRAW_FORMS = join(("`$form`" for form in values(_DRAW_METHODS)), ", ", " 
 # The first argument of a draw names its generator: an argument or a local of
 # the update. `rand(Float64)` and `rand(values)` of a global draw from Julia's
 # own generator and stay ordinary calls.
-function _is_generator_name(s, g)
+function _is_generator_name(s, g, formals=s.formals)
     _is_dotted_name(g) || return false
     while g isa Expr
         g = first(g.args)
     end
-    g in s.formals || !isdefined(s.caller, g)
+    g in formals || !isdefined(s.caller, g)
 end
 
 function _draw_call(s, x)
@@ -127,12 +135,12 @@ function _mark_draws(s, x)
 end
 
 """Is `name(...)` a call of an update method, rather than of an ordinary Julia function?"""
-function _is_method(s::_SyntaxScope, name)
+function _is_method(s::_SyntaxScope, name, formals=s.formals)
     name isa Symbol || return false
     name in s.methods && return true
     name in values(_DRAW_METHODS) && return true
     name in _COPIES && return false
-    isdefined(s.caller, name) && name ∉ s.formals && return getglobal(s.caller, name) isa _KernelRoutine
+    isdefined(s.caller, name) && name ∉ formals && return getglobal(s.caller, name) isa _KernelRoutine
     endswith(String(name), "!")
 end
 _is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
@@ -327,6 +335,382 @@ end
 _reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_name(s, x) :
     x isa Expr && x.head !== :-> && any(a -> _reads_quantity(s, a), x.head === :call ? x.args[2:end] : x.args)
 
+# ---- A name before a later step ------------------------------------------
+
+# Julia hands a call what a name stood for where it read the name. A later step of the same call that writes into
+# that value is seen through it, and one that assigns the name anew is not. So a name before a later step is
+# - left as it is where the steps write into its value and do not assign it anew: the call gets the value itself,
+#   with what they wrote;
+# - held where they assign it anew and none writes into the old value: the call gets the one from before;
+# - refused where a write into the old value can stand beside an assignment, since no statement gives both.
+# What the steps do is read from the texts of the state's methods (`_method_texts`). Where the pass cannot read a step
+# for a name, the name is held as it always was, and it is told to the build with the step's call
+# (`_step_statement`): the build refuses where that call changes what the name stands for, unless that is a number
+# that is held, which is the value from before whatever the step does.
+#
+# What the steps of one path through a text do to the value that a name had before them. A set of these, one bit
+# each, is what a text can do.
+const _UNTOUCHED = 0x01            # nothing
+const _WRITTEN = 0x02              # write into it
+const _ANEW = 0x04                 # assign the name anew: what follows is done to another value
+const _WRITTEN_THEN_ANEW = 0x08    # write into it and then assign the name anew
+function _then(a::UInt8, b::UInt8)
+    (a == 0x00 || b == 0x00) && return 0x00
+    out = a & (_ANEW | _WRITTEN_THEN_ANEW)
+    a & _UNTOUCHED != 0x00 && (out |= b)
+    if a & _WRITTEN != 0x00
+        b & (_UNTOUCHED | _WRITTEN) != 0x00 && (out |= _WRITTEN)
+        b & (_ANEW | _WRITTEN_THEN_ANEW) != 0x00 && (out |= _WRITTEN_THEN_ANEW)
+    end
+    out
+end
+struct _Done
+    falls::UInt8       # by the paths that reach the end of the text
+    leaves::UInt8      # by those that leave before it, with `return`, `break` or `continue`
+    unread::Bool       # a step on one of them cannot be read for the name
+end
+const _NOTHING_DONE = _Done(_UNTOUCHED, 0x00, false)
+const _UNREAD = _Done(_UNTOUCHED, 0x00, true)
+_then(a::_Done, b::_Done) = _Done(_then(a.falls, b.falls), a.leaves | _then(a.falls, b.leaves),
+    a.unread | (a.falls != 0x00 && b.unread))
+_or(a::_Done, b::_Done) = _Done(a.falls | b.falls, a.leaves | b.leaves, a.unread | b.unread)
+# A loop makes no round, or one after another. A round that is cut short is taken as one that goes on, which adds
+# paths and takes none away.
+function _rounds(round::_Done)
+    once, done = round.falls | round.leaves, _UNTOUCHED
+    while true
+        next = done | _then(done, once)
+        next == done && break
+        done = next
+    end
+    _Done(done, round.leaves == 0x00 ? 0x00 : done, round.unread)
+end
+
+# A method of the state as it is read for this: its arguments, their defaults and its text.
+struct _MethodText
+    positional::Vector{Symbol}
+    keywords::Vector{Symbol}
+    defaults::Dict{Symbol,Any}
+    body::Any
+    layered::Bool      # `next(...)` in it calls the routine that it replaces
+end
+function _method_texts(defs, layered=())
+    texts = Dict{Symbol,_MethodText}()
+    for d in defs
+        sig = first(d.args)
+        positional, keywords, defaults = Symbol[], Symbol[], Dict{Symbol,Any}()
+        function name!(names, a)
+            if Meta.isexpr(a, :kw, 2) && first(a.args) isa Symbol
+                defaults[first(a.args)] = last(a.args)
+                a = first(a.args)
+            end
+            a isa Symbol && push!(names, a)
+        end
+        for a in sig.args[2:end]
+            Meta.isexpr(a, :parameters) ? foreach(k -> name!(keywords, k), a.args) : name!(positional, a)
+        end
+        texts[first(sig.args)] = _MethodText(positional, keywords, defaults, last(d.args), first(sig.args) in layered)
+    end
+    texts
+end
+
+# The name that is asked about, by its parts, in the names of the method that is being lowered.
+struct _Asked
+    name::Vector{Symbol}
+    formals::Set{Symbol}       # the arguments of that method
+    reading::Vector{Symbol}    # the methods whose text is being read
+    record::Bool               # read as a record, which a call hands on as itself (`_touched`)
+end
+# The text that is being read: what each of its arguments was given, in the names of the method that is being lowered.
+# `nothing` in that method itself, whose names are those names.
+struct _Reading
+    given::Union{Nothing,Dict{Symbol,Any}}
+    formals::Set{Symbol}
+    layered::Bool
+end
+_name_parts(x) = x isa Symbol ? Symbol[x] : push!(_name_parts(first(x.args)), x.args[2].value)
+# The parts of the dotted name `x` of the text that is being read, in the names of the method that is being lowered,
+# and whether it names an argument of that text. An argument is what the call gave it: the parts of a name, `nothing`
+# for a value of its own, or `:unread`.
+function _outer_parts(x, r::_Reading)
+    parts = _name_parts(x)
+    (isnothing(r.given) || !haskey(r.given, first(parts))) && return parts, false
+    actual = r.given[first(parts)]
+    actual isa Vector{Symbol} ? Symbol[actual; parts[2:end]] : actual, true
+end
+
+# What one thing done to the dotted name `target` does to the name asked about: an assignment (`:anew`), a write in
+# place (`:written`), or a draw from it (`:drawn`).
+function _touched(q::_Asked, target, kind::Symbol, r::_Reading)
+    parts, argument = _outer_parts(target, r)
+    isnothing(parts) && return _NOTHING_DONE
+    parts === :unread && return _UNREAD
+    # What a method does to its own argument, by an assignment or by a write into it, reaches the caller where the
+    # call gave a record, which is handed on as itself: there the build writes what the call gave. A number or an
+    # array is the method's own copy, and nothing of it reaches the caller. The pass cannot tell which the name is,
+    # so every name is read both ways (`_beside`).
+    if argument && target isa Symbol && kind in (:anew, :written)
+        q.record || return _NOTHING_DONE
+        kind = :written
+    end
+    p = q.name
+    if first(p) !== first(parts)
+        # Names with different roots are different values, unless one is an argument of the method that is being
+        # lowered: that can stand for any value of the state.
+        return first(p) in q.formals || first(parts) in q.formals ? _UNREAD : _NOTHING_DONE
+    end
+    n = min(length(p), length(parts))
+    p[1:n] == parts[1:n] || return _NOTHING_DONE
+    below, above = length(p) > length(parts), length(p) < length(parts)
+    if kind === :anew
+        # `m.w = ...` writes into `m`, and assigns `m.w` and `m.w.x` anew.
+        _Done(above ? _WRITTEN : _ANEW, 0x00, false)
+    elseif kind === :drawn
+        # A draw advances the stream, which is itself after it, and assigns its fields anew.
+        _Done(below ? _ANEW : _WRITTEN, 0x00, false)
+    else
+        # A write into `q` is one into what holds `q`. What it does to a part of `q` depends on what the part is: a
+        # number is assigned anew, an array is written. The build knows which.
+        below ? _UNREAD : _Done(_WRITTEN, 0x00, false)
+    end
+end
+# The same for the left side of an assignment, which can index into the name, name several, and hold steps.
+function _assigned(s, q::_Asked, lhs, kind::Symbol, r::_Reading)
+    if Meta.isexpr(lhs, :tuple)
+        targets = length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters) ? only(lhs.args).args : lhs.args
+        return foldl((d, t) -> _then(d, _assigned(s, q, t, kind, r)), targets; init=_NOTHING_DONE)
+    end
+    lhs === :_ && return _NOTHING_DONE
+    done = _NOTHING_DONE
+    while true
+        if Meta.isexpr(lhs, :ref) && !isempty(lhs.args)
+            done = foldl((d, i) -> _then(d, _does(s, q, i, r)), lhs.args[2:end]; init=done)
+            lhs, kind = first(lhs.args), :written
+        elseif Meta.isexpr(lhs, :., 2) && lhs.args[2] isa QuoteNode && !_is_dotted_name(lhs)
+            lhs, kind = first(lhs.args), :written       # the field of an entry, `rows[i].moment`
+        else
+            break
+        end
+    end
+    _is_dotted_name(lhs) ? _then(done, _touched(q, lhs, kind, r)) : _then(done, _UNREAD)
+end
+# What the arguments of the call `x` of the method with the text `text` are given, for `_Reading`: the name that
+# stands there, in the names of the method that is being lowered. A value that is computed is a value of its own.
+function _given_parts(x, text::_MethodText, r::_Reading)
+    given = Dict{Symbol,Any}()
+    actual(a) = _is_dotted_name(a) ? first(_outer_parts(a, r)) : Meta.isexpr(a, :tuple) ? :unread : nothing
+    positional = Any[a for a in x.args[2:end] if !Meta.isexpr(a, (:kw, :parameters))]
+    length(positional) <= length(text.positional) && !any(a -> Meta.isexpr(a, :...), positional) || return nothing
+    for (n, a) in zip(text.positional, positional)
+        given[n] = actual(a)
+    end
+    for a in x.args[2:end], kw in (Meta.isexpr(a, :parameters) ? a.args : Meta.isexpr(a, :kw) ? Any[a] : ())
+        k, v = kw isa Symbol ? (kw, kw) : Meta.isexpr(kw, :., 2) && kw.args[2] isa QuoteNode ? (kw.args[2].value, kw) :
+            Meta.isexpr(kw, :kw, 2) ? (kw.args[1], kw.args[2]) : return nothing
+        k in text.keywords || return nothing
+        given[k] = actual(v)
+    end
+    # An argument left out is its default. Where that is a name, as in `noisy(; r=rng) = randn(r)`, it is that value.
+    for n in Symbol[text.positional; text.keywords]
+        haskey(given, n) && continue
+        d = get(text.defaults, n, nothing)
+        given[n] = _is_dotted_name(d) ? first(_outer_parts(d, _Reading(given, Set(keys(given)), false))) : nothing
+    end
+    given
+end
+# The text of the method `f` with its last expression as the value it returns, as the pass reads it when it lowers the
+# method: a call that is a value is no statement.
+_method_body(s, f, text::_MethodText) = _block(_implicit_return(s, _statements(text.body), endswith(String(f), "!")))
+# What the call `x` itself does, apart from its arguments.
+function _called(s, q::_Asked, x, r::_Reading, statement::Bool)
+    f = first(x.args)
+    if f in _COPIES && length(x.args) == 3
+        return _assigned(s, q, x.args[2], :written, r)
+    elseif f in values(_DRAW_METHODS) || (f in _DRAW_FUNCTIONS && length(x.args) >= 2 &&
+            !Meta.isexpr(x.args[2], :parameters) && _is_generator_name(s, x.args[2], r.formals))
+        return _is_dotted_name(x.args[2]) ? _touched(q, x.args[2], :drawn, r) : _UNREAD
+    end
+    f isa Symbol || return _NOTHING_DONE
+    f === :next && r.layered && return _UNREAD
+    if f ∉ r.formals && haskey(s.texts, f)
+        f in q.reading && return _UNREAD
+        text = s.texts[f]
+        given = _given_parts(x, text, r)
+        isnothing(given) && return _UNREAD
+        inner = _Reading(given, Set{Symbol}(keys(given)), text.layered)
+        push!(q.reading, f)
+        done = _NOTHING_DONE
+        # The default of an argument that the call leaves out is computed first.
+        for n in Symbol[text.positional; text.keywords]
+            haskey(text.defaults, n) && !_gives(x, n, text) && (done = _then(done, _does(s, q, text.defaults[n], inner)))
+        end
+        done = _then(done, _does(s, q, _method_body(s, f, text), inner, true))
+        pop!(q.reading)
+        return _Done(done.falls | done.leaves, 0x00, done.unread)
+    end
+    _is_method(s, f, r.formals) || (statement && _is_statement_call(s, x, r.formals)) ? _UNREAD : _NOTHING_DONE
+end
+# Whether the call `x` gives the argument `n` of the method with the text `text`, so that its default is not computed.
+function _gives(x, n, text::_MethodText)
+    at = findfirst(==(n), text.positional)
+    isnothing(at) || return count(a -> !Meta.isexpr(a, (:kw, :parameters)), x.args[2:end]) >= at
+    names(k) = k === n || (Meta.isexpr(k, :kw, 2) && first(k.args) === n) ||
+        (Meta.isexpr(k, :., 2) && k.args[2] isa QuoteNode && k.args[2].value === n)      # `; r.n` is `; n=r.n`
+    any(a -> Meta.isexpr(a, :parameters) ? any(names, a.args) : Meta.isexpr(a, :kw, 2) && names(a), x.args[2:end])
+end
+# What the text `x` does to the name asked about. `statement` says that `x` stands as a statement, where a call is
+# an update by more names than inside an expression (`_is_statement_call`).
+function _does(s, q::_Asked, x, r::_Reading, statement::Bool=false)
+    x isa Expr || return _NOTHING_DONE
+    h = x.head
+    h in (:->, :generator, :quote, :inert) && return _NOTHING_DONE
+    does(y, st=false) = _does(s, q, y, r, st)
+    seq(ys, st=false) = foldl((d, y) -> _then(d, does(y, st)), ys; init=_NOTHING_DONE)
+    if h === :block
+        return seq(x.args, true)
+    elseif h in (:if, :elseif)
+        arms = _Done[does(a, true) for a in x.args[2:end]]
+        length(arms) == 1 && push!(arms, _NOTHING_DONE)
+        return _then(does(x.args[1]), foldl(_or, arms))
+    elseif h in (:&&, :||)
+        return _then(does(x.args[1]), _or(_NOTHING_DONE, seq(x.args[2:end])))
+    elseif h === :while
+        test, body = does(x.args[1]), does(x.args[2], true)
+        return _then(test, _rounds(_then(body, test)))
+    elseif h === :for
+        return _then(does(x.args[1]), _rounds(does(x.args[2], true)))
+    elseif h === :return
+        done = seq(x.args)
+        return _Done(0x00, done.falls | done.leaves, done.unread)
+    elseif h in (:break, :continue)
+        return _Done(0x00, _UNTOUCHED, false)
+    elseif h === :(=) && length(x.args) == 2
+        return _then(does(x.args[2]), _assigned(s, q, x.args[1], :anew, r))
+    elseif h === :.= && length(x.args) == 2
+        return _then(does(x.args[2]), _assigned(s, q, x.args[1], :written, r))
+    elseif haskey(_kr_updates, h)
+        # `w .+= x` writes into `w`; `w += x` assigns it, and `w[i] += x` writes an entry.
+        return _then(does(x.args[2]), _assigned(s, q, x.args[1], startswith(String(h), ".") ? :written : :anew, r))
+    elseif h === :call
+        return _then(seq(x.args[_in_order(x.args, 2:length(x.args))]), _called(s, q, x, r, statement))
+    elseif h === :kw && length(x.args) == 2
+        return does(x.args[2])
+    end
+    seq(x.args)
+end
+
+# What the refusal of the name `a` before a later step advises, here and where a method is built (`_kernel_beside`).
+_say_which(a) = "say which of the two the call takes: give the value a name in a statement before the call, as in " *
+    "`before = $a`, or write the step in a statement before the call"
+# What the pass makes of the name `a`, which Julia reads before the arguments `later` of `x`:
+#   :itself   they write into its value and do not assign it anew: no hold
+#   :before   every path through them assigns it anew, and none writes into the old value: the value from before
+#   :maybe    some paths assign it anew and the others leave it alone
+#   :tip      they do nothing to it that the pass can read: as the pass held a name before it read the steps
+# `unread` says that one of them cannot be read for the name.
+# `given` says that the name is written and also assigned anew if it is a record, and only assigned anew if it is a
+# number or an array: a method assigns its own argument, or writes into it, beside an assignment of the name. The
+# build knows which it is, and the name goes to it with the steps.
+function _beside(s, a, later, x)
+    r = _Reading(nothing, s.formals, :next in s.methods)
+    function read(record)
+        q = _Asked(_name_parts(a), s.formals, Symbol[], record)
+        done = foldl((d, b) -> _then(d, _does(s, q, b, r)), later; init=_NOTHING_DONE)
+        all = done.falls | done.leaves
+        what = all & _WRITTEN_THEN_ANEW != 0x00 || (all & _ANEW != 0x00 && all & _WRITTEN != 0x00) ? :both :
+            all & _WRITTEN != 0x00 ? :itself : all == _ANEW ? :before : all & _ANEW != 0x00 ? :maybe : :tip
+        (; what, unread=done.unread)
+    end
+    plain, record = read(false), read(true)
+    if plain.what === :both
+        _refuse("`$a` before a later step of `$(_text_said(x))` that writes into it and also assigns it anew", _say_which(a))
+    end
+    given = record.what === :both
+    (; what=given ? plain.what : record.what, unread=plain.unread | record.unread, given)
+end
+# The name `a` as the call is given it. `tip` says whether the pass held it before it read the steps, and `keep`
+# whether it did so at a place that keeps a name (`_hold_name!`). `writes` says that the place can write into the
+# value, as an update can into its argument.
+function _name_beside!(s, out, a, later, x, tip::Bool, keep::Bool, writes::Bool=false)
+    # A name that this pass added holds a value of its own, which no step reaches.
+    a in s.fresh && return a
+    found = _beside(s, a, later, x)
+    held = if found.what === :itself
+        a
+    elseif found.what === :before || found.what === :maybe
+        _hold!(s, out, a)
+    else
+        tip ? (keep ? _hold_name!(s, out, a) : _hold!(s, out, a)) : a
+    end
+    # The copy is right for a number and for an array, which a call takes as plain values. For a record it is not
+    # where the record is also written: by a method that was given it, or by the update that takes it here, whose
+    # write is the caller's on the paths that leave the name alone. The build refuses the record.
+    assigned = found.given || (found.what === :maybe && writes)
+    (found.unread || assigned) && push!(s.beside, (; name=a, held=held !== a, assigned, unread=found.unread))
+    held
+end
+_value_of(a) = Meta.isexpr(a, :kw, 2) ? _value_of(last(a.args)) : Meta.isexpr(a, :..., 1) ? _value_of(only(a.args)) : a
+_on_value(f, a) = Meta.isexpr(a, :kw, 2) ? Expr(:kw, first(a.args), _on_value(f, last(a.args))) :
+    Meta.isexpr(a, :..., 1) ? Expr(:..., _on_value(f, only(a.args))) : f(a)
+_is_names(a) = Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args)
+# The operand `a` of `x`, which Julia has read before the operands `later`.
+function _operand_beside!(s, out, a, later, x)
+    tip = any(b -> _overwrites(s, b, a), later)
+    v = _value_of(a)
+    _is_dotted_name(v) && return _on_value(n -> _name_beside!(s, out, n, later, x, tip, false), a)
+    if _is_names(v)
+        # A tuple of names holds what the names stand for.
+        found = [_beside(s, n, later, x) for n in v.args]
+        any(f -> f.what === :itself, found) &&
+            return _on_value(t -> Expr(:tuple, Any[_name_beside!(s, out, n, later, x, tip, false) for n in t.args]...), a)
+        held = tip || any(f -> f.given, found) ? _hold!(s, out, a) : a
+        for (n, f) in zip(v.args, found)
+            (f.unread || f.given) && push!(s.beside, (; name=n, held=held !== a, assigned=f.given, unread=f.unread))
+        end
+        return held
+    end
+    tip ? _hold!(s, out, a) : a
+end
+# Can the update that `x` calls write into the argument that it names `formal`?
+function _writes_argument(s, x, formal)
+    f = first(x.args)
+    f isa Symbol && f ∉ s.formals && haskey(s.texts, f) && formal isa Symbol || return true
+    text = s.texts[f]
+    given = Dict{Symbol,Any}(n => nothing for n in Symbol[text.positional; text.keywords])
+    haskey(given, formal) || return true
+    given[formal] = Symbol[formal]
+    done = _does(s, _Asked(Symbol[formal], Set{Symbol}(), Symbol[f], true), _method_body(s, f, text),
+        _Reading(given, Set{Symbol}(keys(given)), text.layered), true)
+    done.unread || (done.falls | done.leaves) != _UNTOUCHED
+end
+# The names that stand before the call `x` in a larger call and that go to the build with it, each as
+# `(name, held, read)`. `read` says that the pass has read this call for the name: it assigns the name anew on some
+# path, and writes into it at most where it is a record. Then a number or an array that is held is right, and the
+# build refuses a record. Where the pass could not read the call, the build refuses whatever the call changes,
+# unless that is a number that is held.
+function _riding(s, x)
+    isempty(s.beside) && return ()
+    r = _Reading(nothing, s.formals, :next in s.methods)
+    names = Any[]
+    for e in s.beside
+        done = [_called(s, _Asked(_name_parts(e.name), s.formals, Symbol[], record), x, r, true) for record in (false, true)]
+        if any(d -> d.unread, done)
+            push!(names, (e.name, e.held, false))
+        elseif e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
+            push!(names, (e.name, e.held, true))
+        end
+    end
+    Tuple(unique(names))
+end
+# The statement that calls a method and gives `targets` its values, as written `x` and lowered `call`. This is the one
+# place that makes it. `targets` is `nothing` for a call that stands as a statement, which stays a call unless names go
+# with it.
+function _step_statement(s, targets, call, x)
+    riding = _riding(s, x)
+    isnothing(targets) && isempty(riding) && return call
+    isempty(riding) ? Expr(:kr_call, something(targets, ()), call) : Expr(:kr_call, something(targets, ()), call, riding)
+end
+
 # Move the steps of `x` in front of the statement that uses it, in Julia's
 # order of evaluation.
 function _lift!(s, out, x)
@@ -357,7 +741,7 @@ function _lift!(s, out, x)
         # result is not named `value`, which states often call a field.
         name = _fresh!(s, first(x.args) in values(_DRAW_METHODS) ? :draw : :value)
         s.written[name] = x
-        push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
+        push!(out, _step_statement(s, (name,), _method_call!(s, out, x), x))
         return name
     elseif _broadcasts_method(s, x)
         _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
@@ -379,22 +763,23 @@ function _lift!(s, out, x)
     operands = x.head === :tuple && any(a -> Meta.isexpr(a, :kw), args) ? _in_dotted_order(args) :
         _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
             x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
-    gathered = Int[]
+    gathered, pending = Int[], length(s.beside)
     for (n, i) in enumerate(operands)
         # Julia gathers the keywords here. One written with a comma that names a quantity is read now, after the steps
         # before the `;`, which stand in `out`, and before those after it.
         if Meta.isexpr(x.args[i], :parameters)
             for j in gathered
-                _overwrites(s, x.args[i], args[j]) && (args[j] = _hold!(s, out, args[j]))
+                args[j] = _operand_beside!(s, out, args[j], Any[x.args[i]], x)
             end
         end
         args[i] = _lift!(s, out, args[i])
-        # A later argument can overwrite a quantity that Julia has already read.
+        # A later argument can change a quantity that Julia has already read (`_operand_beside!`).
         when = _read_when(x, args[i])
         when === :gathered && push!(gathered, i)
         when === :now || continue
-        any(j -> _overwrites(s, x.args[j], args[i]), operands[n+1:end]) && (args[i] = _hold!(s, out, args[i]))
+        args[i] = _operand_beside!(s, out, args[i], Any[x.args[j] for j in operands[n+1:end]], x)
     end
+    resize!(s.beside, pending)
     Expr(x.head, args...)
 end
 
@@ -405,7 +790,8 @@ function _record_literal(s, out, x)
     entries = Meta.isexpr(first(x.args), :parameters) ? first(x.args).args : x.args
     length(x.args) == 1 || entries === x.args || _refuse("`$x`", "write a named tuple as `(; a, b=x)`")
     # Julia computes the fields from left to right. A name before a field with a step is read before that step
-    # (`_hold_name!`); `later` are the values of the fields that follow.
+    # (`_name_beside!`); `later` are the values of the fields that follow.
+    pending = length(s.beside)
     function named(v, stem, later)
         steps = any(b -> _writes_state(s, b), later)
         # `copy(w)` is `w` here, since the fields of a named tuple are copied. Before a step it is copied at once.
@@ -416,30 +802,34 @@ function _record_literal(s, out, x)
             return name
         end
         v = _lift!(s, out, v)
-        _is_dotted_name(v) ? (steps ? _hold_name!(s, out, v) : v) : _save!(s, out, v, stem)
+        _is_dotted_name(v) ? _name_beside!(s, out, v, later, x, steps, true) : _save!(s, out, v, stem)
     end
     value(e) = Meta.isexpr(e, :...) ? only(e.args) : e isa Symbol || Meta.isexpr(e, :., 2) ? e : last(e.args)
-    Expr(:kr_record, map(eachindex(entries)) do i
+    record = Expr(:kr_record, map(eachindex(entries)) do i
         e, later = entries[i], Any[value(b) for b in entries[i+1:end]]
         Meta.isexpr(e, :...) && return nothing => named(only(e.args), :record, later)
         k, v = e isa Symbol ? (e, e) : Meta.isexpr(e, :., 2) ? (e.args[2].value, e) : e.args
         k => named(v, k, later)
     end...)
+    resize!(s.beside, pending)
+    record
 end
 _is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) && _is_dotted_name(last(x.args))
 
 # A method takes names: evaluate every other argument first. Julia reads a name when it comes to it. `later` are
 # the arguments that it computes after `a`: where one of them has a step that can overwrite what `a` names, the
-# name is held before that step (`_hold_name!`). A name that Julia reads only when it makes the call is given no
-# `later`, and one that it reads where it gathers the keywords is held there, against the steps after the `;`
-# (`_read_when`).
+# name is held before that step or left as it is (`_name_beside!`). A name that Julia reads only when it makes the
+# call is given no `later`, and one that it reads where it gathers the keywords is asked there, against the steps
+# after the `;` (`_read_when`).
 function _method_call!(s, out, x)
-    function argument(a, stem, later)
+    pending = length(s.beside)
+    # `formal` is the name that the update has for the argument, where the pass has the update's text.
+    function argument(a, stem, later, formal)
         steps = any(b -> _overwrites(s, b, a), later)
         a = _lift!(s, out, a)
-        _is_dotted_name(a) && return steps ? _hold_name!(s, out, a) : a
-        if Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args)
-            return steps ? Expr(:tuple, Any[_hold_name!(s, out, b) for b in a.args]...) : a
+        _is_dotted_name(a) && return _name_beside!(s, out, a, later, x, steps, true, _writes_argument(s, x, formal))
+        if _is_names(a)
+            return Expr(:tuple, Any[_name_beside!(s, out, b, later, x, steps, true, true) for b in a.args]...)
         end
         if _is_record(a) || _is_copy(a)
             name = _fresh!(s, stem)
@@ -449,6 +839,7 @@ function _method_call!(s, out, x)
         _save!(s, out, a, stem)
     end
     positional, keywords, gathered = Any[], Any[], Int[]
+    text = first(x.args) isa Symbol && first(x.args) ∉ s.formals ? get(s.texts, first(x.args), nothing) : nothing
     order = _in_order(x.args, 2:length(x.args))
     for (n, i) in enumerate(order)
         a, after = x.args[i], x.args[order[n+1:end]]
@@ -460,7 +851,9 @@ function _method_call!(s, out, x)
             if !comma
                 for at in gathered
                     k, v = keywords[at].args
-                    _overwrites(s, a, v) && (keywords[at] = Expr(:kw, k, _hold_name!(s, out, v)))
+                    keywords[at] = Expr(:kw, k, _is_dotted_name(v) ?
+                        _name_beside!(s, out, v, Any[a], x, _overwrites(s, a, v), true, _writes_argument(s, x, k)) :
+                        _overwrites(s, a, v) ? _hold_name!(s, out, v) : v)
                 end
             end
             for (m, kw) in enumerate(given)
@@ -468,14 +861,16 @@ function _method_call!(s, out, x)
                 k, v = kw isa Symbol ? (kw, kw) : Meta.isexpr(kw, :., 2) ? (kw.args[2].value, kw) : kw.args
                 # The keywords after a `;` are computed from left to right, after every other argument.
                 when = comma ? _read_when(x, Expr(:kw, k, v)) : :now
-                push!(keywords, Expr(:kw, k, argument(v, k, when === :now ? Any[given[m+1:end]; after] : Any[])))
+                push!(keywords, Expr(:kw, k, argument(v, k, when === :now ? Any[given[m+1:end]; after] : Any[], k)))
                 when === :gathered && push!(gathered, length(keywords))
             end
         else
             Meta.isexpr(a, :...) && _refuse("splatted arguments in $(first(x.args))", "name each argument")
-            push!(positional, argument(a, :argument, _read_when(x, a) === :now ? after : Any[]))
+            formal = isnothing(text) ? nothing : get(text.positional, length(positional) + 1, nothing)
+            push!(positional, argument(a, :argument, _read_when(x, a) === :now ? after : Any[], formal))
         end
     end
+    resize!(s.beside, pending)
     isempty(keywords) ? Expr(:call, first(x.args), positional...) :
         Expr(:call, first(x.args), Expr(:parameters, keywords...), positional...)
 end
@@ -820,7 +1215,7 @@ function _lower_statement!(s, out, x, loop)
         _leave_by_return!(s, out, loop)
         return _Exits(false, true, true)
     elseif x.head === :call
-        push!(out, _method_call!(s, out, x))
+        push!(out, _step_statement(s, nothing, _method_call!(s, out, x), x))
         return _FALLS
     elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
         _lower_assignment!(s, out, x)
@@ -851,8 +1246,8 @@ end
 # when the method is built. So is the update of a state held under a name, as
 # in `empty!(window)`: a name ending in `!` is an update wherever it stands as
 # a statement, whatever Julia function shares the name.
-_is_statement_call(s, x) = first(x.args) isa Symbol &&
-    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
+_is_statement_call(s, x, formals=s.formals) = first(x.args) isa Symbol &&
+    (first(x.args) in formals || !isdefined(s.caller, first(x.args)) ||
         (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
 function _lower_assignment!(s, out, x)
@@ -894,10 +1289,10 @@ function _lower_assignment!(s, out, x)
         targets = Meta.isexpr(lhs, :tuple) ? Tuple(lhs.args) : (lhs,)
         call = _method_call!(s, out, rhs)
         if all(t -> _is_dotted_name(t), targets)
-            push!(out, Expr(:kr_call, targets, call))
+            push!(out, _step_statement(s, targets, call, rhs))
         else                         # an indexed target takes the value in a second step
             names = map(_ -> _fresh!(s, :value), targets)
-            push!(out, Expr(:kr_call, names, call))
+            push!(out, _step_statement(s, names, call, rhs))
             foreach((t, n) -> push!(out, Expr(:(=), t, n)), targets, names)
         end
     elseif _is_entry_field(rhs)
@@ -922,14 +1317,15 @@ function _lower_return!(s, out, x)
         return
     end
     # Julia computes the values from left to right: one before a later value with a step is read before that step. A
-    # name is held as at the other places that keep a name (`_hold_name!`), and a computed value as in a tuple.
-    lifted = Any[]
+    # name is taken as at the other places that keep a name (`_name_beside!`), and a computed value as in a tuple.
+    lifted, pending = Any[], length(s.beside)
     for (i, v) in enumerate(values)
         steps = any(b -> _writes_state(s, b), values[i+1:end])
         v = _lift!(s, out, v)
-        steps && (v = _is_dotted_name(v) ? _hold_name!(s, out, v) : _hold!(s, out, v))
+        v = _is_dotted_name(v) ? _name_beside!(s, out, v, values[i+1:end], x, steps, true) : steps ? _hold!(s, out, v) : v
         push!(lifted, v)
     end
+    resize!(s.beside, pending)
     # The results that do not already hold their value, and those values.
     targets, sources = Any[], Any[]
     for (i, v) in enumerate(lifted)
@@ -1277,10 +1673,11 @@ hold a name, and for a body with `===` or `!==` the names it added with what the
 author wrote in their place. `reserved` holds names the pass must not add again:
 those of the same update's other parts, such as the defaults of its arguments.
 """
-function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[],
+        texts=Dict{Symbol,Any}())
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[], Symbol[],
-        Ref{Union{Nothing,Symbol}}(nothing), Dict{Symbol,Any}())
+        Ref{Union{Nothing,Symbol}}(nothing), Dict{Symbol,Any}(), texts, Any[])
     identity = _holds_identity(body)
     _check_guards(body)
     body = _mark_draws(s, body)
