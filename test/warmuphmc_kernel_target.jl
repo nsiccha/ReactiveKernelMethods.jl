@@ -97,8 +97,9 @@ end
     after = own.fresh()
     run!(after, own.method.method)
     @test isempty(disagreeing(names, Tuple(result), values_of(after, own.method)))
-    # Whoever binds a gradient to such a round is told that nothing calls it.
-    @test occursin("no reachable gradient call", refusal(() -> bind_julia_oracle(
+    # Whoever binds a gradient to such a round is told that nothing calls it. The refusal comes where the round is
+    # prepared with the gradient's name, before anything is bound.
+    @test occursin("`gradient = :value_and_gradient` names no call of this method", refusal(() -> bind_julia_oracle(
         prepare_julia(program, prototypes; gradient=:value_and_gradient), (gradient, position, control) -> 0.0)))
     # The diagonal round is one kernel without `bindings`. That of the dense one is not known to be, with either target.
     build === diagonal && @test resolved_kernel(program, prototypes) isa KernelSpec
