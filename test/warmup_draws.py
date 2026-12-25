@@ -7,7 +7,17 @@ of the Julia interpreter. The module's only bound function is the target. Its
 rounds must end in the interpreter's state: keys, counts and flags exactly, and
 floating-point values to a scaled deviation of 1e-7 (the two compilers round
 differently). A case with a spec starts from the state that
-``rkm_warmuphmc.warmuphmc_state`` builds from it and an integer key.
+``rkm_warmuphmc.warmuphmc_state`` builds from it and an integer key. The dense
+chain has two keys: the builder gives the two that Julia's state has, and
+refuses to build the chain from one. It refuses the same warm-up with the
+default draws, whose keys are JAX keys, in the same words, and the state that a
+dense bundle builds has two keys. The dense chain's first transition takes the
+target's value and gradient at the start from the state: the builder is given
+both and refuses the chain without them.
+
+A ``Float32`` case, where the directory has one, is not among the cases that
+must agree: what its module does with the builder's state is written to
+``float32_answers.json`` for Julia's test to report.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -17,6 +27,7 @@ sys.dont_write_bytecode = True
 
 import importlib.util
 import json
+import traceback
 from pathlib import Path
 
 import jax
@@ -25,7 +36,10 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_warmuphmc import warmuphmc_state
+from rkm_bundle import ExportBundle
+from rkm_warmuphmc import stream_fold, stream_key, transition_key, warmuphmc_state
+
+ROOT = Path(__file__).resolve().parents[1]
 
 DTYPES = {"Float64": jnp.float64, "Float32": jnp.float32, "Int64": jnp.int64, "Bool": jnp.bool_}
 
@@ -40,59 +54,249 @@ def value(entry):
     return array.reshape(tuple(entry["shape"])) if "shape" in entry else array
 
 
-def check(case, directory):
-    name = case["name"]
-    spec = importlib.util.spec_from_file_location(f"warmup_draws_{name}", directory / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    scales = jnp.asarray(case["scales"])
+def refused(build, words):
+    """The message of the ValueError that ``build`` must raise, which holds ``words``."""
+    try:
+        build()
+    except ValueError as error:
+        assert words in str(error), f"refused in other words: {error}"
+        return str(error)
+    raise AssertionError(f"built a state that must be refused with: {words}")
+
+
+def check_jax_keys(case):
+    """The keys of the case's warm-up with the default draws, which are JAX keys: what the builder refuses."""
+    def build(**keys):
+        # The refusals come before the module is asked for anything.
+        return warmuphmc_state(None, case["native_spec"], **keys, position=case["position"],
+                               inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+
+    refused(lambda: build(key=17), "`key` is an integer, the key of a stream, and this method reads a JAX key")
+    refused(lambda: build(key=jnp.asarray(17)), "this method reads a JAX key")
+    key = jax.random.key(17)
+    if "sampling_key" not in case:
+        refused(lambda: build(key=key, sampling_key=jax.random.key(1)), "leave `sampling_key` out")
+        return
+    # Up to 0.1.95 the builder gave this chain `key` for both of its keys, so sampling transition t drew the
+    # random numbers of warm-up transition t.
+    words = refused(lambda: build(key=key), "sampling_key=jax.random.fold_in(key, 0)")
+    assert "`sampling_key` is missing" in words, words
+    refused(lambda: build(key=key, sampling_key=17), "`sampling_key` is an integer, the key of a stream")
+    # With its two keys the chain still lacks the target's value at its start.
+    refused(lambda: build(key=key, sampling_key=jax.random.fold_in(key, 0)), "`logdensity` and `gradient` are missing")
+
+
+def check_bundle_keys():
+    """The state that a dense bundle builds with JAX keys: its two parts share no transition's key."""
+    bundle = ExportBundle(ROOT / "test/generated/orchestration/fixed_dense-Float64", kind="fixed_dense",
+                          chains=2, draws=5, warmup=20, max_tree_depth=3)
+    prepared = bundle.prepare(dict(shift=np.zeros(3), scale=np.array([1.0, 2.0, 0.5])))
+    values = bundle.template(prepared, 5)[0]
+    chain, sampling = (values[bundle.module.QUANTITIES.index(name)] for name in ("chain_key", "sampling_key"))
+    words = lambda root, t: tuple(np.asarray(jax.random.key_data(transition_key(root, t))).tolist())
+    # Both parts count their transitions from 1.
+    warmup, draws = ({words(root, t) for t in range(1, 41)} for root in (chain, sampling))
+    assert len(warmup) == len(draws) == 40 and not warmup & draws, "the draws reuse the warm-up's keys"
+
+
+def check_keys(case, method, built, build):
+    """The keys of the state that the builder gave: one for the diagonal chain, two for the dense one."""
+    read = lambda name: int(built[0][method.QUANTITIES.index(name)])
+    assert read("chain_key") == case["key"]
+    # A key of the other kind is refused by name, before the module is asked for anything.
+    refused(lambda: build(key=jax.random.key(0)), "`key` is a JAX key, and this method draws from a stream")
+    refused(lambda: build(key=1.5), "whose key is an integer")
+    check_jax_keys(case)
+    if "sampling_key" not in case:
+        # A chain with one key takes no second one. It evaluates the target at its start, so it takes no value
+        # of the target either.
+        refused(lambda: build(sampling_key=1), "leave `sampling_key` out")
+        refused(lambda: build(logdensity=0.0, gradient=jnp.zeros(3)), "leave `logdensity` and `gradient` out")
+        refused(lambda: build(gradient=jnp.zeros(3)), "leave `logdensity` and `gradient` out")
+        return
+    refused(lambda: build(sampling_key=jax.random.key(1)), "`sampling_key` is a JAX key")
+    # The dense chain's first transition takes the target's value and gradient at the start from the state.
+    # The builder does not hold the target, so it refuses the chain without both, and with one of them.
+    words = refused(lambda: build(sampling_key=case["sampling_key"], logdensity=None, gradient=None),
+                    "`logdensity` and `gradient` are missing")
+    assert "jax.value_and_grad" in words and "at `position`" in words, words
+    refused(lambda: build(sampling_key=case["sampling_key"], gradient=None), "`gradient` is missing")
+    refused(lambda: build(sampling_key=case["sampling_key"], gradient=jnp.zeros(2)),
+            "gradient must match the exported dimension")
+    # Julia's two keys. In 0.1.95 the builder gave the dense chain one integer for both.
+    chain, sampling = read("chain_key"), read("sampling_key")
+    assert sampling == case["sampling_key"], (sampling, case["sampling_key"])
+    assert sampling == int(stream_fold(case["key"], 0)), "the second key is the first with 0 folded in"
+    assert chain != sampling
+    # Transition t of either part draws every one of its random numbers under
+    # its part's key with t folded in: the two parts share no transition's key.
+    for t in range(1, 9):
+        assert int(stream_fold(chain, t)) != int(stream_fold(sampling, t)), t
+    # The fold is ReactiveKernels' `random_fold`, number for number, and a key
+    # from 2**63 is the key with its bits, as in Julia.
+    for row in case["folds"]:
+        key, data = int(row["key"]), int(row["data"])
+        assert int(stream_key(key)) == row["bits"], row
+        assert int(stream_fold(key, data)) == row["fold"], row
+    assert int(stream_key(2**64 - 1)) == -1 and int(stream_key(2**63)) == -2**63
+    assert int(stream_key(np.uint64(2**64 - 1))) == -1
+    late = build(key=2**64 - 1 - 16, sampling_key=2**63)
+    assert int(late[0][method.QUANTITIES.index("chain_key")]) == -17
+    assert int(late[0][method.QUANTITIES.index("sampling_key")]) == -2**63
+    # From one key the builder builds no dense chain, and its words give the advice.
+    refused(build, "sampling_key=rkm_warmuphmc.stream_fold(key, 0)")
+
+
+def target(case):
+    """The test's target in the case's floating-point type."""
+    scales = jnp.asarray(case["scales"], dtype=DTYPES[case.get("float", "Float64")])
 
     # The native target's own formulas (test/warmuphmc_targets.jl), so both sides round alike.
     def value_and_gradient(q, control):
         return -jnp.sum((q / scales) ** 2) / 2, -q / scales ** 2
 
-    method = module.bind(value_and_gradient=value_and_gradient)
-    state = method.initialize(**{n: value(v) for n, v in case["initial"].items()})
-    if "spec" in case:
-        # The package's loader builds the same first state from the exported spec and an integer key.
-        built = warmuphmc_state(method, case["spec"], key=case["key"], position=case["position"],
-                                inverse_mass=case["inverse_mass"], dtype=jnp.float64)
-        for entry in case["spec"]:
-            index = method.QUANTITIES.index(entry["name"])
-            if entry["kind"] == "stream_key":
-                assert built[0][index].dtype == jnp.int64, entry["name"]
-        for quantity in ("chain_key", "position", "inverse_mass", "step_size"):
-            index = method.QUANTITIES.index(quantity)
-            np.testing.assert_array_equal(built[0][index], state[0][index], err_msg=quantity)
-        state = built
+    return value_and_gradient
+
+
+def bound(case, directory):
+    """The case's emitted module with the test's target bound, in the case's floating-point type."""
+    name = case["name"]
+    spec = importlib.util.spec_from_file_location(f"warmup_draws_{name}", directory / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.bind(value_and_gradient=target(case))
+
+
+def advance(method, state, rounds):
     run = jax.jit(method.run)
-    for _ in range(case["rounds"]):
+    for _ in range(rounds):
         state = run(state)
+    return state
+
+
+def plain(x):
+    """A carried value as NumPy holds it. A typed key of a 32-bit module is the 64-bit integer of its two words."""
+    if jnp.issubdtype(x.dtype, jax.dtypes.prng_key):
+        words = np.asarray(jax.random.key_data(x)).astype(np.uint64)
+        return ((words[..., 0] << np.uint64(32)) | words[..., 1]).astype(np.int64)
+    return np.asarray(x)
+
+
+def compare(method, state, final, tolerance=1e-7):
+    """The carried values against the interpreter's: how many, the largest scaled deviation, the names that differ."""
     checked, worst, failures = 0, 0.0, []
-    for quantity, expected in case["final"].items():
-        got = jax.tree.map(np.asarray, state[0][method.QUANTITIES.index(quantity)])
+    for quantity, expected in final.items():
+        got = jax.tree.map(plain, state[0][method.QUANTITIES.index(quantity)])
         want = jax.tree.map(np.asarray, value(expected))
         for g, w in zip(jax.tree.leaves(got), jax.tree.leaves(want), strict=True):
             if g.dtype.kind == "f":
                 both = np.isfinite(g) & np.isfinite(w)
                 error = float(np.max(np.where(both, np.abs(g - w) / np.maximum(np.abs(w), 1.0), 0.0), initial=0.0))
                 worst = max(worst, error)
-                ok = error <= 1e-7 and np.array_equal(np.isfinite(g), np.isfinite(w))
+                ok = error <= tolerance and np.array_equal(np.isfinite(g), np.isfinite(w))
             else:
                 ok = g.dtype == w.dtype and np.array_equal(g, w)
             if not ok:
                 failures.append(quantity)
             checked += 1
+    return checked, worst, failures
+
+
+def check(case, directory):
+    name = case["name"]
+    method = bound(case, directory)
+    state = method.initialize(**{n: value(v) for n, v in case["initial"].items()})
+    if "spec" in case:
+        # The package's loader builds the same first state from the exported spec and an integer key. For the
+        # dense chain it is given the target's value and gradient at the start too.
+        at_start = {}
+        if "sampling_key" in case:
+            density, gradient = target(case)(jnp.asarray(case["position"], dtype=jnp.float64), None)
+            at_start = {"logdensity": density, "gradient": gradient}
+
+        def build(**given):
+            given = {"key": case["key"], **at_start, **given}
+            return warmuphmc_state(method, case["spec"], **given, position=case["position"],
+                                   inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+
+        built = build(sampling_key=case["sampling_key"]) if "sampling_key" in case else build()
+        check_keys(case, method, built, build)
+        if "step_size" in case:
+            # Julia's `fixed_dense_state` takes the step size; the builder leaves the prototype's.
+            index = method.QUANTITIES.index("step_size")
+            built = method.WRITERS[index](built, jnp.asarray(case["step_size"], dtype=jnp.float64))
+        for entry in case["spec"]:
+            index = method.QUANTITIES.index(entry["name"])
+            if entry["kind"] == "stream_key":
+                assert built[0][index].dtype == jnp.int64, entry["name"]
+        for quantity in ("chain_key", "sampling_key", "position", "inverse_mass", "step_size"):
+            if quantity in method.QUANTITIES:
+                index = method.QUANTITIES.index(quantity)
+                np.testing.assert_array_equal(built[0][index], state[0][index], err_msg=quantity)
+        # The interpreter's first state has the target at the start, which Julia computes where it is first read.
+        for quantity in at_start:
+            index = method.QUANTITIES.index(quantity)
+            np.testing.assert_allclose(built[0][index], state[0][index], rtol=1e-12, atol=0, err_msg=quantity)
+        state = built
+    state = advance(method, state, case["rounds"])
+    checked, worst, failures = compare(method, state, case["final"])
     if failures:
         raise AssertionError(f"{name}: {len(failures)} of {checked} carried values differ: {failures[:20]}")
     print(f"{name}: {checked} carried values agree with the interpreter after {case['rounds']} rounds; "
           f"largest scaled deviation {worst:.1e}")
 
 
+def typed_key(bits):
+    """A 64-bit key as a 32-bit module holds what a fold gives: one of JAX's typed keys, high word first."""
+    bits = int(bits) % 2**64
+    return jax.random.wrap_key_data(jnp.asarray([bits >> 32, bits & 0xFFFFFFFF], dtype=jnp.uint32),
+                                    impl="threefry2x32")
+
+
+def float32_answers(case, directory):
+    """What a ``Float32`` module does with the builder's state, its keys held in each of two ways.
+
+    ``integers`` is the state as ``warmuphmc_state`` gives it. In ``typed`` the keys that a round computes are
+    typed JAX keys, which a 32-bit module's ``random_fold`` returns, and the chain's own key stays the integer.
+    An answer is ``agrees`` or ``differs`` (against the interpreter, after the case's rounds) or ``refused``,
+    where JAX does not take the state for its types.
+    """
+    method = bound(case, directory)
+    answers = {}
+    for keys in ("integers", "typed"):
+        state = warmuphmc_state(method, case["spec"], key=case["key"], position=case["position"],
+                                inverse_mass=case["inverse_mass"], dtype=jnp.float32)
+        if keys == "typed":
+            for entry in case["spec"]:
+                if entry["kind"] == "stream_key" and entry["name"] not in ("chain_key", "sampling_key"):
+                    state = method.WRITERS[method.QUANTITIES.index(entry["name"])](state, typed_key(0))
+        try:
+            state = advance(method, state, case["rounds"])
+        except Exception as error:  # the module's rounds alone run here, as for the cases that must agree
+            answers[keys] = {"outcome": "refused", "words": f"{type(error).__name__}: {error}"[:800]}
+            continue
+        checked, worst, failures = compare(method, state, case["final"], case["tolerance"])
+        answers[keys] = {"outcome": "differs" if failures else "agrees",
+                         "words": f"{len(failures)} of {checked} carried values differ after {case['rounds']} rounds"
+                                  f"{': ' + ', '.join(failures[:20]) if failures else ''}; "
+                                  f"largest scaled deviation {worst:.1e}"}
+    return answers
+
+
 def main(directory):
     directory = Path(directory)
     for case in json.loads((directory / "cases.json").read_text()):
         check(case, directory)
+    check_bundle_keys()
+    # The script's exit is the verdict on the cases above alone. What the
+    # `Float32` case does is written for Julia's test to report.
+    case = directory / "float32.json"
+    if case.exists():
+        try:
+            answers = float32_answers(json.loads(case.read_text()), directory)
+        except Exception:
+            answers = {"integers": {"outcome": "fault", "words": traceback.format_exc()[-2000:]}}
+        (directory / "float32_answers.json").write_text(json.dumps(answers))
 
 
 if __name__ == "__main__":

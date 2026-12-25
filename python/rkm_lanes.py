@@ -29,6 +29,10 @@ _REPORT = ("phase", "draw_index", "restarts", "window_index", "warmup_divergence
            "warmup_depths", "sampling_depths", "gate_restarts")
 
 
+# A chain has ended from this phase code on: completed, then exhausted.
+_ENDED = 4
+
+
 def _where(mask, new, old):
     def pick(n, o):
         if jax.dtypes.issubdtype(n.dtype, jax.dtypes.prng_key):
@@ -48,12 +52,133 @@ def _scatter(states, rows, moved):
     return jax.tree.map(put, states, moved)
 
 
+def shared_leaves(trees):
+    """Which leaves of the fits' prepared inputs are equal in every fit, in leaf order.
+
+    Equal is the same shape, type and bytes, so that a fit sees the values it
+    would see by itself. `run_lanes` and the replica scheduler pass such a leaf
+    to their compiled operations once, without a row for each fit
+    (`stack_prepared`, `lane_inputs`). Under the lanes' map an index array
+    that has a row for each fit makes every gather and scatter by it a batched
+    one; one that every lane shares indexes as in a single fit. What that
+    saves in a round of this runner is not measured yet.
+    """
+    structure = jax.tree.structure(trees[0])
+    if any(jax.tree.structure(tree) != structure for tree in trees[1:]):
+        raise ValueError("the fits' prepared inputs differ in structure")
+
+    def equal(column):
+        first = np.asarray(column[0])
+        content = first.tobytes()
+        return all(other.dtype == first.dtype and other.shape == first.shape and other.tobytes() == content
+                   for other in map(np.asarray, column[1:]))
+
+    return tuple(equal(column) for column in zip(*(jax.tree.leaves(tree) for tree in trees)))
+
+
+def shared_inputs(tree, shared):
+    """The names of the inputs that a batch is given once, for its manifest, in sorted order.
+
+    `tree` holds the prepared inputs of one of its fits and `shared` is
+    `shared_leaves` of them all. A leaf need not be one input: a model that
+    ReactiveKernels wrote keeps its prepared numbers in one array for each
+    type (`PreparedData`), and such an array is shared or stacked whole. So
+    the flags are read by name, as the model reads its data. An input is
+    named when every number of it is in a shared leaf. A static value, which
+    is part of the tree's structure, is not named.
+    """
+    leaves, structure = jax.tree.flatten(tree)
+    flags = jax.tree.unflatten(structure, [np.broadcast_to(np.bool_(once), np.shape(leaf))
+                                           for once, leaf in zip(shared, leaves)])
+    entries = {name: jax.tree.leaves(flags[name]) for name in flags}
+    return sorted(name for name, parts in entries.items() if parts and all(np.all(part) for part in parts))
+
+
+def mapped_leaves(function, stacked, shared):
+    """`stacked` with `function` at its leaves that have a row for each fit or lane.
+
+    A shared leaf stays as it is. `shared` is in leaf order, as `shared_leaves`
+    gives it; `None` says that no leaf is shared.
+    """
+    leaves, structure = jax.tree.flatten(stacked)
+    if shared is None:
+        shared = (False,) * len(leaves)
+    if len(shared) != len(leaves):
+        raise ValueError(f"{len(shared)} leaves are named as shared or not; the prepared inputs have {len(leaves)}")
+    return jax.tree.unflatten(structure, [x if once else function(x) for once, x in zip(shared, leaves)])
+
+
+def stack_prepared(trees, shared=None):
+    """One tree of the prepared inputs of `trees`, one tree for each fit.
+
+    A shared leaf is there once, as the first fit has it; every other leaf is
+    stacked over the fits. `shared` is `shared_leaves(trees)` unless it is
+    given, as it is where `trees` are only some of a batch's fits. Returns the
+    tree and `shared`.
+    """
+    if shared is None:
+        shared = shared_leaves(trees)
+    structure = jax.tree.structure(trees[0])
+    columns = list(zip(*(jax.tree.leaves(tree) for tree in trees)))
+    if len(shared) != len(columns):
+        raise ValueError(f"{len(shared)} leaves are named as shared or not; the prepared inputs have {len(columns)}")
+    return jax.tree.unflatten(structure, [jnp.asarray(column[0]) if once else jnp.stack(column)
+                                         for once, column in zip(shared, columns)]), tuple(shared)
+
+
+def lane_axes(tree, shared=None):
+    """The `in_axes` of a map over lanes for an argument that is a tree of `stack_prepared`.
+
+    0 at a leaf with a row for each lane, and `None`, not mapped, at a shared
+    one. Without `shared` every leaf has a row: 0.
+    """
+    if shared is None:
+        return 0
+    leaves, structure = jax.tree.flatten(tree)
+    if len(shared) != len(leaves):
+        raise ValueError(f"{len(shared)} leaves are named as shared or not; the prepared inputs have {len(leaves)}")
+    return jax.tree.unflatten(structure, [None if once else 0 for once in shared])
+
+
+def lane_inputs(shared=None):
+    """The function `(stacked, row) -> one fit's prepared inputs`, for a tree of `stack_prepared`.
+
+    It takes a leaf with a row for each fit at `row` and returns a shared leaf
+    as it is, never indexed: under the lanes' map that leaf has no lane axis.
+    """
+    return lambda stacked, row: mapped_leaves(lambda x: x[row], stacked, shared)
+
+
 # A round's loops (its evaluations and NUTS's subtree merges) run as CUDA graphs
 # with conditional nodes instead of host-driven loops: without them the host
 # waits on the device at every loop test, and the GPU idled about 60% of a round
 # of the pretest model (80 lanes, 1,205 coordinates).
 COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
                    "xla_gpu_graph_min_graph_size": 1}
+
+# The fewest rows of a round that is compiled with `COMMAND_BUFFERS`. The
+# replica scheduler has kept two rows since it first narrowed its rounds on a
+# card, with the words "at width one the CUDA command-buffer round can corrupt
+# an otherwise valid phase". No measurement behind those words is kept, and
+# none was made of the round of `run_lanes`: the corruption is unmeasured
+# there. Until it is measured, no round is compiled at one row where the
+# options apply. `round_rows` gives a single lane an idle row beside it, and
+# the replica scheduler narrows no further than this on any backend.
+COMMAND_BUFFER_ROWS = 2
+
+
+def command_buffered():
+    """Whether a round compiled in this process takes `COMMAND_BUFFERS`: on a GPU."""
+    return jax.default_backend() == "gpu"
+
+
+def round_rows(lanes):
+    """The rows a round of `lanes` lanes is compiled and run at.
+
+    `lanes`, and at least `COMMAND_BUFFER_ROWS` where `COMMAND_BUFFERS` apply.
+    A row beyond `lanes` is idle: no chain is assigned to it.
+    """
+    return max(lanes, COMMAND_BUFFER_ROWS) if command_buffered() else lanes
 
 
 # Where the quorum's admission runs: a platform name, or None for JAX's
@@ -127,10 +252,15 @@ class LaneExecutables:
     """Compiled lane operations for one bundle, batch of fits and lane count.
 
     On a GPU the round is compiled with `COMMAND_BUFFERS` unless
-    `command_buffers=False`.
+    `command_buffers=False`. With them it takes at least `COMMAND_BUFFER_ROWS`
+    rows of lanes: `round_rows` says how many rows a number of lanes needs.
+
+    `shared` names the leaves of the prepared inputs that the operations are
+    given once, as `stack_prepared` returns it. Without it every leaf has a
+    row for each fit.
     """
 
-    def __init__(self, bundle, segment_draws, *, command_buffers=True):
+    def __init__(self, bundle, segment_draws, *, shared=None, command_buffers=True):
         # First, so that a process whose JAX lacks the admission's platform
         # is refused before anything is built.
         device = admission_device(ADMISSION_DEVICE)
@@ -138,7 +268,8 @@ class LaneExecutables:
         lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
         index = quantities.index
         deterministic = compiler_options() if bundle.kind == "fixed_dense" else {}
-        gather = lambda stacked, fit: jax.tree.map(lambda x: x[fit], stacked)
+        self.shared = None if shared is None else tuple(shared)
+        gather = lane_inputs(self.shared)
 
         def fresh(stacked, fit, initial, key):
             prepared = gather(stacked, fit)
@@ -205,7 +336,7 @@ class LaneExecutables:
         # updates them in place, so the card never holds two copies.
         self.start = compiled(start, donate_argnums=1, compiler_options=deterministic)
         options = dict(deterministic)
-        if command_buffers and jax.default_backend() == "gpu":
+        if command_buffers and command_buffered():
             options.update(COMMAND_BUFFERS)
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
         self.judge = compiled(judge, compiler_options=deterministic)
@@ -313,8 +444,16 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
               on_commit=None, saved=None):
     """Run every chain of `jobs` (one FitJob each) on at most `lanes` lanes.
 
+    A round has `round_rows` rows: where `COMMAND_BUFFERS` apply, a single
+    lane has an idle row beside it.
+
+    A prepared leaf that is equal in every fit of `jobs` is passed to the
+    compiled operations once (`shared_leaves`); the others are stacked over
+    the fits and each lane takes its fit's row.
+
     `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
-    root keys. Returns per-fit traces (block references), outcomes and timing.
+    root keys. Returns per-fit traces (block references), outcomes and timing,
+    and in `shared_inputs` the names of the inputs that were passed once.
 
     `timing` is in seconds: `device` for the rounds and the steps between them,
     `judge` for reading every chain's summary row off the device, `admission`
@@ -332,20 +471,25 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
                                "checkpoint")}
     ids = [j.fit_id for j in jobs]
     F, C = len(ids), bundle.chains
-    L = min(lanes, F * C)
+    used = min(lanes, F * C)
+    # A single lane on a card has an idle row beside it (`COMMAND_BUFFER_ROWS`).
+    L = round_rows(used)
     started_at = time.perf_counter()
-    stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *[prepared[i] for i in ids])
+    stacked, shared = stack_prepared([prepared[i] for i in ids])
     starts = jax.tree.map(lambda *xs: jnp.stack(xs), *[initials[i] for i in ids])   # (F, C, ...)
     chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
     width = bundle.segment_evaluations or segment_draws
-    if bundle.kind == "fixed_dense" and (L < C or width > segment_draws):
+    if bundle.kind == "fixed_dense" and (used < C or width > segment_draws):
         raise ValueError("fixed_dense needs lanes >= chains and segment_draws >= segment_evaluations")
     # Keep compiled functions, never data or chain states, across batches.
+    # The compiled operations index a leaf or take it whole, so the signature
+    # names the shared leaves: the shapes need not tell, since a shared leaf
+    # can have as many rows of its own as another batch has fits.
     signature = (L, segment_draws, jax.default_backend(), jax.config.jax_enable_x64,
-                 digest(canonical(bundle.identity)), jax.tree.structure(stacked),
+                 digest(canonical(bundle.identity)), jax.tree.structure(stacked), shared,
                  tuple((a.shape, a.dtype) for a in jax.tree.leaves(stacked)))
     if signature not in bundle.executables:
-        bundle.executables[signature] = LaneExecutables(bundle, segment_draws)
+        bundle.executables[signature] = LaneExecutables(bundle, segment_draws, shared=shared)
     executables = bundle.executables[signature]
     evaluations = jnp.asarray(width)
     order = [(f, c) for f in range(F) for c in range(C)]
@@ -362,7 +506,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     timing["initialize"] += time.perf_counter() - started_at
 
     def assign(states):
-        free = deque(l for l in range(L) if not busy[l])
+        # Among the lanes: a row beyond them stays idle.
+        free = deque(l for l in range(used) if not busy[l])
         take = []
         while free and queue:
             f, c = queue.popleft()
@@ -396,9 +541,19 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
 
     commit = Commits(on_commit, checkpoint, timing)
 
-    # Every lane starts with the first fit's first chain as a placeholder state.
+    # Every lane starts with a placeholder state: the first fit's template in
+    # the phase of a chain that has ended, which a round leaves as it is. A
+    # lane that is assigned a chain takes that chain's fresh state whole; a
+    # row that never is (`round_rows`) stays idle.
     t0 = time.perf_counter()
-    template = unchecked(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
+    phase = bundle.module.QUANTITIES.index("phase")
+
+    def placeholder(_):
+        state = bundle.template(prepared[ids[0]], segment_draws)
+        code = jnp.asarray(_ENDED, bundle.module.READERS[phase](state)[1].dtype)
+        return bundle.module.WRITERS[phase](state, code)
+
+    template = unchecked(placeholder)(jnp.arange(L))
     if saved is None:
         states = assign(template)
         jax.block_until_ready(states)
@@ -507,7 +662,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         timing["device"] += time.perf_counter() - admitted
         # Release lanes whose chain ended or was left out while it ran, or whose
         # fit settled, with each chain's report.
-        release = busy & ((fields["phase"] >= 4) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])
+        release = busy & ((fields["phase"] >= _ENDED) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])
         if np.any(release):
             names = _REPORT + tuple(n for n in _CENTRING_REPORT + _RISING_REPORT
                                     if n in bundle.module.QUANTITIES)
@@ -534,8 +689,10 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     allocation = None if memory is None else dict(argument_bytes=memory.argument_size_in_bytes,
         output_bytes=memory.output_size_in_bytes, temporary_bytes=memory.temp_size_in_bytes,
         alias_bytes=memory.alias_size_in_bytes)
-    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L,
-                allocation=allocation, reused=reused, compilations=compilations)
+    # `lanes` counts the lanes that chains ran on, not the rows of the round.
+    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=used,
+                allocation=allocation, reused=reused, compilations=compilations,
+                shared_inputs=shared_inputs(prepared[ids[0]], shared))
 
 
 def _reference(v):

@@ -21,13 +21,15 @@ everywhere(x, control) = (-dot(x, x) / 2, -x)
 beyond_one(x, control) = x[1] > 1 ? everywhere(x, control) : (NaN, fill(NaN, length(x)))
 nowhere(x, control) = (NaN, fill(NaN, length(x)))
 
-@testset "one pair of a spherical Gaussian recovers its inverse Hessian" begin
-    # ℓ = -‖θ - m‖² / 2v has the inverse Hessian v I. A step s along the gradient has y = s / v, so the scalar
-    # rule gives sᵀy / yᵀy = v, the diagonal rule gives v in every coordinate, and the BFGS update of v I by
-    # that pair is v I. From the first iterate the quasi-Newton estimate is the maximum, in every coordinate.
+@testset "one pair: the inverse Hessian of a spherical Gaussian, and either rule for the first inverse Hessian" begin
+    P = Matrix(correlated(N))
     for rule in (:diagonal, :scalar)
         ascent = lbfgs(gaussian; position=zeros(N), control=spherical(1.0, MODE), first_inverse_hessian=rule)
-        for run in ways(ascent), v in (0.25, 9.0)
+        both = ways(ascent)
+        # ℓ = -‖θ - m‖² / 2v has the inverse Hessian v I, and a step s along the gradient has y = s / v. The
+        # gradient at the first iterate lies along that pair, so H g is v g and the quasi-Newton estimate is the
+        # maximum. That holds the two loops alone: along its own pair H is the same for every first inverse Hessian.
+        for run in both, v in (0.25, 9.0)
             control = spherical(v, MODE)
             one = run((; position=START, control, max_iterations=1))
             @test one.iterations == 1
@@ -39,6 +41,22 @@ nowhere(x, control) = (NaN, fill(NaN, length(x)))
             @test two.converged
             # The second step is the trial 1 itself: one call more than the first iterate took.
             @test two.evaluations == one.evaluations + 1
+        end
+        # On a correlated Gaussian the gradient at the first iterate is not along the pair, and H g is that of the
+        # rule. H is the BFGS update of the first inverse Hessian D by the pair (Nocedal and Wright, 6.17), written
+        # as matrices: Vᵀ D V + s sᵀ / sᵀy with V = I - y sᵀ / sᵀy. The scalar rule is D = (sᵀy / yᵀy) I. The
+        # diagonal rule inverts each diagonal entry of the BFGS update of the matrix B = (yᵀy / sᵀy) I.
+        control = model(P, MODE)
+        for run in both
+            one = run((; position=START, control, max_iterations=1))
+            s = one.position .- START
+            y = last(gaussian(START, control)) .- one.gradient
+            curve, bend = dot(s, y), dot(y, y)
+            B = bend / curve * Matrix(I, N, N)
+            D = rule === :scalar ? inv(B) :
+                Diagonal(1 ./ diag(B - B * s * s' * B / dot(s, B * s) + y * y' / curve))
+            V = I - y * s' / curve
+            @test one.direction ≈ (V' * D * V + s * s' / curve) * one.gradient rtol = 1e-10
         end
     end
 end
@@ -72,7 +90,19 @@ end
         @test !short.converged
         @test short.evaluations == 1 + 3
         @test short.direction == short.gradient == -axis
+        # A position of another length than the method was built with is refused at the entry, by name. The
+        # interpreter would otherwise run on the pairs of the build. The method runs as before afterwards.
+        @test_throws DimensionMismatch("`position` has the axes (Base.OneTo($(N + 1)),), and the method is built " *
+            "for the axes (Base.OneTo($N),); build a method for each size") run((; position=zeros(N + 1), control))
+        @test_throws "`position` has the axes (Base.OneTo($(N - 1)),)" run((; position=zeros(N - 1), control))
+        @test run((; position=axis, control, max_iterations=1, first_step=8.0)).position == 0 .* axis
+        # The number of pairs is fixed where the method is built, and a call that names it is refused by name.
+        # Until 0.1.95 the call was taken, and a path with more pairs than the build's rows indexed past them.
+        @test_throws ArgumentError("no input of this method: `history_length`. Its inputs are " *
+            join(("`$name`" for name in keys(ascent.inputs)), ", ") * "; what is not among them is fixed where " *
+            "the method is built, or is no name of it") run((; position=axis, control, history_length=20))
     end
+    @test :history_length ∉ keys(ascent.inputs)
 end
 
 @testset "a poor first trial still brackets a Gaussian with a large offset" begin
@@ -83,7 +113,8 @@ end
     control = model(Diagonal(1 ./ variances), offset)
     ascent = lbfgs(gaussian; position=zeros(N), control)
     value, gradient = gaussian(zeros(N), control)
-    for run in ways(ascent), first_step in (1e-8, 1.0, 1e8)
+    both = ways(ascent)
+    for run in both, first_step in (1e-8, 1.0, 1e8)
         one = run((; position=zeros(N), control, max_iterations=1, first_step))
         @test one.iterations == 1
         @test one.evaluations <= 1 + 64
@@ -94,6 +125,18 @@ end
         @test one.logdensity >= value + 1e-4 * slope
         @test dot(one.gradient, moved) <= 0.9 * slope
         @test all(gaussian(one.position, control) .≈ (one.logdensity, one.gradient))
+    end
+    # A call converts its settings as the constructor does: `first_step = 1`, as the docstring writes the default,
+    # is the step 1.0, which compiled Julia refused until 0.1.95. A number that the constructor does not take, and
+    # a value that is no number, are refused by name; the interpreter took both.
+    for run in both
+        call = (; position=zeros(N), control, max_iterations=3)
+        @test isequal(run((; call..., first_step=1, gradient_tolerance=0, max_trials=Int32(64))),
+            run((; call..., first_step=1.0, gradient_tolerance=0.0, max_trials=64)))
+        @test_throws ArgumentError("`max_trials` is 2.5, of type Float64, and the method takes an integer " *
+            "there") run((; call..., max_trials=2.5))
+        @test_throws ArgumentError("`first_step` is nothing, of type Nothing, and the method takes a real " *
+            "number there") run((; call..., first_step=nothing))
     end
     # A trial where the density is not finite is too long a step: the search comes back from beyond the wall.
     # The first trial moves by 10⁶, and the moves by 10⁶ / 2ᵏ end at or beyond the wall at 2 up to k = 18. The
@@ -111,6 +154,11 @@ end
         @test out.position ≈ [1.9, 0.0, 0.0, 0.0, 0.0] atol = 1e-6
         @test out.iterations == 2
         @test out.evaluations == 1 + 20 + 1
+        # A start beyond the wall ends the path at once, and `finite` tells it from a search without a step.
+        @test first.finite && out.finite
+        outside = run((; position=[3.0, 0.0, 0.0, 0.0, 0.0], control=near_wall))
+        @test !outside.finite && !outside.converged
+        @test outside.iterations == 0 && outside.evaluations == 1
     end
 end
 
@@ -126,10 +174,10 @@ end
         for run in ways(ascent)
             out = run((; position=zeros(n)))
             @test out.converged
-            # What the gradient test promises, and what it means for the distance to the maximum.
+            # What the gradient test promises. For these variances the maximum is then nearer than 6e-10 of its norm.
             @test norm(out.gradient) <= tolerance * max(1, norm(out.position))
             @test (out.logdensity, out.gradient) == gaussian(out.position, control)
-            @test norm(out.position .- m) <= opnorm(inv(P)) * norm(out.gradient) + 1e-10
+            @test out.position ≈ m rtol = 1e-8
             # More iterations than pairs: the ring of pairs has gone around.
             history_length == 2 && @test out.iterations > 2
             @test out.evaluations >= out.iterations + 1
@@ -164,6 +212,33 @@ end
         @test out.position isa Vector{Float32} && out.logdensity isa Float32
         @test out.converged
         @test out.position ≈ mode rtol = 1.0f-4
+        # Settings that a call writes in `Float64` are the build's `Float32`, so the path is the same.
+        @test isequal(run((; position=Float32.(START), first_step=0.3, gradient_tolerance=1e-3)),
+            run((; position=Float32.(START), first_step=0.3f0, gradient_tolerance=1.0f-3)))
+    end
+end
+
+@testset "a control declared as data runs at another length" begin
+    # ℓ(θ) = -Σᵢ |θ - yᵢ|² / 2 over the rows yᵢ of the control, whose maximum is the mean of the rows. The method
+    # only hands its control to the target, so a call is not held to the rows of the build: the interpreter takes
+    # any, and compiled Julia takes any where the control is declared as data.
+    function around_rows(x, control)
+        gradient = zero(x)
+        value = zero(eltype(x))
+        for i in axes(control, 1)
+            residual = x .- view(control, i, :)
+            gradient .-= residual
+            value -= dot(residual, residual) / 2
+        end
+        value, gradient
+    end
+    three = [1.0 2.0; 3.0 4.0; 5.0 9.0]
+    five = [three; 0.0 1.0; 1.0 -6.0]
+    ascent = lbfgs(around_rows; position=zeros(2), control=three)
+    for run in ways(ascent, prepare_julia(ascent; data=(:control,))), rows in (three, five, three)
+        out = run((; control=rows))
+        @test out.converged
+        @test out.position ≈ vec(sum(rows; dims=1)) ./ size(rows, 1) rtol = 1e-7
     end
 end
 
@@ -182,7 +257,6 @@ end
 
 @testset "a uniform start, drawn again until the density is finite" begin
     radius = 2.0
-    uniform(key, counter) = radius .* (2 .* ReactiveKernels.random_uniforms(key, counter, N) .- 1)
     start = finite_start(beyond_one; position=zeros(N), rng=random_stream(0), init_radius=radius)
     all_tries = Int[]
     for (way, run) in enumerate(ways(start)), seed in 1:(way == 1 ? 20 : 400)
@@ -191,8 +265,8 @@ end
         @test out.position[1] > 1 && all(abs.(out.position) .<= radius)
         # Each try takes N uniform numbers of the stream, and the position is the last try.
         @test out.rng == (; key=seed, counter=out.tries * N)
-        @test out.position == uniform(seed, (out.tries - 1) * N)
-        @test all(uniform(seed, (k - 1) * N)[1] <= 1 for k in 1:(out.tries - 1))
+        @test out.position == uniform_start(seed, (out.tries - 1) * N)
+        @test all(uniform_start(seed, (k - 1) * N)[1] <= 1 for k in 1:(out.tries - 1))
         @test (out.logdensity, out.gradient) == beyond_one(out.position, ())
         way == 2 && push!(all_tries, out.tries)
     end
@@ -206,6 +280,8 @@ end
         @test !out.finite && out.tries == 7 && out.rng.counter == 7 * N
         fewer = run((; rng=random_stream(11), max_tries=2))
         @test !fewer.finite && fewer.tries == 2 && fewer.rng.counter == 2 * N
+        # The half width as an integer, as the constructor's default writes it.
+        @test isequal(run((; rng=random_stream(11), init_radius=1)), run((; rng=random_stream(11), init_radius=1.0)))
     end
     values = Float64[]
     for run in ways(always)[2:2], seed in 1:400
@@ -228,17 +304,55 @@ end
 @testset "a path from a start that is drawn" begin
     control = spherical(4.0, MODE)
     ascent = lbfgs(gaussian; position=zeros(N), control, rng=random_stream(0), init_radius=2)
-    for run in ways(ascent), seed in (3, 4)
+    prepared = prepare_julia(ascent)
+    both = ways(ascent, prepared)
+    for run in both, seed in (3, 4)
         out = run((; rng=random_stream(seed)))
         @test out.finite && out.tries == 1 && out.rng == (; key=seed, counter=N)
         @test out.converged
         @test out.position ≈ MODE rtol = 1e-10
         @test out.evaluations >= 1 + out.iterations
+        # The path begins at the draw and not at the position of the build. Without an iteration it ends there. Its
+        # first step goes along the gradient, which on a spherical Gaussian points from the draw to the maximum.
+        drawn = uniform_start(seed, 0)
+        still = run((; rng=random_stream(seed), max_iterations=0))
+        @test still.iterations == 0 && still.position == drawn
+        @test (still.logdensity, still.gradient) == gaussian(drawn, control)
+        one = run((; rng=random_stream(seed), max_iterations=1))
+        moved, way = one.position .- drawn, MODE .- drawn
+        @test one.iterations == 1 && dot(moved, way) > 0
+        @test moved ≈ dot(moved, way) / dot(way, way) .* way rtol = 1e-10
     end
     generator, reference = Xoshiro(12), Xoshiro(12)
     given = run!(ascent, generator)
     @test given.rng == random_stream(rand(reference, Int64), N) && given.converged
     @test generator == reference
+    # A call refuses what the constructor refuses, in the same words, on the interpreter and in compiled Julia:
+    # each setting of the path and of the start that a call can change.
+    refused = (("max_trials must be at least one", (; max_trials=0)),
+        ("first_step must be finite and positive", (; first_step=0.0)),
+        ("0 < sufficient_increase < curvature < 1", (; curvature=1.5)),
+        ("a tolerance must be nonnegative", (; gradient_tolerance=-1.0)),
+        ("a tolerance must be nonnegative", (; relative_tolerance=-1.0)),
+        ("max_iterations must be nonnegative", (; max_iterations=-1)),
+        ("init_radius must be finite and positive", (; init_radius=0.0)),
+        ("max_tries must be at least one", (; max_tries=0)))
+    for run in both, (words, setting) in refused
+        @test_throws words run((; rng=random_stream(3), setting...))
+    end
+    # A refused call takes no key from a generator and leaves the method as it was.
+    @test_throws "max_trials must be at least one" run!(ascent, generator; max_trials=0)
+    @test generator == reference
+    # A generator and a stream in one call: the generator's key would replace the stream, and until 0.1.95 it
+    # did, without a word. Both ways refuse the call and take no key.
+    together = ArgumentError("a Julia generator and `rng = random_stream(key)` were both given, and the " *
+        "generator's key would replace the stream; give one of the two")
+    @test_throws together run!(ascent, generator; rng=random_stream(7))
+    @test_throws together transition!(prepared, generator; rng=random_stream(7))
+    @test generator == reference
+    for run in both
+        @test run((; rng=random_stream(3))).converged
+    end
 end
 
 @testset "the forms of the two methods, and a compiled iteration that allocates nothing" begin
@@ -249,11 +363,28 @@ end
     for run in ways(ascent, prepared)
         out = run((; position=ones(3), gradient_tolerance=1e-10, relative_tolerance=0.0))
         @test out.converged
-        @test norm(out.position) <= opnorm(inv(P)) * norm(out.gradient) + 1e-12
+        # The gradient test at a maximum at 0, and what it means for the distance: ‖P⁻¹‖ is 4.3.
+        @test norm(out.gradient) <= 1e-10
+        @test norm(out.position) <= 5e-10
     end
     start = finite_start(quadratic; position=ones(3), control=P, rng=random_stream(0))
     holds_forms(:lbfgs, ascent)
     holds_forms(:finite_start, start)
+    # The JAX module and the C++ entry take the inputs of the program, and the number of pairs is none of them.
+    @test :history_length ∉ ascent.program.inputs
+    # What compiled Julia holds to the build beside the settings, it refuses under the name of the input.
+    @test_throws DimensionMismatch("`control`: an array has the axes (Base.OneTo(2), Base.OneTo(2)), and the " *
+        "method is built for the axes (Base.OneTo(3), Base.OneTo(3)); build a method for each size, or name the " *
+        "input in `data` of `prepare_julia` where the method only hands it on") transition!(prepared;
+        control=ones(2, 2))
+    @test_throws ArgumentError("`control`: expected an array with element type Float64, got a value of type " *
+        "Matrix{Float32}") transition!(prepared; control=ones(Float32, 3, 3))
+    # A path from a given start draws nothing. A generator at its call is refused in words that say what the
+    # method lacks, on the interpreter and in compiled Julia, and no key is taken.
+    generator, reference = Xoshiro(5), Xoshiro(5)
+    @test_throws "built without `init_radius`, so it draws no start" run!(ascent, generator)
+    @test_throws "built without `init_radius`, so it draws no start" transition!(prepared, generator)
+    @test generator == reference
     # One iteration of the compiled path: the first point, a search, a pair and the two loops over it. A target
     # that is a Julia function allocates what that function allocates.
     allocated(prepared) = @allocated transition!(prepared; max_iterations=1)

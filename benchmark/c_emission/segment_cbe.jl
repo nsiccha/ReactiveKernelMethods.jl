@@ -6,9 +6,9 @@
 # calls continued in C, for the search and the generator every case, then
 # every failure. Deterministic synthetic inputs only: no chain or fit.
 #
-# Including `test/nuts_segment.jl` runs its native and compiled testsets first.
-# The toolchain variables are documented in `cbe_bundle.jl`
-# (`RKM_ENZYME_PLUGIN` and `RKM_LLVM_CBE` are required).
+# Including `test/nuts_segment.jl` and `test/nuts_segment_enzyme.jl` runs their
+# native and compiled testsets first. The toolchain variables are documented in
+# `cbe_bundle.jl` (`RKM_ENZYME_PLUGIN` and `RKM_LLVM_CBE` are required).
 #
 # Per entry (the segment under each rule, the segment with the Student-t
 # target whose gradient static Enzyme takes in the emitted code
@@ -16,8 +16,9 @@
 # equals the emitted header byte for byte, that `kernel.o` needs no C++
 # runtime, and that the C program prints exactly the lines of the C++ build.
 # Keep the generated sources private.
-# A session that has loaded it already skips its testsets.
+# A session that has loaded them already skips their testsets.
 isdefined(Main, :PortableNUTSSegment) || include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment.jl"))
+isdefined(Main, :PortableNUTSSegmentEnzyme) || include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment_enzyme.jl"))
 
 module PortableNUTSSegmentCBE
 using Test, Random

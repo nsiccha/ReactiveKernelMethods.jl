@@ -76,6 +76,17 @@ end
         @test out.spread == ones(N)
         @test out.log_ratios ≈ fill(N * log(2π) / 2, DRAWS) rtol = 1e-9
         @test out.rng == (; key=way, counter=DRAWS * N + 1)
+        @test out.finite
+        # Two other paths have no iterate after their first point: one that starts at the maximum, where the
+        # gradient test holds, and one that may take no iteration. Both keep the same kind of Gaussian.
+        top = run((; position=MODE, control, rng=random_stream(way)))
+        @test top.converged && top.finite && top.iterations == 0
+        @test top.best_iteration == 0 && top.elbo == -Inf
+        @test top.mean == MODE && top.spread == ones(N)
+        none = run((; position=start, control, rng=random_stream(way), max_iterations=0))
+        @test !none.converged && none.finite && none.iterations == 0
+        @test none.best_iteration == 0 && none.elbo == -Inf
+        @test none.mean ≈ MODE rtol = 1e-14
     end
 end
 
@@ -216,6 +227,76 @@ end
     @test_throws "needs a stream" importance_resampling_method(; log_ratios=zeros(3), rng=nothing)
 end
 
+# A density that is finite at the one point `control` and -∞ at every other, with the gradient of a standard normal
+# density everywhere: a path from that point finds no step, and no draw of its Gaussian has a density.
+point_mass(x, control) = (x == control ? -dot(x, x) / 2 : -Inf), -x
+
+@testset "ratios that are no numbers, or that are all -Inf, have no weights" begin
+    again = importance_resampling_method(; log_ratios=zeros(4), rng=random_stream(0))
+    for run in ways(again)
+        # A -Inf among finite ratios is a weight of zero, and its draw is never taken. Four draws are fewer than
+        # the smoothing needs, so the three other weights are a third each.
+        out = run((; log_ratios=[0.0, -Inf, 0.0, 0.0], rng=random_stream(1)))
+        @test out.log_weights[2] == -Inf
+        @test out.log_weights[[1, 3, 4]] ≈ fill(-log(3), 3) rtol = 1e-14
+        @test out.effective_size ≈ 3 rtol = 1e-14
+        @test !(2 in out.resampled) && issorted(out.resampled)
+        # A NaN or +Inf is no ratio, and of ratios that are all -Inf no draw has a weight.
+        @test_throws "log_ratios holds a NaN or +Inf" run((; log_ratios=[0.0, NaN, 1.0, 2.0], rng=random_stream(1)))
+        @test_throws "log_ratios holds a NaN or +Inf" run((; log_ratios=[0.0, Inf, 1.0, 2.0], rng=random_stream(1)))
+        @test_throws "log_ratios are all -Inf" run((; log_ratios=fill(-Inf, 4), rng=random_stream(1)))
+        # The refused call leaves the method as it was.
+        @test run((; log_ratios=zeros(4), rng=random_stream(1))).resampled == 1:4
+        # The number of draws is that of the build. The interpreter runs on the `resampled` of the build, and with
+        # two ratios for this method of four it returned `[1, 2, 0, 0]`. Both ways refuse the call at its entry
+        # and name the input.
+        short = (; log_ratios=zeros(2), rng=random_stream(1))
+        @test_throws DimensionMismatch("`log_ratios` has the axes (Base.OneTo(2),), and the method is built for " *
+            "the axes (Base.OneTo(4),); build a method for each size") run(short)
+        @test_throws "`log_ratios` has the axes (Base.OneTo(5),)" run((; log_ratios=zeros(5), rng=random_stream(1)))
+        @test run((; log_ratios=zeros(4), rng=random_stream(1))).resampled == 1:4
+    end
+    # From 25 draws on, the largest fifth of the ratios is smoothed. Where fewer ratios are finite than that tail
+    # is long, the tail reaches draws with -Inf, and smoothing it gave each of them a quantile of the fit as its
+    # weight: one such draw of 30 ratios with 5 finite, four of 100 with 16 finite. Such a tail is not smoothed,
+    # so the weights are the finite ratios normalized. The function of the weights alone, which the method calls.
+    for (n, finite) in ((30, 5), (100, 16))
+        log_ratios = fill(-Inf, n)
+        log_ratios[(1:finite) .* (n ÷ finite)] = -3 .* (1:finite) ./ finite
+        inside = log_ratios .> -Inf
+        log_weights, shape = psis_log_weights(log_ratios, n)
+        @test all(==(-Inf), log_weights[.!inside])
+        @test log_weights[inside] ≈ log_ratios[inside] .- log(sum(exp, log_ratios[inside])) rtol = 1e-14
+        @test shape == Inf
+    end
+    # With fewer than 25 draws the tail would have fewer than five, and with 25 to 29 the first quartile of its
+    # five is the smallest, of which the fit makes no shape. Neither is smoothed, and neither shape is one of a
+    # bad sample. From 30 draws on the same ratios are smoothed.
+    for (n, unfitted) in ((24, isinf), (25, isnan), (29, isnan))
+        few = -abs2.(1:n) ./ 24
+        log_weights, shape = psis_log_weights(few, n)
+        @test unfitted(shape) && !(shape <= 0.7)
+        @test log_weights ≈ few .- log(sum(exp, few)) rtol = 1e-14
+    end
+    @test isfinite(last(psis_log_weights(-abs2.(1:30) ./ 24, 30)))
+    small = run!(pathfinder(gaussian; position=zeros(N), control=model(Matrix(correlated(N)), MODE),
+        rng=random_stream(0), n_draws=24); rng=random_stream(1))
+    @test small.pareto_shape == Inf
+    @test small.log_weights ≈ small.log_ratios .- log(sum(exp, small.log_ratios)) rtol = 1e-12
+    # A tail of finite ratios alone is smoothed as before, also where every ratio below it is -Inf.
+    exact = fill(-Inf, 30)
+    exact[5:5:30] = -3 .* (1:6) ./ 6
+    smoothed, fitted = psis_log_weights(exact, 30)
+    @test isfinite(fitted) && all(==(-Inf), smoothed[exact .== -Inf])
+    @test !isapprox(smoothed[5:5:30], exact[5:5:30] .- log(sum(exp, exact[5:5:30])); rtol=1e-6)
+    # Pathfinder comes to the last case by itself where no draw of its Gaussian has a finite density, and says so in
+    # words of its own: its caller gave no `log_ratios`. On the interpreter alone: the refusal has the form of
+    # the resampling's above, which ran both ways, and the other sets run Pathfinder's weights in compiled Julia.
+    stuck = pathfinder(point_mass; position=[1.0, 0.0], control=[1.0, 0.0], rng=random_stream(0), n_draws=4,
+        max_trials=1)
+    @test_throws "no draw of the kept Gaussian has a finite log density" run!(stuck; rng=random_stream(1))
+end
+
 @testset "a start that is drawn, and what the constructor refuses" begin
     v = 4.0
     control = spherical(v, MODE)
@@ -228,6 +309,13 @@ end
         @test out.mean ≈ MODE rtol = 1e-10
         # N uniform numbers for the start come before the draws.
         @test out.rng.counter == N + (out.iterations * ELBO_DRAWS + 200) * N + 1
+        # The path begins at the draw and not at the position of the build: without an iteration it ends there, and
+        # its Gaussian is N(θ + g, I) at the draw θ.
+        drawn = uniform_start(20 + way, 0)
+        still = run((; rng=random_stream(20 + way), max_iterations=0))
+        @test still.best_iteration == 0 && still.position == drawn
+        @test still.mean ≈ drawn .+ last(gaussian(drawn, control)) rtol = 1e-14
+        @test still.rng.counter == N + 200 * N + 1
     end
     # A Julia generator at the call gives the path one key for its start and its draws.
     generator, reference = Xoshiro(14), Xoshiro(14)
@@ -237,6 +325,17 @@ end
     @test_throws "n_draws must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0), n_draws=0)
     @test_throws "n_draws_elbo must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0),
         n_draws_elbo=0)
+    # A call refuses what the constructor refuses, in the same words, on the interpreter and in compiled Julia.
+    for run in path_ways()
+        @test_throws "n_draws_elbo must be at least one" run((; rng=random_stream(1), n_draws_elbo=0))
+        @test_throws "max_trials must be at least one" run((; rng=random_stream(1), max_trials=0))
+        @test_throws "`n_draws_elbo` is 1.5, of type Float64" run((; rng=random_stream(1), n_draws_elbo=1.5))
+        # The number of pairs is fixed where the method is built: a call that names it is refused by name.
+        @test_throws "no input of this method: `history_length`" run((; rng=random_stream(1), history_length=20))
+        # A position of another length than the build's is refused at the entry, by name.
+        @test_throws "`position` has the axes (Base.OneTo($(N + 1)),)" run((; rng=random_stream(1),
+            position=zeros(N + 1)))
+    end
     @test_throws "Pathfinder needs a stream" pathfinder(gaussian; position=zeros(N), rng=nothing)
     @test_throws "a stream draws 64-bit numbers" pathfinder(gaussian; position=zeros(Float32, N), rng=random_stream(0))
 end
@@ -250,18 +349,40 @@ python_number(x::AbstractFloat) =
     isfinite(x) ? repr(Float64(x)) : "float('$(isnan(x) ? "nan" : x > 0 ? "inf" : "-inf")')"
 python_type(::Type{Bool}) = "np.bool_"
 python_type(::Type{<:Integer}) = "np.int64"
-python_type(::Type{<:AbstractFloat}) = "np.float64"
+python_type(::Type{Float32}) = "np.float32"
+python_type(::Type{Float64}) = "np.float64"
 python(x::Number) = python_type(typeof(x)) * "(" * python_number(x) * ")"
 python(x::AbstractArray{T}) where {T} = "np.array([" *
     join(python_number.(vec(permutedims(x, ndims(x):-1:1))), ", ") * "], dtype=$(python_type(T))).reshape($(size(x)))"
 python(x::Tuple) = "(" * join((python(v) * "," for v in x), " ") * ")"
 python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x)), ", ") * "}"
 
-# A text that is a `String` says nothing of its values. Each JAX module runs one call in a Python process and is
-# held to what Julia returns for the same inputs, floats within the tolerance of `test/optimization_jax.py` and
-# everything else exactly. `cases()` gives for each module its name, its method, the inputs of the call and what
-# Julia returned, and is called only where `RK_JAX_PYTHON` names a Python.
-function holds_jax_values(cases)
+# A case of a JAX module: the method, the inputs of one call and what Julia returned for them. A tuple of calls with
+# the tuple of their results is one map with a lane for each.
+jax_case(method, inputs, result=run!(method; inputs...)) = (method, inputs, kept(result))
+# Writes the module and the line of a case, and says whether both could be made. A module that cannot be emitted is
+# logged and fails by itself, so the cases beside it run. The module of several lanes is written with
+# `runtime_checks = :checkify`, as the README says of a module that is mapped over chains: a failed check is then
+# a value of the lane that ran it. With the default, a check calls the host for every lane that JAX computes.
+function wrote_jax_case(io, dir, name, make)
+    line = try
+        method, inputs, expected = make()
+        runtime_checks = inputs isa Tuple ? :checkify : :raise
+        write(joinpath(dir, name * ".py"), jax_source(method; runtime_checks))
+        entry(call) = merge(method.inputs, call)
+        python(inputs isa Tuple ? map(entry, inputs) : entry(inputs)) * ", " * python(expected)
+    catch err
+        @error "the JAX case $name was not made" exception = (err, catch_backtrace())
+        return false
+    end
+    println(io, "    (", repr(name), ", ", line, "),")
+    true
+end
+# A text that is a `String` says nothing of its values. Each JAX module runs in one Python process and is held to
+# what Julia returns for the same inputs, floats within the tolerance of `test/optimization_jax.py` and everything
+# else exactly. `cases` are pairs of a module's name and a function that makes its case (`jax_case`), which is
+# called only where `RK_JAX_PYTHON` names a Python.
+function holds_jax_values(cases...)
     python_command = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python_command)
         @test_skip "set RK_JAX_PYTHON to run the emitted modules"
@@ -269,10 +390,8 @@ function holds_jax_values(cases)
         mktempdir() do dir
             open(joinpath(dir, "optimization_cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = [")
-                for (name, method, inputs, expected) in cases()
-                    write(joinpath(dir, name * ".py"), jax_source(method))
-                    entry = merge(method.inputs, inputs)
-                    println(io, "    (", repr(name), ", ", python(entry), ", ", python(expected), "),")
+                for (name, make) in cases
+                    @test wrote_jax_case(io, dir, name, make)
                 end
                 println(io, "]")
             end
@@ -284,16 +403,26 @@ end
 
 # Before the set of Pathfinder, and with a Python process of its own: what these checks say of the resampling and
 # of `lbfgs_method` then does not hang on Pathfinder.
-@testset "the forms of importance resampling, and the values of the JAX module of `lbfgs_method`" begin
+@testset "the forms of importance resampling, and the values of the JAX modules beside Pathfinder's" begin
     again = importance_resampling_method(; log_ratios=zeros(50), rng=random_stream(0))
     holds_forms(:importance_resampling, again)
-    # The path of `lbfgs_method`, which no draw moves, against the interpreter. The target is a kernel, so the
-    # module holds it with the method. Three iterations: no end of a path then hangs on a last digit.
-    holds_jax_values() do
-        ascent = lbfgs(quadratic; position=ones(3), control=Matrix(correlated(3)))
-        climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
-        (("lbfgs", ascent, climb, kept(run!(ascent; climb...))),)
-    end
+    # Each module against the interpreter. The target is a kernel, so a module holds it with the method. Three
+    # iterations: no end of a path then hangs on a last digit.
+    P = Matrix(correlated(3))
+    climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
+    single = (; climb..., position=Float32.(climb.position))
+    # A stream whose first try is outside the target's support, so the loop of a start that is drawn runs.
+    again_drawn = random_stream(findfirst(key -> uniform_start(key, 0; n=3)[1] < -1, 1:100))
+    # Up to a constant, the ratios of draws from N(0, 4) for the target N(0, 1). The ten largest are smoothed.
+    log_ratios = -3 .* randn(Xoshiro(20261224), 50) .^ 2 ./ 2
+    holds_jax_values(
+        "lbfgs" => () -> jax_case(lbfgs(quadratic; position=ones(3), control=P), climb),
+        "lbfgs_single" => () -> jax_case(lbfgs(quadratic; position=ones(Float32, 3), control=Float32.(P)), single),
+        "finite_start" => () -> jax_case(finite_start(cut_quadratic; position=ones(3), control=P,
+            rng=random_stream(0)), (; rng=again_drawn)),
+        "lbfgs_drawn" => () -> jax_case(lbfgs(cut_quadratic; position=ones(3), control=P, rng=random_stream(0),
+            init_radius=2), (; rng=again_drawn, max_iterations=3)),
+        "resampling" => () -> jax_case(again, (; log_ratios, rng=random_stream(3))))
 end
 
 @testset "the forms of Pathfinder, a compiled call that allocates nothing, and the values of its JAX module" begin
@@ -315,10 +444,16 @@ end
     @test allocated(prepared, random_stream(3)) == 0
     # Pathfinder with its mean, its draws from the stream and their resampling, against compiled Julia. Three
     # iterations: no end of a path then hangs on a last digit.
-    holds_jax_values() do
-        approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
-        (("pathfinder", path, approximate, kept(transition!(prepared; approximate...))),)
-    end
+    approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
+    # Two paths as the lanes of one map, written and mapped as the README says of a module that is mapped over
+    # chains (`runtime_checks = :checkify`, and `rkm_checks` in `test/optimization_jax.py`). The second starts at
+    # the maximum and ends before its first iteration. JAX goes on computing for it while the first runs, with a
+    # direction of zero and no pair: the mean of its Gaussian then reads `factors[rank - i + 1]` with `rank = 0`,
+    # the place before the first. Nothing of that may raise or reach a result.
+    lanes = (approximate, (; approximate..., position=zeros(3), rng=random_stream(6)))
+    holds_jax_values(
+        "pathfinder" => () -> jax_case(path, approximate, transition!(prepared; approximate...)),
+        "pathfinder_lanes" => () -> (path, lanes, map(lane -> kept(transition!(prepared; lane...)), lanes)))
 end
 
 end

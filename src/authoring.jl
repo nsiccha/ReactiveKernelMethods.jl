@@ -50,11 +50,14 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
     s
 end
 # `bodies` are the instructions of the methods built from `s`. They say which
-# sizes that decided a branch are sizes of the entries (`_entry_conditions`).
+# sizes that decided a branch are sizes of the entries (`_entry_conditions`),
+# and whether a bank's length is a number that every run has as the example has
+# it (`_check_bank_lengths`).
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
+    _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
-        conditions=_entry_conditions(s, bodies))
+        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
 end
 
 function _source_slot(s, n::Symbol)
@@ -114,7 +117,8 @@ end
 Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::PureKernel), outputs, deps)
     have, want = getfield(kernel, :have), getfield(kernel, :want)
     want isa Tuple && length(want) == length(outputs) && getfield(kernel, :spec) isa ReactiveKernels.KernelSpec || return nothing
-    any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,)), (deps..., outputs...)) || out in deps, outputs) &&
+    whole = _wholes(s)
+    any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,), whole), (deps..., outputs...)) || out in deps, outputs) &&
         return nothing
     spec, types = getfield(kernel, :spec), getfield(kernel, :types)
     given = Dict(_field_id(spec, spec.ports[h]) => i for (i, h) in enumerate(have))
@@ -144,16 +148,33 @@ end
 
 # The layouts of an equation's values. Its fields have the same types for every
 # equation, where a closure would carry the types of its ports and expressions.
-struct _MathLayout <: Function
+struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
 end
-function (m::_MathLayout)(args)
+function (m::_MathLayout)(args; again::Bool=false)
     env = _kernel_arguments(m.ports,args)
+    again && (env[_SECOND_PASS] = true)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
+function _equation_text(m::_MathLayout, inputs, outputs)
+    # The package writes some equations itself, as `x[i]` for a read at a vector of indices. The quantities
+    # stand in the place of its names, so that the text is the author's `A[rows]`.
+    ours = m.author === @__MODULE__
+    ours && !all(_plain_name, inputs) && return nothing
+    names = Dict{Symbol,Symbol}(ours ? zip(m.ports, inputs) : ())
+    written = String[]
+    for x in m.expressions
+        x = _with_names(x, names)
+        # A name or a number alone has a shape.
+        push!(written, x isa Expr ? string(x) : x isa Symbol ? String(x) : "...")
+    end
+    _equation_text(outputs, join(written, ", "))
+end
+_with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
+    x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
@@ -177,6 +198,13 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
         for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))
             _layout_rule!(only,s,(input,),(out,))
+        end
+    else
+        # A source of types alone, as the first pass over a free update has: the copy of a named tuple has its type, so
+        # that a draw from it and a write into it find its fields (`_whole_type`).
+        for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
+            T = _whole_type(s,input)
+            isnothing(T) || get!(s.types,out,T)
         end
     end
     length(lhs)==1 ? Assign(only(lhs),only(rhs)) : Publish(lhs,rhs)
@@ -278,7 +306,8 @@ end
 
 function _src_math(ctx,dest,rhs,derived,line,caller)
     names,ports = Any[], Symbol[]
-    values = Meta.isexpr(rhs,:tuple) ? rhs.args : Any[rhs]
+    # `a, b` is a result for each of its parts. `(; a, b)` is a `:tuple` too, and one value.
+    values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
     used = Set{Symbol}()
     _src_globals!(used,rhs)
     operands = Any[_src_operands(x,names,ports,used,caller) for x in values]
