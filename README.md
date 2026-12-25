@@ -1657,7 +1657,12 @@ its frozen metric, step size and centring controls. Exchanges move positions in
 the model frame. An exchange can put a chain where its gradient is not finite,
 since the prior goes there and the exchange asks the log likelihood alone. The
 chain then sits out its local steps, each counted as a divergence, until an
-exchange takes the position away. The runner streams one
+exchange takes the position away. The quorum leaves out a cold chain with
+divergences at more than a tenth of its draws. A step that would take the chain
+to such a point counts too, so their share is larger than the share of the
+posterior there. If your posterior has such a region, raise the limit;
+`thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,

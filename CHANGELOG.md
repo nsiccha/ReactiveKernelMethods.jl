@@ -2960,11 +2960,12 @@ the write, and `var` is gone without a word. The same for a spread, as in
     `Inf`. The ratio is `Inf` there, so the right chain was given the
     position.
   - `hamiltonian_monte_carlo` and `riemannian_hmc` asked for a finite change of
-    the energy, which no proposal has from a start at `-Inf`. They leave such a
-    start now with the first trajectory that ends at a finite log density, as
-    `metropolis_hastings` does. The `energy_error` of that step is `-Inf`, so
-    the runner of `ReplicaExchangeBundle` counts it as a divergence, as it
-    counted every step from such a start.
+    the energy, which no proposal has from a start at `-Inf`.
+    `hamiltonian_monte_carlo` leaves such a start now with the first trajectory
+    that ends at a finite log density, as `metropolis_hastings` does. The
+    `energy_error` of that step is `-Inf`, so the runner of
+    `ReplicaExchangeBundle` counts it as a divergence, as it counted every step
+    from such a start.
   - `riemannian_hmc` leaves a start at `-Inf` with the first trajectory whose
     solves all converge and whose positions all have a finite log density. The
     reversal check is not asked there: the way back stops where it meets `-Inf`
@@ -3013,6 +3014,13 @@ the write, and `var` is gone without a word. The same for a spread, as in
     exchange that refused such a point would keep the colder chains out of a
     region that has probability. With `replica_exchange_pair` in a loop of your
     own, do the same.
+  - The quorum's limit on divergences is as before: a cold chain with
+    divergences at more than a tenth of its draws is not admitted, and a fit
+    with too few admitted chains is `quorum_failed`, while the other fits of
+    the batch go on. A step that would take the chain to such a point counts
+    too, so their share is larger than the share of the posterior there. If
+    your posterior has such a region, raise the limit;
+    `thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
   - **Met:** by reading, no start that this package, its examples or its
     benchmarks give, and PreWarmupHMC uses neither of the two.
   - What to change: give a start at which the gradient is finite too.
