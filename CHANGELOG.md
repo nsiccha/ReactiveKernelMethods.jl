@@ -15,13 +15,37 @@ this file. An entry that breaks something a dependant relies on says
 
 - **Breaking, and refused where the definition is read:** `a, = f(x)` and
   `(a,) = f(x)`, in an update, in a method of a state and in an equation of
-  a state. In Julia `a` is the first entry of what stands on the right. Up
-  to 0.1.96 an update read such a line as `a = f(x)`, and `a` took all of it.
-  No text of this package or of PreWarmupHMC has the form.
-  - **What to write:** keep the right side under a name and read the entry,
-    `r = f(x)` and `a = r[1]`. In an update `a, _ = f(x)` does it too, where
-    the right side has two entries. `a = f(x)` without the comma takes all
-    of it, as the line did before.
+  a state. In Julia `a` is the first entry of what stands on the right. No
+  text of this package or of PreWarmupHMC has the form.
+  - **What it did up to 0.1.96, by reading the source; no build of such a
+    line has run.** One name beside one value was taken as a plain
+    assignment: in an update, and in an equation whose right side is no
+    call, as `low, = both`, `a` took all of the value. Beside a call of an
+    update with several results the build stopped with "returns 2 values,
+    but the call assigns 1".
+  - **A text that was right is refused too: `a, = x` where `x` is one
+    number.** The first entry of a number is the number, so the line gave
+    Julia's value. The same holds for `a, = f(x)` where `f` returns one
+    number, and for `a, = step!(z)` where the update returns one. Write
+    `a = ...` without the comma.
+  - **What to write depends on the right side,** and the refusal names a form
+    for each kind. A test builds each of them.
+    - Several values, as a tuple or a call with several results has them: a
+      name for each other one, `a, b = f(x)`. In an update a `_` drops one,
+      `a, _ = f(x)`.
+    - An array: keep it under a name and read the entry, `r = f(x)` and
+      `a = r[1]`. `a, _ = v` stops for an array.
+    - Values under names: keep them under a name and read the first by its
+      name, `r = f(x)` and `a = r.low`.
+    - One number: `a = f(x)` without the comma. `a = r[1]` has no shape for
+      a number.
+  - **The same form as a part of a larger left side is refused too:**
+    `a, (b,) = f(x)`, at any depth. In Julia `b` is the first entry of the
+    second value. The build took the names of a left side one after the
+    other, so by reading `b` took the second value whole, also beside a call
+    of an update. The refusal names a form for a part that is an array, a
+    name of its own in the place of `(b,)` and `b = r[1]`, and for one that
+    is a number, `b` in the place of `(b,)`.
   - **An equation of a state with a call on the right** took each name's
     entry by its index, so `a` was the first. It gives the call's result the
     shape of the names on the left alone, and one name beside a call with
@@ -55,9 +79,11 @@ this file. An entry that breaks something a dependant relies on says
   fields were still looked up as names of the kernel, as everywhere up to
   0.1.95. Tested on the function that prepares that text. No kernel with
   such a call is built in the tests.
-- **Words: a refusal shows a named tuple as it is written.** Two refusals
-  showed `(; low=a, high=b)` where the text has `(low=a, high=b)`: a named
-  tuple as an equation of a state, and a called name that nothing defines.
+- **Words: two refusals show a named tuple as it is written.** They showed
+  `(; low=a, high=b)` where the text has `(low=a, high=b)`: a named tuple as
+  an equation of a state, and a called name that nothing defines. Others
+  still show the `;`: a call that stands alone among the equations, and the
+  stop for want of a shape, which is thrown when the method is built.
 - **Words: the default of a state's input that is a named tuple** was refused
   as an equation of the state. The refusal now says that it is a default, and
   what to write: leave the default out and give the input its value where the

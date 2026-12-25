@@ -770,10 +770,42 @@ _is_statement_call(s, x) = first(x.args) isa Symbol &&
 # tuple that the text writes, and `(; a) = r` is a field by its name: both mean what they mean in Julia.
 _takes_first_entry(lhs, rhs) = Meta.isexpr(lhs, :tuple, 1) && !Meta.isexpr(only(lhs.args), :parameters) &&
     !(Meta.isexpr(rhs, :tuple, 1) && !Meta.isexpr(only(rhs.args), (:parameters, :(=), :kw)))
-_refuse_first_entry(lhs) = (name = only(lhs.args); throw(ArgumentError(
-    "`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the right. Keep the right " *
-    "side under a name and read the entry, as in `r = ...` and `$name = r[1]`. In an update `$name, _ = ...` does it " *
-    "too, where the right side has two entries. For all of it, write `$name = ...` without the comma")))
+# The same form as a part of a larger left side, as `(b,)` in `a, (b,) = value`, at any depth: in Julia `b` is the
+# first entry of that part's value. The build takes the names of a left side one after the other (`_source_names!`),
+# and the lowering of a call of an update hands a part that is no plain name its result whole (`_lower_assignment!`),
+# so `b` would take all of it. `(; b)` as a part is a field by its name and is none.
+function _first_entry_part(lhs)
+    Meta.isexpr(lhs, :tuple) || return nothing
+    for part in lhs.args
+        Meta.isexpr(part, :tuple) || continue
+        Meta.isexpr(part, :tuple, 1) && !Meta.isexpr(only(part.args), :parameters) && return part
+        found = _first_entry_part(part)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# What to write in its place depends on what stands on the right, which only the build knows. The words name, for
+# each kind of right side, a form that the tests build, and none that stops for one of them: `a, _ = ...` stops for
+# an array and for values under names whose target has no shape, `a = r[1]` has no shape for one number, and one name
+# does not take the several results of an update.
+function _refuse_first_entry(lhs)
+    name = only(lhs.args)
+    throw(ArgumentError("`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the " *
+        "right. What to write depends on the right side. Several values, as a tuple or a call with several results " *
+        "has them: a name for each other one, as in `$name, b = ...`, and in an update a `_` drops one, " *
+        "`$name, _ = ...`. An array: keep it under a name and read the entry, as in `r = ...` and `$name = r[1]`. " *
+        "Values under names: keep them under a name and read the first by its name, as in `r = ...` and " *
+        "`$name = r.low`. One number: `$name = ...` without the comma"))
+end
+# `part` is `(b,)` in the left side `lhs`, as the text has it. The words name a form for a part that is an array and
+# for one that is one number. For a part that holds several values no form is known to build, and none is named.
+function _refuse_first_entry(part, lhs)
+    name = only(part.args)
+    throw(ArgumentError("`$part` on the left of `$(join(lhs.args, ", ")) = ...` is not built. In Julia it gives " *
+        "`$name` the first entry of its part of the right side. Where that part is an array, give it a name of its " *
+        "own, `r` in the place of `$part`, and read the entry in a line of its own, `$name = r[1]`. Where it is one " *
+        "number, write `$name` in the place of `$part`"))
+end
 
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
@@ -781,6 +813,8 @@ function _lower_assignment!(s, out, x)
         _lower_assignment!(s, out, rhs)
         rhs = first(rhs.args)
     end
+    part = _first_entry_part(lhs)
+    isnothing(part) || _refuse_first_entry(part, lhs)
     # `a, _ = f(x)` drops that result: each `_` is a name of its own that
     # nothing reads. A line that keeps no result computes nothing of the method.
     if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, lhs.args))

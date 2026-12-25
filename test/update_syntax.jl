@@ -1049,6 +1049,26 @@ end
         s = width
     end
 end
+# The forms that the refusal of `a, = ...` names and that no other text of the tests has: a `_` beside the results of
+# a method and beside a tuple that a Julia function returns, and an array that is a part of the results under a name
+# of its own.
+@kernel entry_forms(k, half, scale, v, lead) = begin
+    both_of() = begin
+        twice = 2 * scale
+        moved = v .+ scale
+        return twice, moved
+    end
+    of_a_call!() = begin
+        scale, _ = both_of()
+    end
+    of_a_tuple!() = begin
+        half, _ = divrem(k, 2)
+    end
+    of_a_part!() = begin
+        scale, r = both_of()
+        lead = r[1]
+    end
+end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
@@ -4895,12 +4915,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     _, _ = curve(x, rate)
                 end
             end)),
-        # In Julia `a, = f(x)` gives `a` the first entry. Up to 0.1.96 an update gave `a` all of what `f` returns, and
-        # so did an equation whose right side is no call.
+        # In Julia `a, = f(x)` gives `a` the first entry. By the source of 0.1.96 an update gave `a` all of what `f`
+        # returns, and so did an equation whose right side is no call.
+        # The words name a form for each kind of right side. A test builds each: `entry_forms` below, `dropped`,
+        # `banked` and `widen_under_a_name!` of this file, and the equations `half, rest = divrem(k, 2)` of
+        # test/extensions.jl.
         "one name and a comma on the left, in a method" => ("`value, = ...` is not built. In Julia it gives `value` the " *
-            "first entry of what stands on the right. Keep the right side under a name and read the entry, as in " *
-            "`r = ...` and `value = r[1]`. In an update `value, _ = ...` does it too, where the right side has two " *
-            "entries. For all of it, write `value = ...` without the comma",
+            "first entry of what stands on the right. What to write depends on the right side. Several values, as a " *
+            "tuple or a call with several results has them: a name for each other one, as in `value, b = ...`, and in " *
+            "an update a `_` drops one, `value, _ = ...`. An array: keep it under a name and read the entry, as in " *
+            "`r = ...` and `value = r[1]`. Values under names: keep them under a name and read the first by its name, " *
+            "as in `r = ...` and `value = r.low`. One number: `value = ...` without the comma",
             :(@kernel first_in_a_method(x, rate, y) = begin
                 go!() = begin
                     value, = curve(x, rate)
@@ -4934,6 +4959,53 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     y = value
                 end
             end)),
+        # One name with a comma as a part of a larger left side: in Julia `slope` is the first entry of the second
+        # value. Beside a call of a method the lowering handed such a part its result whole, without the question.
+        "one name with a comma inside a larger left side, beside a call of a method" => ("`(slope,)` on the left of " *
+            "`value, (slope,) = ...` is not built. In Julia it gives `slope` the first entry of its part of the right " *
+            "side. Where that part is an array, give it a name of its own, `r` in the place of `(slope,)`, and read " *
+            "the entry in a line of its own, `slope = r[1]`. Where it is one number, write `slope` in the place of " *
+            "`(slope,)`",
+            :(@kernel first_of_a_part(x, rate, y) = begin
+                both() = begin
+                    twice = 2x
+                    moved = rate .+ x
+                    return twice, moved
+                end
+                go!() = begin
+                    value, (slope,) = both()
+                    y = value + slope
+                end
+            end)),
+        "one name with a comma inside a larger left side, beside a call of a function" => ("`(slope,)` on the left of " *
+            "`value, (slope,) = ...` is not built",
+            :(@kernel first_of_a_part_of_a_function(x, rate, y) = begin
+                go!() = begin
+                    value, (slope,) = curve(x, rate)
+                    y = value + slope
+                end
+            end)),
+        "one name with a comma inside a larger left side, in a free update" => ("`(q,)` on the left of `_, (q,) = ...` is " *
+            "not built",
+            :(@kernel first_of_a_part_in_an_update!(t) = begin
+                _, (q,) = halves!(t)
+                t.k = q
+            end)),
+        "one name with a comma inside a larger left side of an equation" => ("`(high,)` on the left of " *
+            "`low, (high,) = ...` is not built",
+            :(@kernel first_of_a_part_of_a_name(x, both) = begin
+                low, (high,) = both
+                raise!() = begin
+                    x = x + low + high
+                end
+            end)),
+        "one name with a comma two levels down" => ("`(c,)` on the left of `a, (b, (c,)) = ...` is not built",
+            :(@kernel first_two_levels_down(x, rate, y) = begin
+                go!() = begin
+                    a, (b, (c,)) = curve(x, rate)
+                    y = a
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
     end
@@ -4948,6 +5020,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @testset "`$text` is none" for text in ("a = f(x)", "a, b = f(x)", "a, _ = f(x)", "(; a) = r", "(a,) = (b,)",
                 "a, = (b + 1,)")
             @test !first_entry(text)
+        end
+        # The same form as a part of a larger left side, and the part that the refusal names.
+        part(text) = ReactiveKernelMethods._first_entry_part(first(Meta.parse(text).args))
+        @testset "`$text` has the part `$found`" for (text, found) in (("a, (b,) = f(x)", "(b,)"),
+                ("(a, (b,)) = f(x)", "(b,)"), ("(a,), b = f(x)", "(a,)"), ("a, (b, (c,)) = f(x)", "(c,)"),
+                ("a, (s.b,) = f(x)", "(s.b,)"))
+            @test string(part(text)) == found
+        end
+        @testset "`$text` has none" for text in ("a, b = f(x)", "a, (b, c) = f(x)", "a, (; b) = f(x)", "(; a) = r",
+                "a, = f(x)", "a = f(x)")
+            @test isnothing(part(text))
         end
     end
     @testset "refused where the method is built" begin
@@ -5271,10 +5354,21 @@ end
             (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
-    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation.
-    @testset "fields named like no quantity: $name" for name in (:gap!, :take!)
-        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,))
+    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation. The equation
+    # of `width` is set up for `gap!` too, which has no line with `width`: there an example gives it its shape, as
+    # for `take_more!`. In `take!` the copy `s = width` does.
+    @testset "fields named like no quantity: $name" for (name, hints) in ((:gap!, (; width=0.0)), (:take!, (;)))
+        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,), hints)
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
+    end
+    # The forms that the refusal of `a, = ...` names (`entry_forms`): 2 * 2.0 beside a dropped result, the quotient
+    # of 7 by 2 beside a dropped remainder, and the first entry of `v .+ 2.0` under a name of its own.
+    @testset "the forms in place of one name with a comma: $name" for (name, expected) in (
+            (:of_a_call!, (; scale=4.0)), (:of_a_tuple!, (; half=3)), (:of_a_part!, (; scale=4.0, lead=3.0)))
+        s = compile_state_transition(UpdateSyntax.entry_forms, name, (; k=7, half=0, scale=2.0, v=[1.0, 2.0], lead=0.0);
+            outputs=keys(expected))
+        @test values(run!(s)) == values(expected)
+        @test values(transition!(prepare_julia(s))) == values(expected)
     end
     @test isempty(intersect(UpdateSyntax.record_other_names.fields, (:low, :high)))
     # What is no equation of a state.
