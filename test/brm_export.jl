@@ -487,6 +487,22 @@ end
                 hold_draws("warmuphmc, adaptive centring", fit,
                     [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
                     reference)
+                # The same export once more, as someone fits it who gives no setting: each chain
+                # starts at a draw of Pathfinder, and the fit ends once three of the four chains are
+                # admitted. A chain that still runs then is left out, so three or four chains are
+                # held, 12,000 or 16,000 draws, to the same reference and the same 16 quantities.
+                # test/brm_draws.jl says what keeping the first chains to finish can do to a
+                # comparison. With three chains the effective sample sizes should be three quarters
+                # of the case above: 4,300 at least, by its first run. The script prints each
+                # chain's status and what the fit's diagnostics say of a chain that was left out;
+                # neither is held.
+                default_fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224, defaults=true)
+                @test !isnothing(default_fit)
+                isnothing(default_fit) && return
+                default_draws = fit_draws(default_fit)
+                hold_draws("warmuphmc, adaptive centring, the bundle's defaults", default_fit,
+                    [whitened_moments(default_draws, reference);
+                     tail_shares(default_draws[2, :], "log tau", reference.tails)], reference)
                 return
             end
             @test saved["check"]["point"] != saved["start"]
