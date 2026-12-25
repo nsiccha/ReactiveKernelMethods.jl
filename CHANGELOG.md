@@ -541,12 +541,20 @@ each with what to write. No default of a keyword changes.
   end
   ```
 
-  No text of this package or of PreWarmupHMC has the form: outside the tests
-  of this section Julia's parser finds 22 calls of an update on an argument
-  under a name that is found both ways, and by reading none of them is
-  handed such a state. Where the update of the other state is meant, give it
-  a name that the state which is handed on does not have. A call that 0.1.96
-  refuses there with "no update `step!` is defined here" is built.
+  No text of this package or of PreWarmupHMC has the form. Julia's parser
+  finds 26 calls of an update on an argument under a name that is found both
+  ways. Ten of them stand in the tests of a state that is handed on, those
+  of 0.1.96 and of this section. Of the other 16, 9 stand outside the tests.
+  By reading, 15 of the 16 are handed no held state: they are handed the
+  phase point, a number, a generator, the state that a free update is
+  compiled over, or the text's own state. One is handed a held state,
+  `draw!(readers; ...)` in the free update `draw_readers!` of
+  `src/svi_fields.jl`. The second `draw!` that the parser found for it is a
+  free update in a test file, which the text in `src` does not reach, so
+  that call does not have the form either. Where the update of the other
+  state is meant, give it a name that the state which is handed on does not
+  have. A call that 0.1.96 refuses there with "no update `step!` is defined
+  here" is built.
 
   The same holds in a third place, the text of an extension. A listener at a
   point, a routine that a layer puts in place of another and a routine that
