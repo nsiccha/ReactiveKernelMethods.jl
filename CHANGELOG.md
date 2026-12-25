@@ -268,6 +268,7 @@ this file. An entry that breaks something a dependant relies on says
   entry have the texts.
 - **Breaking: a method that changes the state, or a draw, in a chained
   comparison is refused** where the text is read, as in `a < step!() < b`.
+  So is an assignment there, in an arm of a choice that the build decides.
   The refusal says to write the comparisons with `&&`. Julia gives the
   operands of a chained comparison no order, and runs a later one only where
   the comparison before it holds. In 0.1.96 the step ran always, in front of
@@ -299,6 +300,15 @@ this file. An entry that breaks something a dependant relies on says
     `a = b = 1.0`, and the arms of a choice that the build decides, as in
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
     function or a generator in the expression binds itself.
+  - **Fixed: what stands before such a choice in the line is read before its
+    assignment,** as in Julia. With `n = 3.0` and a `p` that is not there,
+    `x = n + (isnothing(p) ? (n += 1.0; 2.0) : 3.0)` is 5.0. With 0.1.96 it
+    is 6.0, and `return n, (isnothing(p) ? (n = 7.0; 1.0) : 1.0)` gives 7.0
+    for `n` where Julia gives 3.0. It is so for an argument, a field of a
+    named tuple and a whole array too. The values are those of the
+    statements that the pass which reads the updates makes of these lines:
+    the pass of 0.1.96 was run alone, and no method was built. No text of
+    this package or of PreWarmupHMC has an assignment in such an arm.
   - The last line of an update is such a statement too, also with a block or
     `.=` after the `&&`, as in `flag && (w .= 2.0)`. 0.1.96 read such a line
     as the value of the update, and refused it where the method is built, in

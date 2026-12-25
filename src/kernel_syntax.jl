@@ -147,14 +147,21 @@ _is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
 _broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
 # `rows[i].moment`: a field of one entry of a bank, or of a record of arrays.
 _is_entry_field(x) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && Meta.isexpr(x.args[1], :ref, 2)
-# Does `x` hold a step of its own: a method call, or the read of an entry's field?
-function _holds_step(s, x)
+# Does `x` hold a step of its own: a method call, the read of an entry's field, or a choice that the build decides with
+# an assignment in an arm?
+_holds_step(s, x) = _holds_call(s, x) || _holds_assigning_choice(x)
+function _holds_call(s, x)
     x isa Expr || return false
     x.head === :-> && return false
-    _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || any(a -> _holds_step(s, a), x.args)
+    _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || any(a -> _holds_call(s, a), x.args)
 end
-_writes_state(s, x) = x isa Expr && x.head !== :-> &&
-    ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _writes_state(s, a), x.args))
+# The arms of such a choice are statements in front of the line (`_lower_choices!`). Every other assignment that stays in
+# an expression is refused.
+_holds_assigning_choice(x) = x isa Expr && x.head !== :let && x.head ∉ _KEEPS_CHOICES &&
+    (_is_build_choice(x) && any(arm -> !isnothing(_assignment_in(arm)), x.args[2:3]) || any(_holds_assigning_choice, x.args))
+_writes_state(s, x) = _calls_writer(s, x) || !isnothing(_assignment_in(x))
+_calls_writer(s, x) = x isa Expr && x.head !== :-> &&
+    ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _calls_writer(s, a), x.args))
 
 # ---- Expressions ---------------------------------------------------------
 
@@ -206,13 +213,14 @@ _holds_identity(@nospecialize(x)) = !isnothing(_written_comparison(x)) || x isa 
 _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
     (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
 
-# The first `c ? a : b` of `x` with such a `c` that is evaluated whenever `x`
-# is: not one inside a function, a comprehension, or a branch of another choice.
+# `c ? a : b` with such a `c`. In one of `_KEEPS_CHOICES` it stays where it is.
+_is_build_choice(x) = Meta.isexpr(x, (:if, :elseif), 3) && _is_build_condition(x.args[1])
+const _KEEPS_CHOICES = (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map)
+# The first such choice of `x` that is evaluated whenever `x` is: not one
+# inside a function, a comprehension, or a branch of another choice.
 function _build_choice(x)
-    x isa Expr && x.head ∉ (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map) || return nothing
-    if x.head in (:if, :elseif)
-        return length(x.args) == 3 && _is_build_condition(x.args[1]) ? x : nothing
-    end
+    x isa Expr && x.head ∉ _KEEPS_CHOICES || return nothing
+    x.head in (:if, :elseif) && return _is_build_choice(x) ? x : nothing
     for a in (x.head in (:&&, :||) ? x.args[1:1] : x.args)
         found = _build_choice(a)
         isnothing(found) || return found
@@ -276,7 +284,7 @@ _in_dotted_order(args) = Int[Int[i for i in eachindex(args) if !Meta.isexpr(args
 # generator, so before a keyword that draws only what reads the generator is
 # held, and a table of data is not copied.
 function _overwrites(s, x, a)
-    Meta.isexpr(x, (:kw, :parameters)) || return _writes_state(s, x)
+    Meta.isexpr(x, (:kw, :parameters)) && isnothing(_assignment_in(x)) || return _writes_state(s, x)
     read = _syntax_names!(Set{Symbol}(), a)
     apart(call) = first(call.args) in values(_DRAW_METHODS) && _kr_root(call.args[2]) ∉ read
     writes(y) = y isa Expr && y.head !== :-> &&
@@ -1018,6 +1026,7 @@ function _lift!(s, out, x)
         return name
     elseif x.head in (:if, :elseif)
         length(x.args) == 3 || _refuse("the value of an `if` without `else`", "give both branches a value")
+        _is_build_choice(x) && !_holds_call(s, x) && return _save!(s, out, x, :choice)
         name = _fresh!(s, :value)
         s.written[name] = x
         condition = _lift!(s, out, _strip_block(x.args[1]))
@@ -1050,7 +1059,7 @@ function _lift!(s, out, x)
     end
     # Julia gives the operands of `a < b < c` no order, and runs a later one only where the comparison before it holds.
     x.head === :comparison && _writes_state(s, x) && _refuse(
-        "a method that changes the state, or a draw, in the chained comparison `$x`",
+        "a method that changes the state, an assignment, or a draw in the chained comparison `$x`",
         "write the comparisons with `&&`, as in `a < b && b < c`, where each side has its place")
     # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
     x.head === :parameters && (x = _kr_name_keywords(x))
@@ -1611,7 +1620,9 @@ function _lower_assignment!(s, out, x)
     elseif _is_entry_field(rhs)
         push!(out, Expr(:(=), lhs, _entry_field!(s, out, rhs)))
     else
-        _lower_choices!(s, out, lhs, _lift!(s, out, rhs))
+        # A choice that the build decides and that is the whole right side needs no name.
+        whole = _is_build_choice(rhs) && !_holds_call(s, rhs)
+        _lower_choices!(s, out, lhs, whole ? rhs : _lift!(s, out, rhs))
     end
 end
 

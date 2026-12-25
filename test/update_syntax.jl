@@ -6371,7 +6371,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "a step in a chained comparison is refused" begin
         # Julia gives the operands of a chained comparison no order, and runs a later one only where the comparison
         # before it holds. Up to 0.1.96 the step ran always, in front of the statement.
-        chained(test) = :(@kernel chained(n, x) = begin
+        chained(test) = :(@kernel chained(n, x, w) = begin
             tick!() = begin
                 n += 1
                 return 10n
@@ -6382,6 +6382,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 end
             end
         end)
+        # An arm of a choice that the build decides runs as statements in front of the line, so its assignment would too.
+        @test_throws r"an assignment, or a draw in the chained comparison `[^`]*n \+= 1\.0[^`]*`; write the comparisons with" macroexpand(S,
+            chained(:(n < (length(w) == 2 ? (n += 1.0; 5.0) : 3.0) < 100.0)))
         @test_throws r"in the chained comparison `n < tick!\(\) < 100\.0`; write the comparisons with `&&`" macroexpand(S,
             chained(:(n < tick!() < 100.0)))
         # The control: the same text with `&&`, and a chain without a step, are taken.
@@ -7458,6 +7461,37 @@ const ASSIGNED_BESIDE = (
         x = sum(w)
     end))),
     ("of one value to two names", (2.0, 2.0), (:(go!() = (x = n = 2u)),)),
+    # Julia has read what stands before the choice when the arm runs.
+    ("in such an arm after a name", (5.0, 4.0), (:(go!() = (x = n + (isnothing(part) ? (n += 1.0; 2.0) : 3.0))),)),
+    ("in such an arm after a value", (8.0, 4.0), (:(go!() = (x = 2n + (isnothing(part) ? (n += 1.0; 2.0) : 3.0))),)),
+    ("in such an arm before a name", (6.0, 4.0), (:(go!() = (x = (isnothing(part) ? (n += 1.0; 2.0) : 3.0) + n)),)),
+    ("in two such arms", (19.0, 8.0), (:(go!() = (x = n + (isnothing(part) ? (n += 1.0; 2.0) : 3.0) * (isnothing(part) ? (n *= 2.0; n) : 3.0))),)),
+    ("in such an arm inside another", (5.0, 4.0),
+        (:(go!() = (x = n + (isnothing(part) ? (isnothing(part) ? (n += 1.0; 2.0) : 0.0) : 3.0))),)),
+    ("in such an arm of an argument", (3.0, 7.0), (:(go!() = (x = max(n, isnothing(part) ? (n = 7.0; 1.0) : 1.0))),)),
+    ("in such an arm of an update's argument", (4.0, 7.0),
+        (:(add!(a, c) = (x = a + c)), :(go!() = add!(n, isnothing(part) ? (n = 7.0; 1.0) : 1.0)))),
+    ("in such an arm of a `return`", (4.0, 7.0), (:(ends!() = begin
+        return n, (isnothing(part) ? (n = 7.0; 1.0) : 1.0)
+    end), :(go!() = begin
+        a, b = ends!()
+        x = a + b
+    end))),
+    ("in such an arm of a named tuple", (4.0, 7.0), (:(go!() = begin
+        r = (; a=n, b=(isnothing(part) ? (n = 7.0; 1.0) : 1.0))
+        x = r.a + r.b
+    end),)),
+    ("into a whole array in such an arm", (4.0, 3.0), (:(go!() = (x = sum(w) + (isnothing(part) ? (w .= 2.0; 1.0) : 1.0))),)),
+    ("in such an arm of `+=`", (2.0, 3.0), (:(go!() = (x += isnothing(part) ? (x = 5.0; 2.0) : 3.0)),)),
+    ("in such an arm of a condition", (2.0, 5.0), (:(go!() = begin
+        if n > (isnothing(part) ? (n = 5.0; 4.0) : 1.0)
+            x = 1.0
+        else
+            x = 2.0
+        end
+    end),)),
+    ("in an arm that calls a method", (8.0, 4.0),
+        (:(twice_u() = 2u), :(go!() = (x = 2n + (flag ? (n += 1.0; twice_u()) : 3.0))))),
 )
 # Here `n` is a name of the `let`, of the function, of the generator or of the named tuple, and the method's `n` stays.
 const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
