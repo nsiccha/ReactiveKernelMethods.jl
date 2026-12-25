@@ -79,6 +79,9 @@ In the warm-up:
   fewer.
 - **A quorum of `warmuphmc_method` refuses chains that were built with
   different `segment_evaluations`.**
+- **`warmuphmc_carried` lists more names** for a method with an observer, a
+  layer or a step-size rule of the caller's that notes a value which no round
+  reads. The emitted JAX module and a chain's state in it grow with the list.
 
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
@@ -1444,11 +1447,26 @@ each with what to write. No default of a keyword changes.
   therefore had no value for a field that is only noted, as in
   `last_error = energy_error`. A chain's state in Julia kept it, and the manual
   said of both that a field keeps its value from one round to the next.
-  - Such a field is in `QUANTITIES` of the module and in
-    `warmuphmc_state_spec`, and is zero in a new state. A state for a module
-    of this version is made from the list of this version.
+  - **Breaking for a method that has such a field: the list is longer.** The
+    names that were there keep their order, and a new one stands among them.
+    So a name after it has another place.
+    - In the emitted module `QUANTITIES`, `READERS`, `WRITERS` and the tuple
+      of a chain's values are longer by the same names. `initialize` refuses
+      values that lack one of them. `warmuphmc_state_spec` has an entry for
+      each, and it is zero in a new state.
+    - **What to change:** nothing where the module and the list of
+      `warmuphmc_state_spec` are written by one version, and a value is found
+      by its name, as in `QUANTITIES.index("position")`. A place written as a
+      number is to be looked up again. A state or a list that 0.1.96 made for
+      such a method does not fit a module of this version. An export stored
+      whole keeps its own module and list.
+    - **Met:** no text. In this package and in PreWarmupHMC no text writes a
+      length of this list, or the place of a name in it, as a number. 16 files
+      of this package use its order: 2 of the source, 1 page, 3 benchmarks and
+      10 tests. Each writes the list, compares it with the list of a second
+      method, or pairs it with values that it makes from that same list.
   - A method without an observer, a layer and a rule of the caller's has the
-    list that it had.
+    list that it had, in its order.
   - A field of another kind, such as a named tuple that a function returns as
     one value, is listed as before, where a round reads what the round before
     left. The values of a named tuple that the text writes with `(; ...)` are

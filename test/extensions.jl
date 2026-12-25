@@ -4806,6 +4806,7 @@ end
 end
 # Fields that are only noted: no text reads `noted_leaf`, `noted_error`, `noted_pair` and `noted_energy`, nor `newest`
 # of the state that the observer holds. `leaves` is a count, which each leaf reads.
+# `noted_double` is an equation: no point writes it, and it is computed when it is read.
 @kernel keeps_last() = begin
     keep!(x) = begin
         newest = x
@@ -4813,6 +4814,7 @@ end
 end
 @kernel notes_only() = begin
     keeper = keeps_last()
+    noted_double = 2 * leaves
     observe_initial!(; z) = begin
         if !noting
             noting = true
@@ -5831,6 +5833,8 @@ end
     # what a round reads before it writes it, so the emitted module had no value for the others.
     carried = warmuphmc_carried(method)
     @test issubset(fields, carried)
+    # A name that an equation gives is no value of the chain.
+    @test :noted_double ∉ carried
     # In a new state each is zero, and a flag is `false`.
     state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
     @test read!(state, :begun) == false && read!(state, :counting) == false
@@ -5855,6 +5859,7 @@ end
     # What is only noted is there as it was noted last.
     @test read!(state, :leaves) == n
     @test read!(state, :noted_leaf) == read!(state, :keeper_newest) == n && read!(state, :noted_pair_twice) == 2n
+    @test read!(state, :noted_double) == 2n
     @test all(name -> all(isfinite, read!(state, name)) && !all(iszero, read!(state, name)), noted)
     # The fixed-metric chain keeps an observer's fields in the same way.
     dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)

@@ -157,7 +157,7 @@ code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
 ```
 
-The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps the same fields, also one that no text reads, if it is a real number or an array of them.
+The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps each field that a routine writes, also one that no text reads, if it is a real number or an array of them. A name that an equation of the observer gives, as `doubled = 2 * limit`, is no value of the module: Julia computes it when it is read.
 
 `welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
