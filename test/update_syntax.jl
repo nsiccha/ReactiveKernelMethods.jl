@@ -6826,6 +6826,24 @@ end
         u = u + 1
     end
 end
+# One call of a function of Julia gives two names their values, in a method that copies a named tuple and in one whose
+# loop can end early. The build follows the paths through both.
+@kernel splits_on_paths(k, r, seen) = begin
+    beside_copy!() = begin
+        half, rest = divrem(k, 2)
+        r = (; half, rest)
+        seen = seen + 10 * r.half + r.rest
+        k = k + 3
+    end
+    in_loop!() = begin
+        for _ in 1:8
+            k, rest = divrem(k, 2)
+            seen = 10 * seen + rest
+            k == 0 && break
+        end
+        k = k + 7
+    end
+end
 end
 
 # A module with a function of its own named `next`. Each round reads `total` for its own next value alone, so the sum is
@@ -11076,6 +11094,28 @@ end
         @test_throws "`$line` in `$update` gives one value to `r`, which holds a named tuple with the fields (:x, :y). The " *
             "build does not know the fields of that value, so it cannot write them there. Give the value a name of its own, " *
             "as `r_made`, and where it is a named tuple with these fields, write `r = (; x=r_made.x, y=r_made.y)`" build(update)
+    end
+end
+
+# Up to 0.1.96, by reading its source, the build stopped here with a `BoundsError` that names no line: it asked for the
+# second result of a call that has one.
+@testset "one call gives several names their values where the build follows the paths of a method" begin
+    function beside_copy(k, seen)
+        half, rest = divrem(k, 2)
+        (k + 3, seen + 10 * half + rest)
+    end
+    function in_loop(k, seen)
+        for _ in 1:8
+            k, rest = divrem(k, 2)
+            seen = 10 * seen + rest
+            k == 0 && break
+        end
+        (k + 7, seen)
+    end
+    @testset "$update" for (update, go, expected) in ((:beside_copy!, beside_copy, ((14, 51), (17, 121))),
+            (:in_loop!, in_loop, ((7, 1101), (7, 1101111))))
+        @test two_plain_calls(go, 11, 0) == expected
+        @test two_calls(UpdateSyntax.splits_on_paths, update, (; k=11, r=(; half=0, rest=0), seen=0), (:k, :seen)) == expected
     end
 end
 
