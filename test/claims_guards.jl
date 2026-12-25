@@ -394,7 +394,7 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => [:ReactiveKern
     @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == RK_BACKENDS_IN_DEPS
     sources = julia_sources(ROOT, ("src",))
     # An entry for a file that is gone would hold nothing.
-    @test setdiff(keys(RK_BACKENDS_IN_SRC), sources) == String[]
+    @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]
     for file in sources
         @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) ==
             (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
