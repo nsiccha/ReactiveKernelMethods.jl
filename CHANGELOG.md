@@ -13,14 +13,6 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A resolved method for many chains at once on a device
 
-- **Breaking: the package needs ReactiveKernels 0.2.322 or later.** It does not
-  load with one before 0.2.289, whether or not a program names a device: that
-  version is the first with values that stay on the device, a storage bound and
-  a launch on a named back end. From 0.2.322 on, an error that a chain throws
-  on a back end ends that chain alone, which `transition!` and
-  `device_failure` say below. What to change: raise your own `[compat]` for
-  ReactiveKernels if it excludes 0.2.322.
-
 - **New: `prepare_device(program, prototypes; chains, ...)`** compiles a method
   from `resolve_method` into one kernel of ReactiveKernels' device form
   (`ReactiveKernels.ProceduresDevice`) and sets aside the storage of every
