@@ -2898,6 +2898,14 @@ end
             out = t.mu
         end
     end
+    # The name is read under the condition alone, so no read asks for a value that a way of the run did not give.
+    inside_alone!() = begin
+        t = moments_of(x)
+        if x > 0
+            t = (; mu=0.0, n=t.n)
+            out = t.mu + t.n
+        end
+    end
     # The same line in a loop: each round adds one to the `n` that the round before gave.
     in_loop!() = begin
         t = moments_of(x)
@@ -2913,6 +2921,17 @@ end
         for _ in 1:3
             t = (; mu=0.0, n=t.n + 1.0)
             out = t.n
+        end
+    end
+end
+# The name holds one value whose fields the build knows, by `hints` for `stats`, and they are others than the new ones.
+@kernel renames_known_under(x, out) = begin
+    stats = moments_of(x)
+    other_if!() = begin
+        t = stats
+        if x > 0
+            t = (; a=0.0)
+            out = t.a
         end
     end
 end
@@ -5171,15 +5190,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # of what `moments_of` returned there. In the loop the body is built once, so the `t.n` on the right would be the
     # first `t`'s in every round, and `out` 2.0 where plain Julia gives 4.0. By reading its source, 0.1.96 refuses the
     # first two in words that name no line of the text, and builds the third; no run of it is on record.
+    # `inside_alone!` is another matter: by the same reading 0.1.96 builds it as plain Julia means it. The build does not
+    # know at the line what comes after it, so it is refused with the others until the build can carry them all.
     renamed_under(update, x) = owned(S.renames_under, update, (; x, out=5.0), (:out,))
     @testset "a name that holds one value takes no named tuple under a condition of the run: $update" for update in
-            (:again_if!, :in_other_arm!, :in_loop!)
+            (:again_if!, :in_other_arm!, :in_loop!, :inside_alone!)
         @test_throws "`t = ...` in `$update` gives `t` a named tuple under a condition or in a loop that the run " *
             "decides, where `t` holds one value. `t` would stand for the named tuple from that line on, whichever way " *
-            "the run goes: which of the two a name stands for is decided when the method is built. Give `t` a named " *
-            "tuple with the fields (:mu, :n) before the condition or the loop, or give the new value a name of its " *
-            "own" renamed_under(update, 1.0)
+            "the run goes: which of the two a name stands for is decided when the method is built. Where `t` has its " *
+            "value before the condition or the loop, write `t = (; mu=t.mu, n=t.n)` there first. Or give the new value " *
+            "a name of its own" renamed_under(update, 1.0)
     end
+    # Where the build knows that the value has other fields, that line would read a field that is not there, and the
+    # words do not advise it.
+    @test_throws "which of the two a name stands for is decided when the method is built. Give the new value a name of " *
+        "its own" compile_state_transition(S.renames_known_under, :other_if!, (; x=1.0, out=5.0); outputs=(:out,),
+            hints=(; stats=(; mu=0.0, n=0.0)))
     # What the words advise, each with both ways of the run. `moments_of(x)` is `(; mu=2x, n=x)`. With a named tuple
     # for the name before the condition, `out` is 0 where the run takes the line and `2x` where it does not. A name of
     # its own for the new value is a first value under a condition, which the refusal does not meet: `out` is 0 + x
