@@ -9,6 +9,14 @@ verdicts, the number of admitted chains and whether any chain still runs. The
 loop stops once `min_completed` chains are admitted or no chain is active; a
 final pass with `settle = true` decides every chain that is still waiting. The
 first verdict entry is a status code, an index into `statuses` from zero.
+
+`synchronize` writes what the chains share after a round in which
+`synchronize_when` holds, and `between` is a step of each chain whose
+`between_when` holds after its round. Both run on the state of the round. A
+`between` that is given as a [`MethodSpec`](@ref) is a method of the round's
+graph, built together with the round, and neither of the two writes a name
+that an array of the round's text takes its number of entries from, other than
+as that text writes it.
 """
 struct QuorumMethod
     method::MethodSpec
@@ -42,13 +50,23 @@ struct QuorumMethod
                 throw(ArgumentError("synchronization must be a pure transition"))
             _require_quantity(method.graph, synchronize_when)
             foreach(n -> _require_quantity(method.graph, n), (synchronize.inputs..., synchronize.outputs...))
+            # The build of the round has not seen what the synchronization writes.
+            _check_kept_lengths(method.graph, synchronize, :synchronize)
         elseif synchronize_when !== nothing
             throw(ArgumentError("synchronize_when requires a synchronization transition"))
         end
         isnothing(between) == isnothing(between_when) ||
             throw(ArgumentError("a between-rounds step needs its condition, and the condition its step"))
         isnothing(between_when) || _require_quantity(method.graph, between_when)
-        between isa MethodSpec && (between = between.body)
+        # The step runs on the state of the round. As a method it is one of the round's graph, which the build
+        # checked together with the round. As an instruction it is asked what `MethodSpec` asks over that graph.
+        if between isa MethodSpec
+            between.graph === method.graph || throw(ArgumentError(_other_graph_said(method.graph, between.graph)))
+            between = between.body
+        elseif between isa MethodInstruction
+            _validate(method.graph, between)
+            _check_kept_lengths(method.graph, between, :between)
+        end
         inputs isa NamedTuple || throw(ArgumentError(
             "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
             "it is a `$(typeof(inputs))`"))

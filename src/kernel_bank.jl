@@ -50,7 +50,9 @@ struct _LengthTrace{S}
     source::S
     entries::Set{Symbol}
     writes::Dict{Symbol,Vector{Any}}   # what `_number_writes!` notes of each quantity
+    way::Vector{Symbol}                # every quantity that a trace went through, in the order it met them
 end
+_LengthTrace(source, entries, writes) = _LengthTrace(source, entries, writes, Symbol[])
 # A declaration by a name: the bank, the quantity of its length, and the text.
 struct _BankLength
     bank::Symbol
@@ -120,6 +122,7 @@ function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Vector{Any}=
     n in t.entries || derived || haskey(t.writes, n) || return nothing
     push!(open, n)
     push!(open, path)
+    n in t.way || push!(t.way, n)
     found::Any = n in t.entries ? _entry_end(t.source, n, path) : missing
     if derived
         q = t.source.quantities[i]
@@ -228,12 +231,12 @@ end
 
 # The banks of a method whose instructions are `bodies`. The refusal comes when
 # they are all built, since a later line of the text may give a length another
-# value. The number has to be the one the bank was made with, too.
+# value. The number has to be the one the bank was made with, too. What the
+# check found of each length is what the graph keeps of it (`_KeptLength`).
 function _check_bank_lengths(s, bodies)
     # A source can serve another build, whose instructions say nothing of these.
     lengths = splice!(s.build.lengths, eachindex(s.build.lengths))
-    isnothing(s.layouts) || isempty(lengths) || _check_bank_lengths(s, bodies, lengths)
-    nothing
+    isnothing(s.layouts) || isempty(lengths) ? _KeptLength[] : _check_bank_lengths(s, bodies, lengths)
 end
 function _check_bank_lengths(s, bodies, lengths)
     writes = Dict{Symbol,Vector{Any}}()
@@ -242,9 +245,16 @@ function _check_bank_lengths(s, bodies, lengths)
     end
     renamed = s.build.renamed
     t = _LengthTrace(s, Set{Symbol}(renamed(n) for n in s.entries), writes)
+    kept = _KeptLength[]
     for x in lengths
-        found = _length_end(t, renamed(x.counted), ())
-        found isa Tuple && _end_number(s, found) == s.layouts.values[x.counted] && continue
+        empty!(t.way)
+        counted = renamed(x.counted)::Symbol
+        found = _length_end(t, counted, ())
+        if found isa Tuple && _end_number(s, found) == s.layouts.values[x.counted]
+            way = Pair{Symbol,Vector{Any}}[n => copy(get(Vector{Any}, writes, n)) for n in t.way]
+            push!(kept, _KeptLength(x.bank, x.written, counted, found::Tuple, way))
+            continue
+        end
         n = last(x.written.args)
         throw(ArgumentError(
             "`$(x.bank) = $(x.written)`: the build has no number of entries for this array. The text gives " *
@@ -253,6 +263,129 @@ function _check_bank_lengths(s, bodies, lengths)
             "these if the text gives it no other value, and an input is a length if the text does not assign it. An " *
             "array in the shape of another value starts from that value, as `zero(x)`"))
     end
+    kept
+end
+
+# ---- An instruction that is attached to a built method --------------------------
+
+# `MethodSpec(graph, body)` over the graph of a built method, and the `between`
+# and the `synchronize` of a `QuorumMethod`, put instructions on a graph whose
+# build has not seen them. The build followed each declared length through the
+# instructions it was given. So an instruction that comes later may write a
+# quantity on the way of a length only as those instructions write it: what
+# `_number_writes!` notes of the write is `===` to what it noted of one of
+# theirs. That holds for the build's own instructions, also inside a body that
+# the package has rewritten, and for an instruction made by hand that copies the
+# same name, sets the same integer or calls the same kernel on the same inputs.
+#
+# Every other write of such a quantity is refused, also one that would give it
+# the value it has. To take it, the build would have to follow the length again
+# through every instruction that was ever attached to the graph, and its answer
+# would depend on their order.
+#
+# A quantity may be taken from its second producer: the graph names that
+# producer itself, and it computes what the quantity's own equation gives.
+# `_choose_producers` adds such a `Supply` to a body that the build has seen.
+function _check_kept_lengths(graph::MethodGraph, @nospecialize(body), kind::Symbol)
+    isempty(graph.lengths) && return nothing
+    writes = _number_writes!(Dict{Symbol,Vector{Any}}(), body)
+    for kept in graph.lengths, (name, seen) in kept.way
+        for how in get(Vector{Any}, writes, name)
+            _seen_write(seen, how) && continue
+            how isa Symbol && get(graph.seconds, name, nothing) === how && continue
+            throw(ArgumentError(_kept_length_said(kept, name, seen, how, body, kind)))
+        end
+    end
+    nothing
+end
+function _seen_write(seen::Vector{Any}, @nospecialize(how))
+    for old in seen
+        old === how && return true
+    end
+    false
+end
+
+# The first instruction in `x` that itself gives `name` the value `how`, for the words of a refusal.
+function _length_writer(@nospecialize(x), name::Symbol, @nospecialize(how))
+    inner = x isa Sequence ? x.instructions : x isa Choose ? (x.yes, x.no) :
+        x isa While ? (isnothing(x.test) ? (x.body,) : (x.test, x.body)) : nothing
+    if isnothing(inner)
+        x isa Repeat && x.index === name && isnothing(how) && return x
+        x isa Repeat && return _length_writer(x.body, name, how)
+        noted = get(Vector{Any}, _number_writes!(Dict{Symbol,Vector{Any}}(), x), name)
+        return _seen_write(noted, how) ? x : nothing
+    end
+    for i in inner
+        found = _length_writer(i, name, how)
+        isnothing(found) || return found
+    end
+    nothing
+end
+
+# An instruction that writes a quantity, as the text of a method has it (`method_text`). A kernel is not written
+# out: the words of a refusal name what the instruction writes and what it reads.
+function _instruction_said(@nospecialize(x))
+    listed(names) = length(names) == 1 ? string(only(names)) : "(" * join(names, ", ") * ")"
+    x isa Assign && return string("copy ", x.destination, " = ", x.source)
+    x isa SetValue && return string("set ", x.destination, " = ", repr(x.value))
+    x isa Supply && return string("supply ", x.quantity, " = ", x.second)
+    x isa Publish && return string("copy ", listed(x.destinations), " = ", listed(x.sources))
+    x isa CopyFields && return string("copy fields ", listed(x.destinations), " = ", listed(x.sources))
+    x isa Transition && return string("update ", listed(x.outputs), " = kernel(", join(x.inputs, ", "), ")")
+    x isa Repeat && return string("repeat ", x.count, " times, ", x.index, " = 1, 2, ...")
+    string(nameof(typeof(x)))
+end
+
+# The end of a length in words: an integer, an input, or a field of one by its places.
+function _end_said(found::Tuple)
+    root = first(found)
+    root isa Symbol || return "the integer $root"
+    said = "the input `$root`"
+    for place in Base.tail(found)
+        said = "field $place of " * said
+    end
+    said
+end
+
+@noinline function _kept_length_said(kept::_KeptLength, name::Symbol, seen::Vector{Any}, @nospecialize(how),
+        @nospecialize(body), kind::Symbol)
+    writer = _length_writer(body, name, how)
+    instruction = isnothing(writer) ? "an instruction" : "the instruction `$(_instruction_said(writer))`"
+    who = kind === :between ? "`QuorumMethod`: the step between rounds (`between`) has $instruction, which" :
+        kind === :synchronize ? "`QuorumMethod`: the synchronization (`synchronize`) has $instruction, which" :
+        "`MethodSpec`: $instruction"
+    declared = "`$(kept.array) = $(kept.written)`"
+    counts = name === kept.counted ? "$declared takes its number of entries from `$name`" :
+        "$declared takes its number of entries from `$(kept.counted)`, whose value comes from `$name`"
+    advice = kind === :synchronize ?
+        "A synchronization writes what the chains share after a round, and no array of a chain takes its length " *
+        "from that: leave `$name` out of its outputs" :
+        "Write the step as a method of the same text and build it together with " *
+        (kind === :between ? "the round" : "the method") * ", so that the build follows the length through it as well"
+    string(who, " gives `", name, "` a value that the build of the method has not checked. ", counts,
+        ". The build followed that number through the instructions it was given, to ", _end_said(kept.found),
+        ", and the array has that many entries in every run. An instruction that is attached to the built method ",
+        "may write `", name, "` only as those instructions write it", isempty(seen) ? ", and none of them does" : "",
+        ". ", advice)
+end
+
+# A `between` that is given as a method of another graph than the round's.
+@noinline function _other_graph_said(round::MethodGraph, between::MethodGraph)
+    ours, theirs = Symbol[q.name for q in round.quantities], Symbol[q.name for q in between.quantities]
+    function listed(names)
+        shown = join(("`$n`" for n in Iterators.take(names, 4)), ", ")
+        length(names) > 4 ? "$shown and $(length(names) - 4) more" : shown
+    end
+    only_ours, only_theirs = setdiff(ours, theirs), setdiff(theirs, ours)
+    differ = isempty(only_ours) && isempty(only_theirs) ?
+        "The two graphs have the same $(length(ours)) quantities by name and are two builds: a build checks the " *
+        "methods that it is given together, and each build makes a graph of its own" :
+        "The graph of the round's method has $(length(ours)) quantities and that of the method given as `between` " *
+        "has $(length(theirs))" * (isempty(only_ours) ? "" : "; only the round's has $(listed(only_ours))") *
+        (isempty(only_theirs) ? "" : "; only that of `between` has $(listed(only_theirs))")
+    "`QuorumMethod`: `between` is a method of another graph than the round's. The step between rounds runs on the " *
+        "state of the round, so the two are methods of one graph, built together. $differ. Write the step as a " *
+        "method of the same text as the round and build the two together"
 end
 
 # ---- Declaration, reads and writes ---------------------------------------------

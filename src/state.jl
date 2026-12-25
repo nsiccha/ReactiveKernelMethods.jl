@@ -161,6 +161,21 @@ struct _HeldSize
     held::Bool
 end
 
+# The length of an array that a text declares by a name, as the build of the method found it
+# (`_check_bank_lengths`, kernel_bank.jl). `array = written` has as many entries as the quantity `counted` counts,
+# and the build followed that number through the instructions it was given to `found`: an integer of the text, or an
+# entry or a field of one that no instruction writes. `way` has every quantity that the build went through, in the
+# order it met them, each with the writes of it that the build saw, as `_number_writes!` notes them. An instruction
+# that is attached to the graph later may write one of these quantities in one of these ways and in no other
+# (`_check_kept_lengths`).
+struct _KeptLength
+    array::Symbol
+    written::Expr
+    counted::Symbol
+    found::Tuple
+    way::Vector{Pair{Symbol,Vector{Any}}}
+end
+
 struct MethodGraph
     quantities::Vector{Quantity}
     index::Dict{Symbol, Int}
@@ -182,11 +197,15 @@ struct MethodGraph
     # builder said it (`axes=`, nuts_state.jl).
     entry_axes::Dict{Symbol,Tuple}
     entry_held::Vector{_HeldSize}
+    # The lengths of the arrays that the text declares by a name, as the build found them. A graph that is made
+    # from the parts of this one takes them along: without them an instruction that is attached to it could give
+    # a length another value, and nothing would say so.
+    lengths::Vector{_KeptLength}
 end
 
 function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
         layouts=nothing, conditions=_EntryCondition[], entry_types=nothing, entry_axes=Dict{Symbol,Tuple}(),
-        entry_held=_HeldSize[])
+        entry_held=_HeldSize[], lengths=_KeptLength[])
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -212,7 +231,7 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
     MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types, entry_axes,
-        entry_held)
+        entry_held, lengths)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies

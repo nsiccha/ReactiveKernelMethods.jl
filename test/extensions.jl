@@ -2734,6 +2734,11 @@ end
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
     @test haskey(dense.method.graph.index, :visited)
+    # Both rounds keep the length of the tree's waiting subtrees, which `max_depth` counts. The dense chain's
+    # synchronization, an instruction of the package's own that no build has seen, writes no name on its way: it
+    # passed the door when the method was made, and passes it again here.
+    @test !isempty(warm.method.graph.lengths) && !isempty(dense.method.graph.lengths)
+    @test dense.synchronize isa Transition && MethodSpec(dense.method.graph, dense.synchronize) isa MethodSpec
     # The results of `dual_averaging`'s functions that a chain takes apart: each has the field `log_step_bar`.
     of_dual_averaging(chain) = count(q -> endswith(String(q.name), "_record_log_step_bar"), chain.method.graph.quantities)
     @test of_dual_averaging(warm) > 0 && of_dual_averaging(dense) > 0
@@ -4569,6 +4574,117 @@ end
     # A copy of an input has the input's value, so the array has the depth's size, in a state of another depth too.
     copied = reactive_nuts_method(; value_and_gradient=target, observers=(copies_its_length,))
     @test length(read!(reactive_nuts_state(copied; EXT_ARGS...), :by_copy)) == EXT_ARGS.max_depth
+end
+
+# The build follows a declared length through the instructions it is given. An instruction that is attached to the
+# built graph afterwards, by `MethodSpec` or as the `between` or the `synchronize` of a `QuorumMethod`, was not
+# among them. Before, it could give the length's name another value: the array kept the entries of the example and
+# the name counted another number, without a word.
+@testset "an instruction that is attached to a built method writes a length only as the text writes it" begin
+    refused(f) = try
+        f()
+        ""
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    example = (; x=2.0, n=3, sizes=(; count=5), wide=true)
+    built(update) = compile_state_transition(knows_its_length, update, example; outputs=(:taken,))
+    unchecked(name) = "gives `$name` a value that the build of the method has not checked. "
+
+    # `rows = Vector{typeof(x)}(undef, n)`. The graph keeps the declaration, the name that counts its entries, the
+    # end that the build found, and every name on the way with the writes of it that the build saw: here the input
+    # alone, which no instruction writes. A length that the declaration gives as an integer needs none of this.
+    by_input = built(:by_input!)
+    graph = by_input.method.graph
+    kept = only(graph.lengths)
+    n, seen = only(kept.way)
+    @test (kept.array, kept.written, kept.counted, kept.found) == (:rows, :(Vector{typeof(x)}(undef, n)), n, (n,))
+    @test isempty(seen) && isnothing(graph.quantities[graph.index[n]].kernel)
+    @test isempty(built(:by_integer!).method.graph.lengths)
+
+    # The refusal of `MethodSpec`, whole: the instruction, the name, the declaration, the end, and what to write.
+    @test refused(() -> MethodSpec(graph, SetValue(n, 2))) == "`MethodSpec`: the instruction `set $n = 2` " *
+        unchecked(n) * "`rows = Vector{typeof(x)}(undef, n)` takes its number of entries from `$n`. The build " *
+        "followed that number through the instructions it was given, to the input `$n`, and the array has that many " *
+        "entries in every run. An instruction that is attached to the built method may write `$n` only as those " *
+        "instructions write it, and none of them does. Write the step as a method of the same text and build it " *
+        "together with the method, so that the build follows the length through it as well"
+    # The value that the name has at the example is refused as any other, and so is a write deep in a body.
+    @test occursin("the instruction `set $n = 3` " * unchecked(n), refused(() -> MethodSpec(graph, SetValue(n, 3))))
+    other = first(q.name for q in graph.quantities if isnothing(q.kernel) && q.name !== n)
+    deep = Sequence(SetValue(other, 1), Choose(other, Sequence(), Repeat(other, Assign(n, other))))
+    @test occursin("the instruction `copy $n = $other` " * unchecked(n), refused(() -> MethodSpec(graph, deep)))
+    @test occursin("the instruction `repeat $other times, $n = 1, 2, ...` " * unchecked(n),
+        refused(() -> MethodSpec(graph, Repeat(other, Sequence(); index=n))))
+    # What the build saw is taken: the method's own instructions, as they stand after the package's rewrites, and
+    # an instruction that writes no name on the way.
+    @test MethodSpec(graph, by_input.method.body).body === by_input.method.body
+    @test MethodSpec(graph, Sequence(SetValue(other, 1), Materialize(n))) isa MethodSpec
+
+    # A `QuorumMethod` puts its step between rounds and its synchronization through the same door.
+    admission = R._centering_admission(Float64)
+    quorum(; arguments...) = QuorumMethod(by_input.method, admission; summary=other, verdict=n, phases=(), statuses=(),
+        arguments...)
+    @test quorum(; between=SetValue(other, 1), between_when=other).between == SetValue(other, 1)
+    between = refused(() -> quorum(; between=SetValue(n, 2), between_when=other))
+    @test startswith(between, "`QuorumMethod`: the step between rounds (`between`) has the instruction `set $n = 2`, " *
+        "which " * unchecked(n) * "`rows = Vector{typeof(x)}(undef, n)` takes its number of entries from `$n`. ")
+    @test endswith(between, "Write the step as a method of the same text and build it together with the round, so " *
+        "that the build follows the length through it as well")
+    shares = PureKernel(takes_a_pair; have=(:pair, :m), want=:beside)
+    @test quorum(; synchronize=Transition((other,), shares, (other, n)), synchronize_when=other).synchronize isa Transition
+    synchronize = refused(() -> quorum(; synchronize=Transition((n,), shares, (other, n)), synchronize_when=other))
+    @test startswith(synchronize, "`QuorumMethod`: the synchronization (`synchronize`) has the instruction " *
+        "`update $n = kernel($other, $n)`, which " * unchecked(n))
+    @test endswith(synchronize, "A synchronization writes what the chains share after a round, and no array of a " *
+        "chain takes its length from that: leave `$n` out of its outputs")
+    # An unknown name in a step between rounds is refused when the method is made, as `MethodSpec` refuses it.
+    @test_throws "method names unknown quantity nowhere" quorum(; between=SetValue(:nowhere, 1), between_when=other)
+
+    # A `between` that is given as a method is one of the round's graph. A method of another graph is refused, in
+    # words that tell the two graphs apart: here two builds of one text, and a graph with one name more.
+    @test quorum(; between=MethodSpec(graph, SetValue(other, 1)), between_when=other).between == SetValue(other, 1)
+    again = built(:by_input!).method
+    @test refused(() -> quorum(; between=again, between_when=other)) == "`QuorumMethod`: `between` is a method of " *
+        "another graph than the round's. The step between rounds runs on the state of the round, so the two are " *
+        "methods of one graph, built together. The two graphs have the same $(length(graph.quantities)) quantities " *
+        "by name and are two builds: a build checks the methods that it is given together, and each build makes a " *
+        "graph of its own. Write the step as a method of the same text as the round and build the two together"
+    wider = MethodGraph([graph.quantities; Quantity(:one_more)])
+    @test occursin("The graph of the round's method has $(length(graph.quantities)) quantities and that of the " *
+        "method given as `between` has $(length(graph.quantities) + 1); only that of `between` has `one_more`. ",
+        refused(() -> quorum(; between=MethodSpec(wider, Sequence()), between_when=other)))
+
+    # `levels = n`, and `2^levels` entries. The way is the text's name and then the input, and the text's own
+    # copy is the one write of the name that the build saw. Made by hand it is taken. Every other write of the
+    # name is refused, and so is a write of the input behind it.
+    by_copy = built(:by_copy!)
+    copied = only(by_copy.method.graph.lengths)
+    (levels, copies), (input, none) = copied.way
+    @test (copied.counted, copied.found) == (levels, (input,)) && copies == Any[input] && isempty(none)
+    @test MethodSpec(by_copy.method.graph, Assign(levels, input)) isa MethodSpec
+    @test occursin("`MethodSpec`: the instruction `set $levels = 3` " * unchecked(levels) *
+        "`rows = Vector{typeof(x)}(undef, 2 ^ levels)` takes its number of entries from `$levels`. The build " *
+        "followed that number through the instructions it was given, to the input `$input`, and the array has that " *
+        "many entries in every run. An instruction that is attached to the built method may write `$levels` only " *
+        "as those instructions write it. ", refused(() -> MethodSpec(by_copy.method.graph, SetValue(levels, 3))))
+    @test occursin("takes its number of entries from `$levels`, whose value comes from `$input`. ",
+        refused(() -> MethodSpec(by_copy.method.graph, SetValue(input, 2))))
+
+    # A graph that is made from the parts of a built one keeps its lengths, so the refusal holds over it: the graph
+    # that a JAX module is written from, without the derived values that nothing reads, and the graph that a
+    # resolved program's storage is laid out from, with the compiler's flags.
+    unread, flag = Symbol("#unread"), Symbol("#flag")
+    with_unread = MethodGraph([graph.quantities; Quantity(unread, (other, n), shares)]; graph.implicit, graph.seconds,
+        graph.layouts, graph.conditions, graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths)
+    for_jax = R._without_unread_values(MethodSpec(with_unread, by_input.method.body))
+    @test for_jax !== with_unread && !haskey(for_jax.index, unread) && for_jax.lengths === graph.lengths
+    @test occursin(unchecked(n), refused(() -> MethodSpec(for_jax, SetValue(n, 2))))
+    storage = R._resolved_storage_graph(R.ResolvedMethod(graph, (), (), R.ResolvedSequence(), (flag,)))
+    @test storage !== graph && haskey(storage.index, flag) && storage.lengths === graph.lengths
+    @test occursin(unchecked(n), refused(() -> MethodSpec(storage, SetValue(n, 2))))
+    # A graph that is made by hand, or from the quantities of a built one alone, keeps none and asks nothing.
+    @test MethodSpec(MethodGraph(graph.quantities), SetValue(n, 2)) isa MethodSpec
 end
 
 @testset "no size of the two examples of a NUTS method is another one, moved by a small number" begin

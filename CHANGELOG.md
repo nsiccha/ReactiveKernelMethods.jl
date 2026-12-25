@@ -148,6 +148,37 @@ this file. An entry that breaks something a dependant relies on says
   kept the transposed vector, and the method had it in `inputs`; both have
   the matrix now. JAX gave the input a third axis, so `r .* 2` had the size
   `(1, 1, n)`, and C++ was refused.
+- **Breaking: an instruction that is attached to a built method writes the
+  length of an array only as the text writes it.** For
+  `rows = Vector{typeof(x)}(undef, n)` the build follows `n` through the
+  instructions of the methods that it is given, to an integer or to an
+  input that no instruction writes, and the array has that many entries in
+  every run. `MethodSpec(graph, body)` over the graph of such a method now
+  refuses a `body` that writes `n`, or a name that `n` gets its value from,
+  in another way than the build saw: `MethodSpec(graph, SetValue(:n, 2))`
+  was taken, and the array kept the entries of the example while `n`
+  counted another number, without a word. The refusal names the
+  instruction, the name and the array's declaration, and says to write the
+  step as a method of the same text, built together with the method. The
+  method's own body and a write that the text has are taken, and so is
+  every instruction over a graph that is made by hand, which declares no
+  array. `QuorumMethod` holds its `between` and its `synchronize` to the
+  same rule, and refuses an unknown name in a `between` when the method is
+  made, as `MethodSpec` does.
+- **Breaking: `QuorumMethod` refuses a `between` that is a method of another
+  graph than the round's.** It was taken without a word and run on the
+  round's state. The step between rounds is a method of the same text as
+  the round, built in the same call; the refusal says how the two graphs
+  differ, or that they are two builds of one text.
+- **No text was met that the two refuse.** Searched: the default branch of
+  the 147 repositories that are mirrored here, for a file outside this
+  package that makes a `QuorumMethod` or a `MethodSpec`, or that names
+  `between_when` or `synchronize_when`. Two packages have a type
+  `MethodSpec` of their own and nothing of this one. A branch that is not
+  a default branch and work that is not published are not covered. The
+  package's own step between rounds is a method of the round's text, and
+  the synchronization of the fixed-metric chain writes no name that a
+  length comes from: both are taken, and tests hold them.
 - **New: `x'` and a product of more than two factors have a shape**, as in
   `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
   `cannot infer sampler layout for`, unless another equation or an example in

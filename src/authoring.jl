@@ -52,12 +52,13 @@ end
 # `bodies` are the instructions of the methods built from `s`. They say which
 # sizes that decided a branch are sizes of the entries (`_entry_conditions`),
 # and whether a bank's length is a number that every run has as the example has
-# it (`_check_bank_lengths`).
+# it (`_check_bank_lengths`). The graph keeps what that check found, for an instruction that is attached to it
+# later (`_check_kept_lengths`).
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
-    _check_bank_lengths(s, bodies)
+    lengths = _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
-        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
+        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths)
 end
 
 function _source_slot(s, n::Symbol)

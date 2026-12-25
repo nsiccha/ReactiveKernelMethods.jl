@@ -290,6 +290,11 @@ end
         proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.0], centering=:adapt, indices=[1],
             n_draws=300, segment_evaluations=1)
         method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=frame)
+        # The step between rounds is a method of the round's text and is built with the round. So its writes are
+        # among those through which the build followed the length of the tree's waiting subtrees, and the round's
+        # graph takes it as it takes the round.
+        @test !isempty(method.method.graph.lengths) && !isnothing(method.between)
+        @test MethodSpec(method.method.graph, method.between).body === method.between
         state = warmuphmc_state(method, proto; key=UInt64(1), position=0.5 .* randn(Xoshiro(1), 3),
             inverse_mass=ones(3))
         for _ in 1:400_000

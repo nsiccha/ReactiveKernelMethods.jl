@@ -503,6 +503,13 @@ it to explicit value/validity carries and `lax.fori_loop` / `lax.cond`.
 Pure numerical code is emitted by ReactiveKernels. A black-box implementation
 is imported from its declared Python module.
 
+The graph above is made by hand. Over the graph of a method that a `@kernel`
+text built, `MethodSpec` takes an instruction that writes the name an array's
+number of entries comes from (`n` in `rows = Vector{typeof(x)}(undef, n)`) only
+where the text has the same write: the build followed the length through the
+instructions it was given. Write such a step as a method of the text and build
+it together with the method.
+
 The generated module's `initialize(**values)` needs every source value. It
 computes missing derived shape/dtype prototypes once during setup, then marks
 derived caches invalid. Supplying explicit prototypes avoids those setup calls.
