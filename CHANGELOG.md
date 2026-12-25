@@ -102,9 +102,10 @@ this file. An entry that breaks something a dependant relies on says
   as long as a `Float32` vector, as `docs/src/draws.md` says throughout:
   only a vector can stand where the vector of draws stands.
   - What 0.1.96 gave for an input matrix, by reading; no run: a draw that
-    gives no vector. For a matrix of several rows it stops, in the build or
-    in the run, and for a matrix of one row it gives a square matrix of
-    numbers.
+    gives no vector. For a matrix of several rows and several columns it
+    stops, in the build or in the run. For a matrix of one row it gives a
+    square matrix of numbers, and for a matrix of several rows and one
+    column a matrix of one column.
   - One place differs. Where the build has no type for the matrix as it
     builds the draw, the draw converts when the method runs, and a `Float32`
     matrix gets `Float32` numbers. No test has a method whose own draw gets
