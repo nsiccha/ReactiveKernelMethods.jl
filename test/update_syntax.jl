@@ -5221,6 +5221,74 @@ end
     stats = moments_of(v)
     reset_whole!(t, stats)
 end
+# A value that has the name of an input, which is a named tuple with fewer fields: the build calls what `summed` and
+# `opened` return `result`. The build can ask `spread_of` for its fields. `opaque` is a function of `bindings`, which it
+# cannot ask. The two free updates give the name of the input to a value of their own.
+@traceable sum_of_spread(s) = s.mu + s.n + s.var
+@kernel take_var!(t, v) = begin
+    result = spread_of(v)
+    t.out = result.var
+end
+@kernel take_spread!(t, v) = begin
+    result = spread_of(v)
+    result.mu = 0.0
+    t.out = sum_of_spread(result)
+end
+@kernel shares_a_name(result, x, out) = begin
+    summed(u) = begin
+        return spread_of(u)
+    end
+    opened(u) = begin
+        return opaque(u)
+    end
+    zero_mu!(r) = begin
+        r.mu = 0.0
+    end
+    writes_one!() = begin
+        made = summed(x)
+        made.mu = 0.0
+        out = sum_of_spread(made)
+    end
+    writes_told!() = begin
+        made = summed(x)
+        zero_mu!(made)
+        out = sum_of_spread(made)
+    end
+    reads_one!() = begin
+        made = summed(x)
+        out = made.var
+    end
+    reads_in_sum!() = begin
+        made = summed(x)
+        out = 2 * made.var
+    end
+    reads_own!() = begin
+        take_var!(__self__, x)
+    end
+    writes_own!() = begin
+        take_spread!(__self__, x)
+    end
+    writes_opaque!() = begin
+        made = opened(x)
+        made.mu = 0.0
+        out = sum_of_spread(made)
+    end
+    told_opaque!() = begin
+        made = opened(x)
+        zero_mu!(made)
+        out = sum_of_spread(made)
+    end
+    spreads_opaque!() = begin
+        made = opened(x)
+        full = (; made..., extra=1.0)
+        out = sum_of_spread(full) + full.extra
+    end
+    parts_of_opaque!() = begin
+        made = opened(x)
+        made.mu = 0.0
+        out = made.mu + made.n
+    end
+end
 @kernel hands_on_stats(stats, x, out) = begin
     free!() = begin
         hand_on!(__self__, x)
@@ -7639,6 +7707,45 @@ end))
             hints=(; made=(; mu=0.0, n=0.0, var=0.0)))
         @test values(run!(s)) == (1.0,)
         @test values(transition!(prepare_julia(s))) == (1.0,)
+    end
+    # The same for a write of one field. Of `spread_of(3.0)`, which is `(; mu=6.0, n=3.0, var=9.0)`, the example of the
+    # input `result` has `mu` and `n` alone. None of these tests was run where it was written. By reading its source,
+    # 0.1.96 makes the value whole again without `var` after the write, and refuses `reads_own!`, where the value itself
+    # has the name of the input: "has no field var". It builds `reads_one!` as here.
+    shared(update; kw...) = compile_state_transition(S.shares_a_name, update, (; result=(; mu=2.0, n=3.0), x=3.0, out=0.0);
+        outputs=(:out,), kw...)
+    @testset "a value has its own fields, and not those of an input `result`: $update" for (update, expected) in (
+            (:writes_one!, 12.0), (:writes_told!, 12.0), (:writes_own!, 12.0), (:reads_own!, 9.0), (:reads_one!, 9.0),
+            (:reads_in_sum!, 18.0))
+        s = shared(update)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # Where no line says the fields, the value cannot be made whole again from them. `hints` says them.
+    bindings = (; opaque=u -> (; mu=2 * u, n=u, var=u * u))
+    told_fields = (; made=(; mu=0.0, n=0.0, var=0.0))
+    @testset "a value of unknown fields is not made whole by the example of an input: $update" for update in
+            (:writes_opaque!, :told_opaque!)
+        @test_throws "the method writes a field of `made`, and `made` is read whole after that or returned. The build " *
+            "does not know which fields `made` has: no line of the text says them, and the example of the input " *
+            "`result` is that of another value with the same name. Say which fields `made` has with `hints`, as in " *
+            "`hints=(; made=(; field=0.0))`" shared(update; bindings)
+        s = shared(update; bindings, hints=told_fields)
+        @test values(run!(s)) == (12.0,)
+        @test values(transition!(prepare_julia(s))) == (12.0,)
+    end
+    @testset "nor is it spread by that example" begin
+        @test_throws "made is not a named tuple whose fields are known here. Say which fields `made` has with `hints`, " *
+            "as in `hints=(; made=(; field=0.0))`" shared(:spreads_opaque!; bindings)
+        s = shared(:spreads_opaque!; bindings, hints=told_fields)
+        @test values(run!(s)) == (19.0,)
+        @test values(transition!(prepare_julia(s))) == (19.0,)
+    end
+    # A read of the fields alone needs no other field.
+    @testset "the fields of such a value are read after a write of one" begin
+        s = shared(:parts_of_opaque!; bindings, hints=told_fields)
+        @test values(run!(s)) == (3.0,)
+        @test values(run!(shared(:parts_of_opaque!; bindings))) == (3.0,)
     end
     # With `hints` the update of the state writes the caller's value. The free update is then refused in the words that
     # it has for a named tuple, which advise the same.
