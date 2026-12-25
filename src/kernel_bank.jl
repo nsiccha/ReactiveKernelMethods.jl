@@ -485,15 +485,19 @@ function _kernel_bank_of(s, name::Symbol)
     bank
 end
 
-# `target = name[level]`, or `name[level + 1]` with `origin = 0`.
+# `target = name[level]`, or `name[level + 1]` with `origin = 0`. A name that holds one value comes to stand for a record of
+# the entry's fields. Where the value has one place (`_one_place`), the entry is read into a record of its own, and the name
+# takes that as it takes any other named tuple.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
     ctx = s.source
     bank = _kernel_bank_of(s, name)
-    dest = _kernel_ref(s, target)
+    dest, placed = _kernel_ref(s, target), false
     if dest isa Symbol && _holds_record(bank.like)
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         dest in ctx.entries && throw(ArgumentError("cannot assign an entry of $name to the input $dest"))
-        dest = _bind_name!(s, target, _clone_record!(s, dest, bank.like))
+        placed = _one_place(s, _Name(target), dest)
+        dest = _clone_record!(s, placed ? Symbol("#", target, "_", length(ctx.index) + 1) : dest, bank.like)
+        placed || _bind_name!(s, target, dest)
     end
     # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
     asked = length(ctx.build.returned)
@@ -504,7 +508,8 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
             "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
     end
-    _kernel_returned(ctx, asked, Sequence(steps...))
+    loaded = _kernel_returned(ctx, asked, Sequence(steps...))
+    placed ? Sequence(loaded, _kernel_store!(s, (_Name(target),), (dest,), "", String(target), "$name[...]")) : loaded
 end
 
 # `name[level] = value`.
