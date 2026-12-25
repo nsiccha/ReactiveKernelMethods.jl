@@ -5258,9 +5258,9 @@ end
     end
 end
 @traceable total_moment(x) = moments_of(x).mu + moments_of(x).n
-@traceable nested_moments(x) = (; part=moments_of(x), n=x)
 # An update that writes one field of what the default names, itself or in an update that it hands the argument to.
 @kernel writes_left_out(stats, x, out) = begin
+    kept = moments_of(x)
     reset!(r=made) = begin
         r.mu = 0.0
         out = r.mu
@@ -5278,10 +5278,6 @@ end
         out = r.mu
     end
     reset_input!(; r=stats) = begin
-        r.mu = 0.0
-        out = r.mu
-    end
-    reset_part!(; r=nest.part) = begin
         r.mu = 0.0
         out = r.mu
     end
@@ -5308,14 +5304,35 @@ end
         refill!()
         out += made.mu
     end
-    of_part!() = begin
-        nest = nested_moments(x)
-        reset_part!()
-        out += nest.part.mu
-    end
     of_input!() = begin
         reset_input!()
         out += stats.mu
+    end
+    set_n!(a) = begin
+        wipe!()
+        a.n = 5.0
+        out = a.n
+    end
+    told_too!() = begin
+        made = moments_of(x)
+        set_n!(made)
+        out += made.n
+    end
+    move!(q) = begin
+        x += 1.0
+        q.mu = 0.0
+    end
+    moved!() = begin
+        move!(kept)
+        out = kept.mu
+    end
+    peeks_told() = begin
+        clear!(made)
+        return made.mu
+    end
+    peeked_told!() = begin
+        made = moments_of(x)
+        out = peeks_told()
     end
     peeks() = begin
         wipe!()
@@ -5354,6 +5371,27 @@ end
     result = opaque(v)
     full = (; result..., extra=1.0)
     t.out = sum_of_spread(full) + full.extra
+end
+# A stream with one field more than the input of its name, and the same under a name that no input has. The build cannot
+# ask `fork`, a function of `bindings`.
+@traceable depth_of(s) = s.depth
+@kernel draws_from_fork!(t, v) = begin
+    rng = fork(v)
+    t.out = rand(rng)
+    t.depth = depth_of(rng)
+end
+@kernel draws_from_forked!(t, v) = begin
+    forked = fork(v)
+    t.out = rand(forked)
+    t.depth = depth_of(forked)
+end
+@kernel forks_a_stream(rng, x, out, depth) = begin
+    by_input!() = begin
+        draws_from_fork!(__self__, x)
+    end
+    by_hint!() = begin
+        draws_from_forked!(__self__, x)
+    end
 end
 @kernel shares_a_name(result, x, out) = begin
     summed(u) = begin
@@ -7863,12 +7901,6 @@ end))
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
     end
-    # The default names a field of such a value.
-    @testset "the field of a part that the default names" begin
-        s = writes_one(:of_part!)
-        @test values(run!(s)) == (0.0,)
-        @test values(transition!(prepare_julia(s))) == (0.0,)
-    end
     # A default that names an input, whose fields the build knows: the input is written.
     @testset "the field of an input that the default names" begin
         s = writes_one(:of_input!; outputs=(:out, :stats))
@@ -7883,9 +7915,26 @@ end))
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
     end
-    # The write is one of the state's value, so a method without `!` does not call the update.
-    @testset "a method without `!` changes nothing by an argument that it leaves out" for kw in ((;), known)
-        @test_throws "the method `peeks` writes `made" writes_one(:peeked!; kw...)
+    # The call gives `made`, and the update calls one that leaves out its argument and writes `made` too. Both writes are
+    # to `made`: `out` is 5 + 5.
+    @testset "an update writes a field of what it is told beside one that leaves out its argument" for kw in ((;), known)
+        s = writes_one(:told_too!; kw...)
+        @test values(run!(s)) == (10.0,)
+        @test values(transition!(prepare_julia(s))) == (10.0,)
+    end
+    # The update writes a field of its argument, and changes `x`, of which the argument is made. By reading its source,
+    # 0.1.96 wrote a copy without `hints`.
+    @testset "a field of an argument that the update changes by another way too" for kw in (
+            (;), (; hints=(; kept=(; mu=0.0, n=0.0))))
+        s = writes_one(:moved!; kw...)
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
+    # The write is one of the state's value, so a method without `!` does not call the update, whether it leaves the
+    # argument out or gives it.
+    @testset "a method without `!` changes nothing by an update that it calls: $method" for (update, method) in (
+            (:peeked!, :peeks), (:peeked_told!, :peeks_told)), kw in ((;), known)
+        @test_throws "the method `$method` writes `made" writes_one(update; kw...)
     end
     # A number that a default names stays as it was: the update has a copy. `out` is 2 * 3 + 3.
     @testset "a number given to such an argument changes the update's copy" begin
@@ -7945,6 +7994,19 @@ end))
     @test_throws "`result` is not a named tuple whose fields are known here. Give the value a name that no input has, as in " *
         "`drawn = f(x)`, also where a method returns it, and give its example by that name, `hints=(; drawn=...)`" shared(
             :spreads_named!; bindings)
+    # A draw asks whether its argument is a stream, and does not give it the fields of the input. By reading its source,
+    # 0.1.96 did, and `depth` was gone from `rng` after the draw.
+    forking(update; kw...) = compile_state_transition(S.forks_a_stream, update,
+        (; rng=random_stream(3), x=2.0, out=0.0, depth=0.0); outputs=(:depth,),
+        bindings=(; fork=v -> (; random_stream(7)..., depth=v)), kw...)
+    @testset "a stream has its own fields after a draw" begin
+        @test_throws "the method writes a field of `rng`, and `rng` is read whole after that or returned. The build does " *
+            "not know which fields `rng` has: no line of the text says them, and the example of the input `rng` is that of " *
+            "another value with the same name. Give the value a name that no input has" forking(:by_input!)
+        s = forking(:by_hint!; hints=(; forked=(; random_stream(7)..., depth=0.0)))
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
+    end
     # A read of the fields alone needs no other field.
     @testset "the fields of such a value are read after a write of one" begin
         s = shared(:parts_of_opaque!; bindings, hints=told_fields)
