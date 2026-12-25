@@ -3776,7 +3776,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
 # ---- An argument of a kernel's call that is no name --------------------------
 #
 # A kernel of the module with one result is called in an update, and its argument is an expression, as in
-# `total = shares_of(2 .* x)`. Such a statement stays one equation of ReactiveKernels (`_kernel_calls_named`), and
+# `total = times_sum(2 .* x)`. Such a statement stays one equation of ReactiveKernels (`_kernel_calls_named`), and
 # ReactiveKernels gives every argument that is no name a recipe of its own before it puts the kernel's equations
 # in the place of the call (`_kernel_constructed_endpoint` in its `src/authoring.jl`).
 #
@@ -3788,10 +3788,12 @@ using ReactiveKernelMethods: @kernel
 using LinearAlgebra
 const TALLY = Ref(0)
 tallied(x) = (TALLY[] += 1; 3 * x)
-# Each of the two reads its argument twice.
-@kernel shares_of(v) = begin
+# `times_sum` reads its argument in each of its two equations, and `more_than_square` three times in one. Twice a
+# vector gives four times the result of `times_sum`, so its value tells the argument `2 .* x` from the name `x`.
+# (The parts of a vector in its sum would not: those of `2 .* x` are those of `x`.)
+@kernel times_sum(v) = begin
     whole = sum(v)
-    shares = v ./ whole
+    scaled = v .* whole
 end
 @kernel more_than_square(v) = begin
     both = v * v + v
@@ -3814,26 +3816,32 @@ const ARGUMENT_TEXTS = (;
     # The argument is an expression. Beside it the two lines that name the argument first.
     alone=argument_text(:(@kernel alone(x) = begin
         go!() = begin
-            total = shares_of(2 .* x)
+            total = times_sum(2 .* x)
         end
     end)),
     named=argument_text(:(@kernel named(x) = begin
         go!() = begin
             doubled = 2 .* x
-            total = shares_of(doubled)
+            total = times_sum(doubled)
         end
     end)),
     # The call stands inside an expression, and its argument is one too.
     inside=argument_text(:(@kernel inside(x, y) = begin
         go!() = begin
-            total = y .+ shares_of(2 .* x) ./ 2
+            total = y .+ times_sum(2 .* x) ./ 2
         end
     end)),
     named_inside=argument_text(:(@kernel named_inside(x, y) = begin
         go!() = begin
             doubled = 2 .* x
-            part = shares_of(doubled)
+            part = times_sum(doubled)
             total = y .+ part ./ 2
+        end
+    end)),
+    # The argument is a call of a kernel itself.
+    nested=argument_text(:(@kernel nested(x) = begin
+        go!() = begin
+            total = times_sum(times_sum(x))
         end
     end)),
     # A function that counts its calls computes the argument. The build has no shape for what such a function
@@ -3853,6 +3861,29 @@ const ARGUMENT_TEXTS = (;
     unordered=argument_text(:(@kernel unordered(x) = begin
         go!() = begin
             total = orders(transpose(x))
+        end
+    end)))
+# A keyword and a splat among the arguments, each with a name and with an expression. ReactiveKernels gives no
+# argument of such a call a recipe, and refuses the call where the text is defined.
+const REFUSED_ARGUMENT_TEXTS = (;
+    keyword=argument_text(:(@kernel keyword(x) = begin
+        go!() = begin
+            total = times_sum(v=x)
+        end
+    end)),
+    keyword_of_expression=argument_text(:(@kernel keyword_of_expression(x) = begin
+        go!() = begin
+            total = times_sum(v=2 .* x)
+        end
+    end)),
+    splatted=argument_text(:(@kernel splatted(both) = begin
+        go!() = begin
+            total = weighs(both...)
+        end
+    end)),
+    splatted_expression=argument_text(:(@kernel splatted_expression(x, y) = begin
+        go!() = begin
+            total = weighs((2 .* x, y)...)
         end
     end)))
 
@@ -5197,6 +5228,11 @@ end
     @testset "the text `$name` is defined" for name in keys(ARGUMENT_TEXTS)
         @test ARGUMENT_TEXTS[name] == "defined"
     end
+    # With a keyword or a splat among the arguments the call is refused where the text is defined, in the words of
+    # ReactiveKernels, also where every argument is a name.
+    @testset "the text `$name` is refused where it is defined" for name in keys(REFUSED_ARGUMENT_TEXTS)
+        @test occursin("nested KernelSpec call arguments must be declared graph ports", REFUSED_ARGUMENT_TEXTS[name])
+    end
     built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
     x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]
 
@@ -5204,19 +5240,28 @@ end
     # second pass (`_layout_call_more`), so the first pass has none, as for a name in that place.
     example(text, again) = ReactiveKernelMethods._kept_example(
         ReactiveKernelMethods._MathLayout([:x, :y], Any[text], K)(Any[x, y]; again))
-    for text in (:(shares_of(2 .* x)), :(y .+ shares_of(2 .* x) ./ 2))
+    for text in (:(times_sum(2 .* x)), :(y .+ times_sum(2 .* x) ./ 2), :(times_sum(times_sum(x))))
         @test example(text, false) === ReactiveKernelMethods._unknown_layout
         @test example(text, true) isa Vector{Float64} && size(example(text, true)) == (3,)
     end
     @test example(:(weighs(transpose(x), y)), true) isa Float64
     @test example(:(orders(transpose(x))), true) === ReactiveKernelMethods._unknown_layout
 
-    # Twice x is [2, 4, 10], and `shares_of` gives its parts of the sum, 16. Inside the expression half of them
-    # are added to y. The last one is x'y, a number: the kernel's own equation has a transposed vector there, as
+    # Twice x is [2, 4, 10] and its sum is 16, so `times_sum` gives [32, 64, 160]. Handed `x` in the place of the
+    # argument it would give [8, 16, 40]: plain Julia holds first that the two differ, alone and inside the
+    # expression, where half of the result is added to y. `times_sum` of [8, 16, 40], whose sum is 64, is
+    # [512, 1024, 2560]. The last case is x'y, a number: the kernel's own equation has a transposed vector there, as
     # `transpose(x) * y` in one equation has.
-    shares = [0.125, 0.25, 0.625]
-    cases = [("alone", (; x), shares), ("named", (; x), shares), ("inside", (; x, y), y .+ shares ./ 2),
-        ("named_inside", (; x, y), y .+ shares ./ 2), ("turned", (; x, y), 6.5)]
+    plain_times_sum(v) = v .* sum(v)
+    scaled = [32.0, 64.0, 160.0]
+    @test plain_times_sum(2 .* x) == scaled
+    @test plain_times_sum(x) == [8.0, 16.0, 40.0]
+    @test y .+ scaled ./ 2 == [16.5, 32.5, 81.0]
+    @test y .+ plain_times_sum(x) ./ 2 == [4.5, 8.5, 21.0]
+    @test plain_times_sum(plain_times_sum(x)) == [512.0, 1024.0, 2560.0]
+    cases = [("alone", (; x), scaled), ("named", (; x), scaled), ("inside", (; x, y), y .+ scaled ./ 2),
+        ("named_inside", (; x, y), y .+ scaled ./ 2), ("nested", (; x), [512.0, 1024.0, 2560.0]),
+        ("turned", (; x, y), 6.5)]
     transitions = Tuple{String,Any,Any}[]
     @testset "`$name` on the interpreter and as compiled Julia" for (name, inputs, expected) in cases
         s, why = built(Symbol(name), inputs)
@@ -5268,7 +5313,9 @@ end
                     write(joinpath(dir, "case_$name.py"), source)
                     println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", )),")
                 end
-                println(io, ")")
+                # The driver compares the shape of each result too: an array of one entry in the place of the
+                # number of `turned` would pass its comparison of the values.
+                println(io, ")\nSHAPES = True")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
         end

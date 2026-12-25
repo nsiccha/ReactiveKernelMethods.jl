@@ -169,6 +169,9 @@ this file. An entry that breaks something a dependant relies on says
     For `mine(transpose(x), y)` they are asked with a transposed vector, as
     an equation that has `transpose(x)` in it is, and where they have no
     shape for it the call is refused with `cannot infer sampler layout for`.
+  - A call with a keyword or a splat among its arguments is refused where
+    the text is defined, in the words of ReactiveKernels: give the arguments
+    by position. The page says so, and tests hold the refusal.
 
 ## 0.1.96
 
