@@ -82,9 +82,12 @@ this file. An entry that breaks something a dependant relies on says
     - **Built:** a call that draws, since it moves the stream; one that opens a
       point, where an observer may listen; one of `turns`, which a layer may
       replace; and one of an argument, as `f(x)` in an update that is handed
-      `f`. A draw under a test that the build may know, as in
-      `if noise ... end` with `noise` in `constants`, counts as one for every
-      value of the constant.
+      `f`. A draw in a part that a constant turns off, as in
+      `if noise ... end` with `noise=false` in `constants`, still counts: a
+      text that draws for one value of the constant is refused for none. The
+      call of a method in such a part counts too, whatever the method does,
+      since the build does not read a part that it leaves out. Where the part
+      is built, the call is asked like any other.
     - **Built too:** a call of a method that calls a function given in
       `bindings`. It is called each time the line runs, and it may do more than
       return a value. A kernel is pure, also one given in `bindings`, and a

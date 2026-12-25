@@ -414,28 +414,38 @@ struct _BesideDraws
 end
 Base.push!(writes::_BesideDraws, slot::Symbol) = (push!(writes.slots, slot); writes)
 # Whether a routine can change anything, for a call that stands alone (`_kernel_alone`). A draw is a change, since it moves
-# its stream. One text is not to be refused in one build and taken in another, so these count too, whatever they come to
-# in this build:
+# its stream. A text that changes something in one build is not to be refused in another, so these count too, whatever
+# they come to in this build:
 # - a point, where nothing may listen, and a routine that a builder opens to a layer;
-# - a draw or the call of an update under a test that the build may know, as `noise && ...` with `noise` in `constants`
-#   (`_kernel_may_change!`);
+# - a draw or the call of a routine in an arm that this build leaves out, as that of `if noise ... end` with `noise=false`
+#   in `constants` (`_kernel_may_change!`). What such a call would change is not asked: the arm may name what this build
+#   does not have. Where the build does not know the test, both arms are collected, and each call in them is asked;
 # - a call of a function given in `bindings` (`_kernel_calls!`).
 mutable struct _Changes
     any::Bool
 end
 Base.push!(changes::_Changes, ::Symbol) = (changes.any = true; changes)
 _kernel_may_change!(writes) = (writes isa _Changes && (writes.any = true); nothing)
-# `names` are those that the text of a routine calls or hands to a call. A function given in `bindings` runs each time the
-# line runs. What it does besides its result the build does not see: it may print, or keep something. A kernel is pure,
-# and so is any other function that an equation names. The text of an extension names nothing of `bindings`.
-Base.@nospecializeinfer function _kernel_calls!(writes, s, @nospecialize(names::Tuple))
+# `called` are the names that the text of a routine calls, and `handed` the plain names that it hands to a call. A function
+# given in `bindings` runs each time the line runs. What it does besides its result the build does not see: it may print,
+# or keep something. A kernel is pure, and so is any other function that an equation names. The text of an extension
+# names nothing of `bindings`.
+#
+# A name that the routine assigns stands for no field while this is collected (`_formal_writes!`). No call can call its
+# value, so a call of that name calls what the name is outside the routine, as in `double = double(a)`
+# (`_kernel_called`). Handed to a call, the name is the routine's value.
+Base.@nospecializeinfer function _kernel_calls!(writes, s, @nospecialize(called::Tuple), @nospecialize(handed::Tuple))
     writes isa _Changes && isnothing(s.reader) || return
-    for name in _julia_names(names)
+    for name in _julia_names(called)
         actual = _kernel_ref(s,name)
-        actual isa Symbol && isdefined(s.bindings,actual) || continue
-        getfield(s.bindings,actual) isa Union{PureKernel,ReactiveKernels.KernelSpec,_KernelRoutine} || (writes.any = true)
+        _is_outside_call(s,actual === () ? _kernel_named(s,name) : actual) && (writes.any = true)
+    end
+    for name in _julia_names(handed)
+        _is_outside_call(s,_kernel_ref(s,name)) && (writes.any = true)
     end
 end
+_is_outside_call(s, @nospecialize(actual)) = actual isa Symbol && isdefined(s.bindings,actual) &&
+    !(getfield(s.bindings,actual) isa Union{PureKernel,ReactiveKernels.KernelSpec,_KernelRoutine})
 # The routines that a builder of this package opens to a layer. A state does not say that a builder opens one of its
 # methods, so the name is asked.
 const _OPEN_ROUTINES = (:turns,)
@@ -2476,20 +2486,24 @@ function _kr_block(x, env, line, caller, derived)
     throw(ArgumentError("unsupported reactive method statement $x"))
 end
 
-# Whether the code that `_kr_effects` gave for a part of a text asks what a draw or the call of an update writes
+# Whether the code that `_kr_effects` gave for a part of a text asks what a draw or the call of a routine writes
 # (`_kr_invoke`).
 _kr_asks_call(x) = x isa Expr &&
     (Meta.isexpr(x,:call) && first(x.args) in (_src_ref(:_kernel_writes!),_src_ref(:_kernel_draw_writes!)) ||
         any(_kr_asks_call,x.args))
-# The names that a text calls, also as `f.(x)`, and the plain names that it hands to a call. Each can stand for a
-# function of `bindings`.
-function _kr_called_names!(names, x)
-    x isa Expr || return names
+# The names that a text calls, also as `f.(x)`, into `called`, and into `handed` the plain names that it hands to a call.
+# Each can stand for a function of `bindings`.
+function _kr_called_names!(called, handed, x)
+    x isa Expr || return
     if x.head in (:call,:.,:tuple,:parameters,:kw)
-        foreach(a -> a isa Symbol && !Base.isoperator(a) && a !== :(:) && a ∉ names && push!(names,a),x.args)
+        calls = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+        for (i,a) in enumerate(x.args)
+            a isa Symbol && !Base.isoperator(a) && a !== :(:) || continue
+            names = calls && i == 1 ? called : handed
+            a in names || push!(names,a)
+        end
     end
-    foreach(a -> _kr_called_names!(names,a),x.args)
-    names
+    foreach(a -> _kr_called_names!(called,handed,a),x.args)
 end
 
 # Capture the fields an update may write. Looking through helper calls and
@@ -2515,11 +2529,12 @@ function _kr_effects(x, env, writes, caller)
         a = _kr_effects(x.args[2],env,writes,caller)
         b = length(x.args)==3 ? _kr_effects(x.args[3],env,writes,caller) : nothing
         known = _kr_static(first(x.args),env)
-        told = !_is_not_built(known) && (_kr_asks_call(a) || _kr_asks_call(b)) ? _kr_call(:_kernel_may_change!,writes) : nothing
+        # The arm that the build leaves out is not collected. Where it draws or calls a routine, a build that takes it
+        # may change something (`_kernel_may_change!`).
+        left_out(arm) = _kr_asks_call(arm) ? _kr_call(:_kernel_may_change!,writes) : nothing
         return :(let $flag = $known
-            $told
-            $flag === false || $a
-            $flag === true || $b
+            $flag === false ? $(left_out(a)) : $a
+            $flag === true ? $(left_out(b)) : $b
         end)
     elseif x.head === :while
         return _kr_effects(last(x.args),env,writes,caller)
@@ -3058,10 +3073,11 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     end
     named = Dict{Symbol,Any}(n => _default_path(x) for (n,x) in stated if x !== :nothing && _is_dotted_name(x))
     assigned = filter(d -> !isnothing(last(d)),defaults)
-    called = Symbol[]
-    foreach(x -> _kr_called_names!(called,x),Any[body;last.(assigned)])
+    called, handed = Symbol[], Symbol[]
+    foreach(x -> _kr_called_names!(called,handed,x),Any[body;last.(assigned)])
     effects = Any[_kr_effects(body,env,writes,caller)]
-    isempty(called) || pushfirst!(effects,_kr_call(:_kernel_calls!,writes,env,QuoteNode(Tuple(called))))
+    isempty(called) && isempty(handed) ||
+        pushfirst!(effects,_kr_call(:_kernel_calls!,writes,env,QuoteNode(Tuple(called)),QuoteNode(Tuple(handed))))
     for (n,block) in assigned      # an omitted argument stands for no field: `()`
         push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () && $(_kr_effects(block,env,writes,caller))))
     end
@@ -3131,8 +3147,9 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
     writes a field of the state, an entry of an argument or a field of a
     stream is refused, also where a routine that it calls does it, and so is
     one that assigns the name of an argument that holds a stream or another
-    named tuple. A call of it that stands alone as a statement and changes
-    nothing is refused too.
+    named tuple. A call of it that stands alone as a statement is refused
+    where it changes nothing, and where the method assigns a name that the
+    state has: the state's value of that name stays as it is.
 - **A definition named with a final `!` and without methods is a free
   update**, which a method or `compile_state_transition` calls.
 - **Any other definition is a kernel of ReactiveKernels**, as under

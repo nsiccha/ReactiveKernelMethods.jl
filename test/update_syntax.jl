@@ -2403,6 +2403,39 @@ end
         noisy_above(y)
         y += 1
     end
+    # A test that the build does not know: both arms are read, and the call in one of them changes nothing.
+    above(x) = begin
+        value = x
+        if x > 1
+            value = plain(x)
+        end
+        return value
+    end
+    above!() = begin
+        above(y)
+        y += 1
+    end
+    # The constant `noise` decides whether that call is made. Where it is not, the build cannot ask what it changes.
+    plain_if(x) = begin
+        value = x
+        if noise
+            value = plain(x)
+        end
+        return value
+    end
+    plain_if!() = begin
+        plain_if(y)
+        y += 1
+    end
+    # The method assigns the name of the function of `bindings` that it calls.
+    shown() = begin
+        opaque = opaque(y)
+        return opaque
+    end
+    shown!() = begin
+        shown()
+        y += 1
+    end
     # These do more than set the state's `seen`, which stays: one draws, one calls a function of `bindings`, and one
     # is a method of the state that this one holds.
     look() = begin
@@ -5453,9 +5486,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             sprint(showerror, err)
         end
         # An operator with a dot, a name of the state's, the method of a held state, a function of the module, the short
-        # form of an `if`, and a method that calls such a one.
+        # form of an `if`, and a method that calls such a one. Then a call that changes nothing under a test: one that the
+        # build does not know, where it reads both arms, and one that it knows and takes.
         @testset "$update" for (update, method) in (:dotted! => :dotted, :clear! => :clear, :reset! => :reset, :plain! => :plain,
-                :short! => :dotted, :nested! => :clear)
+                :short! => :dotted, :nested! => :clear, :above! => :above, :plain_if! => :plain_if)
             text = said(update)
             @test occursin(Regex("`$method\\(\\.\\.\\.\\)` stands alone as a statement \\(at [^)]*update_syntax\\.jl:[0-9]+\\) and " *
                 "changes nothing: a method without `!` owns every name"), text)
@@ -5465,7 +5499,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # A kernel is pure, also where it is given in `bindings`. A function given there may do more than return a value:
         # the call is built, and it is made each time the line runs.
         @test occursin("`noted(...)` stands alone as a statement", said(:noted!; opaque=doubling))
-        @testset "$update calls a function of `bindings`" for update in (:noted!, :noted_within!)
+        # `shown` assigns the name of the function that it calls. Its own value no call can call.
+        @testset "$update calls a function of `bindings`" for update in (:noted!, :noted_within!, :shown!)
             empty!(calls)
             s = alone(update)
             @test isempty(calls)
@@ -5496,6 +5531,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 @test out.rng == random_stream(3, 2 + drawn)
             end
         end
+        # The arm that a constant turns off is not read: the build cannot ask what the call in it would change, so the
+        # text is built. With `noise=true` the same text is refused, above.
+        left_out = alone(:plain_if!; noise=false)
+        @test only(values(run!(left_out))) == only(values(transition!(prepare_julia(left_out)))) == 2.0
         # The method also assigns a name that the state has. The state's value stays, and nothing else would say so.
         @testset "$update" for (update, method) in (:look! => :look, :show_twice! => :show_twice, :look_inner! => :look)
             text = said(update)
