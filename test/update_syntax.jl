@@ -2213,6 +2213,9 @@ end
 @kernel recount!(t) = begin
     t.bucket.rounds = t.n
 end
+@kernel retable!(t) = begin
+    t.bucket = (; rounds=t.n)
+end
 @kernel fixed_parts(a, x, bucket, family, values, prior, n) = begin
     centering = isnothing(prior) ? nothing : prior.shift
     count_as_condition!() = begin
@@ -2267,6 +2270,10 @@ end
     table_field_anew!() = begin
         bucket = (; bucket..., rounds=n)
     end
+    # The same with fewer fields than the table has: `rounds`, which `constants` fixes, and none of the others.
+    table_other_fields!() = begin
+        bucket = (; rounds=n)
+    end
     copy_to_nothing!() = begin
         copy!(centering, x)
     end
@@ -2276,6 +2283,9 @@ end
     end
     whole_table!() = begin
         recount!(__self__)
+    end
+    whole_table_anew!() = begin
+        retable!(__self__)
     end
 end
 # A free update that is given a state which another state holds, and assigns a field of it that the build
@@ -5284,6 +5294,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "the two cases two names" fixes(:record_under_condition!)
         @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
             "give that record another name" fixes(:table_field_anew!)
+        # A named tuple with other fields than the table's, which gives a value of the run to a field that `constants`
+        # fixes, is refused for the fixed field, by the table's name and with a dot. The words of a value that would be
+        # written in part advise to assign the field alone, as in `bucket.rounds = n`, and that line is refused as well.
+        @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
+            "give that record another name" fixes(:table_other_fields!)
+        @test_throws "a record with 3, fixed when the method is built, cannot take a value of the run in the same field: " *
+            "what a field is when the method is built does not change while it runs" fixes(:whole_table_anew!)
         @test_throws "a record with nothing, fixed when the method is built, cannot take a value of the run in the same field: " *
             "what a field is when the method is built does not change while it runs" fixes(:copy_to_nothing!)
         # The state handed whole to a free update: a name that an equation of the state fixed, and a field
