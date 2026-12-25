@@ -158,9 +158,64 @@ value_and_gradient = PureKernel(target; have=(:position, :control), want=(:logde
 method = warmuphmc_method(; value_and_gradient, prototype)
 ```
 
-Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it has no target to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them. What `@kernel` defines can be given without a `PureKernel`: it has the inputs of its text, and the results of its `return` by their place, names or expressions.
+Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it has no target to bind. Its `bind` raises a `TypeError` for `value_and_gradient=`, as the `bind` of every module does for a name that the module does not take. A module says the names that its `bind` takes in `BINDINGS`, a sorted tuple of strings; here `"value_and_gradient"` is not among them. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them. What `@kernel` defines can be given without a `PureKernel`: it has the inputs of its text, and the results of its `return` by their place: names, expressions, or one tuple of the two. A kernel that returns one number is refused where the build knows it, because its gradient is missing.
 
-The second input holds the chain's centring controls, so a kernel has no input for a model's data. Data written into its text are compiled with it, and another dataset needs another method. A black box has no such limit: an exported bundle binds the model with the data of each fit. So `rkm_bundle` refuses a method whose target is a kernel, also one that an earlier version exported.
+Data written into a kernel's text are compiled with it, and another dataset needs another method. The next section gives a target its data apart from the method.
+
+`rkm_bundle` refuses a method whose target is a kernel, also one that an earlier version exported: a bundle binds its own model, with the data of each fit.
+
+## A model's log density and its data
+
+Either warm-up also takes the model as it is, a log density in the model's own coordinates, and nobody writes a gradient:
+
+```julia
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+
+@kernel regression(parameters, observed) = begin
+    centre = sum(observed.y) / length(observed.y)
+    residual = observed.y .- centre .- observed.x * parameters
+    log_posterior = -(sum(abs2, residual) + sum(abs2, parameters)) / 2
+    return log_posterior
+end
+
+prototype = warmuphmc_prototype(Float64, 3; data=(; x, y))
+method = warmuphmc_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
+```
+
+`logdensity` is a kernel of the position, or of the position and the data, with one result. Its names are its own. With centring cells the method adds the frame: the chain's density is the model's at the mapped position plus the log Jacobian of the map. ReactiveKernels differentiates the whole, with `ad_backend` in Julia and with `jax.value_and_grad` in emitted JAX, and every form of the method has the target inside.
+
+The prototype's `data` are an example. They are an input of the method and no part of what a chain carries, so one method serves every dataset of the model, also of another length:
+
+- A chain's state holds the data of the prototype that it is made from, as they are: `warmuphmc_state(method, merge(prototype, (; data)); key, position, inverse_mass)`. The chains of a quorum have one dataset.
+- A compiled round takes them as declared data, behind what the chain carries. One preparation runs datasets of any length. `state` is a chain's state, whose values are the examples of what the round carries:
+
+```julia
+carried = warmuphmc_carried(method)
+program = resolve_method(method.method; valid=(carried..., method.data...), outputs=carried)
+examples = NamedTuple{carried}(map(name -> read!(state, name), carried))
+workspace = prepare_julia(program, merge(method.prototypes, examples); data=method.data)
+```
+
+- Another dataset has the names, the types and the numbers of axes of the example. Data of another kind are refused by the name of their entry, as in "`data.counts` holds Float64 values, and Int64 values in the data that the method was built with": in Julia where a chain's state is made and where a compiled round is called, in Python by `prepare_data`. Integers where the example has floating-point numbers are data of another kind, too, and the refusal says what converts them. Python takes a dictionary in any order, and numbers of another width that the module holds: 32 bits for each number unless JAX's 64-bit mode is on, and for a floating-point number in a module of `float_type=Float32`.
+- The module of `jax_source(method, carried)` takes them once. `prepare_data` computes on the host what depends on the data alone, such as `centre` above, and `bind` returns the module for them:
+
+```python
+fit = module.bind(data=module.prepare_data({"x": x, "y": y}))
+states = fit.run_quorum(states, min_completed, thresholds)
+```
+
+A function of a module that was not given its data raises. To have one compiled function for many datasets of a size, bind inside of it and pass the prepared data as its argument.
+
+Where the prototype has `data`, a `value_and_gradient` is called with them too, as `value_and_gradient(position, control, data)`, whether it is a black box or a kernel.
+
+`fixed_dense_method` takes `logdensity`, `ad_backend` and a prototype with `data` in the same way, and `fixed_dense_state` gives a chain the data of its prototype. It has no centring cells, so a chain moves in the model's own coordinates:
+
+```julia
+prototype = fixed_dense_prototype(Float64, 3; data=(; x, y))
+method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
+```
 
 ## The random draws
 

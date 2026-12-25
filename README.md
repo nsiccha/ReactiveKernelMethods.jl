@@ -509,7 +509,9 @@ derived caches invalid. Supplying explicit prototypes avoids those setup calls.
 For example, pass `next=0.0` with the three sources in the method above.
 `jax.jit(module.run)` returns a new state without changing the input state.
 `module.bind(name=callable)` replaces a declared black-box implementation before
-compilation. Cache structures, shapes and dtypes must remain fixed during a run.
+compilation. It raises a `TypeError` for a name that the module does not take,
+and says which names it takes. `module.BINDINGS` holds those names, as a tuple
+of strings. Cache structures, shapes and dtypes must remain fixed during a run.
 
 ## Fixed-metric NUTS
 
@@ -1349,7 +1351,8 @@ still cost device time. On a GPU a round has at least two rows
 beside a row that stays idle. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
-`value_and_gradient` to `fixed_dense_method` and start each
+`value_and_gradient`, or with a model's `logdensity` and an `ad_backend`,
+to `fixed_dense_method` and start each
 `fixed_dense_state` with separate `key` and `sampling_key`.
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling

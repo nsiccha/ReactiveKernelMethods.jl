@@ -208,9 +208,9 @@ function _emit_jax_import(out, binding::JAXBinding, name)
     end
 end
 
-# What a quorum module says about its target, for a consumer who binds a model to it. `bind` ignores a name that
-# the module does not ask for, so a model under a wrong name would be left out in silence. The module says the
-# name under which it takes its target, or `None` for a kernel, which it has inside, as a NUTS module does
+# What a quorum module says about its target, for a consumer who binds a model to it. `bind` refuses a name that
+# the module does not ask for (`_emit_jax_bindings`); a consumer reads here what to bind before it does. The module
+# says the name under which it takes its target, or `None` for a kernel, which it has inside, as a NUTS module does
 # (`jax_nuts_source`). `value_and_gradient` is the name that every consumer binds, so a module that takes its target
 # under it has the text it always had, also where the black box brings a JAX function of its own, which `bind`
 # replaces. A method without a target says nothing.
@@ -413,6 +413,7 @@ remaining verdicts. `thresholds` is the admission kernel's threshold vector.
 `PHASES` and `STATUSES` name the phase and status codes. A module that does not
 take its target as `value_and_gradient` says so in `TARGET_BINDING`: the name
 that `bind` takes, or `None` for a kernel, which the module has inside.
+`BINDINGS` holds every name that `bind` takes, as a sorted tuple of strings.
 
 `begin_quorum(states, min_completed, thresholds)` creates an explicit carry;
 `advance_quorum(carry, max_rounds)` advances a bounded number of rounds. Its
@@ -423,10 +424,15 @@ after a round, publish any summary inputs before judging its pending result.
 Never run another round before that judgment. All operations are JIT-compatible.
 `runtime_checks` is `:raise` or `:checkify`; see
 `jax_source(::QuorumMethod, ::Tuple)` for what `:checkify` asks of the
-operations that run rounds.
+operations that run rounds. A method with `data` is refused here: the module
+of `jax_source(::QuorumMethod, ::Tuple)` takes them once.
 """
-jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise) =
+function jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise)
+    isempty(method.data) || throw(ArgumentError(
+        "this module keeps every source quantity in a chain's state, and the method has data that stay the same for a " *
+        "run ($(join(method.data, ", "))): use `jax_source(method, carried)`, whose module takes them once"))
     _jax_module(method.method, method; float_type, runtime_checks)
+end
 
 const _JAX_CHECK_COUNT = """def _check_count(count):
     if count < 0:
@@ -667,6 +673,36 @@ const _JAX_HOST_EXPORTS = ("initialize", "prepare_data", "QUANTITIES", "PHASES",
 _jax_export(name, checkify) = !checkify || name in _JAX_HOST_EXPORTS ? name :
     name in ("READERS", "WRITERS") ? "tuple(map(rkm_checks.collected, $name))" : "rkm_checks.collected($name)"
 
+# The names that `bind` of a module takes: those that the module's text asks its
+# `bindings` for. Every emitter writes such a read as `bindings.get("name", ...)`:
+# `_emit_kernel` and `_jax_callee!` for a black box, `_emit_quorum_data` for the
+# data of a method. So the body says them itself, and a read that a later emitter
+# adds in this form is among them without a list to keep. Each is the Python
+# string as it stands in the body, and they are sorted as the names
+# themselves, without the quotes around them.
+const _JAX_BINDING_READ = r"\bbindings\.get\((\"(?:[^\"\\]|\\.)*\")"
+_jax_binding_names(body) = sort!(unique!(String[m.captures[1] for m in eachmatch(_JAX_BINDING_READ, body)]);
+    by=literal -> chop(literal; head=1, tail=1))
+
+# `bind` refuses a name that the module does not take, before it builds
+# anything. A name left out in silence was a model that a fit did not sample: a
+# misspelt target left the module with its default, and a module that has its
+# target inside went on with that one. The module says the names it takes in
+# `BINDINGS`, a public name beside `TARGET_BINDING` and `DATA`, so that a caller
+# who gives one set of functions to several modules can ask each for its own.
+function _emit_jax_bindings(out, names)
+    println(out, "BINDINGS = (", join(names, ", "), isempty(names) ? ")" : ",)")
+    println(out, """
+
+def _check_bindings(names):
+    unknown = sorted(set(names).difference(BINDINGS))
+    if unknown:
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
+        raise TypeError("bind() got " + ", ".join(map(repr, unknown))
+                        + ", which this module does not take. It takes " + takes)
+""")
+end
+
 # With `runtime_checks = :checkify` every function of a compiled program that
 # the module exports collects its checks (`rkm_checks.collected`), and the
 # module says so in `RUNTIME_CHECKS`.
@@ -676,7 +712,8 @@ function _bound_jax_module(body, names; preamble="", runtime_checks=:raise)
     println(module_out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nfrom types import SimpleNamespace\nfrom collections import namedtuple\n")
     checkify && println(module_out, _JAX_CHECKIFY_PREAMBLE)
     isempty(preamble) || println(module_out, preamble)
-    println(module_out, "def bind(**bindings):")
+    _emit_jax_bindings(module_out, _jax_binding_names(body))
+    println(module_out, "def bind(**bindings):\n    _check_bindings(bindings)")
     _embed_python(module_out, body)
     exports = join(["$n=" * _jax_export(n, checkify) for n in names], ", ")
     checkify && (exports *= ", RUNTIME_CHECKS=RUNTIME_CHECKS")

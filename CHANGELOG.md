@@ -11,6 +11,178 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.97
 
+### A warm-up takes a model's log density, with its data
+
+- **`warmuphmc_method(; logdensity, ad_backend, prototype)` takes the model's
+  log density in place of `value_and_gradient`:** a `KernelSpec` or a
+  `PureKernel` of the position in the model's own coordinates, with one
+  result. The method brings a chain's position into these coordinates where
+  the prototype has centring cells, adds the log Jacobian, and has
+  ReactiveKernels differentiate the whole: with `ad_backend` in Julia, with
+  `jax.value_and_grad` in emitted JAX. Before, a caller wrote the chain's
+  target and its gradient, or composed them from the model and the frame's
+  map. `value_and_gradient` was a required keyword. Now the method asks for
+  one of the two, with an `ArgumentError` for none and for both.
+- **The answers of `warmuphmc_method` on the centring frame show the target
+  that the caller gave:** `logdensity` with its `ad_backend` to a caller who
+  passed a log density, and `value_and_gradient` to the other. The frame is
+  checked before the target, so a call with neither keyword, or with both, is
+  told of that in the same answer.
+- **`warmuphmc_prototype(...; data)` gives a target the model's data,** a named
+  tuple. The model is then `logdensity(position, data)`, and a
+  `value_and_gradient` of either kind is called with
+  `(position, control, data)`. The data are an input of the method, named in
+  its new field `data`, and no part of what a chain carries. One method serves
+  every dataset of the model: a chain's state takes the data of the prototype
+  it is made from, without a copy, and a compiled round takes them as declared
+  data (`prepare_julia(program, prototypes; data=method.data)`).
+- **An emitted module takes the data once.** The module of
+  `jax_source(method, carried)` for a method with data has `DATA` and
+  `prepare_data`, as the module of a resolved program has, and
+  `bind(data=module.prepare_data(data))` returns the module for these data.
+  `prepare_data` computes on the host what depends on the data alone. A
+  function of a module without its data raises. `jax_source(method)` refuses
+  such a method, and so does `rkm_bundle`, which gives a fit's data to the
+  bundle's model.
+- **Data of another kind than the prototype's are refused by the name of
+  their entry,** as in "`data.counts` holds Float64 values, and Int64 values
+  in the data that the method was built with". The names, the types and the
+  numbers of axes stay; lengths are free. In Julia `warmuphmc_state`,
+  `quorum_state` and a compiled round refuse them, and in JAX `prepare_data`
+  does, because NumPy would cast 1.5 to 1 without a word. All of them also
+  refuse integers where the prototype has floating-point numbers, and say what
+  converts them, as `Float64.(values)`.
+  - `prepare_data` takes a number of another width, as `float32` for `float64`,
+    if the module holds it. Without its 64-bit mode JAX has 32 bits for it, and
+    an integer above 2147483647 is refused. A module of `float_type=Float32`
+    has 32 bits for a floating-point number in either mode. What these round
+    is taken: a number that is too small for them becomes zero, and one that
+    is too large is refused. A dictionary's order says nothing there. In Julia
+    the fields of a named tuple have the prototype's order.
+  - Without the 64-bit mode `prepare_data` also refuses what it computed and
+    JAX would hold as another integer or as infinite, such as a running sum of
+    large counts.
+  - `bind` refuses data that `prepare_data` did not return.
+  - `jax_source(method, carried)` refuses data with a struct among its own
+    fields, as a node of a tree is, because their entries have no end.
+  - `prepare_julia(program, prototypes; data)` names the entry for every
+    method, and says what the data of the method hold there. 0.1.96 names the
+    input that holds the entry, as in "`table`: expected a data array with
+    element type Int64 and 1 dimensions, got a value of type Vector{Float64}".
+- **`QuorumMethod(...; data)` names the source quantities that stay the same
+  for a run,** as a tuple or as one name. It refuses one that the method
+  writes, and `quorum_state` refuses chains with different data.
+- **`fixed_dense_method` takes `logdensity` and `ad_backend` in the same way,**
+  and `fixed_dense_prototype` the model's `data`. `fixed_dense_state` gives a
+  chain the data of the prototype, without a copy, and refuses data of another
+  kind. `value_and_gradient` was a required keyword here, too. The method has no
+  centring cells, so a chain moves in the model's own coordinates.
+- The NUTS methods take no `logdensity`.
+- `test/warmuphmc_log_density.jl` holds the chain to that of a black box with
+  a gradient written by hand: on the interpreter, as compiled Julia and, where
+  `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed
+  and a changing centring frame. The move into a new frame runs on the
+  interpreter and in JAX.
+
+### The JAX module of a method refuses data that a cast would change
+
+- **Breaking: `prepare_data` of `jax_source(program; data)` refuses a value
+  that would become another number,** with a `ValueError` that names the entry:
+  "`table.counts` holds 1.5, which int64 does not hold". The data are cast to
+  the types that the method reads, and nothing said where that changes them.
+  Up to 0.1.96 a module went on with other data than it was given:
+  - 1.5 in an array of integers became 1, also in an array of Python objects.
+    NaN became the lowest integer. In an array of Booleans 2 and every text
+    became `True`, and `None` became `False`;
+  - 1.5 for an integer scalar became 1 where the scalar sets a size or a
+    branch, and where the transition is handed it. Where `prepare_data`
+    computes with it, and mostly in a record, it was read as 1.5. That is
+    refused too, as in compiled Julia, because this package cannot tell the
+    two apart;
+  - an integer that the type does not hold, such as 2^63 for `Int64`, became
+    another integer;
+  - an integer of more than 32 bits that the transition is handed became
+    another integer in JAX without its 64-bit mode, as a module of
+    `float_type=Float32` usually runs;
+  - 1e300 became infinite in a module of `float_type=Float32`, and in JAX
+    without its 64-bit mode where the transition is handed it;
+  - a Python named tuple with the method's fields in another order had its
+    entries taken for one another.
+- What to change: give an integer for an entry that is declared as one, or
+  declare the entry as a floating-point number, in the kernel or in the inputs
+  that the method is built with. For numbers out of the range of single
+  precision build the module with `float_type=Float64`, or scale the data.
+  Turn JAX's 64-bit mode on for large integers, and give a record as a
+  dictionary.
+- Every other call is taken as before: whole floating-point numbers for
+  integers, integers for floating-point numbers, another width, a dictionary
+  with further entries, a tuple in the order of the fields, and rows that can
+  be read only once, such as a generator. A floating-point number is rounded to
+  the method's type, as in Julia. One that is too small for that type becomes
+  zero, as the tail of a table does in single precision, and one that is too
+  large is refused.
+- The text of every module with declared data has this check. A module without
+  is unchanged.
+- This check covers the methods of this package only. The casts are those of
+  ReactiveKernels, whose own `prepare_data` still makes them: the module of a
+  model reads 1.5 as the count 1.
+
+### A kernel as a warm-up's target: the model's data, a pair under one name, and one value in place of two
+
+- A kernel given as `value_and_gradient` reads the prototype's `data` as a
+  third input, `(position, control, data)` (the entry "A warm-up takes a
+  model's log density, with its data", above). Its names are its own, as in
+  0.1.96: `have=(:q, :control)` and `have=(:control, :q)` both take the
+  position first. Two or more of the chain's own names in another order are
+  refused, as `have=(:control, :position)` is in 0.1.96.
+- A kernel may return the two as one tuple under a name, as in
+  `pair = (a, b)` and `return pair`. 0.1.96 refuses that as one result, and
+  `fixed_dense_method` of 0.1.95 took it. Names and expressions
+  (`return -dot(q, q) / 2, -q`) are taken as in 0.1.96. A list, `[a, b]`,
+  is taken in Julia only. For JAX return a tuple: JAX has no array of a
+  number and a vector.
+- **A kernel that returns one number is refused when the method is built,** in
+  words that say that its gradient is missing and what to return. So is one
+  that returns one array of numbers. The build knows what a kernel returns from
+  its text, which it does not run, or from a type that the text declares. Where
+  neither says it, as for the value of a function, the first evaluation refuses
+  the two. 0.1.96 takes a kernel whose text ends in an expression for one
+  number, and its first evaluation fails. Of one array of numbers it takes the
+  first two entries as the log density and the gradient.
+
+### `bind` of a JAX module refuses a name that the module does not take
+
+- **Breaking: `module.bind(name=...)` raises a `TypeError` for a name that
+  the module does not ask for.** Every module that this package writes for a
+  method or a program has `bind`, and up to 0.1.96 it left such a name out
+  without a word. A target under a misspelt name, as in
+  `bind(value_and_gradent=f)`, gave a module that still lacked its target,
+  and only the first call of the target said so. A module with its target
+  inside, as a warm-up has whose target is a kernel, took any function and
+  sampled its own target. The error names what `bind` got and what the
+  module takes: `bind() got 'value_and_gradent', which this module does not
+  take. It takes 'data', 'value_and_gradient'`. For a module that calls
+  nothing from outside it ends in `It takes nothing: what it calls is inside
+  it`. `bind` asks before it builds anything.
+- **New: `module.BINDINGS`,** a tuple of strings beside `TARGET_BINDING` and
+  `DATA`: the names that the module's `bind` takes, sorted, and `()` for a
+  module that calls nothing from outside. A caller that was refused for a
+  name can ask the module which names it takes.
+- **The names that a module takes** are those of the black boxes that its
+  text calls, also of one that brings a JAX function of its own, which `bind`
+  replaces, and `data` where the method has data. A black box that the method
+  declares and that no program of the module calls is not among them.
+- **What to change:** bind the names that the module calls. A caller that
+  hands one set of functions to several modules gives each module its own,
+  as in `module.bind(**{name: functions[name] for name in module.BINDINGS})`.
+  `rkm_bundle` and `bind_nuts` bind a target under the name that the module
+  says (`TARGET_BINDING`), as before.
+- A module that an earlier version wrote keeps its `bind` until it is
+  exported again, so `rkm_bundle` goes on refusing a `method.py` that does
+  not ask for the bundle's model.
+- Compiled Julia answers the same question since 0.1.96: `transition!`
+  refuses a target where the workspace calls none.
+
 ### The warm-up and the states it holds: what a text of 0.1.96 meets
 
 The four entries after this one are the warm-up's. This one names in one
@@ -24,7 +196,21 @@ each with what to write. No default of a keyword changes.
   after `using DifferentiationInterface, Enzyme`". Write
   `warmuphmc_method(; value_and_gradient, prototype, centering=k,
   ad_backend=AutoEnzyme())`. A prototype with fixed controls builds as
-  before.
+  before. The two answers of `warmuphmc_method` that advise `centering=k`,
+  for a keyword that the frame replaced and for a missing frame, name
+  `ad_backend` too, and the `using` that it needs: in 0.1.96 they show a call
+  that this version refuses.
+- **The answer for a keyword that the frame replaced shows each prototype the
+  call that builds for it.** In 0.1.96 every prototype is shown
+  `centering=k`, which the method refuses for one with fixed controls. Now a
+  prototype with fixed controls is shown `to_model=k.map`, and one without
+  centring cells a call without a frame. A caller who passed `to_model` for a
+  prototype that adapts is told that the frame takes its place, in this
+  answer and in the one for a missing frame: in 0.1.96 the caller who added
+  `centering=k` met "leave `to_model` out" next. The answer to `centering`
+  for a prototype that does not adapt makes the same difference: one without
+  centring cells is told that the method takes neither `centering` nor
+  `to_model`, where 0.1.96 tells it `to_model=k.map`.
 - **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
   the package's accumulators, and its manual shows an observer that holds it
   as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
@@ -252,6 +438,10 @@ each with what to write. No default of a keyword changes.
   entry that is no name is refused there: "the record `ends` in a state's
   equations names quantities, as in `(; position = z.position, error)`; give
   `high + 1.0` a name of its own first".
+  A named tuple that is given to something other than one name is refused
+  as before, in new words: for `ends.both = (; low, high)`, "among a state's
+  equations a named tuple of names is given to one name, as in
+  `ends = (; low, high)`, and not to `ends.both`".
 - A state reads a record that an update of a state it holds has made, and a
   transition returns a record of a held state. When an update of the held
   state assigns `right = (; x, v)`, its holder reads `path.right.x` after

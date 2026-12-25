@@ -2219,8 +2219,11 @@ end
 
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs))
-    derived && _is_record(rhs) && throw(ArgumentError("`$said`: a state cannot declare a named tuple as an equation; declare " *
-        "its fields, and write the named tuple where it is used, as in `f((; a, b))`"))
+    # A named tuple of names under one name is an equation of a state, and `_kr_names_assignment` is asked for it
+    # first. What comes here has another left side, as in `a.b = (; x, y)` or `a, b = (; x, y)`.
+    derived && _is_record(rhs) && throw(ArgumentError("`$said`: among a state's equations a named tuple of names is given " *
+        "to one name, as in `ends = (; low, high)`, and not to `$(first(said.args))`. Give it a name of its own, or write " *
+        "the named tuple where it is used, as in `f((; a, b))`"))
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
