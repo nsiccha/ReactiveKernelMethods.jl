@@ -4,7 +4,7 @@ scheduled program: 466 instructions
   outputs: position, logdensity, gradient, momentum, accepted, log_acceptance, forward_converged,
       reverse_converged, reverse_error, reversible
   call sites: metric_and_jacobian() 5, metric 5, #joint16 5, factor 1, momentum 11, precision 5,
-      log_volume 1, velocity 9, energy 1, accepted 3, reversible 3, reverse_converged 3,
+      log_volume 1, velocity 9, energy 1, accepted 3, reversible 3, reverse_converged 1,
       log_acceptance 3, reverse_error 3, finite_gradient 1, holds 1, #integrate!_47_more 3,
       #integrate!_47_index 2, #generalized_leapfrog!_51_half_step 2,
       #generalized_leapfrog!_51_count 2, #generalized_leapfrog!_51_more 3,
@@ -20,7 +20,7 @@ scheduled program: 466 instructions
       #generalized_leapfrog!_93_residual 6, #condition3 2, #generalized_leapfrog!_93_converged 6,
       #generalized_leapfrog!_93_count_2 2, #generalized_leapfrog!_93_more_2 4,
       #generalized_leapfrog!_93_index_2 4, #generalized_leapfrog!_93_q 4, #condition4 4,
-      #generalized_leapfrog!_93_result 4, proposal_log_volume 1, proposal_velocity 1,
+      #generalized_leapfrog!_93_result 4, comparable 2, proposal_log_volume 1, proposal_velocity 1,
       proposal_energy 1, energy_change 2
 
 quantities
@@ -45,7 +45,8 @@ quantities
       #generalized_leapfrog!_93_residual, #generalized_leapfrog!_93_result,
       #generalized_leapfrog!_93_v0, #generalized_leapfrog!_93_count_2,
       #generalized_leapfrog!_93_index_2, #generalized_leapfrog!_93_more_2,
-      #generalized_leapfrog!_93_q, #integrate!_89_value, #integrate!_89_result, energy_change
+      #generalized_leapfrog!_93_q, #integrate!_89_value, #integrate!_89_result, comparable,
+      energy_change
   logdensity = #joint12[1]
   gradient = #joint12[2]
   #joint12 = value_and_gradient(position, control)
@@ -847,14 +848,14 @@ program
                 else:
                   set #integrate!_89_result = true
               copy reverse_converged = #integrate!_89_result
-              update reverse_converged = reverse_converged | (z0_logdensity == oftype(z0_logdensity, -Inf))
               if reverse_converged
                 merged: reversible, reverse_error
                 then:
                   update reverse_error = max(maximum(abs.(position .- z0_position)), maximum(abs.(momentum .+ z0_momentum)))
                   update reversible = reverse_error <= reverse_tolerance
                 else: (nothing)
-              if reversible
+              update comparable = reversible | (z0_logdensity == oftype(z0_logdensity, -Inf))
+              if comparable
                 merged: accepted, log_acceptance
                 then:
                   compute proposal_log_volume = proposal_#joint16[3]
@@ -1090,14 +1091,14 @@ program
             else:
               set #integrate!_89_result = true
           copy reverse_converged = #integrate!_89_result
-          update reverse_converged = reverse_converged | (z0_logdensity == oftype(z0_logdensity, -Inf))
           if reverse_converged
             merged: reversible, reverse_error
             then:
               update reverse_error = max(maximum(abs.(position .- z0_position)), maximum(abs.(momentum .+ z0_momentum)))
               update reversible = reverse_error <= reverse_tolerance
             else: (nothing)
-          if reversible
+          update comparable = reversible | (z0_logdensity == oftype(z0_logdensity, -Inf))
+          if comparable
             merged: accepted, log_acceptance
             then:
               update energy_change = z0_energy - proposal_energy

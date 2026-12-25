@@ -81,17 +81,17 @@ end
     if forward_converged
         proposal = copy(z)
         # The exact map is an involution up to the sign of the momentum. Check
-        # that integrating back from the proposal recovers the start. A step
-        # stops where the log density is -Inf, as it is at the end of the way
-        # back to such a start: the error alone says then whether it is found.
+        # that integrating back from the proposal recovers the start.
         z.momentum = .-z.momentum
         reverse_converged = integrate!(z; step_size, n_steps, max_iterations, tolerance)
-        reverse_converged = reverse_converged | (z0.logdensity == oftype(z0.logdensity, -Inf))
         if reverse_converged
             reverse_error = max(maximum(abs.(z.position .- z0.position)), maximum(abs.(z.momentum .+ z0.momentum)))
             reversible = reverse_error <= reverse_tolerance
         end
-        if reversible
+        # The check keeps the balance between two positions. A start at -Inf has no probability to balance, and the way
+        # back stops there, so a chain leaves it without the check.
+        comparable = reversible | (z0.logdensity == oftype(z0.logdensity, -Inf))
+        if comparable
             energy_change = z0.energy - proposal.energy
             log_acceptance = _proposal_log_acceptance(energy_change, proposal.logdensity)
             accepted = log(uniform) < log_acceptance
@@ -153,8 +153,10 @@ A trajectory stops, and its proposal is refused, at the first position whose
 log density is not finite. A start whose log density is NaN or `Inf`, or whose
 gradient is not finite, is refused with an `ArgumentError`, since the chain
 would never leave it. A start at `-Inf` is left with the first trajectory whose
-positions all have a finite log density. There `reverse_converged` is `true`,
-and `reversible` alone says whether the way back was found.
+solves all converge and whose positions all have a finite log density. The
+reversal check is not asked there: the way back stops where it meets `-Inf`
+again, and leaves `reverse_converged` and `reversible` at `false` for a proposal
+that is taken.
 
 `bindings=(; generalized_leapfrog! = my_step!)` puts a routine in place of the implicit step (manual:
 "Adding code to a sampler"). The routine takes `(z; step_size, max_iterations, tolerance)` and calls the

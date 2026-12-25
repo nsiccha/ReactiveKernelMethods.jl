@@ -248,7 +248,9 @@ end
             move(a,b;kw...) = f(;position=T[a],noise=T[b-a],given(a)...,kw...)
             for (a,b,expected) in ((0,.5,-.125),(.5,0,0),(3,.5,0))
                 out = move(a,b)
-                @test out.accepted && out.forward_converged && out.reverse_converged && out.reversible
+                @test out.accepted && out.forward_converged
+                # The way back stops at a start at -Inf, so the check is not asked there.
+                @test out.reverse_converged == out.reversible == (a != 3)
                 @test out.position == T[b] && out.logdensity === told(T[b]) && out.log_acceptance === T(expected)
             end
             # The trajectory stops at the first position whose log density is not finite.
@@ -289,14 +291,23 @@ end
                 position=[1.],step_size=.1,n_steps=1,cached=broken([1.],()))
         end
     end
-    # A way back that does not find the start at -Inf is no reason to leave it.
-    lost = riemannian_hmc((x,c) -> (only(x) == 3 ? -Inf : -only(x)^2/2, -x),
-        (x,c) -> (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1)); position=[3.],noise=[-.4],uniform=0.,
-        step_size=.1,n_steps=2)
-    for f in ((;kw...)->run!(lost;kw...), (;kw...)->transition!(prepare_julia(lost);kw...))
-        @test f().accepted
-        far = f(;tolerance=1e-4,reverse_tolerance=eps()/10)
-        @test far.forward_converged && !far.reversible && !far.accepted && far.position == [3.]
+    # The reversal check binds a chain whose start has a finite log density, and not one that starts at -Inf. The log
+    # density beyond 0.4 is `edge`. From 0.5 the step leads to -0.23. The solves of the way out take up to 19 passes,
+    # and those of the way back up to 24.
+    edge = Ref(-Inf)
+    curved(x,c) = (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1))
+    checked = riemannian_hmc((x,c) -> (only(x) > .4 ? edge[] : -only(x)^2/2, -x),curved;
+        position=[.5],noise=[-1.5],uniform=0.,step_size=.5,n_steps=1)
+    for f in ((;kw...)->run!(checked;kw...), (;kw...)->transition!(prepare_julia(checked);kw...))
+        for (start,kw,converged) in ((-.125,(;),true), (-.125,(;max_iterations=21),false),
+                (-.125,(;tolerance=1e-4,reverse_tolerance=eps()/10),true),
+                (-Inf,(;),false), (-Inf,(;max_iterations=21),false))
+            edge[] = start
+            out = f(;kw...)
+            @test out.forward_converged && out.reverse_converged == converged
+            @test out.reversible == (converged && isempty(kw))
+            @test out.accepted == (out.reversible || start == -Inf) && (out.position != [.5]) == out.accepted
+        end
     end
 
     # A positive eigenvalue smaller than a common diagonal jitter stays

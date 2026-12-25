@@ -1021,7 +1021,6 @@ def bind(**bindings):
                         return (result_4_4,)
                     (result_4_3,) = jax.lax.cond(_boolean(returned_3), when_returned_3, unless_returned_3)
                     reverse_converged_2 = result_4_3
-                    reverse_converged_2 = jnp.asarray(reverse_converged_2 | (z0_logdensity == -jnp.inf), dtype=jnp.bool_)
                     def when_reverse_converged():
                         position_12_array = jnp.asarray(position_12)
                         z0_position_array = jnp.asarray(z0_position)
@@ -1032,7 +1031,8 @@ def bind(**bindings):
                     def unless_reverse_converged():
                         return (reversible, reverse_error)
                     (reversible_3, reverse_error_3) = jax.lax.cond(_boolean(reverse_converged_2), when_reverse_converged, unless_reverse_converged)
-                    def when_reversible():
+                    comparable = jnp.asarray(reversible_3 | (z0_logdensity == -jnp.inf), dtype=jnp.bool_)
+                    def when_comparable():
                         proposal_log_volume = _kernel_log_volume(_record_input(proposal_joint16, ((0, None), (1, None), (2, None))))
                         proposal_precision_array = jnp.asarray(proposal_precision)
                         proposal_momentum_2_array = jnp.asarray(proposal_momentum_2)
@@ -1042,9 +1042,9 @@ def bind(**bindings):
                         log_acceptance_2 = _kernel_log_acceptance(energy_change, proposal_logdensity_2)
                         accepted_2 = _kernel_accepted(uniform, log_acceptance_2)
                         return (accepted_2, log_acceptance_2)
-                    def unless_reversible():
+                    def unless_comparable():
                         return (accepted, log_acceptance)
-                    (accepted_3, log_acceptance_3) = jax.lax.cond(_boolean(reversible_3), when_reversible, unless_reversible)
+                    (accepted_3, log_acceptance_3) = jax.lax.cond(_boolean(comparable), when_comparable, unless_comparable)
                     return (
                         accepted_3, reversible_3, reverse_converged_2, log_acceptance_3,
                         reverse_error_3, proposal_position_2, proposal_momentum_2,
@@ -1396,7 +1396,6 @@ def bind(**bindings):
                     return (result_4_7,)
                 (result_4_6,) = jax.lax.cond(_boolean(returned_3), when_returned_3_2, unless_returned_3_2)
                 reverse_converged_4 = result_4_6
-                reverse_converged_4 = jnp.asarray(reverse_converged_4 | (z0_logdensity == -jnp.inf), dtype=jnp.bool_)
                 def when_reverse_converged_2():
                     position_16_array = jnp.asarray(position_16)
                     z0_position_array_2 = jnp.asarray(z0_position)
@@ -1407,14 +1406,15 @@ def bind(**bindings):
                 def unless_reverse_converged_2():
                     return (reversible, reverse_error)
                 (reversible_6, reverse_error_6) = jax.lax.cond(_boolean(reverse_converged_4), when_reverse_converged_2, unless_reverse_converged_2)
-                def when_reversible_2():
+                comparable = jnp.asarray(reversible_6 | (z0_logdensity == -jnp.inf), dtype=jnp.bool_)
+                def when_comparable_2():
                     energy_change = jnp.asarray(z0_energy - proposal_energy, dtype=jnp.float64)
                     log_acceptance_5 = _kernel_log_acceptance(energy_change, proposal_logdensity_4)
                     accepted_5 = _kernel_accepted(uniform, log_acceptance_5)
                     return (accepted_5, log_acceptance_5)
-                def unless_reversible_2():
+                def unless_comparable_2():
                     return (accepted, log_acceptance)
-                (accepted_6, log_acceptance_6) = jax.lax.cond(_boolean(reversible_6), when_reversible_2, unless_reversible_2)
+                (accepted_6, log_acceptance_6) = jax.lax.cond(_boolean(comparable), when_comparable_2, unless_comparable_2)
                 return (
                     accepted_6, reversible_6, reverse_converged_4, log_acceptance_6,
                     reverse_error_6, forward_converged, proposal_position_4,

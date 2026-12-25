@@ -2930,25 +2930,32 @@ the write, and `var` is gone without a word. The same for a spread, as in
 - **Breaking: `metropolis_hastings`, `hamiltonian_monte_carlo`,
   `riemannian_hmc` and `replica_exchange_pair` take a proposal by one rule.** A
   proposal whose log density is NaN or `Inf` is refused. Every other one is
-  taken with probability min(1, exp(log ratio)). Each of the four had a rule of
-  its own up to 0.1.96. Only a run that met such a point gives other draws:
-  where every log density of a run is finite, each decision and each
-  `log_acceptance` is as before, to the bit. What was met:
-  - `metropolis_hastings` took every proposal at `Inf`, and never left it.
-  - `replica_exchange_pair` gave the right chain a position with a log
-    likelihood of `Inf`, which a left chain at temperature 0 can stand on, as
-    it samples the prior. The right chain never left it.
-  - `hamiltonian_monte_carlo` and `riemannian_hmc` never left a start at
-    `-Inf`. They leave it now with the first trajectory that ends at a finite
-    log density, as `metropolis_hastings` does. The `energy_error` of that step
-    is `-Inf`, so the runner of `ReplicaExchangeBundle` counts it as a
-    divergence, as it counted every step from such a start.
-  - From a start at `-Inf` `riemannian_hmc` runs its trajectories now, and
-    the way back, which ends at the start again. `reverse_converged` is `true`
-    there, and `reversible` alone says whether the start was found.
-- **Breaking: a start whose log density is NaN or `Inf` is refused.** Up to
-  0.1.96 none of the four said anything, and a chain of the first three stood
-  still for ever. A start at `-Inf` is taken.
+  taken with probability min(1, exp(log ratio)). Up to 0.1.96 there were three
+  rules, one of them for both Hamiltonian samplers. Only a run that met such a
+  point gives other draws: where every log density of a run and the kinetic
+  energy at each start are finite, the new rule gives the same
+  `log_acceptance` and the same decision. What the sources of 0.1.96 asked, as
+  read and not run:
+  - `metropolis_hastings` asked only whether the log ratio is NaN. A proposal
+    at `Inf` has the ratio `Inf` and was taken, and from there no ratio is
+    above `-Inf`.
+  - `replica_exchange_pair` asked nothing but the ratio. A left chain at
+    temperature 0 samples the prior and can stand at a log likelihood of
+    `Inf`. The ratio is `Inf` there, so the right chain was given the
+    position.
+  - `hamiltonian_monte_carlo` and `riemannian_hmc` asked for a finite change of
+    the energy, which no proposal has from a start at `-Inf`. They leave such a
+    start now with the first trajectory that ends at a finite log density, as
+    `metropolis_hastings` does. The `energy_error` of that step is `-Inf`, so
+    the runner of `ReplicaExchangeBundle` counts it as a divergence, as it
+    counted every step from such a start.
+  - `riemannian_hmc` leaves a start at `-Inf` with the first trajectory whose
+    solves all converge and whose positions all have a finite log density. The
+    reversal check is not asked there: the way back stops where it meets `-Inf`
+    again, and leaves `reverse_converged` and `reversible` at `false`.
+- **Breaking: a start whose log density is NaN or `Inf` is refused.** By its
+  source, 0.1.96 took such a start in all four and said nothing, and the first
+  three could take no proposal from it. A start at `-Inf` is taken.
   - A given log density is refused where the sampler is built and at a call,
     under the name of the argument and with its value: "`cached_logdensity` is
     NaN, and a chain never leaves a start whose log density is NaN or Inf; give
@@ -2958,8 +2965,12 @@ the write, and `var` is gone without a word. The same for a spread, as in
     refused where the method runs, before its first step: "the log density at
     `position` is NaN or Inf, and a chain never leaves such a start; give
     another `position`". It is an `ArgumentError` in Julia, and the JAX module
-    raises it as its runtime checks do. In a batch of chains in JAX one such
+    raises it as its runtime checks do. The C++ function of
+    `metropolis_hastings`, `hamiltonian_monte_carlo` or `replica_exchange_pair`
+    returns the status 1 and no message. In a batch of chains in JAX one such
     start ends the call for every chain.
+  - `metropolis_hastings` reads the log density of its start for a proposal
+    inside the support alone, and refuses the start at the first such proposal.
   - `replica_exchange_pair` names `left` or `right`. It does not ask `left` at
     `beta_left = 0`.
   - **Met:** no text of this package, of its examples or of its benchmarks
@@ -2969,22 +2980,23 @@ the write, and `var` is gone without a word. The same for a spread, as in
 - **Breaking: `hamiltonian_monte_carlo` and `riemannian_hmc` refuse a start
   whose gradient is not finite,** also where its log density is. One entry at
   NaN or infinite makes the momentum so with the first half kick, and it is
-  never finite again: up to 0.1.96 every proposal was refused without a word,
-  and the chain stood still for ever. Only a run that met such a start is
-  touched. A trajectory that ends at such a point is refused, as before, so no
-  chain gets there by itself.
+  never finite again. By its source, 0.1.96 refused every proposal from such a
+  start and said nothing. Only a run that met such a start is touched. A
+  trajectory that ends at such a point is refused, as before, so a chain that
+  one of the two moves alone does not get there.
   - A given gradient is refused where the sampler is built and at a call, under
     its name and with the entry: "`gradient` is not finite: its entry 2 is NaN,
     and a chain never leaves such a start; give another `position`". Without
     one the start is refused where the method runs: "the gradient at `position`
-    is not finite, ...".
-  - **Met:** no text of this package, of its examples or of its benchmarks, and
-    PreWarmupHMC uses neither of the two.
+    is not finite, ...". In C++ that is the status 1, as above.
+  - **Met:** by reading, no start that this package, its examples or its
+    benchmarks give, and PreWarmupHMC uses neither of the two.
   - What to change: give a start at which the gradient is finite too.
 - Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
   and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
   same table on JAX in `test/standard_mh_hmc.py`, "a start with a gradient that
-  is not finite is refused", `test/standard_rmhmc.jl`, "the example's step and
+  is not finite is refused", `test/standard_rmhmc.jl`,
+  "the example's step and
   the package's treat a start alike, also one that a chain cannot leave" in
   `test/random_draws.jl`, whose example has the shared rule now, and
   `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of

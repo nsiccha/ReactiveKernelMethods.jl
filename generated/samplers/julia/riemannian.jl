@@ -471,12 +471,13 @@
                     else
                         result_4 = true
                     end
-                    reverse_converged = result_4 | (z0_logdensity == oftype(z0_logdensity, -Inf))
+                    reverse_converged = result_4
                     if reverse_converged
                         reverse_error = _julia_store!(nothing, ws.kernels.compute_reverse_error(position, z0_position, momentum, z0_momentum))
                         reversible = reverse_error <= reverse_tolerance
                     end
-                    if reversible
+                    comparable = reversible | (z0_logdensity == oftype(z0_logdensity, -Inf))
+                    if comparable
                         proposal_log_volume = proposal__joint16[3]
                         proposal_velocity = LinearAlgebra.mul!(proposal_velocity_buffer, proposal_precision, proposal_momentum)
                         proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
@@ -621,12 +622,13 @@
                 else
                     result_4 = true
                 end
-                reverse_converged = result_4 | (z0_logdensity == oftype(z0_logdensity, -Inf))
+                reverse_converged = result_4
                 if reverse_converged
                     reverse_error = _julia_store!(nothing, ws.kernels.compute_reverse_error(position, z0_position, momentum, z0_momentum))
                     reversible = reverse_error <= reverse_tolerance
                 end
-                if reversible
+                comparable = reversible | (z0_logdensity == oftype(z0_logdensity, -Inf))
+                if comparable
                     energy_change = energy - energy
                     log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
                     accepted = log(uniform) < log_acceptance

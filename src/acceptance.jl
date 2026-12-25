@@ -11,13 +11,14 @@
         min(zero(log_ratio), log_ratio))
 
 # A chain never leaves a start whose own log density is NaN or Inf: the ratio of every proposal is NaN or 0. The text
-# of a step hands on a value that it reads in any case through this function, which throws for such a start. The value
-# comes back because a result that nothing reads would leave the text, and the refusal with it.
+# of a step hands on a value that decides the acceptance through this function, which throws for such a start. The value
+# comes back because a result that nothing reads would leave the text, and the refusal with it. Metropolis reads its
+# start for a proposal inside the support alone, so it refuses the start at the first such proposal.
 #
 # It stands in the text because a build never evaluates a target: only a run finds the log density. It is an
 # `ArgumentError` on the interpreter and in compiled Julia, and the JAX module raises it as its runtime checks do. The
-# words are a constant of the text, so they hold no number. Where the entry holds the log density (`cached`),
-# `_check_start` refuses it before the text runs, and gives the number.
+# C++ function returns the status 1 and no message. The words are a constant of the text, so they hold no number. Where
+# the entry holds the log density (`cached`), `_check_start` refuses it before the text runs, and gives the number.
 @traceable function _from_usable_start(value, logdensity)
     logdensity < oftype(logdensity, Inf) || throw(ArgumentError(
         "the log density at `position` is NaN or Inf, and a chain never leaves such a start; give another `position`"))
