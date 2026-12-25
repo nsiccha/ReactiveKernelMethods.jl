@@ -112,6 +112,12 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     Transition(outputs,kernel,deps)
 end
 
+# The same for a kernel that the text calls by a value and not by a name.
+Base.@nospecializeinfer function _source_called(s, derived, @nospecialize(dest), @nospecialize(kernel), @nospecialize(inputs))
+    _whole_identities!(s, nothing, kernel, inputs)
+    _source_recipe(s, derived, dest, kernel, inputs)
+end
+
 # `a, b = f(x), g(y)` as one equation per value, when no equation shares work
 # with another and no assignment changes a value that is read or assigned here.
 Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::PureKernel), outputs, deps)
@@ -180,6 +186,7 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
+        _called_identities!(s,expressions,ports,names,author)
         _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author),
             s,_source_names(s,dest),names)
     end
@@ -389,7 +396,7 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
         getfield(caller,first(callee.args)) isa Module
     if (qualified && !module_call) || _src_splice(callee)
         kernel=_src_splice(callee) ? only(callee.args) : callee
-        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
+        return _src_call(:_source_called,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
     end
     if !derived
         if _src_isname(rhs)

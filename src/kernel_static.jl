@@ -499,49 +499,105 @@ end
 # (`_requested_fields`) and is never run. The second one asks.
 #
 # An equation of a kernel without methods is asked in the same way where a method takes it in
-# (`_recipe_identities!`): each of its values has storage of its own there, as a value of the method has.
+# (`_recipe_identities!`): each of its values has storage of its own there, as a value of the method has. And a kernel
+# that an equation calls is asked with what the call hands it (`_CalledRule`): Julia hands on the arrays themselves,
+# and a method hands on its copies.
 
 # Functions of Base that hand an anonymous function the entries of what stands after it, one by one. The build knows
 # what these hand on. It says nothing of the arguments of a function that is given to any other, as to `mapreduce`.
 const _OVER_ENTRIES = (:map, :sum, :prod, :maximum, :minimum, :any, :all, :count, :findfirst, :findlast, :findall, :filter)
 
-# Every `a === b` in the right side `x`, with the anonymous functions and the generators that it stands in, the
-# outermost first. Each of these is the names that it binds and what they go over, or `nothing` where that is not known.
-function _identities!(found, x, caller, around=())
+# Every `a === b` in the right side `x`, with what it stands in and what binds names there, the outermost first. Each of
+# these is a tuple of the names; of what stands for each, or `nothing` where that is not known; and of whether a name
+# has that value itself, as in a `let` or after a line of a block, or an entry of it, as in an anonymous function or a
+# generator. `scope` is the code around `x` in which its blocks assign.
+#
+# With `values`, the names that hold a value in this equation, every call of a kernel that compares in an equation of its
+# own is found too. A name of `values` is no kernel's, whatever the module has under it.
+function _identities!(found, x, caller, around=(); values=nothing, scope=x)
     x isa Expr && x.head ∉ (:quote, :kr_map) || return found
+    walk(part, around) = _identities!(found, part, caller, around; values, scope)
     function inside(part, names, over)
-        within = (around..., (names, over))
+        within = (around..., (names, over, false))
         # A name that the function gives another value itself holds no entry after that.
         assigned = _equation_names!(Set{Symbol}(), part)
         anew = filter(in(assigned), names)
-        _identities!(found, part, caller, isempty(anew) ? within : (within..., (anew, nothing)))
+        walk(part, isempty(anew) ? within : (within..., (anew, nothing, false)))
     end
     if x.head === :generator
         term, condition, variables, ranges = _generator_parts(x)
         names, over = _generator_names(x), all(v -> v isa Symbol, variables) ? ranges : nothing
         inside(term, names, over)
         inside(condition, names, over)
-        foreach(range -> _identities!(found, range, caller, around), ranges)
+        foreach(range -> walk(range, around), ranges)
         return found
     elseif x.head === :->
         return inside(x.args[2], _bound_names!(Symbol[], x.args[1]), nothing)
+    elseif x.head === :let
+        body, within = x.args[2], around
+        for line in _let_lines(x)
+            Meta.isexpr(line, :(=), 2) || continue
+            walk(line.args[2], within)
+            within = (within..., _given_values(line.args[1], line.args[2])...)
+        end
+        assigned = unique!(_equation_names!(Symbol[], body))
+        isempty(assigned) || (within = (within..., (assigned, nothing, false)))
+        return _identities!(found, body, caller, within; values, scope=body)
+    elseif x.head === :block
+        within = around
+        for line in x.args
+            walk(line, within)
+            Meta.isexpr(line, :(=), 2) || continue
+            # A name with two assignments can hold either value where the lines do not run one after the other.
+            given, assigned = _given_values(line.args[1], line.args[2]), _equation_names!(Symbol[], scope)
+            all(part -> all(n -> count(==(n), assigned) == 1, part[1]), given) && (within = (within..., given...))
+        end
+        return found
+    elseif x.head === :do && Meta.isexpr(x.args[1], :call)
+        # `map(w) do a ... end` is `map(a -> ..., w)`.
+        call, f = x.args
+        x = Expr(:call, call.args[1], f, call.args[2:end]...)
     end
-    mapper = nothing
+    # The function that the call hands the entries of its other arguments, one by one.
+    mapper, over = nothing, Any[]
     if x.head === :call
         f = x.args[1]
         f isa Symbol && f in _IDENTITY_COMPARISONS && length(x.args) == 3 && push!(found, (x, around))
         given = filter(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
-        if f isa Symbol && f in _OVER_ENTRIES && length(given) >= 2 && Meta.isexpr(given[1], :->) &&
-                _layout_names_base(f, Dict{Symbol,Any}(), caller)
-            mapper = given[1]
-            header = mapper.args[1]
-            # Which argument holds which entry is known where each is a plain name.
-            plain = header isa Symbol || Meta.isexpr(header, :tuple) && all(a -> a isa Symbol, header.args)
-            inside(mapper.args[2], _bound_names!(Symbol[], header), plain ? given[2:end] : nothing)
+        if f isa Symbol && f in _OVER_ENTRIES && length(given) >= 2 && _layout_names_base(f, Dict{Symbol,Any}(), caller)
+            mapper, over = given[1], given[2:end]
+        end
+    elseif x.head === :. && Meta.isexpr(last(x.args), :tuple)
+        mapper, over = first(x.args), filter(a -> !Meta.isexpr(a, (:parameters, :kw)), last(x.args).args)
+    end
+    if Meta.isexpr(mapper, :->)
+        header = mapper.args[1]
+        # Which argument holds which entry is known where each is a plain name.
+        plain = header isa Symbol || Meta.isexpr(header, :tuple) && all(a -> a isa Symbol, header.args)
+        inside(mapper.args[2], _bound_names!(Symbol[], header), plain ? over : nothing)
+        foreach(a -> a === mapper || walk(a, around), x.head === :. ? last(x.args).args : x.args)
+        return found
+    end
+    if !isnothing(values)
+        compares(f) = !(f isa Symbol && (f in values || any(part -> f in part[1], around))) && _compares(_called_here(f, caller))
+        x.head === :call && compares(x.args[1]) && push!(found, (x, around))
+        if !isnothing(mapper) && compares(mapper)
+            entries = Symbol[Symbol("#entry", i) for i in eachindex(over)]
+            push!(found, (Expr(:call, mapper, entries...), (around..., (entries, over, false))))
         end
     end
-    foreach(a -> a === mapper || _identities!(found, a, caller, around), x.args)
+    foreach(a -> walk(a, around), x.args)
     found
+end
+_is_comparison(x) = x.args[1] isa Symbol && x.args[1] in _IDENTITY_COMPARISONS
+# The lines in the head of a `let`, as `a = u` and `b` in `let a = u, b`.
+_let_lines(x) = Meta.isexpr(x.args[1], :block) ? x.args[1].args : Any[x.args[1]]
+# The names that `target = value` gives values, as a part of what `_identities!` hands on, or none.
+function _given_values(target, value)
+    Meta.isexpr(target, :(::), 2) && (target = target.args[1])
+    target isa Symbol && return ((Symbol[target], Any[value], true),)
+    Meta.isexpr(target, :tuple) && all(n -> n isa Symbol, target.args) || return ()
+    ((Symbol[target.args...], Any[Expr(:ref, value, i) for i in eachindex(target.args)], true),)
 end
 
 # The names that an anonymous function binds. A kernel without methods can write them with a type or take them out of a
@@ -573,25 +629,25 @@ function _kr_identities(rhs, env, caller)
         a, b = written.args[2], written.args[3]
         _same_everywhere(a, b) && continue
         bound = Symbol[]
-        foreach(part -> append!(bound, first(part)), around)
+        foreach(part -> append!(bound, part[1]), around)
         outer(x) = _is_dotted_name(x) && _kr_root(x) ∉ bound
         known(x) = outer(x) ? _kr_known(x, env) : x isa Number ? x : _src_ref(:_not_built)
         (outer(a) || outer(b)) &&
             push!(asked, _kr_call(:_kernel_compares_records, env, QuoteNode(written), known(a), known(b)))
-        # The two sides, and what the functions around them go over, with ports in the place of the quantities, as an
+        # The two sides, and what stands for the names around them, with ports in the place of the quantities, as an
         # equation has them (`_src_math`). The names of the functions called are all known before a port gets one.
         names, ports, used, own = Any[], Symbol[], Set{Symbol}(bound), Symbol[]
         operand(x) = (x = _kr_expr(x, env, caller, Tuple(own)); _src_globals!(used, x); x)
         entries = Any[]
-        for (inner, over) in around
+        for (inner, over, whole) in around
             before = Tuple(own)
-            push!(entries, (Tuple(inner), isnothing(over) ? nothing : Any[operand(x) for x in over], before))
+            push!(entries, (Tuple(inner), isnothing(over) ? nothing : Any[operand(x) for x in over], whole, before))
             append!(own, inner)
         end
         sides = Any[operand(a), operand(b)]
         ported(x, own) = _src_operands(x, names, ports, used, caller, own)
-        entries = Any[(inner, isnothing(over) ? nothing : Tuple(Any[ported(x, before) for x in over]))
-            for (inner, over, before) in entries]
+        entries = Any[(inner, isnothing(over) ? nothing : Tuple(Any[ported(x, before) for x in over]), whole)
+            for (inner, over, whole, before) in entries]
         sides = Any[ported(x, Tuple(own)) for x in sides]
         push!(asked, _kr_call(:_kernel_identity!, env, QuoteNode(written), QuoteNode(Tuple(ports)), Expr(:tuple, names...),
             QuoteNode(Tuple(sides)), QuoteNode(Tuple(entries)), caller))
@@ -722,7 +778,7 @@ end
 Ask of `a === b` or `a !== b` whether both sides are numbers, once the build has an example of every name in them.
 
 `written` is the comparison as the text has it. `sides` are its two sides with `ports` in the place of the quantities
-`names`, and `around` the functions that it stands in, each with its own names and what they go over.
+`names`, and `around` what it stands in, as `_identities!` gives it.
 """
 Base.@nospecializeinfer function _kernel_identity!(s, written::Expr, @nospecialize(ports::Tuple), @nospecialize(names::Tuple),
         @nospecialize(sides::Tuple), @nospecialize(around::Tuple), author::Module)
@@ -748,39 +804,58 @@ end
 # The same questions for one equation of a kernel without methods, where a method takes the kernel in. Its text has the
 # names of `_recipe_parameters` for the quantities `inputs`. `taken` says which names the kernel has.
 function _recipe_identities!(ctx, recipe, inputs, taken)
-    (isnothing(ctx.layouts) || !_holds_identity(recipe.source)) && return nothing
-    params, author = _recipe_parameters(recipe), _recipe_module(recipe)
-    own = _equation_names!(Set{Symbol}(), recipe.source)
-    for (written, around) in _identities!(Any[], recipe.source, author)
-        sides = (written.args[2], written.args[3])
-        _same_everywhere(sides...) && continue
-        # Only what the comparison reads: a callable field among the inputs is no quantity.
-        read = _syntax_names!(Set{Symbol}(), written)
-        entries = Any[(Tuple(own), nothing)]
-        for (names, over) in around
-            push!(entries, (Tuple(names), isnothing(over) ? nothing : Tuple(over)))
-            isnothing(over) || foreach(x -> _syntax_names!(read, x), over)
+    (isnothing(ctx.layouts) || !_recipe_compares(recipe)) && return nothing
+    # The build has no example of a cell of a `plate`, nor of a round of a scan.
+    cell = _recipe_cell(recipe)
+    isnothing(cell) || return _ask_kernel(cell, Any[], Dict{Symbol,Any}(), nothing)
+    params, author, text = _recipe_parameters(recipe), _asked_module(recipe), _asked_text(recipe)
+    own = unique!(_equation_names!(Symbol[], text))
+    first_around = isempty(own) ? () : ((own, nothing, false),)
+    for (x, around) in _identities!(Any[], text, author, first_around; values=Set{Symbol}([params; own]))
+        if !_is_comparison(x)
+            _called_rule!(ctx, x, around, params, inputs, author)
+        elseif !_same_everywhere(x.args[2], x.args[3])
+            asked = _read_by(params, x, around)
+            free = around === first_around ? _advised_name(x, n -> taken(n) || n in own) : nothing
+            _layout_rule!(_IdentityRule(x, params[asked], (x.args[2], x.args[3]), around, author, free), ctx, (), Tuple(inputs[asked]))
         end
-        asked = [i for i in eachindex(params) if params[i] in read]
-        free = isempty(around) ? _advised_name(written, n -> taken(n) || n in own) : nothing
-        _layout_rule!(_IdentityRule(written, params[asked], sides, Tuple(entries), author, free), ctx, (), Tuple(inputs[asked]))
     end
 end
-# The names that an equation of a kernel gives values itself: in a line of a block, in a loop, in a `let` or as a
-# function with its arguments. The build knows no example of them. The name of a field in `(a=1, b=2)` is none, and what
-# a generator goes over says what its names are (`_identities!`).
-function _equation_names!(names::Set{Symbol}, @nospecialize(x))
+# Which of `params` the part `x` of an equation reads, itself or in what stands around it. A callable field among the
+# inputs of an equation is no quantity, and is not asked for.
+function _read_by(params, x, around)
+    read = _syntax_names!(Set{Symbol}(), x)
+    for part in around
+        isnothing(part[2]) || foreach(y -> _syntax_names!(read, y), part[2])
+    end
+    Int[i for i in eachindex(params) if params[i] in read]
+end
+# The names that an equation of a kernel gives values itself, each as often as it does: in a line of a block, in a loop
+# or as a function with its arguments. The name of a field in `(a=1, b=2)` is none. Those of a generator and of a `let`
+# are names there alone, and `_identities!` finds what they are.
+function _equation_names!(names, @nospecialize(x))
     x isa Expr && x.head !== :quote || return names
     if x.head === :generator
         term, condition, _, ranges = _generator_parts(x)
         foreach(a -> _equation_names!(names, a), Any[term, condition, ranges...])
+        return names
+    elseif x.head === :let
+        own, body = Set{Symbol}(), x.args[2]
+        for line in _let_lines(x)
+            bound = Meta.isexpr(line, :(=), 2)
+            _syntax_names!(own, bound ? line.args[1] : line)
+            bound && _equation_names!(names, line.args[2])
+        end
+        Meta.isexpr(body, :block) && foreach(a -> Meta.isexpr(a, :local) && _syntax_names!(own, a), body.args)
+        foreach(n -> n in own || push!(names, n), _equation_names!(Symbol[], body))
         return names
     end
     if x.head === :tuple
         foreach(a -> _equation_names!(names, Meta.isexpr(a, :(=), 2) ? a.args[2] : a), x.args)
         return names
     end
-    (x.head === :(=) || x.head === :function || haskey(_kr_updates, x.head)) && _syntax_names!(names, x.args[1])
+    # `=`, `+=`, `.=` and every other operator with `=`.
+    (x.head === :function || endswith(String(x.head), "=")) && _syntax_names!(names, x.args[1])
     foreach(a -> _equation_names!(names, a), x.args)
     names
 end
@@ -795,24 +870,33 @@ struct _IdentityRule <: Function
 end
 function (r::_IdentityRule)(examples)
     env, types = _kernel_arguments(r.ports, examples), Dict{Symbol,Any}()
-    for part in r.around
-        names, over = _julia_names(part[1]), part[2]
-        # An entry of what the function goes over, or an index. All of them are read before a name of this function is there.
-        entries = Any[]
-        for i in eachindex(names)
-            known = over isa Tuple && i <= nfields(over)
-            push!(entries, known ? (_layout_range_entry(getfield(over, i), env, r.author),
-                _side_type(Expr(:call, GlobalRef(@__MODULE__, :_one_entry), getfield(over, i)), env, types, r.author)) :
-                (_unknown_layout, Any))
-        end
-        for i in eachindex(names)
-            env[names[i]], types[names[i]] = entries[i]
-        end
-    end
+    _bind_around!(env, types, r.around, r.author)
     refused = _identity_refused(r.written, _side_type(r.sides[1], env, types, r.author),
         _side_type(r.sides[2], env, types, r.author), r.free)
     isnothing(refused) || throw(ArgumentError(refused))
     ()
+end
+
+# What is known of the names that stand around a part of an equation (`_identities!`), put into `env` and `types`.
+function _bind_around!(env::Dict{Symbol,Any}, types::Dict{Symbol,Any}, @nospecialize(around), author::Module)
+    for part in around
+        names, over, whole = _julia_names(Tuple(part[1])), part[2], part[3]
+        # All of them are read before a name of this part is there.
+        found = Any[]
+        for i in eachindex(names)
+            if isnothing(over) || i > length(over)
+                push!(found, _NOTHING_KNOWN)
+            elseif whole
+                push!(found, _side_known(over[i], env, types, author))
+            else
+                push!(found, (_layout_range_entry(over[i], env, author),
+                    _side_type(Expr(:call, GlobalRef(@__MODULE__, :_one_entry), over[i]), env, types, author)))
+            end
+        end
+        for i in eachindex(names)
+            env[names[i]], types[names[i]] = found[i]
+        end
+    end
 end
 
 # What a loop over `xs` hands on, for Julia's inference alone: any of the entries, since it cannot tell which. The type of
@@ -827,20 +911,261 @@ end
 # The type of a side, `Any` where nothing says it. `env` has the examples of the names in it, and `types` the types of
 # the names without one. An example says it where the side has a layout, in the first pass or in the second. Of any other
 # side Julia's inference says what a function of those names gives. It reads the code and runs nothing.
-function _side_type(@nospecialize(x), env::Dict{Symbol,Any}, types::Dict{Symbol,Any}, author::Module)
+_side_type(@nospecialize(x), env::Dict{Symbol,Any}, types::Dict{Symbol,Any}, author::Module) =
+    last(_side_known(x, env, types, author))
+# The example of a side, where there is one, and its type.
+function _side_known(@nospecialize(x), env::Dict{Symbol,Any}, types::Dict{Symbol,Any}, author::Module)
     x = _strip_block(x)
     known(n) = env[n] === _unknown_layout ? get(types, n, Any) : typeof(env[n])
-    x isa Symbol && haskey(env, x) && return known(x)
+    x isa Symbol && haskey(env, x) && return (env[x], known(x))
     found = _layout_expr(x, env, author)
     found === _unknown_layout && (found = _layout_expr(x, merge(env, Dict{Symbol,Any}(_SECOND_PASS => true)), author))
-    found === _unknown_layout || return typeof(found)
+    found === _unknown_layout || return (found, typeof(found))
     # A name that the equation does not have is one of the module, as a constant's.
-    x isa Union{Symbol,Expr} || return Any
+    x isa Union{Symbol,Expr} || return _NOTHING_KNOWN
     names = Symbol[n for n in _syntax_names!(Set{Symbol}(), x) if haskey(env, n)]
     f = ReactiveKernels._constructor_closure(author, Expr(:->, Expr(:tuple, names...), x))
     # Julia's world has the function from now on, and this code runs in the world before it.
     T = Base.invokelatest(Base.promote_op, f, Any[known(n) for n in names]...)
-    T === Union{} ? Any : T
+    (_unknown_layout, T === Union{} ? Any : T)
+end
+
+# ---- `a === b` in a kernel that an equation calls ----------------------------------
+#
+# ReactiveKernels keeps the equations of its kernels, and runs a kernel as Julia runs a function. So a comparison in it
+# has Julia's value for the arrays that the call hands over, which are the method's copies. It is therefore asked like
+# one of the method's own, with what the call hands over: each equation of the call's plan in turn, and what each gives
+# for the next one. Of a function of Julia nobody has the text here.
+
+# What `f`, the head of a call in an equation of the module `author`, stands for. ReactiveKernels writes the callable
+# itself into the text where it puts a kernel's equations into an arm of a choice or into a function.
+function _called_here(@nospecialize(f), author::Module)
+    f isa QuoteNode && return f.value
+    f isa GlobalRef && return _called_here(f.name, f.mod)
+    if Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode
+        owner = _called_here(f.args[1], author)
+        return owner isa Module ? _called_here(f.args[2].value, owner) : nothing
+    end
+    f isa Symbol && return isdefined(author, f) ? getglobal(author, f) : nothing
+    f isa Expr ? nothing : f
+end
+
+# What ReactiveKernels has of the callable `f`: the recipes that a call can run, its inputs in the order of the call,
+# and a function that gives the plan of the call. `nothing` for any other callable. Every kernel has types of its own, and
+# `getfield` is compiled for none of them.
+struct _KernelEquations
+    recipes::Vector{ReactiveKernels.Recipe}
+    have::Vector{Any}
+    plan::Any
+end
+function _kernel_equations(@nospecialize(f))
+    rk = ReactiveKernels
+    f isa rk._KernelPreparedChild && (f = getfield(f, :kernel))
+    f isa rk._KernelSignatureCallable && (f = getfield(f, :target))
+    have = want = nothing
+    if f isa PureKernel
+        want = getfield(f, :want)
+        want = want isa Symbol ? (want,) : Tuple(want)
+        spec = getfield(f, :spec)
+        spec isa rk.KernelSpec && all(n -> n isa Symbol, Any[want...]) || return _kernel_equations(getfield(f, :prepared))
+        f, have = spec, getfield(f, :have)
+    elseif f isa rk.ADDerivativeKernel
+        f, want = getfield(f, :spec), (getfield(f, :want),)
+    end
+    if f isa rk.PreparedKernel
+        plan = getfield(f, :plan)::rk.Plan
+        return _KernelEquations(plan.recipes, Any[v.name => v for v in plan.have], () -> plan)
+    end
+    f isa rk.KernelSpec || return nothing
+    ports = getfield(f, :ports)
+    takes = _julia_names(Tuple(something(have, getfield(f, :have_names))))
+    gives = _julia_names(Tuple(something(want, getfield(f, :want_names))))
+    _KernelEquations(getfield(f, :graph).recipes, Any[n => ports[n] for n in takes], () -> rk.plan(f; have=takes, want=gives))
+end
+# An equation of ReactiveKernels as an operation, which keeps its text and the module of that.
+_is_equation(@nospecialize(op)) = op isa ReactiveKernels._KernelSourceOp
+
+# Whether a call of `f` runs an equation with `===`, as far as ReactiveKernels has its equations. `seen` holds the
+# kernels asked before: a name in an equation can be a value there and a kernel in the module.
+function _compares(@nospecialize(f), seen=Base.IdSet{Any}())
+    _is_equation(f) && return _text_compares(getfield(f, :source), _asked_module(f), seen)
+    equations = _kernel_equations(f)
+    (isnothing(equations) || f in seen) && return false
+    push!(seen, f)
+    any(r -> _recipe_compares(r, seen), equations.recipes)
+end
+_recipe_compares(recipe, seen=Base.IdSet{Any}()) = _compares(_recipe_cell(recipe), seen) ||
+    _text_compares(_asked_text(recipe), _asked_module(recipe), seen)
+function _text_compares(@nospecialize(x), author::Module, seen=Base.IdSet{Any}())
+    x isa Symbol && x in _IDENTITY_COMPARISONS && return true
+    # `x` can be the name of a kernel, or the kernel, also where it is handed on as in `map(k, v)`.
+    named = x isa Union{Symbol,QuoteNode,GlobalRef} || Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode
+    named && _compares(_called_here(x, author), seen) && return true
+    x isa Expr && any(a -> _text_compares(a, author, seen), x.args)
+end
+
+# The kernel that a `plate` or a scan runs for each of its cells or rounds, or `nothing`.
+function _recipe_cell(recipe)
+    op = recipe.op
+    (_is_equation(op) || parentmodule(typeof(op)) !== ReactiveKernels || !hasproperty(op, :kernel)) && return nothing
+    cell = op.kernel
+    cell isa ReactiveKernels.PreparedKernel ? cell : nothing
+end
+# The module of the text of a recipe, or of an equation as an operation.
+_asked_module(recipe::ReactiveKernels.Recipe) = _is_equation(recipe.op) ? _asked_module(recipe.op) : _recipe_module(recipe)
+function _asked_module(@nospecialize(op))
+    mod = getfield(op, :mod)
+    mod isa Module ? mod : Base
+end
+
+# The text of an equation of a kernel. Of a bare call `y = g(a, b)` ReactiveKernels keeps `g` itself and not the module
+# of the text, so `g` stands there in the place of its name.
+function _asked_text(recipe)
+    x = recipe.source
+    Meta.isexpr(x, :call) && !_is_equation(recipe.op) && !isnothing(_kernel_equations(recipe.op)) || return x
+    Expr(:call, QuoteNode(recipe.op), x.args[2:end]...)
+end
+
+"""
+Ask a kernel, where an equation calls it, of each `a === b` in its own equations, once the build has an example of
+everything that the call hands over. `call` has `ports` in the place of the quantities, `around` is what it stands in,
+as `_identities!` gives it, and `kernel` says in a refusal which kernel it is (`_kernel_said`). For a kernel that is
+mapped over slices, `ranks` has the number of axes of each argument, 0 for one that is handed over whole.
+"""
+struct _CalledRule <: Function
+    call::Expr
+    ports::Vector{Symbol}
+    around::Tuple
+    author::Module
+    kernel::String
+    ranks::Union{Nothing,Tuple}
+end
+# A called kernel in the words of a refusal, by the head of its call. It has no name where the text holds the kernel itself.
+_kernel_said(@nospecialize(f)) = f isa QuoteNode ? "a kernel that is called here" : "the kernel `$(_text_said(f))`, which is called here"
+function (r::_CalledRule)(examples)
+    if !isnothing(r.ranks)
+        sliced(a, rank) = rank == 0 || a isa AbstractArray && ndims(a) == rank && size(a, rank) > 0
+        # The layout of the call refuses anything else (`_MappedLayout`).
+        all(i -> sliced(examples[i], r.ranks[i]), eachindex(examples)) || return ()
+        examples = Any[rank == 0 ? a : _mapped_slice(a, 1) for (a, rank) in zip(examples, r.ranks)]
+    end
+    env, types = _kernel_arguments(r.ports, examples), Dict{Symbol,Any}()
+    _bind_around!(env, types, r.around, r.author)
+    _ask_call(r.call, env, types, r.author, r.kernel)
+    ()
+end
+function _called_rule!(ctx, call::Expr, around, params, inputs, author::Module)
+    asked = _read_by(params, call, around)
+    # What is no quantity is refused where the equation reads it.
+    all(i -> inputs[i] isa Symbol, asked) || return nothing
+    said = _kernel_said(first(call.args))
+    _layout_rule!(_CalledRule(call, params[asked], around, author, said, nothing), ctx, (), Tuple(inputs[asked]))
+end
+
+# The kernels that an equation of a method calls. Its own comparisons are asked in front of it (`_kr_identities`).
+Base.@nospecializeinfer function _called_identities!(ctx, @nospecialize(expressions::Tuple), @nospecialize(ports::Tuple),
+        @nospecialize(names::Tuple), author::Module)
+    isnothing(ctx.layouts) && return nothing
+    params, inputs = _julia_names(ports), Any[names...]
+    for x in Any[expressions...]
+        _text_compares(x, author) || continue
+        own = unique!(_equation_names!(Symbol[], x))
+        around = isempty(own) ? () : ((own, nothing, false),)
+        for (call, within) in _identities!(Any[], x, author, around; values=Set{Symbol}([params; own]))
+            _is_comparison(call) || _called_rule!(ctx, call, within, params, inputs, author)
+        end
+    end
+end
+
+# A kernel of `bindings`, or one of the module, that is the whole right side of a line. `args` are quantities, and
+# functions that the call hands it as they are, each in a `QuoteNode`.
+Base.@nospecializeinfer function _whole_identities!(ctx, @nospecialize(name), @nospecialize(kernel), @nospecialize(args::Tuple);
+        ranks::Union{Nothing,Tuple}=nothing)
+    isnothing(ctx.layouts) && return nothing
+    f = kernel isa BlackBoxKernel ? getfield(getfield(kernel, :native), :callable) : kernel
+    _compares(f) || return nothing
+    params, inputs, call = Symbol[], Symbol[], Expr(:call, QuoteNode(f))
+    for a in args, n in (a isa QuoteNode ? (a,) : _source_names(ctx, a))
+        n isa QuoteNode && (push!(call.args, n); continue)
+        push!(params, Symbol(:given_, length(params) + 1))
+        push!(inputs, n)
+        push!(call.args, last(params))
+    end
+    said = _kernel_said(something(name, first(call.args)))
+    _layout_rule!(_CalledRule(call, params, (), @__MODULE__, said, ranks), ctx, (), Tuple(inputs))
+end
+
+# The kernel of `call` with what is known of each of its arguments. A call in a called kernel is part of that one.
+function _ask_call(call::Expr, env, types, author::Module, kernel::String)
+    given, named, ordered = Any[], Dict{Symbol,Any}(), true
+    for a in call.args[2:end]
+        for part in (Meta.isexpr(a, :parameters) ? a.args : Any[a])
+            if Meta.isexpr(part, :kw, 2)
+                named[part.args[1]] = _side_known(part.args[2], env, types, author)
+            elseif Meta.isexpr(a, :parameters)
+                part isa Symbol && (named[part] = _side_known(part, env, types, author))
+            elseif Meta.isexpr(part, :...)
+                ordered = false      # which argument holds what is not known from here on
+            elseif ordered
+                push!(given, _side_known(part, env, types, author))
+            end
+        end
+    end
+    _ask_kernel(_called_here(call.args[1], author), given, named, kernel)
+end
+function _ask_kernel(@nospecialize(f), given::Vector{Any}, named::Dict{Symbol,Any}, kernel)
+    rk = ReactiveKernels
+    if _is_equation(f)
+        # One equation, which ReactiveKernels has put into the text of another one. A recipe says how it names its inputs.
+        inputs = Tuple(Any[rk.Value(Symbol(:argument_, i), Any) for i in eachindex(given)])
+        recipe = rk.Recipe(0, inputs, (), f, 0.0, nothing, false, getfield(f, :source))
+        return _ask_equation(recipe, given, kernel)
+    end
+    equations = _kernel_equations(f)
+    plan = equations.plan()
+    id(v) = rk.canon_id(plan.graph, v.id)
+    known = Dict{rk.ValueId,Any}()
+    for (i, (name, v)) in enumerate(equations.have)
+        known[id(v)] = i <= length(given) ? given[i] : get(named, name, _NOTHING_KNOWN)
+    end
+    for r in plan.recipes
+        env, types = _ask_equation(r, Any[_port_known(v, get(known, id(v), _NOTHING_KNOWN)) for v in r.inputs], kernel)
+        text, author = _asked_text(r), _asked_module(r)
+        for (i, v) in enumerate(r.outputs)
+            get(plan.producer, id(v), nothing) === r || continue
+            known[id(v)] = text isa Union{Expr,Symbol,Number} ?
+                _side_known(length(r.outputs) == 1 ? text : Expr(:ref, text, i), env, types, author) : _NOTHING_KNOWN
+        end
+    end
+end
+# What a kernel declares of a value, where nothing else says its type.
+_port_known(v, known) = known === _NOTHING_KNOWN ? (_unknown_layout, _port_type(v)) : known
+# One equation of a called kernel, or of the cell of a `plate`, for which `kernel` is `nothing`, with what is known of each
+# of its inputs. Gives that back under the names of its text.
+function _ask_equation(recipe, given::Vector{Any}, kernel)
+    params, author, text = _recipe_parameters(recipe), _asked_module(recipe), _asked_text(recipe)
+    env, types = Dict{Symbol,Any}(), Dict{Symbol,Any}()
+    for (n, known) in zip(params, given)
+        env[n], types[n] = known
+    end
+    _recipe_compares(recipe) || return env, types
+    cell = _recipe_cell(recipe)
+    if !isnothing(cell)
+        _ask_kernel(cell, Any[], Dict{Symbol,Any}(), kernel)
+        return env, types
+    end
+    own = unique!(_equation_names!(Symbol[], text))
+    for (x, around) in _identities!(Any[], text, author, isempty(own) ? () : ((own, nothing, false),); values=Set{Symbol}([params; own]))
+        inner, kinds = copy(env), copy(types)
+        _bind_around!(inner, kinds, around, author)
+        if !_is_comparison(x)
+            _ask_call(x, inner, kinds, author, something(kernel, _kernel_said(x.args[1])))
+        elseif !_same_everywhere(x.args[2], x.args[3])
+            refused = _identity_refused(x, _side_type(x.args[2], inner, kinds, author), _side_type(x.args[3], inner, kinds, author), nothing)
+            isnothing(refused) || throw(ArgumentError(isnothing(kernel) ? refused : "$refused. The comparison is made by $kernel"))
+        end
+    end
+    env, types
 end
 
 # ---- The branch ----------------------------------------------------------------

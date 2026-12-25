@@ -1993,6 +1993,83 @@ end
 @kernel reads_total!(z) = begin
     z.x = z.total
 end
+# A kernel that a method calls. Julia runs its equations with the arrays themselves, and a method hands over its copies:
+# after `t = w` the two are one array in Julia, and here `t` has storage of its own. `same_through` makes the call in an
+# arm, where ReactiveKernels puts the equation of `same_value` into the text of the other one. The result of a cell is
+# read by its name.
+@kernel same_value(a, b) = begin
+    value = a === b ? 1.0 : 2.0
+end
+@kernel same_through(c, a, b) = begin
+    value = c > 0 ? same_value(a, b) : 3.0
+end
+@kernel same_cell(a, b) = begin
+    value = a === b ? 1.0 : 2.0
+end
+const CALLED_KERNELS = quote
+    # Two numbers.
+    numbers!() = begin
+        t = abs(v)
+        x = same_value(t, u)
+    end
+    numbers_through!() = begin
+        x = same_through(u, v, u)
+    end
+    number_cells!() = begin
+        terms = [same_cell(w[j], u) for j in eachindex(w)]
+        x = sum(stack(r.value for r in terms))
+    end
+    numbers_given!() = begin
+        x = given(v, u)
+    end
+    # Two arrays.
+    arrays!() = begin
+        t = w
+        x = same_value(t, w)
+    end
+    arrays_through!() = begin
+        t = w
+        x = same_through(u, t, w)
+    end
+    arrays_in_arm!() = begin
+        t = w
+        x = u > 0 ? same_value(t, w) : 3.0
+    end
+    arrays_in_sum!() = begin
+        t = w
+        x = sum(a -> a * same_value(t, w), w)
+    end
+    array_cells!() = begin
+        terms = [same_cell(X[:, j], w) for j in axes(X, 2)]
+        x = sum(stack(r.value for r in terms))
+    end
+    arrays_given!() = begin
+        t = w
+        x = given(t, w)
+    end
+end
+@eval @kernel calls_same(u, v, w, X, x) = begin
+    $(CALLED_KERNELS.args...)
+end
+@eval function julia_calls_same(update, u, v, w, X, x)
+    same_value(a, b) = a === b ? 1.0 : 2.0
+    same_through(c, a, b) = c > 0 ? same_value(a, b) : 3.0
+    same_cell(a, b) = (; value=same_value(a, b))
+    given = same_value
+    $(CALLED_KERNELS.args...)
+    (; numbers!, numbers_through!, number_cells!, numbers_given!, arrays!, arrays_through!, arrays_in_arm!, arrays_in_sum!,
+        array_cells!, arrays_given!)[update]()
+    x
+end
+@kernel reads_same_value!(z) = begin
+    z.x = z.same
+end
+# The call in an equation of a kernel without methods, which a method takes in.
+@kernel takes_in_same(u, w, x) = begin
+    t = vec(w)
+    same = u > 0 ? same_value(t, w) : 3.0
+    total = x + sum(t)
+end
 
 # ---- a name that an update assigns is a value of the run -------------------
 # The build takes no knowledge from an assignment. In each text below a name is assigned from a size,
@@ -4754,6 +4831,26 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # With an example of `same` nothing else stops the text.
     @test_throws one_object("a === w", "two arrays") same_arrays(S.reads_same!; hints=(; same=true))
     @test both_values(same_arrays(S.reads_total!)) == (3.0, 3.0)
+    # The equations of a kernel that a method calls, with what the call hands over.
+    called_inputs = (; u=4.0, v=-4.0, w=[4.0, 8.0], X=[4.0 4.0; 8.0 1.0], x=0.0)
+    called(update) = compile_state_transition(S.calls_same, update, called_inputs; outputs=(:x,),
+        bindings=endswith(String(update), "given!") ? (; given=PureKernel(S.same_value; have=(:a, :b), want=:value)) : (;))
+    @testset "called_$(chop(string(update)))" for (update, value, kernel) in (
+            (:numbers!, 1.0, nothing), (:numbers_through!, 2.0, nothing), (:number_cells!, 3.0, nothing), (:numbers_given!, 2.0, nothing),
+            (:arrays!, 1.0, "same_value"), (:arrays_through!, 1.0, "same_through"), (:arrays_in_arm!, 1.0, "same_value"),
+            (:arrays_in_sum!, 12.0, "same_value"), (:array_cells!, 4.0, "same_cell"), (:arrays_given!, 1.0, "given"))
+        @test S.julia_calls_same(update, values(deepcopy(called_inputs))...) == value
+        if isnothing(kernel)
+            @test both_values(called(update)) == (value, value)
+        else
+            @test_throws one_object("a === b", "two arrays") called(update)
+            @test_throws "The comparison is made by the kernel `$kernel`, which is called here" called(update)
+        end
+    end
+    takes_in(update; more...) = compile_state_transition(S.takes_in_same, update, (; u=4.0, w=[1.0, 2.0], x=0.0); outputs=(:x,), more...)
+    @test_throws one_object("a === b", "two arrays") takes_in(S.reads_same_value!; hints=(; same=1.0))
+    @test_throws "The comparison is made by a kernel that is called here" takes_in(S.reads_same_value!; hints=(; same=1.0))
+    @test both_values(takes_in(S.reads_total!)) == (3.0, 3.0)
     # The question waits for the examples of both sides. One that never got them is refused, not passed over: here
     # `gone` is no quantity of the source.
     unanswered = ReactiveKernelMethods.MethodSource(; inputs=(; u=1.0))

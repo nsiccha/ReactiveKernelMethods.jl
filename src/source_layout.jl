@@ -49,6 +49,8 @@ _port_types(p::_SlicePorts) = _slice_ports(_port_types(p.whole), p.mapped)
 
 struct _UnknownLayout end
 const _unknown_layout = _UnknownLayout()
+# The example and the type of what the build knows nothing of (`_side_known`).
+const _NOTHING_KNOWN = (_unknown_layout, Any)
 function _layout_known(@nospecialize(x))
     x isa Union{Tuple,NamedTuple} || return x !== _unknown_layout
     for i in 1:nfields(x)

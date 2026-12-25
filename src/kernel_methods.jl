@@ -1420,6 +1420,7 @@ end
 # The call of the bound `kernel` that `name` stands for, whose hint is that of `actual`.
 Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospecialize(dest), name, actual::Symbol,
         @nospecialize(kernel), @nospecialize(args::Tuple), @nospecialize(target))
+    _whole_identities!(s.source,name,kernel,args)
     if _names_results(kernel)
         derived || return _kernel_bound_record(s,home,dest,target,name,actual,kernel,args)
         dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
@@ -1483,6 +1484,7 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
         plan = ReactiveKernels.plan(cell; have, want=results)
         one = _CutLayout(getfield(cell,:graph),getfield(cell,:ports),plan,_julia_names(results),false)
         _layout_rule!(_MappedLayout(one,name,ranks,results,numbers),ctx,_source_names(ctx,dest),deps)
+        _whole_identities!(ctx,name,kernel,args; ranks)
     end
     _source_recipe(ctx,false,dest,MappedKernel(kernel; mapped),args)
 end
@@ -1801,6 +1803,8 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     definition = Expr(:(=),Expr(:call,f,inputs...),Expr(:block,Expr(:(=),taken,Expr(:call,call...))))
     spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; named...))
     filled = PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results))
+    _whole_identities!(ctx,f,callable,Tuple(passed[i] ? QuoteNode(_kernel_function(getfield(s.bindings,a))) : a
+        for (i,a) in enumerate(operands)))
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
 

@@ -251,15 +251,24 @@ this file. An entry that breaks something a dependant relies on says
   - The equations of a kernel without methods are asked too, where a method
     reads them as its own. A name that such an equation gives a value itself,
     as the index of a `for` loop, is not known to be a number there.
-  - The check does not reach into a kernel that a method calls as a
-    function, as in `y = k(w)`, nor into a Julia function. The arrays that
-    these are given are the method's copies.
+  - The equations of a kernel that a method calls are asked as well, with
+    what the call hands over: after `v = w`, `k(v, w)` hands Julia's `k` one
+    array twice, and here two. That is so for a kernel called by its name,
+    for one of `bindings` and for the cell of a comprehension, and also
+    where the call stands in an arm, in a function or in another kernel. The
+    refusal names the kernel that the method calls. The build has no example
+    of a cell of a `plate` in such a kernel, so a comparison there is refused.
+  - The check does not reach into a Julia function, of which the build has no
+    text. The arrays that it is given are the method's copies, so where it
+    asks whether two of them are one object, its answer can be another than
+    in Julia.
   - The check needs an example of both sides. The first of the two builds of
     an update that is defined outside a state has types alone and is silent:
     it only finds the fields that the update reads and is never run, and the
     second build asks.
-  - No text of this package compares with `===`, `!==`, `≡` or `≢` outside
-    the tests of this entry, and none of PreWarmupHMC, by Julia's parser.
+  - No text of this package, a kernel without methods among them, compares
+    with `===`, `!==`, `≡` or `≢` outside the tests of this entry, and none
+    of PreWarmupHMC, by Julia's parser.
 
 ## 0.1.96
 
