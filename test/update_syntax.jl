@@ -5852,15 +5852,17 @@ end
     @test only(values(run!(twins))) == 5.0
     @test only(values(transition!(prepare_julia(twins)))) == 5.0
     # A state that is handed to an update of another held state is that state there too. `other` has an update `step!` of
-    # its own, and holds no state. In 0.1.96 the call `step!(p)` in its text looks for the state among those that `other`
-    # holds, finds none, and takes `step!` for the update of `other`, with the values of `up` as its argument. The
-    # state's own update comes first, as it does where a state is handed on within the text that holds it.
+    # its own, and holds no state. By reading its source, and with no run of it on record for this text: in 0.1.96 the
+    # call `step!(p)` in the text of `other` looks for the state among those that `other` holds, finds none, and takes
+    # `step!` for the update of `other`, with the values of `up` as its argument, which gives 3 + 100 * 3. The state's
+    # own update comes first, as it does where a state is handed on within the text that holds it.
     namesake = compile_state_transition(UpdateSyntax.hands_to_namesake, :hands_over!, (; t=3.0); outputs=(:t,))
     @test only(values(run!(namesake))) == 4.0
     @test only(values(transition!(prepare_julia(namesake)))) == 4.0
-    # Refused as in 0.1.96: values of a state that reach the call with no name of a state. `taker` was given `up` as an
-    # input, and its text hands that input on. The update that takes it knows a state by its record there, and `mine`,
-    # which `taker` holds itself, has the same one.
+    # Still refused, in the words that 0.1.96 has for two states of one record: values of a state that reach the call
+    # with no name of a state. `taker` was given `up` as an input, and its text hands that input on. The update that
+    # takes it knows a state by its record there, and `mine`, which `taker` holds itself, has the same one. By reading
+    # its source 0.1.96 refuses this text too; no run of it is on record for it.
     text = try
         compile_state_transition(UpdateSyntax.gives_a_state, :hands_given!, (; t=3.0); outputs=(:t,))
         ""

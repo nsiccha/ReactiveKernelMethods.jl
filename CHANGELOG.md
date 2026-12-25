@@ -302,14 +302,18 @@ each with what to write. No default of a keyword changes.
   `step!(runner.mine)`, and `step!(m.twice)` in a free update that was
   handed the state whole. The build keeps the state beside the argument that
   takes it, and the call of an update on that argument is that state's.
-  Built with it, each of which 0.1.96 refuses for two such states:
-  - the state handed to an update of the text that holds it, to an update of
-    another held state, `run_given!(runner, up)`, under a keyword,
-    `run_named!(; p=twice)`, and through two updates;
+  Built with it, where the tests of 0.1.96 hold a refusal for two such
+  states:
+  - the state handed to an update of the text that holds it, and to an
+    update of another held state, `run_given!(runner, up)`;
   - the state named with a dot, `step!(runner.mine)`;
   - the call where only one of the two states has the update;
   - the call in the default of an argument,
     `run_first!(p; y=step_and_tell!(p))`.
+
+  Built too, where 0.1.96 refuses by reading its source, with no run of it
+  on record: the state handed on under a keyword, `run_named!(; p=twice)`,
+  and through two updates.
 
   A compiled method is as before: the state is known where the method is
   built, and nothing is added to what runs.
@@ -317,14 +321,17 @@ each with what to write. No default of a keyword changes.
   first in the text of another held state too.** Where a state is handed on
   within the text that holds it, a call `step!(p)` runs the state's own
   `step!` and looks for another `step!` only if the state has none. That was
-  so before. In 0.1.96 the call looks for the state among the states that
-  the text's own state holds. A state that was handed to an update of
-  another held state is none of those, and neither is a state that is named
-  with a dot and handed on, `run_it!(runner.mine)`. For such a state 0.1.96
-  takes `step!` for an update of the text's own state, for a free update or
-  for one that the state was given, with the values of the state as an
-  argument. Now the state's own `step!` runs there too. A text has another
-  value by this only where both have an update of the name:
+  so before. What 0.1.96 does elsewhere is said here by reading its source,
+  and no run of it is on record for these texts. There the call knows the
+  state by its record: it looks among the states that the text's own state
+  holds for one with the record that the argument has. A state that was
+  handed to an update of another held state is none of those, and neither is
+  a state that is named with a dot and handed on, `run_it!(runner.mine)`.
+  Where none of them has the same record, 0.1.96 takes `step!` for an update
+  of the text's own state, for a routine that was passed as an argument or
+  is given in `bindings`, or for a free update, with the values of the state
+  as an argument. Now the state's own `step!` runs there too. A text has
+  another value by this only where both have an update of the name:
 
   ```julia
   @kernel steps_its_own(t) = begin
@@ -344,12 +351,12 @@ each with what to write. No default of a keyword changes.
   end
   ```
 
-  No text of this package or of PreWarmupHMC at `9226b47` has the form:
-  Julia's parser finds 22 calls of an update on an argument under a name
-  that is found both ways, and by reading none of them is handed such a
-  state. Where the update of the other state is meant, give it a name that
-  the state which is handed on does not have. A call that 0.1.96 refuses
-  there with "no update `step!` is defined here" is built.
+  No text of this package or of PreWarmupHMC has the form: outside the tests
+  of this section Julia's parser finds 22 calls of an update on an argument
+  under a name that is found both ways, and by reading none of them is
+  handed such a state. Where the update of the other state is meant, give it
+  a name that the state which is handed on does not have. A call that 0.1.96
+  refuses there with "no update `step!` is defined here" is built.
 - **Still refused, in the words of 0.1.96: values of a held state that reach
   a call with no name of a state.** A state that is given another state as an
   input where it is held, and hands that input on:
@@ -375,11 +382,11 @@ each with what to write. No default of a keyword changes.
 
   In the text of `hands_its_input` the name `other` stands for the values
   that the input was given, and by those `up` is the same as `mine`. The
-  build refuses `step!(p)` and names both states, as 0.1.96 does. Where one
-  state alone has the values, the call is built as before. What to change is
-  what 0.1.96 says: call the update in the text that holds the state, by its
-  name there, or give one of the two definitions another input name or a
-  field of its own.
+  build refuses `step!(p)` and names both states, as 0.1.96 does by reading
+  its source. Where one state alone has the values, the call is built as
+  before. What to change is what 0.1.96 says: call the update in the text
+  that holds the state, by its name there, or give one of the two
+  definitions another input name or a field of its own.
 
 ## 0.1.96
 
