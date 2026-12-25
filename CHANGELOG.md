@@ -28,9 +28,20 @@ this file. An entry that breaks something a dependant relies on says
     out. Among the sources of a method such a name has the form
     `#method_<number>_name` and is scratch. A field of the state with that
     name, which only methods with `!` give, is another value.
-  - **Refused where the definition is read:** a method without `!` that reads
-    such a name before it assigns it. `a = a + 1` there read the state's `a`
-    and wrote it up to 0.1.96.
+  - **What the refusals below meet.** Each is of a method of a state without
+    `!`, or of a call of one. Outside its tests this package has 57 such
+    methods in its source: 8 in `src/nuts.jl`, and 49 in the five files of the
+    SVI source that the module does not include yet and that no version
+    builds. None of these refusals meets a text of PreWarmupHMC. The counts
+    are by Julia's parser over every text under `@kernel`, and for a refusal
+    where the definition is read by this version's reading of each text. No
+    method was built for them.
+  - **Breaking, and refused where the definition is read:** a method without
+    `!` that reads such a name before it assigns it. `a = a + 1` there read
+    the state's `a` and wrote it up to 0.1.96.
+    - **Met:** no text. This version reads 43 of the 57 methods: the 8 of
+      `src/nuts.jl`, and 35 of the SVI source one at a time. The other 14 use
+      forms that the macro does not take yet, and nothing is said of them.
   - **Breaking, and refused where the definition is read:** a method without
     `!` that assigns an input of its state, or a name that one of the state's
     equations gives, as `best` here:
@@ -54,6 +65,14 @@ this file. An entry that breaks something a dependant relies on says
     - **Not counted:** an argument of the method, the variable of a `for`, and
       a name inside an anonymous function or a generator. These are the
       method's already, whatever the state has under the name.
+    - **Refused too, in words of its own:** `local best = x` in such a
+      method, and `local best` with an assignment below it. In Julia the
+      declaration makes a `best` of the method's own, which hides the state's
+      for the rest of the method. The build makes no name of a method's own
+      that the state carries too, and the refusal says that, and not that the
+      state's `best` would stay. Up to 0.1.96 the line set the state's
+      `best`. Give the method's own value another name. No text of this
+      package or of PreWarmupHMC has the form.
     - **Not refused:** a name that only methods with `!` of the state assign.
       Two methods may use one working name, as `rows` or `d`. Of the 57
       methods without `!` in this package's source, none assigns an input or
@@ -86,6 +105,10 @@ this file. An entry that breaks something a dependant relies on says
     - A branch that the build decides, as by the length of an array, is no
       such path. An argument that holds a number or an array has the caller's
       value on every path, and may be assigned on some.
+    - **Met:** no text. Of the 43 methods that this version reads, the text
+      of one has a read that a path could reach unassigned: `station_point`
+      of the SVI source assigns `frame` in one arm of `if isnothing(plan)`
+      and reads it under `!isnothing(plan)`. The build decides that test.
   - **Breaking, and refused where the call is built:** a call of such a method
     that stands alone as a statement and changes nothing, as `reset()` here,
     where only methods with `!` give the state's `best`:
@@ -109,6 +132,9 @@ this file. An entry that breaks something a dependant relies on says
       function given in `bindings`: the state's `best` would still stay, and
       up to 0.1.96 the call set it. If the method is to set it, name it with
       `!`. If not, give the method's own value another name.
+    - **Met:** no text. Of the 165 methods of the 35 states of this package
+      outside its tests, none has a statement that is the call alone of a
+      method without `!`.
     - **Built:** a call that draws, since it moves the stream; one that opens a
       point, where an observer may listen; one of `turns`, which a layer may
       replace; and one of an argument, as `f(x)` in an update that is handed
@@ -130,13 +156,19 @@ this file. An entry that breaks something a dependant relies on says
     without `!` that assigns such a name, where a method with `!` reads the
     name after the call or a caller asks for it as an output. If the method
     is to set it, give the method a name with `!`.
-  - **Refused where the call is built:** a method without `!` that writes a
-    field of the state, or an entry of a field or of an argument
-    (`v[1] = x`). So is one that writes any of these, or a stream that it is
-    given, through a routine that it calls, as in `restart!(r)`. Up to 0.1.96
-    the write was made, and one into an array that the method was given
-    changed the call's copy. Such a method may hand a record that it made to
-    a routine with `!`.
+  - **Breaking, and refused where the call is built:** a method without `!`
+    that writes a field of the state, or an entry of a field or of an
+    argument (`v[1] = x`). So is one that writes any of these, or a stream
+    that it is given, through a routine that it calls, as in `restart!(r)`.
+    Up to 0.1.96 the write was made, and one into an array that the method
+    was given changed the call's copy. Such a method may hand a record that
+    it made to a routine with `!`.
+    - **Met:** no text that a version builds. None of the 8 methods of
+      `src/nuts.jl` writes or calls a routine with `!`. In the SVI source 14
+      methods write into an entry, 29 times, each into a name that the method
+      itself assigns, which is built. One, `point_term`, calls two routines
+      with `!`: what those can write the build says, and no build reads that
+      source yet.
   - **As in 0.1.96,** such a method does not assign the name of an argument
     which holds a stream or another named tuple, and writes no field of it.
     The two refusals have the words of that version. The name of an argument
