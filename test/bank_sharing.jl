@@ -278,19 +278,31 @@ end
 @testset "a round that every trip runs makes a value that only what follows the loop reads" begin
     # `s` has no value before the loop. Each round makes it anew, and the code
     # after the last round reads it. `t` is read inside its round only.
-    names = (:x, :n, :i, :y, :t, :s, :r)
-    round() = sequence(call(:t, TWICE, :y), call(:s, SHIFT, :t), call(:y, MIX, :s, :x))
-    loop = R.ResolvedPeelRepeat(:n, :i, round(), round(), (:y, :s), sequence(call(:r, TWICE, :y)),
-        sequence(call(:r, MIX, :y, :s)), (:r,))
-    method = R.ResolvedMethod(sources(names...), (:x, :n), (:r,), sequence(call(:y, SHIFT, :x), loop))
+    # `u` is first written after the round's last read of `s`, while `t` is
+    # still needed. Within a round `u` can therefore take the array of `s`, and
+    # only the read of `s` after the loop keeps the two apart. The control is
+    # the same program without that read, where the two share one array.
+    names = (:x, :n, :i, :y, :t, :s, :u, :r)
+    round() = sequence(call(:t, TWICE, :y), call(:s, SHIFT, :t), call(:y, MIX, :s, :x), call(:u, TWICE, :y),
+        call(:y, MIX, :u, :t))
     x = [0.5, 2.0]
-    ws = prepare_julia(method, (; x, n=0, i=0, y=x, t=x, s=x, r=x))
+    function prepared(reads_s)
+        after = reads_s ? call(:r, MIX, :y, :s) : call(:r, TWICE, :y)
+        loop = R.ResolvedPeelRepeat(:n, :i, round(), round(), reads_s ? (:y, :s) : (:y,), sequence(call(:r, TWICE, :y)),
+            sequence(after), (:r,))
+        method = R.ResolvedMethod(sources(names...), (:x, :n), (:r,), sequence(call(:y, SHIFT, :x), loop))
+        method, prepare_julia(method, (; x, n=0, i=0, y=x, t=x, s=x, u=x, r=x))
+    end
+    method, ws = prepared(true)
     # The driver assigns `t` at one place: it has the round once.
     @test count(r"\bt = ", string(julia_expr(ws))) == 1
     @test allunique(objectid.([bank(ws, :y), bank(ws, :s), bank(ws, :t)]))
-    for n in (0, 1, 3)
-        @test transition!(ws, (similar(x),), nothing, x, n) == run_resolved(method, x, n)
-        @test warmbytes(ws, (similar(x),), (x, n)) == 0
+    @test bank(ws, :u) !== bank(ws, :s)
+    control, sharing = prepared(false)
+    @test bank(sharing, :u) === bank(sharing, :s)
+    for (program, driver) in ((method, ws), (control, sharing)), n in (0, 1, 3)
+        @test transition!(driver, (similar(x),), nothing, x, n) == run_resolved(program, x, n)
+        @test warmbytes(driver, (similar(x),), (x, n)) == 0
     end
 end
 
