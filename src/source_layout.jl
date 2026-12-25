@@ -51,10 +51,13 @@ struct _SourceLayouts
     # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
     # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
     unsure::Dict{Symbol,Symbol}
+    # The same copy under a name that a method without `!` assigns, and has to itself => the method and the name. Such a name
+    # takes any named tuple, and a draw from the copy is refused (`_check_unsure_draw`).
+    owned::Dict{Symbol,Tuple{Symbol,Symbol}}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
     Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol}[],
-    Dict{Symbol,Symbol}())
+    Dict{Symbol,Symbol}(), Dict{Symbol,Tuple{Symbol,Symbol}}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -288,6 +291,7 @@ function _resolve_layouts!(s)
     empty!(layouts.told)
     empty!(layouts.copied)
     empty!(layouts.unsure)
+    empty!(layouts.owned)
     nothing
 end
 
