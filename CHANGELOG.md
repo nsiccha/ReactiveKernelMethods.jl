@@ -11,6 +11,24 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.97
 
+**Breaking in this version.** Each of these says Breaking where it stands
+below, with the texts that it meets:
+
+- **A name that a method of a state without `!` assigns is the method's
+  own,** and no field of the state. Five refusals of such a method, or of a
+  call of one, come with it: a read of such a name before its assignment;
+  the assignment of a name that the state carries; a name that some path
+  leaves unassigned; a call that stands alone and changes nothing; a write
+  into a field or an entry.
+- **`a, = f(x)` and `(a,) = f(x)` are refused,** also as a part of a larger
+  left side.
+
+What each meets is counted on the tree of this version, by Julia's parser
+over every text under `@kernel` of this package outside its tests, and for
+a refusal where the definition is read by this version's reading of each
+text. No method was built for a count. No refusal of this version meets a
+text of PreWarmupHMC.
+
 ### A method without `!` owns the names that it assigns
 
 - **Breaking: a name that a method of a state without `!` assigns is the
@@ -32,10 +50,7 @@ this file. An entry that breaks something a dependant relies on says
     `!`, or of a call of one. Outside its tests this package has 57 such
     methods in its source: 8 in `src/nuts.jl`, and 49 in the five files of the
     SVI source that the module does not include yet and that no version
-    builds. None of these refusals meets a text of PreWarmupHMC. The counts
-    are by Julia's parser over every text under `@kernel`, and for a refusal
-    where the definition is read by this version's reading of each text. No
-    method was built for them.
+    builds.
   - **Breaking, and refused where the definition is read:** a method without
     `!` that reads such a name before it assigns it. `a = a + 1` there read
     the state's `a` and wrote it up to 0.1.96.
@@ -243,6 +258,95 @@ this file. An entry that breaks something a dependant relies on says
     them out of the list is right too.
   - The one-step form and the warm-up carry both from one call to the next
     as before, since a round can end inside a half.
+
+### One name and a comma on the left of an assignment
+
+- **Breaking, and refused where the definition is read:** `a, = f(x)` and
+  `(a,) = f(x)`, in an update, in a method of a state and in an equation of
+  a state. In Julia `a` is the first entry of what stands on the right. No
+  text of this package or of PreWarmupHMC has the form.
+  - **What it did up to 0.1.96, by reading the source; no build of such a
+    line has run.** One name beside one value was taken as a plain
+    assignment: in an update, and in an equation whose right side is no
+    call, as `low, = both`, `a` took all of the value. Beside a call of an
+    update with several results the build stopped with "returns 2 values,
+    but the call assigns 1".
+  - **A text that was right is refused too: `a, = x` where `x` is one
+    number.** The first entry of a number is the number, so the line gave
+    Julia's value. The same holds for `a, = f(x)` where `f` returns one
+    number, and for `a, = step!(z)` where the update returns one. Write
+    `a = ...` without the comma.
+  - **What to write depends on the right side,** and the refusal names a form
+    for each kind. A test builds each of them.
+    - A call with several results: a name for each other one,
+      `a, b = f(x)`. In an update a `_` drops one, `a, _ = f(x)`.
+    - A tuple or an array under a name: read the entry, `a = r[1]`. Several
+      names do not take a tuple under a name apart: `a, b = r` stops in a
+      free update and is not known to build elsewhere.
+    - An array that the right side computes: keep it under a name first,
+      `r = ...` and `a = r[1]`. `a, _ = v` stops for an array.
+    - Values under names: keep them under a name and read the first by its
+      name, `r = f(x)` and `a = r.low`.
+    - One number: `a = f(x)` without the comma. `a = r[1]` has no shape for
+      a number.
+  - **The same form as a part of a larger left side is refused too:**
+    `a, (b,) = f(x)`, at any depth. In Julia `b` is the first entry of the
+    second value. The build took the names of a left side one after the
+    other, so by reading `b` took the second value whole, also beside a call
+    of an update. The refusal names a form for a part that is an array, a
+    name of its own in the place of `(b,)` and `b = r[1]`, and for one that
+    is a number, `b` in the place of `(b,)`. For a part inside another
+    part, as `(c,)` in `a, (b, (c,)) = f(x)`, it names the form of the next
+    point alone.
+  - **A part that itself holds several values is not taken apart by the
+    build,** and the refusal says so: the right side returns its values side
+    by side, and the left side has a name for each, `a, b, c = f(x)`.
+    `a, r = f(x)` with `b, c = r` in a line of its own is not known to
+    build. What a function of Julia returns together has a shape only where
+    each of its parts is a number.
+  - **An equation of a state with a call on the right** took each name's
+    entry by its index, so `a` was the first. It gives the call's result the
+    shape of the names on the left alone, and one name beside a call with
+    two results is not known to build. It is refused with the others.
+  - `(a,) = (x,)`, the one entry of a tuple that the line writes, and
+    `(; a) = r`, a field by its name, are as they were.
+
+### Values under names that a line takes by their place
+
+- **The words of a stop.** `left, right = f(x)`, where `f` returns its values
+  under names and a name on the left has no shape, was stopped in 0.1.96 with
+  "take them by name, as in `(; low, high) = f(x)`". In a state that has a
+  field `low`, that line writes the field. The stop now names the way out
+  that writes no field first: keep the values under one name and read each by
+  its name, `r = f(x)` and `r.low`.
+  - It lists the names on the left that have no shape, as the text has them,
+    and `_` for a result that the text drops. It listed every name of the
+    left side, also one that has a shape.
+  - It says "has its values under the names", also of a kernel of the module
+    whose one result is a named tuple of arrays, where it said "returns its
+    numbers".
+  - Where several lines of one update take such a result by place, each is
+    asked for the names without a shape. Only the last was asked.
+
+### A named tuple without a `;`, in two more places
+
+- **The text of a call that ReactiveKernels recorded of a kernel passes the
+  rewrite too.** A kernel that is given a function and calls it,
+  `given((low=a, high=b), s)`, has the call's text from ReactiveKernels'
+  record, and this package lowers it without `@kernel`. So the names of the
+  fields were still looked up as names of the kernel, as everywhere up to
+  0.1.95. Tested on the function that prepares that text. No kernel with
+  such a call is built in the tests.
+- **Words: two refusals show a named tuple as it is written.** They showed
+  `(; low=a, high=b)` where the text has `(low=a, high=b)`: a named tuple as
+  an equation of a state, and a called name that nothing defines. Others
+  still show the `;`: a call that stands alone among the equations, and the
+  stop for want of a shape, which is thrown when the method is built.
+- **Words: the default of a state's input that is a named tuple** was refused
+  as an equation of the state. The refusal now says that it is a default, and
+  what to write: leave the default out and give the input its value where the
+  method is built, or declare the fields as inputs with defaults of their
+  own. No text that was built up to 0.1.95 is refused by it.
 
 ## 0.1.96
 
@@ -2200,7 +2304,8 @@ this file. An entry that breaks something a dependant relies on says
   `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
   wherever it stands in a definition. Up to 0.1.95 the front end took `low`
   and `high` for names that the text assigns. A state counted them among its
-  fields.
+  fields. An equation read them as quantities of the method too, so such a
+  text was built only where the method has quantities of these names.
 
 ### More than eight results of a kernel under one name
 

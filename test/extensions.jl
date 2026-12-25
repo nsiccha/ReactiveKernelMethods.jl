@@ -2262,10 +2262,11 @@ end
     end
 
     # The builds of this set down to the two leaf steps know every shape in the first pass over their equations,
-    # so no equation is asked again (`_LAYOUTS_ASKED_AGAIN`). The two chains below hold `dual_averaging`. Its
+    # so no equation is asked again (`_LAYOUTS_ASKED_AGAIN`). The three chains below hold `dual_averaging`. Its
     # functions return their numbers under names, and such a result has its shape in the second pass alone. So
     # each of these equations is asked once more there, and no other one. The fixed-metric chain holds also
-    # `welford`, whose equation for a sum of outer products has no shape in that pass and needs none.
+    # `welford`. Its equation for a sum of outer products has no shape in the first pass and would have one in the
+    # second. It is not asked there: its result has its shape from the field that it updates.
     asked = R._LAYOUTS_ASKED_AGAIN[]
     # A segment of three transitions. The observer starts again at every
     # transition, so it holds the leaves of the last one.
@@ -2346,18 +2347,37 @@ end
     # The warm-up, whose own chain listens at the same points before any
     # extension does, and the fixed-metric chain.
     unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
-    asked = R._LAYOUTS_ASKED_AGAIN[]
+    # The counter is read after each build, so that one ask too many in one chain and one too few in another do not
+    # pass together.
+    counts = Int[R._LAYOUTS_ASKED_AGAIN[]]
     warm = warmuphmc_method(; value_and_gradient=unit, observers=(leaf_count,),
         prototype=warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
             max_tree_depth=3, segment_evaluations=8, segment_length=8))
+    push!(counts, R._LAYOUTS_ASKED_AGAIN[])
     @test haskey(warm.method.graph.index, :visited)
+    # The warm-up that adapts the centring of two effects of one group, as test/claims_fixtures.jl builds it.
+    stick = hypot(0.5, 3.0)
+    log_scale(v) = (; constant=log(v), linear=NamedTuple[], unit=NamedTuple[], bounded=NamedTuple[], simplex=NamedTuple[])
+    cell(i, conditioning) = (; cell=i, block=1, effect=i, family=:ranef, term=i, level_index=1, conditioning,
+        location=(; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[]))
+    frame = centering_kernels((; blocks=[(; target=1.0, log_scales=[log_scale(2.0), log_scale(stick)],
+        correlation=(; free=Int[], cpc=[0.5 / stick]), mixing=Int[])], cells=[cell(1, Int[]), cell(2, [1])]))
+    framed = warmuphmc_method(; value_and_gradient=unit, observers=(leaf_count,), centering=frame,
+        prototype=warmuphmc_prototype(Float64, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+            segment_evaluations=8, segment_length=8, n_cells=2, control=[0.3, 0.8], centering=:adapt, indices=frame.indices))
+    push!(counts, R._LAYOUTS_ASKED_AGAIN[])
+    @test haskey(framed.method.graph.index, :visited)
     dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
         observers=(leaf_count,))
+    push!(counts, R._LAYOUTS_ASKED_AGAIN[])
     @test haskey(dense.method.graph.index, :visited)
     # The results of `dual_averaging`'s functions that a chain takes apart: each has the field `log_step_bar`.
     of_dual_averaging(chain) = count(q -> endswith(String(q.name), "_record_log_step_bar"), chain.method.graph.quantities)
-    @test of_dual_averaging(warm) > 0 && of_dual_averaging(dense) > 0
-    @test R._LAYOUTS_ASKED_AGAIN[] - asked == of_dual_averaging(warm) + of_dual_averaging(dense)
+    @testset "the second asks of $name" for (i, (name, chain)) in enumerate((("the warm-up", warm),
+            ("the warm-up that adapts its centring", framed), ("the fixed-metric chain", dense)))
+        @test of_dual_averaging(chain) > 0
+        @test counts[i + 1] - counts[i] == of_dual_averaging(chain)
+    end
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.
     text = try

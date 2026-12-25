@@ -1045,11 +1045,69 @@ end
         left, right = widened((; low=low, high=high), scale)
         scale = right - left
     end
+    # Under one name: each number is read by its name, and the update writes no field of the state but `scale`.
+    widen_under_a_name!() = begin
+        r = widened((; low=low, high=high), scale)
+        scale = r.high - r.low
+    end
+    # Each name on the left has a shape from a line above. The build asks nothing of the named result, and the names
+    # take the numbers by their place, as in Julia.
+    widen_started!() = begin
+        left = zero(scale)
+        right = zero(scale)
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
+    # The names on the left have their shape from lines below, which the build reads after it has asked for the
+    # shape of the named result: from `kept`, whose own shape the build has in its second pass alone. The last two
+    # lines read the names in arithmetic. A plain copy, `low = left`, gives `left` the shape of `low` in the first
+    # pass, and the by-place line is then never asked, as in `widen_started!`.
+    widen_shaped_below!() = begin
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+        kept = widened((; low=low, high=high), scale)
+        left = kept.low
+        right = kept.high
+        low = left + 0
+        high = right + 0
+    end
+    # `left` has a shape and `right` has none.
+    widen_one_started!() = begin
+        left = zero(scale)
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
+    # A `_` on the left has no name in the text.
+    widen_dropped!() = begin
+        left, _ = widened((; low=low, high=high), scale)
+        scale = 2 * left
+    end
+    # Two lines take a named result by place. The names of the first have no shape from any line. Those of the
+    # second have theirs from lines below, as in `widen_shaped_below!`.
+    widen_twice!() = begin
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+        lower, upper = widened((; low=low, high=high), scale)
+        kept = widened((; low=low, high=high), scale)
+        lower = kept.low
+        upper = kept.high
+        scale = upper - lower
+    end
     given_gap!() = begin
         scale = given((; low=low, high=high), scale)
     end
     given_moved!() = begin
         scale = given((; low=low - 1, high=2high), scale)
+    end
+end
+# A result with an integer and a real number, taken by name in another order than the function has: each name has
+# the shape of its own number, where its place would give `mean` that of the integer.
+@traceable tallied(ends, k) = (; count=k + 2, mean=(ends.low + ends.high) / 2)
+@kernel record_mixed(low, high, scale, steps) = begin
+    tally!() = begin
+        (; mean, count) = tallied((; low, high), steps)
+        scale = 2 * mean
+        steps = count + 1
     end
 end
 # The same in an equation of a state.
@@ -1066,6 +1124,41 @@ end
     width = gap_of((low=low, high=high), scale)
     take!() = begin
         scale = width
+    end
+end
+# The fields are named like no quantity of the state, so the value tells how the text is read: up to 0.1.95 `low` and
+# `high` were names that it assigns.
+@kernel record_other_names(a, b, s) = begin
+    width = gap_of((low=a, high=b), s)
+    gap!() = begin
+        s = gap_of((low=a, high=b), s)
+    end
+    take!() = begin
+        s = width
+    end
+end
+# The forms that the refusal of `a, = ...` names and that no other text of the tests has: a `_` beside the results of
+# a method and beside a tuple that a Julia function returns, an array that is a part of the results under a name of
+# its own, and an array that a line computes under a name.
+@kernel entry_forms(k, half, scale, v, lead) = begin
+    both_of() = begin
+        twice = 2 * scale
+        moved = v .+ scale
+        return twice, moved
+    end
+    of_a_call!() = begin
+        scale, _ = both_of()
+    end
+    of_a_tuple!() = begin
+        half, _ = divrem(k, 2)
+    end
+    of_a_part!() = begin
+        scale, r = both_of()
+        lead = r[1]
+    end
+    of_an_array!() = begin
+        r = v .+ scale
+        lead = r[1]
     end
 end
 
@@ -2642,7 +2735,6 @@ end
         y = slope
     end
 end
-
 # ---- refused where the method is built ------------------------------------
 # The cell of a comprehension.
 @kernel cells(X, w) = begin
@@ -5544,6 +5636,111 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     x = again() + twice
                 end
             end)),
+        # In Julia `a, = f(x)` gives `a` the first entry. By the source of 0.1.96 an update gave `a` all of what `f`
+        # returns, and so did an equation whose right side is no call.
+        # The words name a form for each kind of right side, and a test builds each.
+        # - A call with several results, a name for each: `by_position!`, and the equations
+        #   `half, rest = divrem(k, 2)` of test/extensions.jl. With a `_`: `dropped`, `of_a_call!`, `of_a_tuple!`.
+        # - A tuple under a name, its entry: `form_reads_either!` of test/resolved_procedure.jl. An array under a
+        #   name: `banked`, `of_a_part!`. An array that a line computes, under a name: `of_an_array!`.
+        # - Values under names: `widen_under_a_name!`.
+        # Several names do not take a tuple under a name apart (`a, b = r`), so the words do not name that.
+        "one name and a comma on the left, in a method" => ("`value, = ...` is not built. In Julia it gives `value` the " *
+            "first entry of what stands on the right. What to write depends on the right side. A call with several " *
+            "results: a name for each other one, as in `value, b = ...`, and in an update a `_` drops one, " *
+            "`value, _ = ...`. A tuple or an array under a name: read the entry, as in `value = r[1]`. An array that " *
+            "the right side computes: keep it under a name first, as in `r = ...` and `value = r[1]`. Values under " *
+            "names: keep them under a name and read the first by its name, as in `r = ...` and `value = r.low`. One " *
+            "number: `value = ...` without the comma",
+            :(@kernel first_in_a_method(x, rate, y) = begin
+                go!() = begin
+                    value, = curve(x, rate)
+                    y = value
+                end
+            end)),
+        "one name in parentheses with a comma" => ("`value, = ...` is not built. In Julia it gives `value` the first entry",
+            :(@kernel first_in_parentheses(x, rate, y) = begin
+                go!() = begin
+                    (value,) = curve(x, rate)
+                    y = value
+                end
+            end)),
+        "one name and a comma on the left, in a free update" => ("`q, = ...` is not built. In Julia it gives `q` the first entry",
+            :(@kernel first_in_an_update!(t) = begin
+                q, = divrem(t.k, 2)
+                t.k = q
+            end)),
+        "one name and a comma on the left of an equation" => ("`low, = ...` is not built. In Julia it gives `low` the first entry",
+            :(@kernel first_of_a_name(x, both) = begin
+                low, = both
+                raise!() = begin
+                    x = x + low
+                end
+            end)),
+        "one name and a comma on the left of an equation with a call" => ("`value, = ...` is not built. In Julia it gives " *
+            "`value` the first entry",
+            :(@kernel first_of_a_call(x, rate, y) = begin
+                value, = curve(x, rate)
+                take!() = begin
+                    y = value
+                end
+            end)),
+        # One name with a comma as a part of a larger left side: in Julia `slope` is the first entry of the second
+        # value. Beside a call of a method the lowering handed such a part its result whole, without the question.
+        # The words name a form for a part that is an array (`of_a_part!` builds it) and for one number. A part that
+        # holds several values is not taken apart by the build, and the words name the form with a name for each
+        # value, which `by_position!` builds for two and the sampler of src/mclmc.jl for three.
+        "one name with a comma inside a larger left side, beside a call of a method" => ("`(slope,)` on the left of " *
+            "`value, (slope,) = ...` is not built. In Julia it gives `slope` the first entry of its part of the right " *
+            "side. Where that part is an array, give it a name of its own, `r` in the place of `(slope,)`, and read " *
+            "the entry in a line of its own, `slope = r[1]`. Where it is one number, write `slope` in the place of " *
+            "`(slope,)`. Where it holds several values, the build does not take it apart: let the right side return " *
+            "its values side by side, and give each a name on the left",
+            :(@kernel first_of_a_part(x, rate, y) = begin
+                both() = begin
+                    twice = 2x
+                    moved = rate .+ x
+                    return twice, moved
+                end
+                go!() = begin
+                    value, (slope,) = both()
+                    y = value + slope
+                end
+            end)),
+        "one name with a comma inside a larger left side, beside a call of a function" => ("`(slope,)` on the left of " *
+            "`value, (slope,) = ...` is not built",
+            :(@kernel first_of_a_part_of_a_function(x, rate, y) = begin
+                go!() = begin
+                    value, (slope,) = curve(x, rate)
+                    y = value + slope
+                end
+            end)),
+        "one name with a comma inside a larger left side, in a free update" => ("`(q,)` on the left of `_, (q,) = ...` is " *
+            "not built",
+            :(@kernel first_of_a_part_in_an_update!(t) = begin
+                _, (q,) = halves!(t)
+                t.k = q
+            end)),
+        "one name with a comma inside a larger left side of an equation" => ("`(high,)` on the left of " *
+            "`low, (high,) = ...` is not built",
+            :(@kernel first_of_a_part_of_a_name(x, both) = begin
+                low, (high,) = both
+                raise!() = begin
+                    x = x + low + high
+                end
+            end)),
+        # A name in the place of `(c,)` would leave `(b, r)`, a part with several values: the words name the form
+        # with a name for each value alone.
+        "one name with a comma two levels down" => ("`(c,)` on the left of `a, (b, (c,)) = ...` is not built. In Julia " *
+            "it gives `c` the first entry of its part of the right side. It stands inside another part of the left " *
+            "side, and the build does not take a part with several values apart: let the right side return its " *
+            "values side by side, and give each a name on the left",
+            :(@kernel first_two_levels_down(x, rate, y) = begin
+                go!() = begin
+                    a, (b, (c,)) = curve(x, rate)
+                    y = a
+                end
+            end)),
     )
         @test_throws text macroexpand(S, definition)
     end
@@ -5753,6 +5950,30 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "output `moved` is a name that the method `doubled` assigns and does not return. A method without `!` owns " *
             "the names that it assigns, and a transition that is such a method gives what it returns: add `moved` to its " *
             "`return`, or name the method `doubled!` if it is to change the state's `moved`" owned(S.own_names, :doubled, own, (:moved,))
+    end
+    # What the refusal takes for the form. One entry of a tuple that the text writes is that entry, and `(; a) = r`
+    # is the field `a`.
+    @testset "one name and a comma on the left" begin
+        first_entry(text) = ReactiveKernelMethods._takes_first_entry(Meta.parse(text).args...)
+        @testset "`$text`" for text in ("a, = f(x)", "(a,) = f(x)", "a, = b", "a, = (b, c)", "a, = (; b)", "a, = (b=1,)",
+                "a[1], = f(x)", "s.a, = f(x)")
+            @test first_entry(text)
+        end
+        @testset "`$text` is none" for text in ("a = f(x)", "a, b = f(x)", "a, _ = f(x)", "(; a) = r", "(a,) = (b,)",
+                "a, = (b + 1,)")
+            @test !first_entry(text)
+        end
+        # The same form as a part of a larger left side, and the part that the refusal names.
+        part(text) = ReactiveKernelMethods._first_entry_part(first(Meta.parse(text).args))
+        @testset "`$text` has the part `$found`" for (text, found) in (("a, (b,) = f(x)", "(b,)"),
+                ("(a, (b,)) = f(x)", "(b,)"), ("(a,), b = f(x)", "(a,)"), ("a, (b, (c,)) = f(x)", "(c,)"),
+                ("a, (s.b,) = f(x)", "(s.b,)"))
+            @test string(part(text)) == found
+        end
+        @testset "`$text` has none" for text in ("a, b = f(x)", "a, (b, c) = f(x)", "a, (; b) = f(x)", "(; a) = r",
+                "a, = f(x)", "a = f(x)")
+            @test isnothing(part(text))
+        end
     end
     @testset "refused where the method is built" begin
         # The cell of a comprehension.
@@ -6072,15 +6293,47 @@ end
 @testset "a named tuple written in the argument of a call" begin
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
+    asked_again = Dict{Symbol,Int}()
     @testset "$name" for (name, expected, kw) in ((:gap!, (; scale=5.0), (;)), (:gap_short!, (; scale=5.0), (;)),
             (:gap_plain!, (; scale=5.0), (;)), (:widen!, (; low=-1.0, high=5.5), (;)), (:widen_other_order!, (; low=-1.0, high=5.5), (;)),
+            # The numbers of `widened` are -1.0 and 5.5. Under one name, each is read by its name. By place, where the
+            # names on the left have a shape from elsewhere, `left` is the first and `right` the second, as in Julia.
+            (:widen_under_a_name!, (; scale=6.5), (;)), (:widen_started!, (; scale=6.5), (;)),
+            (:widen_shaped_below!, (; scale=6.5, low=-5.5, high=10.0), (;)),
             (:given_gap!, (; scale=5.0), (; bindings)), (:given_moved!, (; scale=14.0), (; bindings)))
+        before = ReactiveKernelMethods._LAYOUTS_ASKED_AGAIN[]
         s = build(name, keys(expected); kw...)
+        asked_again[name] = ReactiveKernelMethods._LAYOUTS_ASKED_AGAIN[] - before
         @test values(run!(s)) == values(expected)
         @test values(transition!(prepare_julia(s))) == values(expected)
     end
-    @test_throws "returns its numbers under the names low, high; take them by name, as in `(; low, high) = f(x)`" build(
-        :widen_by_place!, (:scale,))
+    # Which way each of the two by-place builds takes, by the equations that it asks a second time for the shape of
+    # their result. `widen_started!` asks none: both names have their shape in the first pass, so nothing is asked
+    # of the named result. `widen_shaped_below!` asks two: the by-place line, whose answer under names is kept aside
+    # and passed by, and the line of `kept`, which then gives the names their shape.
+    @test asked_again[:widen_started!] == 0
+    @test asked_again[:widen_shaped_below!] == 2
+    # By place, a name on the left without a shape stops the build. The stop names those that have none, as the text
+    # has them, and the way out that writes no field of the state.
+    way_out = "has its values under the names low, high, and names on the left with a comma between them take values by " *
+        "their place. Keep the values under one name and read each by its name, as in `r = f(x)` and `r.low`. " *
+        "`(; low, high) = f(x)` takes them by name too, and where the state has a field of one of these names, it " *
+        "writes that field"
+    # Each by-place line of an update is asked: in `widen_twice!` the stop is of the first line, whose names have no
+    # shape, though the names of the last one have theirs. By the source of `b749824` only the last such line was
+    # held to it, and this text met the refusal of a name without a shape, which names no way out.
+    @testset "$name" for (name, lacking) in ((:widen_by_place!, "left, right"), (:widen_one_started!, "right"),
+            (:widen_dropped!, "left, _"), (:widen_twice!, "left, right"))
+        @test_throws "cannot infer sampler layout for $lacking: the right side of `" build(name, (:scale,))
+        @test_throws way_out build(name, (:scale,))
+    end
+    # A result with an integer and a real number, by name in another order: 2 * 2.25 and 3 + 1.
+    mixed = compile_state_transition(UpdateSyntax.record_mixed, :tally!, (; low=1.0, high=3.5, scale=2.0, steps=1);
+        outputs=(:scale, :steps))
+    for out in (run!(mixed), transition!(prepare_julia(mixed)))
+        @test values(out) == (4.5, 4)
+        @test out.scale isa AbstractFloat && out.steps isa Integer
+    end
     # The build knows the shape of numbers that a function returns under names, and not of one number that it
     # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
     equation(name, state=UpdateSyntax.record_equation; kw...) =
@@ -6090,8 +6343,45 @@ end
             (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
+    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation. The equation
+    # of `width` is set up for `gap!` too, which has no line with `width`: there an example gives it its shape, as
+    # for `take_more!`. In `take!` the copy `s = width` does.
+    @testset "fields named like no quantity: $name" for (name, hints) in ((:gap!, (; width=0.0)), (:take!, (;)))
+        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,), hints)
+        @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
+    end
+    # The forms that the refusal of `a, = ...` names (`entry_forms`): 2 * 2.0 beside a dropped result, the quotient
+    # of 7 by 2 beside a dropped remainder, and the first entry of `v .+ 2.0` under a name of its own, as a part of
+    # the results of a method and as what a line computes.
+    @testset "the forms in place of one name with a comma: $name" for (name, expected) in (
+            (:of_a_call!, (; scale=4.0)), (:of_a_tuple!, (; half=3)), (:of_a_part!, (; scale=4.0, lead=3.0)),
+            (:of_an_array!, (; lead=3.0)))
+        s = compile_state_transition(UpdateSyntax.entry_forms, name, (; k=7, half=0, scale=2.0, v=[1.0, 2.0], lead=0.0);
+            outputs=keys(expected))
+        @test values(run!(s)) == values(expected)
+        @test values(transition!(prepare_julia(s))) == values(expected)
+    end
+    @test isempty(intersect(UpdateSyntax.record_other_names.fields, (:low, :high)))
     # What is no equation of a state.
     refused(text, definition) = @test_throws text macroexpand(UpdateSyntax, definition)
+    # The refusal shows the statement as its author wrote it, with the `;` or without.
+    for (ends, written) in (:((; low, high)) => "`ends = (; low, high)`: a state cannot declare",
+            :((low=low, high=high)) => "`ends = (low = low, high = high)`: a state cannot declare")
+        refused(written, :(@kernel holder(low, high) = begin
+                ends = $ends
+                go!() = begin
+                    low = ends.high
+                end
+            end))
+    end
+    # The default of a state's input has words of its own.
+    refused("`ends = (low = 1.0, high = 2.0)` in the signature of a state: the default of an input cannot be a named " *
+        "tuple. Leave the default out and give `ends` its value where the method is built, or declare the fields as " *
+        "inputs with defaults of their own", :(@kernel holder(x; ends=(low=1.0, high=2.0)) = begin
+            go!() = begin
+                x = ends.high
+            end
+        end))
     for ends in (:((; low, high)), :((low=low, high=high)))
         refused(": a state cannot declare a named tuple as an equation; declare its fields, and write the named tuple where it " *
             "is used, as in `f((; a, b))`", :(@kernel holder(low, high) = begin
@@ -6139,6 +6429,27 @@ end
     # The arguments of an anonymous function with defaults have the same form, and stay arguments.
     plain = Base.remove_linenums!
     @test plain(ReactiveKernelMethods._kr_semicolons(:((a=1, b=2) -> (c=a, d=b)))) == plain(:((a=1, b=2) -> (; c=a, d=b)))
+    # What the rewrite changed is kept for the words of a refusal: every part that holds a rewritten named tuple,
+    # with the same part as it was written. A part that it left alone has no entry.
+    given = :(begin
+        y = f((low=a, high=b), s)
+        z = g((; low=a, high=b))
+        w = (h((r=1,)), 2)
+    end)
+    def = ReactiveKernelMethods._kr_semicolons(given)
+    table = ReactiveKernelMethods._kr_written!(Dict{Any,Any}(), given, def)
+    @test table[:(y = f((; low=a, high=b), s))] == :(y = f((low=a, high=b), s))
+    @test table[:(f((; low=a, high=b), s))] == :(f((low=a, high=b), s))
+    @test table[:((; low=a, high=b))] == :((low=a, high=b))
+    @test table[:(w = (h((; r=1)), 2))] == :(w = (h((r=1,)), 2))
+    @test !haskey(table, :(z = g((; low=a, high=b)))) && length(table) == 8
+    # The text of a call that comes from ReactiveKernels' record of a kernel passes the rewrite before its names are
+    # looked up. A field named like an argument of the kernel, like a value that the kernel captured or like a name of
+    # the module stays the name of a field, as with the `;`.
+    recorded(text) = ReactiveKernelMethods._field_call_text(text, (:low, :s), Dict{Symbol,Any}(:high => 2.0), UpdateSyntax)
+    with, without = recorded(:(told((; low=low, high=s, gap_of=1.0), s))), recorded(:(told((low=low, high=s, gap_of=1.0), s)))
+    @test with == without
+    @test [field.args[1] for field in without.args[2].args[1].args] == [:low, :high, :gap_of]
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin

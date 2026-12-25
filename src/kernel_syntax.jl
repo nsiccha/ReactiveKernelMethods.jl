@@ -762,12 +762,69 @@ _is_statement_call(s, x) = first(x.args) isa Symbol &&
     (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
         (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
+# `a, = value`, or `(a,) = value`: in Julia `a` is the first entry of the value. One name beside one value is taken as
+# a plain assignment here (`_kr_names_assignment`, `_src_math`), which would give `a` the value whole. An equation of
+# a state with a call on the right takes each name's entry by its index, and gives the call's result the layout of
+# the names on the left alone (`_kr_assign`), so one name beside a call with two results is not known to build. The
+# form is refused where the definition is read, in an update and in an equation. `(a,) = (x,)` is the one entry of a
+# tuple that the text writes, and `(; a) = r` is a field by its name: both mean what they mean in Julia.
+_takes_first_entry(lhs, rhs) = Meta.isexpr(lhs, :tuple, 1) && !Meta.isexpr(only(lhs.args), :parameters) &&
+    !(Meta.isexpr(rhs, :tuple, 1) && !Meta.isexpr(only(rhs.args), (:parameters, :(=), :kw)))
+# The same form as a part of a larger left side, as `(b,)` in `a, (b,) = value`, at any depth: in Julia `b` is the
+# first entry of that part's value. The build takes the names of a left side one after the other (`_source_names!`),
+# and the lowering of a call of an update hands a part that is no plain name its result whole (`_lower_assignment!`),
+# so `b` would take all of it. `(; b)` as a part is a field by its name and is none.
+function _first_entry_part(lhs)
+    Meta.isexpr(lhs, :tuple) || return nothing
+    for part in lhs.args
+        Meta.isexpr(part, :tuple) || continue
+        Meta.isexpr(part, :tuple, 1) && !Meta.isexpr(only(part.args), :parameters) && return part
+        found = _first_entry_part(part)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# What to write in its place depends on what stands on the right, which only the build knows. The words name, for
+# each kind of right side, a form that the tests build, and none that stops for one of them: `a, _ = ...` stops for
+# an array and for values under names whose target has no shape, `a = r[1]` has no shape for one number, one name
+# does not take the several results of an update, and several names do not take a tuple under a name apart
+# (`a, b = r`, see below).
+function _refuse_first_entry(lhs)
+    name = only(lhs.args)
+    throw(ArgumentError("`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the " *
+        "right. What to write depends on the right side. A call with several results: a name for each other one, as " *
+        "in `$name, b = ...`, and in an update a `_` drops one, `$name, _ = ...`. A tuple or an array under a name: " *
+        "read the entry, as in `$name = r[1]`. An array that the right side computes: keep it under a name first, as " *
+        "in `r = ...` and `$name = r[1]`. Values under names: keep them under a name and read the first by its name, " *
+        "as in `r = ...` and `$name = r.low`. One number: `$name = ...` without the comma"))
+end
+# `part` is `(b,)` in the left side `lhs`, as the text has it. The words name a form for a part that is an array and
+# for one that is one number. A part that holds several values is not taken apart by the build: what a function of
+# Julia returns together has a shape only where each of its parts is a number (`_joint_example`), and a tuple under a
+# name that several names take apart, `b, c = r`, stops in the first reading of a free update (`_source_copy` with
+# types alone) and is built by no test elsewhere. For such a part the words name the form with a name for each value.
+# A part that stands inside another part, as `(c,)` in `a, (b, (c,)) = ...`, is inside a part with several values,
+# and a name in its place would leave that one: the words name the same form alone.
+function _refuse_first_entry(part, lhs)
+    name = only(part.args)
+    said = "`$part` on the left of `$(join(lhs.args, ", ")) = ...` is not built. In Julia it gives `$name` the first " *
+        "entry of its part of the right side. "
+    side_by_side = "let the right side return its values side by side, and give each a name on the left"
+    any(p -> p === part, lhs.args) || throw(ArgumentError(said * "It stands inside another part of the left side, " *
+        "and the build does not take a part with several values apart: $side_by_side"))
+    throw(ArgumentError(said * "Where that part is an array, give it a name of its own, `r` in the place of `$part`, " *
+        "and read the entry in a line of its own, `$name = r[1]`. Where it is one number, write `$name` in the place " *
+        "of `$part`. Where it holds several values, the build does not take it apart: $side_by_side"))
+end
+
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
         _lower_assignment!(s, out, rhs)
         rhs = first(rhs.args)
     end
+    part = _first_entry_part(lhs)
+    isnothing(part) || _refuse_first_entry(part, lhs)
     # `a, _ = f(x)` drops that result: each `_` is a name of its own that
     # nothing reads. A line that keeps no result computes nothing of the method.
     if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, lhs.args))
@@ -775,6 +832,7 @@ function _lower_assignment!(s, out, x)
     elseif Meta.isexpr(lhs, :tuple) && any(t -> t === :_, lhs.args)
         lhs = Expr(:tuple, (t === :_ ? _fresh!(s, :dropped) : t for t in lhs.args)...)
     end
+    _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args
