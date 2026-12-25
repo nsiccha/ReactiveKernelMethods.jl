@@ -484,23 +484,39 @@ end
                 @test !isnothing(fit)
                 isnothing(fit) && return
                 draws = fit_draws(fit)
-                # That the cells adapted is held chain by chain. The export starts every control at 0.
-                # In the first run (a hosted runner, 25 December 2026) each of the four chains ended
-                # its warm-up with both controls at 1.0, after one centring update. Held is less than
-                # that: each chain has a control away from its start. Where the controls end is
-                # printed and not held.
+                # That the cells adapted is held chain by chain. The export starts every control at 0,
+                # and each chain must end its warm-up with both controls away from 0. In the first run
+                # (a hosted runner, 25 December 2026) each of the four chains ended with both controls
+                # at 1.0, after one centring update. Where the controls end is printed and not held.
+                #
+                # Why a right chain moves both cells, counted from the model in plain arithmetic,
+                # without the package. A candidate's loss is the correlation of position and gradient
+                # in its frame. Under the model's posterior the candidate 0 has a loss of -0.16 and
+                # the candidate 1.0 one of -0.97, for either cell: the worst and the best of the
+                # eleven. (The two numbers keep the log of the scale between its 1e-4 and 1 - 1e-4
+                # quantiles.) A selection over 30 independent draws of the posterior picked 0 for a
+                # cell in none of 666,000 trials, and one over 20 draws in one of 1,000,000. The
+                # count takes each cell as centred on the intercept, as BayesianRegressionModels
+                # describes the cell of a group's intercept. For cells centred on zero the best
+                # candidate is 0.6, and a selection over 100 draws keeps 0 for a cell in 4 % of the
+                # trials: this assertion would then fail right fits. Not counted: a window's leaves
+                # are not independent draws, and its first ones come from the start. No run has
+                # shown more than the one seed.
                 @test !isempty(fit["outcomes"]) && all(o -> length(get(o, "control", [])) == cells, fit["outcomes"])
                 println("controls after the warm-up, chain by chain (every cell starts at 0): ",
                     [get(o, "control", nothing) for o in fit["outcomes"]], "; centring updates: ",
                     [get(o, "centering_updates", nothing) for o in fit["outcomes"]])
                 for (chain, outcome) in enumerate(fit["outcomes"])
                     control = get(outcome, "control", [])
-                    # A chain whose controls all ended at 0 is shown with its number. The script's
+                    # A chain that ended with a control at 0 is shown with its number. The script's
                     # line for that chain has its centring updates, those it rejected and its
-                    # restarts. Rejections and no update: every move it asked for was refused. No
-                    # update and no rejection: no selection asked for a move. Two updates or more:
-                    # it left 0 and came back.
-                    @test (chain, control, any(!iszero, control)) == (chain, control, true)
+                    # restarts. Both controls at 0, with rejections and no update: every move it
+                    # asked for was refused. With no update and no rejection: no selection asked
+                    # for a move. With two updates or more: it left 0 and came back. One control at
+                    # 0 and the other away from it: a move sets both controls at once, so the last
+                    # move the chain took was to a selection that picked 0 for that cell. A chain
+                    # without controls fails here too, with its number.
+                    @test (chain, control, !isempty(control) && all(!iszero, control)) == (chain, control, true)
                 end
                 hold_draws("warmuphmc, adaptive centring", fit,
                     [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],

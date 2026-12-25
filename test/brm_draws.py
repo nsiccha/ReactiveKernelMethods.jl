@@ -81,7 +81,9 @@ attempt = ledger["attempts"][job.fit_id]
 # chain's controls ended at their start, the counts say why. Rejections and
 # no update: every move it asked for was refused. No update and no
 # rejection: no selection asked for a move. Two updates or more: it left the
-# start and came back.
+# start and came back. Where one control ended at its start and another did
+# not: a move sets every control at once, so the last move the chain took was
+# to a selection that picked the start for that cell.
 REPORTED = ("chain", "status", "phase", "retained_draws", "step_size", "sampling_divergences", "control",
             "centering_updates", "centering_rejections", "centering_restarts")
 outcomes = []

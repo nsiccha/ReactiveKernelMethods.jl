@@ -71,9 +71,14 @@
 #   slowly: the log shows more rounds, and perhaps a smaller ESS, and the
 #   case fails only below the floor.
 # - That the cells of the second case adapted is held chain by chain: each
-#   has a control away from its start. Where the controls end is not held:
-#   each chain's controls after the warm-up and its count of centring
-#   updates are printed.
+#   chain ends with both controls away from their start, 0. A count from the
+#   model says that a right chain does: under the posterior the candidate 0
+#   is the worst of the eleven for either cell, and a selection over 30
+#   independent draws of the posterior picked it for a cell in none of
+#   666,000 trials. test/brm_export.jl has the numbers and what the count
+#   does not cover. Where the controls end is not held: each chain's
+#   controls after the warm-up and its count of centring updates are
+#   printed.
 # - Chains that are copies of one another would pass most of the time, since
 #   the ESS counts them as separate chains. `hold_draws` holds that no two
 #   chains have the same draws.
