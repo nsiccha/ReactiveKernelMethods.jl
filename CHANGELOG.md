@@ -1528,10 +1528,13 @@ this file. An entry that breaks something a dependant relies on says
   - Several numbers that a function of Julia returns together, as in
     `half, rest = divrem(k, 2)`. The function has to be pure: `divrem`,
     `minmax` and `sincos` are.
-  - A kernel of the module with one result, as in `y = mine(x)`. Its
-    arguments are names, as before: `mine(2 .* x)` is refused where the text
-    is defined. So a layer can hand `next` a value that takes several steps
-    to compute, as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`.
+  - A kernel of the module with one result, as in `y = mine(x)`. An
+    argument of the call may be an expression, as in `y = mine(2 .* x)`,
+    and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`.
+    So a layer can hand `next` a value that takes several steps to compute,
+    as in `nuts.turns(u, v, rho) = next(u, v, mine(rho))`. An argument
+    given by keyword, and one that is splatted, is refused where the text
+    is defined.
 - **New: `outputs=` on `nuts_inputs`, `nuts_segment_inputs` and
   `nuts_advance_inputs`.** The three lists were for the method's own
   outputs, and no public function gave the entry for a resolve that also
