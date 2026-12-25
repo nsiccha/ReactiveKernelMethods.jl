@@ -161,9 +161,11 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 
 # ---- Expressions ---------------------------------------------------------
 
-function _save!(s, out, x, stem=:value)
+# `text` is the expression that a refusal shows for the value (`_made_text`): `x` where the author wrote it, the
+# author's whole expression where `x` is a part of it, and `_NO_TEXT` where this pass wrote `x`.
+function _save!(s, out, x, stem=:value; text=x)
     name = _fresh!(s, stem)
-    s.texts[name] = x
+    text === _NO_TEXT || (s.texts[name] = text)
     _lower_choices!(s, out, name, x)
     name
 end
@@ -173,6 +175,10 @@ end
 # - There is no text where one of them has none, as the counter of a loop; where the expression holds a form of
 #   this pass or a draw, which the author did not write so; and where it prints on several lines, as a value
 #   with `if` does, which a sentence of a refusal cannot hold.
+# - The number of rounds of a loop has none: this pass computes it from the range, as `length(v)` for `x in v` and
+#   `max(n - 1, 0)` for `2:n`, and the author wrote neither.
+# - The name for `a && f!(z)` holds the value of the whole, so its text is the whole and not the left side that it
+#   is first given.
 struct _NoText end
 const _NO_TEXT = _NoText()
 function _made_text(s::_SyntaxScope, n::Symbol)
@@ -330,7 +336,7 @@ _reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_
 function _lift!(s, out, x)
     _holds_step(s, x) || return x
     if x.head in (:&&, :||)
-        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds)
+        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds; text=x)
         rest = Any[]
         push!(rest, Expr(:(=), name, _lift!(s, rest, x.args[2])))
         push!(out, Expr(:if, x.head === :&& ? name : Expr(:call, :!, name), _block(rest)))
@@ -1080,11 +1086,11 @@ function _lower_loop!(s, out, x, outer)
         # A part that the text calls `_` is not read, as in `for (_, x) in enumerate(v)`.
         filter!(b -> b.args[1] !== :_ && b.args[1] !== b.args[2], begins)
         if !leaves
-            n = _is_dotted_name(n) ? n : _save!(s, out, n, :count)
+            n = _is_dotted_name(n) ? n : _save!(s, out, n, :count; text=_NO_TEXT)
             push!(out, Expr(:for, Expr(:(=), target === :_ ? :_ : k, Expr(:call, :(:), 1, n)), body_block(begins)))
             return _FALLS
         end
-        n = _save!(s, out, n, :count)
+        n = _save!(s, out, n, :count; text=_NO_TEXT)
         push!(out, Expr(:(=), k, 0))
         condition = Expr(:call, :<, k, n)
         begins = Any[Expr(:(=), k, Expr(:call, :+, k, 1)), begins...]

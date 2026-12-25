@@ -1111,11 +1111,20 @@ end
         left, _ = widened((; low=low, high=high), scale)
         return 2 * left
     end
+    # The form that the stop of the two methods above names in this state: the values under one name, each read
+    # by its name. The state has a `low` and a `high`, which the method reads and does not assign.
+    spread_under_a_name() = begin
+        r = widened((; low=low, high=high), scale)
+        return r.high - r.low
+    end
     by_place!() = begin
         scale = spread()
     end
     dropped!() = begin
         scale = spread_dropped()
+    end
+    under_a_name!() = begin
+        scale = spread_under_a_name()
     end
 end
 # A result with an integer and a real number, taken by name in another order than the function has: each name has
@@ -6539,7 +6548,7 @@ end))
             (:go!, :moved), (:go_plainly!, :moved_plainly))
         @test_throws "the method `$method` writes `a`. A method without `!` assigns names of its own, one set for each " *
             "call, may draw from a stream, and returns values. It changes nothing else: it writes no field of the state, " *
-            "no part of one and no argument, also not through a routine that it calls. Name it `$method!` if it is to " *
+            "no part of one and no argument, also not through a routine that it calls. Name it `$(method)!` if it is to " *
             "change `a`, or return the new value and let its caller assign it" compile_state_transition(
             ENDS_IN_AN_UPDATE_STATE, update, (; a=1.0); outputs=(:a,))
     end
@@ -6835,6 +6844,14 @@ end
     @test made(:go!, [:s], "left, _ = widened(ends, scale)\nscale = 2 * left")[:dropped] === nothing
     @test made(:go!, [:s, :rng], "x = x .+ step!(randn(rng))", :step!)[:draw] === nothing
     @test made(:go!, [:s], "x = x .+ ordered(flag ? x : -x)", :ordered)[:argument] === nothing
+    # The number of rounds of a loop is an expression of the lowering's, which the author did not write: none for it.
+    # The bounds that the author wrote keep their text.
+    @test made(:go!, [:s], "for o in ordered\ntotal += o\nend")[:count] === nothing
+    @test made(:go!, [:s], "for i in 2:n\ntotal += i\nend")[:count] === nothing
+    stepped = made(:go!, [:s], "for i in (a + 1):2:n\ntotal += i\nend")
+    @test stepped[:count] === nothing && stepped[:low] == "a + 1"
+    # The name for `a && f!(z)` holds the value of the whole, and its text is the whole.
+    @test made(:go!, [:s], "kept = flag && check!(z)", :check!)[:holds] == "flag && check!(z)"
     # The four kinds of words. A name that the author wrote is shown as it is, also the name `dropped`: the lowering
     # then has another name for a `_`.
     names = (:dropped => nothing, :value => "a - k * b", :result => nothing, :dropped_2 => nothing)
@@ -6887,6 +6904,17 @@ end
     # The names of a called update are its own, and `(; low, high) = f(x)` writes no field of the state there. Where
     # a name on the left is the state's, the words say that it does, as before.
     @test endswith(by_place, "as in `r = f(x)` and `r.low`. `(; low, high) = f(x)` takes them by name too")
+    # Where a state of the build has one of these names, a method without `!` that assigns it is refused where the
+    # state is defined. The words then name the one form that is built there.
+    carries(inputs, fields) = R._KernelState(inputs, nothing, (;), (;), (), fields, :carries, (), ())
+    for state in (carries((:low, :scale), ()), carries((:scale,), (:high,)))
+        facts.states = (state,)
+        @test endswith(words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high),
+            [slot(:kept), slot(:dropped)])), "read each by its name, as in `r = f(x)` and `r.low`")
+    end
+    facts.states = (carries((:scale,), (:width,)),)
+    @test words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high), [slot(:kept), slot(:dropped)])) == by_place
+    facts.states = ()
     @test endswith(words(() -> R._refuse_by_place(ctx, rule(:left, slot(:dropped)), (:low, :high), [:left])), "`(; low, high) = f(x)` " *
         "takes them by name too, and where the state has a field of one of these names, it writes that field")
     # A name `dropped` that the author wrote is shown as `dropped`, beside a `_` of the same line, which the lowering
@@ -6904,6 +6932,10 @@ end
         "no shape for the result of `kept = widened(ends, scale)`. In the text of `gap`, an earlier line can start the " *
         "name from a value whose shape is known, as `kept = zero(x)` does. Where the function that builds the method " *
         "takes `hints`, an example of the value does it too: `hints=(; kept=value)`"
+    # Two calls of one update keep an argument each, and the words for both are the same: the stop says them once.
+    facts.said[Symbol("#gap_31_arg_k")] = R._said_argument(:gap, :k)
+    @test startswith(words(() -> R._refuse_absent(ctx, Any[], Int[], [slot(:arg_k), Symbol("#gap_31_arg_k"), slot(:kept)])),
+        "cannot infer sampler layout for the argument `k` of `gap`, kept: the build knows")
     # Where an input of the build has that name, an example under it is the input's, and the words give the first
     # way alone.
     with_input = (; build=facts, entries=Set([:kept]))
@@ -6974,9 +7006,8 @@ end
         @test_throws way_out build(name, (:scale,))
     end
     # The same line in a method without `!`, which the update calls. The names on the left are the method's own, and
-    # the stop shows them as the text has them, with the left side of the line and no name that the build made. Up
-    # to the source of `50847ce` it showed the build's names there, as `#spread_3_left`, and the line without its
-    # left side.
+    # the stop shows them as the text has them, with the left side of the line and no name that the build made, as
+    # `#spread_3_left` is.
     @testset "$name" for (name, lacking) in ((:by_place!, "left, right"), (:dropped!, "left, _"))
         stopped = try
             compile_state_transition(UpdateSyntax.record_calls_own, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,))
@@ -6985,12 +7016,17 @@ end
             err isa ArgumentError ? err.msg : rethrow()
         end
         @test startswith(stopped, "cannot infer sampler layout for $lacking: the right side of `$lacking = ")
-        # The names are the method's own, so `(; low, high) = f(x)` writes no field of the state, and the words do
-        # not say that it does.
-        @test endswith(stopped, "Keep the values under one name and read each by its name, as in `r = f(x)` and `r.low`. " *
-            "`(; low, high) = f(x)` takes them by name too")
+        # The state has `low` and `high`, and a method without `!` that assigns one of them is refused where the
+        # state is defined. So the words name the one form that is built here; `entry_forms_own` builds
+        # `(; low, high) = f(x)` in a state without these names.
+        @test endswith(stopped, "Keep the values under one name and read each by its name, as in `r = f(x)` and `r.low`")
         @test !occursin('#', stopped)
     end
+    # The form that the stop names there is built in the same state: the numbers of `widened` are -1.0 and 5.5.
+    under_a_name = compile_state_transition(UpdateSyntax.record_calls_own, :under_a_name!, (; low=1.0, high=3.5, scale=2.0);
+        outputs=(:scale,))
+    @test values(run!(under_a_name)) == (6.5,)
+    @test values(transition!(prepare_julia(under_a_name))) == (6.5,)
     # A result with an integer and a real number, by name in another order: 2 * 2.25 and 3 + 1.
     mixed = compile_state_transition(UpdateSyntax.record_mixed, :tally!, (; low=1.0, high=3.5, scale=2.0, steps=1);
         outputs=(:scale, :steps))

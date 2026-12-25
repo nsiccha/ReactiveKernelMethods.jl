@@ -810,10 +810,12 @@ end
     end
     @test !held(stored)
     @test held(later)
-    # The copy has the build's name without the start of its call in the two other texts too. What a refusal says of
-    # such a value, "the argument `a` of `read_later!`", is asked by no emitter.
-    @test occursin("arg_a", jax_source(later))
-    @test occursin("arg_a", program_text(later.program))
+    # The copy has a name of the build's in the two other texts too. What a refusal says of such a value, "the
+    # argument `a` of `read_later!`", is asked by no emitter.
+    for text in (jax_source(later), program_text(later.program))
+        @test occursin("arg_a", text)
+        @test !occursin("the argument", text)
+    end
     # The stream's counter at the call, not after the default's draw.
     noted = compile_state_transition(tally, note_counter!, (; n=0, rng=random_stream(0)); outputs=(:n, :coin, :rng))
     @test occursin("arg_before", string(julia_expr(prepare_julia(noted))))

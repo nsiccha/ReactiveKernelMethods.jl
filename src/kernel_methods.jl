@@ -601,7 +601,8 @@ _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 # - A result that the text drops has the name `dropped` from the lowering, and `_` in the text.
 # - Any other name is the lowering's, for a value that has no name in the text. It is said by its expression, and
 #   where that has no text of one line (`_made_text`), as a value that the routine computes.
-function _said_local(update::Symbol, made::Tuple, name::Symbol)
+# `made` has another type for each routine, and nothing here is worth compiling once for each.
+function _said_local(update::Symbol, @nospecialize(made::Tuple), name::Symbol)
     at = findfirst(m -> first(m) === name, made)
     isnothing(at) && return name
     occursin(r"^dropped(_[0-9]+)?$", String(name)) && return :_

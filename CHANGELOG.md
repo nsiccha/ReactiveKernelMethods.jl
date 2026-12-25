@@ -364,8 +364,10 @@ refusal of this version meets a text of PreWarmupHMC.
     prints it: "the value of `a - k * b` in `spread`". A long expression of
     one line is shown whole. Where no one expression of one line stands
     for it, as for a result that two `return`s give, for a draw, and for a
-    value with `if`: "a value that `spread` computes". These were shown by a
-    name that this package made, as `value`, `result` or `argument`.
+    value with `if`: "a value that `spread` computes". So is the number of
+    rounds of a loop, which this package computes from the range. These
+    were shown by a name that this package made, as `value`, `result` or
+    `argument`.
 - **The ten** are the two stops of a name without a shape (values taken by
   their place; no equation gives a shape), and the refusals of: an entry of
   a bank that is fixed when the method is built; a copy that the build
@@ -382,14 +384,17 @@ refusal of this version meets a text of PreWarmupHMC.
     under that name, `hints=(; half=value)`, which reaches the method's own
     value. Where an input has that name, an example under it is the
     input's, and the first way stands alone.
-  - For a value without a name in the text, no key of `hints` reaches it.
-    The words give the first way alone: a name for the value in that
-    method's text, which an earlier line starts.
+  - For a value without a name in the text, no key of `hints` that its
+    author could know reaches it. The words give the first way alone: a
+    name for the value in that method's text, which an earlier line starts.
   - For a quantity of the state, as before.
 - **Words: the stop of values taken by their place** no longer says that
   `(; low, high) = f(x)` writes a field of the state where the names on the
   left are a called method's own. It says so where one of them is the
-  state's.
+  state's. Where they are a called method's own and the state has a `low`
+  or a `high`, the stop names `r = f(x)` with `r.low` alone: a method
+  without `!` that assigns a name which the state carries is refused where
+  the state is defined.
 - **Shown as before:** a value that the build names from one of these, as a
   field of a record under a name of the method (`r_low`); and a name that
   this package made inside the right side of a line that a stop shows. Two
@@ -403,8 +408,10 @@ refusal of this version meets a text of PreWarmupHMC.
   for each of the four kinds and both stops; and by builds: `left, right =
   f(x)` and `left, _ = f(x)` in a method without `!`; the stop of a name
   without a shape for an own name, a kept argument, a value of an expression
-  and a result of two `return`s; and both ways out for an own name of a
-  method without `!`, the earlier line and the example in `hints`.
+  and a result of two `return`s; both ways out for an own name of a
+  method without `!`, the earlier line and the example in `hints`; and the
+  form that the stop of values taken by their place names in a method
+  without `!` of a state which has those names.
 
 ### A named tuple without a `;`, in two more places
 
