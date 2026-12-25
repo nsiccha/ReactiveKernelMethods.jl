@@ -2032,7 +2032,8 @@ _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,
 function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     if Meta.isexpr(rhs,:kr_record)
         entries = (_kr_call(:Pair,isnothing(k) ? nothing : QuoteNode(k),_kr_member(v,env)) for (k,v) in rhs.args)
-        return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...))
+        # The left side as the text has it, for the words of a refusal: a dotted target reaches the store as what it names.
+        return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...),string(lhs))
     end
     targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
     given = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]

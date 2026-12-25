@@ -20,8 +20,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1088 texts under `@kernel` in this repository, with
-1222 methods of states and 202 free updates. Outside the tests these are
+Julia's parser finds 1100 texts under `@kernel` in this repository, with
+1244 methods of states and 203 free updates. Outside the tests these are
 274 texts with 165 methods and 52 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes, and none under
@@ -213,6 +213,90 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
   reads a field of a name above the equation which gives that name a call,
   or in that equation, beside the five of the tests that ask for these
   words. A call there is a state, a phase point or any function.
+
+### A named tuple that a line makes for a field with a dot, or for a value of the state, has the fields of that value
+
+A state that holds another one can give the value which that state was given
+a named tuple with a dot, as in `m.a = (; mu=0.0)` below
+`m = shrinks_mean(stats)`. By reading its source, 0.1.96 gave such a line two
+meanings where `stats` has the fields `mu` and `n`. Where the build held
+`stats` as a record, it wrote `mu` and left `n` as it was, without a word.
+Where it held `stats` as one value, it refused the text in the words "cannot
+store a record in the field stats, which holds one value". How the build
+holds a value follows from the other methods of the state, and no text says
+it. This version gives the line one meaning in both forms.
+
+- **Breaking: a named tuple that is given with a dot has the fields of the
+  value there, and no others.** The same fields are written, as before.
+  Fewer fields, more fields and fields that overlap in part are refused
+  when the method is built: "`m.a = ...` in `fewer!` gives a named tuple
+  with the fields (:mu,) to `m.a`, which holds a named tuple with the fields
+  (:mu, :n). The value would be written in part: `n` would stay as it is.
+  Give `m.a` the fields that it has and no others, or assign the fields
+  that change, as in `m.a.field = value`". For a field more the words say
+  "`extra` would be left out". The same in a free update, and in an update
+  of another held state, that was handed the state and writes `p.a = ...`.
+  - What to change: give every field, as in
+    `m.a = (; mu=0.0, n=stats.n)`, or assign the field that changes, as in
+    `m.a.mu = 0.0`.
+- **Where the build knows no fields of the value, the words say so.** That
+  is a value which an equation of the holder makes, as in
+  `stats = moments_of(x)`, in a build that has no example of it. The build
+  cannot write the fields one by one there, also where they are the same:
+  "`m.a = ...` in `same!` gives a named tuple with the fields (:mu, :n) to
+  `m.a`. The build does not know that the value there is a named tuple with
+  these fields, so it cannot write them there. Say which fields `stats` has
+  with `hints`, as in `hints=(; stats=(; field=0.0))`". With `hints` the
+  same fields are written and other fields are refused in the words above.
+  By reading its source, 0.1.96 refused this text too, in the words "cannot
+  store a record in the field".
+- **Breaking: the same for a value of the state itself, assigned by its
+  name in an update of the state.** That is an input of the state, as `a`
+  in `a = (; mu=0.0)` of a state `shrinks_mean(a)` that is built by itself,
+  and a value that a held state has to itself, as the `a` of
+  `kept = shrinks_mean()`, which the holder reads as `kept.a`. Where the
+  name holds a named tuple with other fields, the text is refused in the
+  words of the first point, with `a` for `m.a`. By reading its source,
+  0.1.96 wrote the fields in common where it held the value as a record.
+  Where it held it as one value under the name of an input of the method,
+  it refused the text in the words "cannot assign a record to the input".
+  Where it held it as one value that is no input of the method, the name
+  came to stand for another named tuple in the state's update, and the
+  holder read the old one.
+- **Breaking: a named tuple inside the one that is given has the fields of
+  the one inside the value there.** With `box.inner` of the fields `x` and
+  `y`, the line `box = (; inner=(; x=0.0), n=box.n)` is refused, and the
+  words name the place: "gives a named tuple with the fields (:x,) to
+  `box.inner`, which holds a named tuple with the fields (:x, :y)". This
+  is asked of the two kinds of line above, and of the names that the first
+  section of this version speaks of: an argument that was told a named
+  tuple, and an input that the state was given. By reading its source,
+  0.1.96 copied the fields in common there.
+- What stays as it was.
+  - A name of the update's own takes any named tuple.
+  - A name of the state that holds no named tuple yet, or one of which the
+    build knows no fields, comes to stand for the new one.
+  - A line whose right side is a name, as in `m.a = other`, is not asked
+    here. It is a copy between two named tuples: with other fields it
+    writes the fields in common in the one form and is refused in the
+    words "cannot store a record in the field" in the other, as in 0.1.96.
+  - A named tuple with the same fields in which a field is fixed when the
+    method is built, as the `4` in `m.a = (; mu=0.0, n=4)`, is answered as
+    in 0.1.96.
+- Julia's parser finds 91 assignments to a dotted target in the texts under
+  `@kernel` outside the tests, and none of them has a named tuple written
+  in the line on its right side. The one text there that assigns such a
+  named tuple to an input of its state is `_field_sweep` of the SVI source,
+  as the first section says. It gives all the fields of its section, and
+  the `plan` inside is the one that the update is handed: its test makes
+  the example of the section from that plan, so the two have the same
+  fields. A caller whose example of the section has a `plan` with other
+  fields than the plan that it hands over is refused from this version on.
+  No state outside the tests gives one name two named tuples with different
+  fields. In the tests, the eleven dotted lines of this section's tests are
+  the only ones with a named tuple on the right. By reading, no text that
+  the tests build gives a name which holds a named tuple one with other
+  fields.
 
 ## 0.1.96
 
