@@ -159,12 +159,17 @@ this file. An entry that breaks something a dependant relies on says
   take. It takes 'data', 'value_and_gradient'`. For a module that calls
   nothing from outside it ends in `It takes nothing: what it calls is inside
   it`. `bind` asks before it builds anything.
+- **New: `module.BINDINGS`,** a tuple of strings beside `TARGET_BINDING` and
+  `DATA`: the names that the module's `bind` takes, sorted, and `()` for a
+  module that calls nothing from outside. A caller that was refused for a
+  name can ask the module which names it takes.
 - **The names that a module takes** are those of the black boxes that its
   text calls, also of one that brings a JAX function of its own, which `bind`
   replaces, and `data` where the method has data. A black box that the method
   declares and that no program of the module calls is not among them.
 - **What to change:** bind the names that the module calls. A caller that
-  hands one set of functions to several modules gives each module its own.
+  hands one set of functions to several modules gives each module its own,
+  as in `module.bind(**{name: functions[name] for name in module.BINDINGS})`.
   `rkm_bundle` and `bind_nuts` bind a target under the name that the module
   says (`TARGET_BINDING`), as before.
 - A module that an earlier version wrote keeps its `bind` until it is

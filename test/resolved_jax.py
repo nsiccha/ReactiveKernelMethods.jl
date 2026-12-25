@@ -266,7 +266,7 @@ if __name__ == "__main__":
     actual = jax.jit(collision.transition)(*(jnp.int32(i) for i in range(7)), jnp.float64(1))
     assert_tree(actual, (*map(jnp.int32, (0, 1, 3, 3, 5, 4, 6)), jnp.float64(-jnp.inf)))
     empty = importlib.import_module("empty_program")
-    assert empty.INPUTS == empty.OUTPUTS == jax.jit(empty.transition)() == ()
+    assert empty.INPUTS == empty.OUTPUTS == empty.BINDINGS == jax.jit(empty.transition)() == ()
     assert refused(empty.bind, gradient=parts) == (
         "bind() got 'gradient', which this module does not take. It takes nothing: what it calls is inside it")
     print(f"Resolved JAX transitions passed on {jax.devices()}")

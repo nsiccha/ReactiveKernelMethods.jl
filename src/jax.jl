@@ -413,6 +413,7 @@ remaining verdicts. `thresholds` is the admission kernel's threshold vector.
 `PHASES` and `STATUSES` name the phase and status codes. A module that does not
 take its target as `value_and_gradient` says so in `TARGET_BINDING`: the name
 that `bind` takes, or `None` for a kernel, which the module has inside.
+`BINDINGS` holds every name that `bind` takes, as a sorted tuple of strings.
 
 `begin_quorum(states, min_completed, thresholds)` creates an explicit carry;
 `advance_quorum(carry, max_rounds)` advances a bounded number of rounds. Its
@@ -677,22 +678,26 @@ _jax_export(name, checkify) = !checkify || name in _JAX_HOST_EXPORTS ? name :
 # `_emit_kernel` and `_jax_callee!` for a black box, `_emit_quorum_data` for the
 # data of a method. So the body says them itself, and a read that a later emitter
 # adds in this form is among them without a list to keep. Each is the Python
-# string as it stands in the body.
+# string as it stands in the body, and they are sorted as the names
+# themselves, without the quotes around them.
 const _JAX_BINDING_READ = r"\bbindings\.get\((\"(?:[^\"\\]|\\.)*\")"
-_jax_binding_names(body) = sort!(unique!(String[m.captures[1] for m in eachmatch(_JAX_BINDING_READ, body)]))
+_jax_binding_names(body) = sort!(unique!(String[m.captures[1] for m in eachmatch(_JAX_BINDING_READ, body)]);
+    by=literal -> chop(literal; head=1, tail=1))
 
 # `bind` refuses a name that the module does not take, before it builds
 # anything. A name left out in silence was a model that a fit did not sample: a
 # misspelt target left the module with its default, and a module that has its
-# target inside went on with that one.
+# target inside went on with that one. The module says the names it takes in
+# `BINDINGS`, a public name beside `TARGET_BINDING` and `DATA`, so that a caller
+# who gives one set of functions to several modules can ask each for its own.
 function _emit_jax_bindings(out, names)
-    println(out, "_BINDINGS = (", join(names, ", "), isempty(names) ? ")" : ",)")
+    println(out, "BINDINGS = (", join(names, ", "), isempty(names) ? ")" : ",)")
     println(out, """
 
 def _check_bindings(names):
-    unknown = sorted(set(names).difference(_BINDINGS))
+    unknown = sorted(set(names).difference(BINDINGS))
     if unknown:
-        takes = ", ".join(map(repr, _BINDINGS)) if _BINDINGS else "nothing: what it calls is inside it"
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
         raise TypeError("bind() got " + ", ".join(map(repr, unknown))
                         + ", which this module does not take. It takes " + takes)
 """)

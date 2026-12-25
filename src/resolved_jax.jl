@@ -1166,7 +1166,9 @@ Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
 retain the original quantity names, with distinct locals for overlapping scopes. Bind
 external targets with `bind(**bindings)`, which raises a `TypeError` for a name
-that no call of the module asks for. Transitions support `jax.jit` and
+that no call of the module asks for. The module says the names that `bind`
+takes in `BINDINGS`, a sorted tuple of strings, which is empty where the
+program calls nothing from outside. Transitions support `jax.jit` and
 `jax.vmap`; each branch and loop carry must preserve its pytree and dtypes.
 Runtime-cache programs may carry unavailable values. Supply their shape/type
 examples in `prototypes`; export reserves zero-valued storage without calling

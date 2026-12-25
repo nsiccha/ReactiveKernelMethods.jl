@@ -5663,7 +5663,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 println(io, "import numpy as np\nCASES = (")
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
-                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
+                    # The black boxes that the program of the case calls, which are the names that `bind` of
+                    # its module takes. They are read off the program and not off the module's text, so a
+                    # module that loses a read of its target does not pass.
+                    takes = sort!(unique!([String(site.kernel) for site in resolved_kernel_sites(s.program)]))
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)...,
+                        "), (", map(t -> "\"$t\", ", takes)..., ")),")
                 end
                 println(io, ")")
                 # A case called with sizes that decide a branch of its build the other way.

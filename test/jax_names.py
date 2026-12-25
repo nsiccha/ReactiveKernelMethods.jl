@@ -43,7 +43,9 @@ def main(directory):
         np.testing.assert_array_equal(bound.run(state)[0][1], x + 1)
         np.testing.assert_array_equal(state[0][0], x)
         np.testing.assert_array_equal(state[0][1], jnp.zeros_like(x))
-        # A name that the module does not take is refused with the names it takes, whatever else is bound.
+        # The module says the names that its `bind` takes. A name that it does not take is refused with
+        # those names, whatever else is bound.
+        assert module.BINDINGS == ("negate",), module.BINDINGS
         for wrong in (dict(negat=jnp.negative), dict(negate=jnp.negative, other=jnp.negative)):
             message = refused(module.bind, **wrong)
             unknown = sorted(set(wrong) - {"negate"})
@@ -54,6 +56,7 @@ def main(directory):
     closed = importlib.import_module("closed")
     x = jnp.array(2.0)
     np.testing.assert_array_equal(closed.run(closed.initialize(x=x, y=jnp.zeros_like(x)))[0][1], x + 1)
+    assert closed.BINDINGS == (), closed.BINDINGS
     assert closed.bind().QUANTITIES == closed.QUANTITIES
     message = refused(closed.bind, negate=jnp.negative)
     assert message == ("bind() got 'negate', which this module does not take. "
