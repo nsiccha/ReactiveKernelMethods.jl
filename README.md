@@ -1147,9 +1147,11 @@ A scored leaf made 816 bytes: four of the six rounds are 816 times
 their 61 to 64 scored leaves, which the block's score counts at 80 bytes
 each, and the other two have 1552 and 4432 bytes more. Prepared alone, the
 leaf score that every adaptive warm-up runs made 336 bytes with that
-ReactiveKernels (2 cells, 11 candidates; see the changelog of 0.1.94). If it
-makes the same inside a round, the frame's map and its geometry, which run at
-every scored leaf too, made the other 480.
+ReactiveKernels (2 cells, 11 candidates; see the changelog of 0.1.94). No
+test holds that number: `test/claims_samplers.jl` states it in the comment
+above `KNOWN_ALLOCATIONS`, and the table has no entry for it. If the leaf
+score makes the same inside a round, the frame's map and its geometry, which
+run at every scored leaf too, made the other 480.
 `benchmark/centering/round_bytes.jl` measures the three cases.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
 location and log scale once more per scored leaf, and computes each cell's
