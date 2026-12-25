@@ -4673,6 +4673,27 @@ end
         margin = abs(energy_error) .- edges
     end
 end
+# The values of an input in order, from a helper with two `return`s. The build knows no shape for what `sort` returns
+# and calls the helper's value `result`, so it takes the example of the input that has this name.
+@kernel sort_by!(numbers, by) = begin
+    by > 0 && return sort(numbers)
+    return sort(2 .* numbers)
+end
+@kernel sorts_values(result) = begin
+    observe_leaf!(; energy_error) = begin
+        ordered = sort_by!(result, energy_error)
+    end
+end
+# No field has the size of `edges`: `gap` is a name that the helper has to itself.
+@kernel sum_gaps!(cuts, by) = begin
+    gap = by .- cuts
+    return sum(gap)
+end
+@kernel sums_gaps(edges) = begin
+    observe_leaf!(; energy_error) = begin
+        gaps = sum_gaps!(edges, energy_error)
+    end
+end
 # A field that has the size of two arrays, and a number of two arrays that need not agree.
 @kernel weighs_edges(edges, weights) = begin
     observe_leaf!(; energy_error) = begin
@@ -5883,6 +5904,22 @@ end
         "`axes=(; edges=(:own,))`, or with an example that has more entries there", said)
     wide = built(over_edges, (; edges=zeros(1)); axes=(; edges=(:own,)))
     @test size(read!(first(ran(wide, (; edges=[0.1, 0.2, 0.3]))), :over)) == (3,)
+    # So has a field from a value for which the build knows no shape, where that value takes the example of an input.
+    sorted = built(sorts_values, (; result=zeros(1)))
+    @test size(read!(first(ran(sorted, (; result=[0.1]))), :ordered)) == (1,)
+    @test occursin("the field `ordered` " * kept * "1 of the input `result` had 1 entry. The value given here has 3 there.",
+        message(() -> ran(sorted, (; result=[0.3, 0.1, 0.2]))))
+    sorted = built(sorts_values, (; result=zeros(1)); axes=(; result=(:own,)))
+    state, _, off = ran(sorted, (; result=[0.3, 0.1, 0.2]))
+    @test read!(state, :ordered) ≈ (off > 0 ? 1 : 2) .* [0.1, 0.2, 0.3]
+    # A value that a helper has to itself is told by its name there and the helper's, and by no name of the build.
+    said = message(() -> ran(built(sums_gaps, (; edges=zeros(1))), (; edges=[0.1, 0.2, 0.3])))
+    @test occursin("`gap` of `sum_gaps!` in" * chopprefix(kept, "of") * "1 of the input `edges` had 1 entry. The value given " *
+        "here has 3 there. Build the method with `axes=(; edges=(:own,))`, or with an example that has more entries there, " *
+        "and the value has the size of the array that a state is given", said)
+    @test !occursin('#', said)
+    state, _, off = ran(built(sums_gaps, (; edges=zeros(2))), (; edges=[0.1, 0.2, 0.3]))
+    @test read!(state, :gaps) ≈ 3 * off - 0.6
     # Beside a text that ties `:own` axes the build goes by the numbers of the examples, and `:own` for `edges` would
     # be one entry again. The refusal names the example alone, and that way out works.
     beside(edges) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
@@ -5989,6 +6026,10 @@ end
     source, other = resolved(zeros(2)), given(zeros(3))
     @test size(source.layouts.values[value]) == (2,)
     @test isequal(R._layouts_at(source, other)[value], R._compact_exemplar(zeros(3), Base.IdSet{Any}()))
+    # The build knows from which input the value has its size, and that it has it from no other one.
+    sized_by(name) = first(R._moved_layouts(source, Dict{Symbol,Any}(name => zeros(3))))
+    @test sized_by(:result)[value] == Set((:result,))
+    @test !haskey(sized_by(:x), value)
     # Where the input is a transposed vector the value is one too, at both examples. A line that reads it as such a
     # vector, as `r * y` does, is refused by that (`_check_rows`).
     @test isempty(source.layouts.rows)

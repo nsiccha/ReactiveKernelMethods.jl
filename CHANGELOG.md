@@ -778,7 +778,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1439 texts in `src`, `ext` and `test`
+    without it, and for each of the 1454 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1630,9 +1630,11 @@ each with what to write. No default of a keyword changes.
   its input `eye`.
   - **Breaking:** an axis with one entry in the example stays one entry, since
     Julia repeats such an axis beside any other, and a state that gives more
-    entries there is refused by the field's name. Before, the interpreter ran
-    such a state with right numbers and compiled Julia stopped. Build the
-    method with `axes=(; edges=(:own,))`, or with an example of more entries.
+    entries there is refused by the field's name. A name that a helper of the
+    observer has to itself keeps a size as a field does, and is told with the
+    helper's, as "`gap` of `sum_gaps!`". Before, the interpreter ran such a
+    state with right numbers and compiled Julia stopped. Build the method
+    with `axes=(; edges=(:own,))`, or with an example of more entries.
     By a search of `inputs=` in the tests of 0.1.96, no call of the three
     builders there gave an array with one entry on an axis for an example,
     and PreWarmupHMC 0.1.76 gives them no `inputs`.
@@ -1655,11 +1657,11 @@ each with what to write. No default of a keyword changes.
     holds for 7 and the depth. Say what the axis follows, as
     `axes=(; weights=(:dimension,))`; the refusal shows the equation and this
     way out.
-  - By Julia's parser, on this branch: this repository calls
-    `reactive_nuts_method`, `nuts_advance_method` and `nuts_segment_method` at
-    181 places, 25 of them with `inputs=`, all in `test/extensions.jl` and
-    `test/resolver_methods.jl`. PreWarmupHMC 0.1.76 calls them at 3 places,
-    none with a text of an extension.
+  - By Julia's parser, two Julia files of this repository call
+    `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method`
+    with `inputs=`, `test/extensions.jl` and `test/resolver_methods.jl`.
+    PreWarmupHMC 0.1.76 calls them at 3 places, none with a text of an
+    extension.
 - **Two added arrays with one number of entries in the example count as one
   size.** Where a field has that size and the values given later do not agree,
   the state and the entries refuse them by name, and show the `axes` that gives
@@ -1952,8 +1954,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1524 texts under `@kernel` in this repository, with
-2019 methods of states and 253 free updates. Outside the tests these are
+Julia's parser finds 1539 texts under `@kernel` in this repository, with
+2022 methods of states and 260 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names

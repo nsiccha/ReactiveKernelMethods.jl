@@ -151,9 +151,11 @@ _entry_check(c::_EntryCondition, access) =
 # where they agree (`_held_sizes`, nuts_state.jl). `held` says that the build
 # kept the sizes of the caller's examples for every array that `axes` does not
 # name (`_second_layouts`), so that an example with another number of entries
-# is kept as well.
+# is kept as well. `said` has the words for a value that is no field of a state,
+# and nothing for a field (`_own_value_said`).
 struct _HeldSize
     field::Symbol
+    said::Union{Nothing,String}
     input::Symbol
     axis::Int
     number::Int

@@ -126,6 +126,13 @@ function _hand_example!(s, name::Symbol, @nospecialize(example))
     _record_layout!(s, name, example(s.layouts))
 end
 
+# The example of the input `from`, for a value that no equation gives a layout (`_more_layouts!`). It says whose example
+# that is, so the value is found where the input gets another size (`_moved_layouts`).
+struct _InputExample
+    from::Symbol
+end
+(e::_InputExample)(layouts::_SourceLayouts) = _given_example(layouts, e.from)
+
 # The type of the quantity `x` as far as it is known while the bodies are built. For a quantity with a spare example it is
 # that of the layout which the equations written so far give, and where none gives one, that of the example. With
 # `spare=false` the example is not asked: the fields of the value are not those of an input that shares its name.
@@ -430,7 +437,7 @@ function _more_layouts!(s, waiting, missing, ready)
             input, example = s.layouts.spares[n]
             # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
             # before any rule (`_layouts_at`).
-            push!(s.layouts.handed, n => x -> _given_example(x, input))
+            push!(s.layouts.handed, n => _InputExample(input))
             _give_layout!(s, n, example, waiting, missing, ready)
             _follow_layouts!(s, waiting, missing, ready)
             continue
@@ -718,6 +725,11 @@ end
 function _moved_layouts(s, moved::Dict{Symbol,Any})
     values, there = s.layouts.values, merge(s.layouts.values, moved)
     from = Dict{Symbol,Set{Symbol}}(n => Set((n,)) for n in keys(moved))
+    # A value that took the example of one of these inputs takes its other one, as in `_layouts_at`.
+    for (name, example) in s.layouts.handed
+        example isa _InputExample && haskey(moved, example.from) || continue
+        there[name], from[name] = _kept_example(moved[example.from]), Set((example.from,))
+    end
     open() = [rule for rule in s.layouts.asked
         if any(n -> haskey(from, n), rule.inputs) && !all(n -> haskey(from, n), rule.outputs)]
     more = true
