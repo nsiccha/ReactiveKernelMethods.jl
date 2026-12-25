@@ -563,10 +563,23 @@ Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(va
     Sequence()
 end
 
-# The build is told the names in which the syntax pass holds what a call reads before a step.
-Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple))
-    union!(s.source.build.frame.early, _julia_names(names))
+# The build is told the names in which the syntax pass holds what a call reads before a step, and those among them
+# that hold a name where the text keeps a name: an argument of an update, a field of a named tuple and a value of a
+# `return` of several values (`_hold_name!`).
+Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple), @nospecialize(kept::Tuple)=())
+    frame = s.source.build.frame
+    union!(frame.early, _julia_names(names))
+    union!(frame.kept, _julia_names(kept))
     nothing
+end
+# What a name of `kept` stands for, held before a later step from a name that stood for `value`. Julia hands on the same
+# object where the name is a record, a stream, a state or a function, so the held name stands for that itself: a draw
+# or a write between the hold and the call is seen through it, as through the name. A value fixed at build is itself
+# (`_kernel_bind!`). A name that the method has no quantity for has no value to copy: a function of `bindings`, or an
+# update that is handed on. A number or an array of the run is copied, as every other held value is: `false`.
+Base.@nospecializeinfer function _kernel_keeps(s, @nospecialize(value))
+    value isa Symbol || return _holds_record(value) || value isa Union{_Built,_KernelWhole}
+    value === :self || !_declared(s.source, value) || !isnothing(_whole_type(s.source, value))
 end
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that

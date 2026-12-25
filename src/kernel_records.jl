@@ -290,6 +290,14 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     records, asked = false, length(s.source.build.returned)
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
+        # A name in which the syntax pass holds a name before a later step, at a place that keeps a name
+        # (`_hold_name!`), stands for the record, the stream, the state or the function itself (`_kernel_keeps`).
+        if target isa _Name && target.name in s.source.build.frame.kept && haskey(s.arguments, target.name) &&
+                _kernel_keeps(s, value)
+            s.arguments[target.name] = value
+            records = true
+            continue
+        end
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)

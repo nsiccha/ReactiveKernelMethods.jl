@@ -18,6 +18,7 @@ struct _SyntaxScope
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
+    kept::Vector{Symbol}          # those among `early` that hold a name where the text keeps a name (`_hold_name!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
 end
@@ -274,6 +275,16 @@ function _hold!(s, out, x)
     push!(s.early, name)
     name
 end
+# The same for a name at a place that keeps a name as a name: an argument of an update, a field of a named tuple
+# and a value of a `return` of several values. Julia reads the name there when it comes to it, before the steps of
+# what follows. This pass cannot tell a number from a stream, and the build decides what the held name is
+# (`_kernel_keeps`): a copy of a number or an array, and the record, the stream, the state or the function itself,
+# which Julia hands on as the same object. The build is told these names apart from the others.
+function _hold_name!(s, out, x)
+    held = _hold!(s, out, x)
+    held === x || push!(s.kept, held)
+    held
+end
 # A number, a function, a `Symbol` and `nothing` are no quantity, and an
 # anonymous function reads its names when it is called.
 _reads_quantity(s, x) = x isa Symbol ? x ∉ _KERNEL_CONSTANTS && !_is_function_name(s, x) :
@@ -319,6 +330,10 @@ function _lift!(s, out, x)
         _refuse("a method, a draw or the field of an entry inside a generator",
             "write a loop over its range and make each of them a statement there")
     end
+    # Julia gives the operands of `a < b < c` no order, and runs a later one only where the comparison before it holds.
+    x.head === :comparison && _writes_state(s, x) && _refuse(
+        "a method that changes the state, or a draw, in the chained comparison `$x`",
+        "write the comparisons with `&&`, as in `a < b && b < c`, where each side has its place")
     # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
     x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
@@ -339,30 +354,42 @@ _is_record(x) = Meta.isexpr(x, :tuple) && !isempty(x.args) &&
 function _record_literal(s, out, x)
     entries = Meta.isexpr(first(x.args), :parameters) ? first(x.args).args : x.args
     length(x.args) == 1 || entries === x.args || _refuse("`$x`", "write a named tuple as `(; a, b=x)`")
-    function named(v, stem)
-        _is_copy(v) && return last(v.args)
+    # Julia computes the fields from left to right. A name before a field with a step is read before that step
+    # (`_hold_name!`); `later` are the values of the fields that follow.
+    function named(v, stem, later)
+        steps = any(b -> _writes_state(s, b), later)
+        # `copy(w)` is `w` here, since the fields of a named tuple are copied. Before a step it is copied at once.
+        _is_copy(v) && return steps ? _hold!(s, out, last(v.args)) : last(v.args)
         if _is_record(v)
             name = _fresh!(s, stem)
             push!(out, Expr(:(=), name, _record_literal(s, out, v)))
             return name
         end
         v = _lift!(s, out, v)
-        _is_dotted_name(v) ? v : _save!(s, out, v, stem)
+        _is_dotted_name(v) ? (steps ? _hold_name!(s, out, v) : v) : _save!(s, out, v, stem)
     end
-    Expr(:kr_record, map(entries) do e
-        Meta.isexpr(e, :...) && return nothing => named(only(e.args), :record)
+    value(e) = Meta.isexpr(e, :...) ? only(e.args) : e isa Symbol || Meta.isexpr(e, :., 2) ? e : last(e.args)
+    Expr(:kr_record, map(eachindex(entries)) do i
+        e, later = entries[i], Any[value(b) for b in entries[i+1:end]]
+        Meta.isexpr(e, :...) && return nothing => named(only(e.args), :record, later)
         k, v = e isa Symbol ? (e, e) : Meta.isexpr(e, :., 2) ? (e.args[2].value, e) : e.args
-        k => named(v, k)
+        k => named(v, k, later)
     end...)
 end
 _is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) && _is_dotted_name(last(x.args))
 
-# A method takes names: evaluate every other argument first.
+# A method takes names: evaluate every other argument first. Julia reads a name when it comes to it. `later` are
+# the arguments that it computes after `a`: where one of them has a step that can overwrite what `a` names, the
+# name is held before that step (`_hold_name!`). A name that Julia reads only when it makes the call is given no
+# `later` (`_is_read_by_call`).
 function _method_call!(s, out, x)
-    function argument(a, stem)
+    function argument(a, stem, later)
+        steps = any(b -> _overwrites(s, b, a), later)
         a = _lift!(s, out, a)
-        _is_dotted_name(a) && return a
-        Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args) && return a
+        _is_dotted_name(a) && return steps ? _hold_name!(s, out, a) : a
+        if Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args)
+            return steps ? Expr(:tuple, Any[_hold_name!(s, out, b) for b in a.args]...) : a
+        end
         if _is_record(a) || _is_copy(a)
             name = _fresh!(s, stem)
             _lower_assignment!(s, out, Expr(:(=), name, a))
@@ -371,16 +398,21 @@ function _method_call!(s, out, x)
         _save!(s, out, a, stem)
     end
     positional, keywords = Any[], Any[]
-    for a in x.args[_in_order(x.args, 2:length(x.args))]
+    order = _in_order(x.args, 2:length(x.args))
+    for (n, i) in enumerate(order)
+        a, after = x.args[i], x.args[order[n+1:end]]
         if Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw)
-            for kw in (a.head === :kw ? (a,) : a.args)
+            given = a.head === :kw ? Any[a] : a.args
+            for (m, kw) in enumerate(given)
                 Meta.isexpr(kw, :...) && _refuse("splatted keywords in $(first(x.args))", "name each keyword")
                 k, v = kw isa Symbol ? (kw, kw) : Meta.isexpr(kw, :., 2) ? (kw.args[2].value, kw) : kw.args
-                push!(keywords, Expr(:kw, k, argument(v, k)))
+                # The keywords after a `;` are computed from left to right, after every other argument.
+                later = _is_read_by_call(x, Expr(:kw, k, v)) ? Any[] : Any[given[m+1:end]; after]
+                push!(keywords, Expr(:kw, k, argument(v, k, later)))
             end
         else
             Meta.isexpr(a, :...) && _refuse("splatted arguments in $(first(x.args))", "name each argument")
-            push!(positional, argument(a, :argument))
+            push!(positional, argument(a, :argument, _is_read_by_call(x, a) ? Any[] : after))
         end
     end
     isempty(keywords) ? Expr(:call, first(x.args), positional...) :
@@ -828,7 +860,15 @@ function _lower_return!(s, out, x)
         _lower_assignment!(s, out, Expr(:(=), only(s.results), only(values)))
         return
     end
-    lifted = Any[_lift!(s, out, v) for v in values]
+    # Julia computes the values from left to right: one before a later value with a step is read before that step. A
+    # name is held as at the other places that keep a name (`_hold_name!`), and a computed value as in a tuple.
+    lifted = Any[]
+    for (i, v) in enumerate(values)
+        steps = any(b -> _writes_state(s, b), values[i+1:end])
+        v = _lift!(s, out, v)
+        steps && (v = _is_dotted_name(v) ? _hold_name!(s, out, v) : _hold!(s, out, v))
+        push!(lifted, v)
+    end
     # The results that do not already hold their value, and those values.
     targets, sources = Any[], Any[]
     for (i, v) in enumerate(lifted)
@@ -1082,7 +1122,7 @@ such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
     body = _mark_draws(s, body)
@@ -1095,7 +1135,10 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         for i in 1:arity
             values = unique(Any[r[i] for r in found])
             v = only(first(values, 1))
-            keep = length(values) == 1 && v isa Symbol && v ∉ s.results
+            # A name that every `return` gives is its own result, unless a later value of a `return` has a step:
+            # the result is then what the name held before that step.
+            keep = length(values) == 1 && v isa Symbol && v ∉ s.results &&
+                !any(r -> any(b -> _writes_state(s, b), r[i+1:end]), found)
             push!(s.results, keep ? v : _fresh!(s, :result))
         end
     end
@@ -1113,5 +1156,5 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(s.kept)
 end

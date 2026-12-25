@@ -83,6 +83,38 @@ this file. An entry that breaks something a dependant relies on says
 - The defaults in the header of a state are equations, as in 0.1.96, and are
   not changed.
 
+### A name beside a later step is read where Julia reads it
+
+- **Breaking: at three places a name is now read before a step that stands
+  after it.** Julia reads a name when it comes to it. Up to 0.1.96 these three
+  places read it after the step, which the changelog of 0.1.96 names as not
+  repaired. `step!()` below adds one to `n`, which is 1.
+  - The call of an update: `update!(n, step!())` gives the update 1, and
+    `update!(; a=n, k=step!())` too. Both gave 2.
+  - A named tuple: `(; a=n, b=step!())` has `a` as 1. It had 2.
+  - A `return` of several values: `return n, step!()` returns 1 first, where
+    it returned 2. This holds for a computed value as well, which 0.1.96 did
+    not say: `return 2n, step!()` returns 2 first, where it returned 4.
+  - Unchanged: in a call with a keyword, a name alone before the `;`, or a
+    field one dot deep, is read when the call is made, after the step. That
+    is what Julia 1.10 to 1.13 do, for an update as for a function.
+  - To keep the old value, write the step as a statement of its own before
+    the line.
+- **What the name before the step is.** A number or an array is copied before
+  the step. A stream, a named tuple that the state holds, a state and a
+  function are handed on as themselves, as Julia hands on the same object: in
+  `update!(rng, randn(rng))` the update gets the stream after the draw.
+- **Breaking: a method that changes the state, or a draw, in a chained
+  comparison is refused** where the text is read, as in `a < step!() < b`.
+  The refusal says to write the comparisons with `&&`. Julia gives the
+  operands of a chained comparison no order, and runs a later one only where
+  the comparison before it holds. In 0.1.96 the step ran always, in front of
+  the statement, and the operand before it had its value from before the
+  step.
+- No text of this package has one of these forms, and none of PreWarmupHMC,
+  by Julia's parser. A test asks it of every text of the package when its
+  texts are read.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
