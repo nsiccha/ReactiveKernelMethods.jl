@@ -515,13 +515,16 @@ _part_type(@nospecialize(T), field::Symbol) =
     T <: NamedTuple && isconcretetype(T) && field in fieldnames(T) ? fieldtype(T, field) : Any
 _part_type(@nospecialize(T), i::Int) = T <: Tuple && isconcretetype(T) && 1 <= i <= fieldcount(T) ? fieldtype(T, i) : Any
 # The same field while collecting what an update can write. That pass declares
-# nothing: a name that will hold a record later has no fields yet.
+# nothing: a name that will hold a record later has no fields yet. A field of a
+# value of which the build knows nothing is a part of that value: an update that
+# is told it and writes a field of it writes the value.
 function _kernel_peek(s, x::Symbol, field::Symbol)
     x === :self && return _kernel_own(s, field)
     slot = get(s.source.projections, x => field, nothing)
     isnothing(slot) || return slot
     T = _whole_type(s.source, x; spare=true)
-    isnothing(T) ? () : _Part(x, _part_type(T, field))
+    isnothing(T) || return _Part(x, _part_type(T, field))
+    _declared(s.source, x) && _unknown_value(s.source, x) ? _Part(x, _Unheld) : ()
 end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
 _kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field))
@@ -661,6 +664,11 @@ _Writes() = _Writes(Set{Symbol}(), Set{Symbol}())
 Base.push!(writes::_Writes, slot::Symbol) = (push!(writes.slots, slot); writes)
 _may_write!(writes, ::Symbol) = writes
 _may_write!(writes::_Writes, slot::Symbol) = (push!(writes.open, slot); writes)
+# The same for a draw from `slot`, of which the build does not know that it is a stream. It moves the stream on if it is
+# one, and an arm that the build leaves out can be among the lines collected. Of an argument it is noted that the
+# routine draws from it (`_writes_unknown`).
+_may_draw!(writes, slot::Symbol) = slot === _TOLD ? push!(writes, _DRAWN_FROM) : _may_write!(writes, slot)
+const _DRAWN_FROM = Symbol("#drawn")
 # What a routine can write besides the streams that it draws from, which `_kernel_writes!` leaves out of it.
 struct _BesideDraws
     slots::Set{Symbol}
@@ -679,6 +687,7 @@ mutable struct _Changes
     any::Bool
 end
 Base.push!(changes::_Changes, ::Symbol) = (changes.any = true; changes)
+_may_draw!(changes::_Changes, ::Symbol) = push!(changes, _DRAWN_FROM)
 _kernel_may_change!(writes) = (writes isa _Changes && (writes.any = true); nothing)
 # `called` are the names that the text of a routine calls, and `handed` the plain names that it hands to a call. A function
 # given in `bindings` runs each time the line runs. What it does besides its result the build does not see: it may print,
@@ -789,11 +798,12 @@ end
 # The quantity among these of which the build knows nothing, or `nothing`. Where the routine writes a field of it under the
 # argument's name, the argument is that quantity, as where the call gives it, and a method without `!` is refused
 # (`_check_changes_nothing`). Where it writes none, the argument has a copy (`_hands_unknown!`), and a line of an update
-# that gives it a named tuple is refused (`_check_told_unknown`): with `hints` for the quantity the same line writes it. A
-# routine has the names that it assigns to itself in both cases. With `peek`, while what an update can write is
-# collected, it is the mark of such a value (`_Unheld`, `_Asked`).
+# that gives it a named tuple is refused (`_check_told_unknown`): with `hints` for the quantity the same line writes it,
+# or is refused in a free update, which has the names that it assigns to itself. A method of a state without `!` has them
+# to itself too, and changes nothing by that. With `peek`, while what an update can write is collected, it is the mark of
+# such a value (`_Unheld`, `_Asked`).
 Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
-    name ∉ f.locals || return nothing
+    name ∉ something(f.own, ()) || return nothing
     x = _default_names(s, f, formals, name, peek)
     x isa _Part && return isconcretetype(x.type) ? nothing : _Part(x.of, x.of === _TOLD ? _Asked : _Unheld)
     x isa Symbol && x !== :self && _declared(s.source, x) && _unknown_value(s.source, x) || return nothing
@@ -801,41 +811,53 @@ Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::
 end
 # Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
 # whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
-# more, with parts of a name in the place of `value` that nothing else has.
+# more, with parts of a name in the place of `value` that nothing else has. Where it draws from a field of which the
+# build knows nothing, the equations are asked whether that is a stream, and what it writes is collected again.
 Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, @nospecialize(value))
-    told, writes = copy(formals), Set{Symbol}()
     stand(@nospecialize(x)) = _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any))
-    # A field that no line has read yet is a part itself (`_kernel_peek`), and no record of parts.
-    told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
-    _formal_writes!(writes, s, f, told, handed)
-    _TOLD in writes
+    for asked in (false, true)
+        told, writes = copy(formals), Set{Symbol}()
+        # A field that no line has read yet is a part itself (`_kernel_peek`), and no record of parts.
+        told[name] = value isa _Part ? stand(value) : _map_record(stand, value)
+        _formal_writes!(writes, s, f, told, handed)
+        _TOLD in writes && return true
+        !asked && _DRAWN_FROM in writes && value isa NamedTuple || return false
+        found = false
+        for slot in _record_slots(value)
+            found |= _unknown_value(s.source, slot) && _ask_fields!(s.source, slot)
+        end
+        found || return false
+    end
+    false
 end
 # What nothing else has the name of: a value that is asked for by the name under which a routine is told it.
 const _TOLD = Symbol("#told")
 # How the routine writes a value of which the build knows nothing, which it is told as `name`, under that name, itself or
 # in a call that it hands the name to: `:field` where it writes a field, `:copied` where it writes none and copies onto the
-# whole of it, and else `nothing`. `r = 2 * r` and `r[1] = 0.0` are for a number and an array, of which an update has a copy.
+# whole of it, `:drawn` where it does neither and draws from it, and else `nothing`. `r = 2 * r` and `r[1] = 0.0` are for a
+# number and an array, of which an update has a copy.
 Base.@nospecializeinfer function _writes_unknown(s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol)
     told, writes = copy(formals), Set{Symbol}()
     told[name] = _Part(_TOLD, _Asked)
     _formal_writes!(writes, s, f, told, handed)
-    _TOLD in writes ? :field : _COPIED_ONTO in writes ? :copied : nothing
+    _TOLD in writes ? :field : _COPIED_ONTO in writes ? :copied : _DRAWN_FROM in writes ? :drawn : nothing
 end
 # Whether the argument `name` is the value in `slot` itself, of which the build knows nothing, and no copy: a write under
 # the name can be one to a named tuple, and that is the caller's. A line that writes a field shows that the value has
-# fields. For `copy!(name, ...)` the equations are asked once more (`_ask_fields!`). Where they do not say what the value
-# is, the update has a copy, as it has of an array, and the end of the build knows whether that was right
-# (`_check_copied_onto`).
+# fields. For `copy!(name, ...)` and for a draw from it the equations are asked once more (`_ask_fields!`). Where they do
+# not say what the value is, the update has a copy, as it has of an array. For `copy!` the end of the build knows whether
+# that was right (`_check_copied_onto`). A draw from the copy is refused where it is built (`_check_unsure_draw`), and the
+# build can leave out the arm that it stands in.
 Base.@nospecializeinfer function _hands_unknown!(s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, slot::Symbol)
     how = _writes_unknown(s, f, formals, handed, name)
-    how === :copied || return how === :field
+    how in (:copied, :drawn) || return how === :field
     # A copy onto a part of it can be one onto an array, so it is asked again with the fields.
     _ask_fields!(s.source, slot) && return _writes_told(s, f, formals, handed, name, slot)
     # Nobody else holds what the call itself made.
-    isnothing(s.source.layouts) || _made_by_call(s.source.build.frame, slot) ||
+    how === :drawn || isnothing(s.source.layouts) || _made_by_call(s.source.build.frame, slot) ||
         push!(s.source.layouts.copied, (slot, f.name, name))
     false
 end
@@ -859,15 +881,6 @@ function _kernel_affected(ctx, name, writes, whole=nothing)
         end
     end
     false
-end
-
-# The same for the argument in `slot` of a call, which is held in a copy where this is so. A value with fields that is no
-# named tuple, as a Cholesky factor, is handed over although the update writes a field of it: the write is the caller's,
-# and a copy would take it away.
-function _kernel_told_affected(ctx, slot, writes, whole)
-    of_slot(names) = slot in _partly_written(whole, names)
-    of_slot(writes) && isnothing(_whole_type(ctx, slot; spare=true)) && (writes = Set{Symbol}(n for n in writes if !of_slot((n,))))
-    _kernel_affected(ctx, slot, writes, whole)
 end
 
 # A member's update runs in the member's scope, on the arguments after the member.
@@ -1004,14 +1017,22 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 continue
             end
             callers[name] = slot
-            name in f.locals && continue # its private binding is initialized below
+            if name in f.locals     # its private binding is initialized below
+                # A free update has a copy there, and refuses a line that gives it a named tuple (`_check_unsure`).
+                owns || !_unknown_value(s.source,slot) || _keep_unsure!(s, Symbol(prefix,name), slot)
+                continue
+            end
             # What the value is, is asked only where the method changes it: an answer by the example of an input has to
             # be true at the end of the build (`_check_told`).
-            affected = _kernel_told_affected(s.source,slot,changed,whole)
+            affected = _kernel_affected(s.source,slot,changed,whole)
             known = affected && !isnothing(_whole_type(s.source,slot; spare=true))
             unsure = affected && !known && _unknown_value(s.source,slot)
+            # A value with fields that is no named tuple, as a Cholesky factor, is handed over where the update writes a
+            # field of it under the argument's name: that write is the caller's too.
+            parted = affected && !known && !unsure && slot in _partly_written(whole,changed)
             if !affected || (known ? _writes_told(s,f,formals,handed,name,slot) :
-                    unsure && _hands_unknown!(s,f,formals,handed,name,slot))
+                    unsure ? _hands_unknown!(s,f,formals,handed,name,slot) :
+                    parted && _writes_unknown(s,f,formals,handed,name) === :field)
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
@@ -1278,7 +1299,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             _each_copy((n, _) -> push!(early, n), step)
         end
         for (name, slot, at) in read_first
-            _kernel_told_affected(s.source, slot, early, _wholes(s.source)) || continue
+            _kernel_affected(s.source, slot, early, _wholes(s.source)) || continue
             prelude[at] = _kernel_hold(s, f, prefix, name, slot)
             scope.arguments[name] = prelude[at].destination
         end

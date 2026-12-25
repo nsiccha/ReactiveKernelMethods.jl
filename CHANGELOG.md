@@ -574,7 +574,7 @@ What each of the last eight of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1341 texts in `src`, `ext` and `test`
+    without it, and for each of the 1349 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1581,8 +1581,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1426 texts under `@kernel` in this repository, with
-1909 methods of states and 248 free updates. Outside the tests these are
+Julia's parser finds 1434 texts under `@kernel` in this repository, with
+1944 methods of states and 253 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2014,8 +2014,49 @@ text had two results, by whether `hints` named the caller's quantity.
     argument, where `hints` does not name the value.
   - No text has the form. Outside the tests Julia's parser finds no update
     with an argument whose default is a name. In the tests it finds six
-    beside the nineteen of this section, and two of them write a field: one of a
+    beside the 26 of this section, and two of them write a field: one of a
     stream and one of a phase point, both of which the build knows.
+- **Fixed: an update keeps what it was told where it writes the value by
+  another name.** With `made.mu = 0.0` and `out = a.mu` in `keeps!(a)`, and
+  `made = moments_of(x)`, the call `keeps!(made)` gives `out` the `mu` that
+  `made` had at the call, as it does with `hints` for `made`. By reading its
+  source, 0.1.96 gave 0.0 where the build knows no fields of `made`.
+  - The other name can be that of a second argument, as in `both!(a, r)` with
+    `r.mu = 0.0` and the call `both!(made, made)`, or the argument of an
+    update that is called there, as in `clear!(made)` and `clear!(made.part)`.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without. A line that writes a field of it under
+    the argument's own name writes the caller's, as before.
+  - **Breaking: a method without `!` that hands a part of such a value to an
+    update which writes it is refused,** as it is with `hints`: "the method
+    `clears_part` writes `nest`".
+  - **What to make again:** results of an update that is told a value and
+    writes a field of it by another name, where `hints` does not name the
+    value.
+  - No text has the form. Outside the tests Julia's parser finds 7 updates
+    with an argument that write a field of a name which is none of their
+    arguments. By reading, none of them is told the value that it writes.
+- **Fixed: a draw from an argument moves the caller's stream, and no copy of
+  it, where the build does not know the fields at the call.** With
+  `x += randn(r)` in `kick!(r)` and `made = stream_at(n)`, `kick!(made)` moves
+  `made`, and so does `kick!()` where the default of `r` names `made`. The
+  build asks the equation of `made` at the call, as for `copy!` below.
+  - An update that is told `made` and draws from it by another name keeps the
+    stream that it was told: `a.counter` is the counter before the draw. By
+    reading its source, 0.1.96 gave the counter after it, once a line of the
+    update had found that `made` is a stream, as `copy!(kept, a)` does.
+  - The build cannot ask a function of `bindings`. Then the update has a copy.
+    Where a line of the update says after the call that this is a stream, as
+    `noted = r` does for a stream `noted`, the draw is refused: "`randn` in
+    `kick!` draws from an argument that holds a copy of `made`. The build did
+    not know the fields of `made` where the update was called, so the caller's
+    stream would stay where it is. Say which fields `made` has with `hints`".
+    With `hints` for `made` it is built.
+  - An arm that the build leaves out can draw from an argument that holds a
+    number. The update has a copy of the number, as before.
+  - No text has the form. Outside the tests Julia's parser finds 11 draws from
+    a stream, and each is from an input or from an argument that the caller of
+    the method gives.
 - **Breaking: `copy!(r, other)` writes the named tuple that the update was
   told, also where the build does not know its fields at the call.** With
 
@@ -2050,12 +2091,11 @@ text had two results, by whether `hints` named the caller's quantity.
     finds the fields, as `copy!(stats, a)` does, and a later line calls an
     update that writes `made` by the default of an argument. Without `hints`
     it has a copy of `made` then.
-  - **Two lines after such a line are refused,** since they would write the
-    copy: `a = (; mu=0.0, n=1.0)` for an argument, and a draw from an
-    argument which the call leaves out. The words are "an argument that holds
+  - **After such a line `a = (; mu=0.0, n=1.0)` is refused** for an argument
+    `a`, since it would write the copy. The words are "an argument that holds
     a copy of `made`. The build did not know the fields of `made` where the
     update was called", with `hints` as the way out. With `hints` for `made`
-    both lines write `made`.
+    the line writes `made`.
   - **A method without `!` that writes a field of an argument which the call
     leaves out is refused,** as it is with `hints`: "the method `peeks` writes
     `made`, which its argument `r` names by default". Without `hints` it wrote
@@ -2069,7 +2109,7 @@ text had two results, by whether `hints` named the caller's quantity.
     point, four of them in `src`. By reading, the package tells these four a
     point whose fields the build knows. It finds no method without `!` that
     writes a field of an argument with a default, and no text outside the tests
-    of this point with one of the two lines that are refused after a copy.
+    of this point with the line that is refused after a copy.
 - **Breaking: the same line in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's
@@ -2079,7 +2119,10 @@ text had two results, by whether `hints` named the caller's quantity.
   stay as it is. Say which fields `stats` has with `hints`, as in
   `hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the
   fields that change, as in `r.field = value`; or give the new value a
-  name of its own".
+  name of its own". The same where a line of the free update has found the
+  fields before, as `copy!(t.stats, r)` does, and where the call leaves the
+  argument out and its default names the value. Without the refusal both
+  were built, where `hints` for the value had the line refused.
 - **A named tuple that the call itself made takes any fields, whether or
   not the build knows them.** The call makes the value where its argument
   is no name: a named tuple that is written in the call, a copy, or what a
@@ -2201,10 +2244,10 @@ text had two results, by whether `hints` named the caller's quantity.
 - Julia's parser finds 14 assignments to the name of an argument in the
   methods of states and the free updates outside the tests. All are in
   five free updates of `src/mclmc.jl`, and all assign numbers, so no text
-  outside the tests is refused. In the tests it finds 64, of which 34 give
-  the name a named tuple that is written in the line. By reading, none of
-  the 64 is told a caller's value whose fields the build does not know,
-  beside the three updates of this section's tests.
+  outside the tests is refused. In the tests it finds 86 beside six of the
+  form `r += 1.0`, of which 51 give the name a named tuple that is written
+  in the line. By reading, those among them that are told a caller's value
+  whose fields the build does not know are the tests of this section.
 
 ### A copy between two named tuples of values takes the same fields, and a name that holds one takes another as in Julia or not at all
 
@@ -2240,7 +2283,8 @@ owns the name, and the line is refused where it does not.
     by one of the three names in the texts of states and free updates. By
     reading, 13 are between two values with the same fields, and each of
     the other 21 has a phase point, or a group that names its results, on
-    one side. In the tests it finds 62 beside those of this section. Five
+    one side. In the tests it finds 62 beside those of this section and of
+    the one above. Five
     of them are between two with other fields, and each of the five copies
     into a state that another state holds.
 - **Where one of the two is a state, a copy takes the fields that both
@@ -2307,8 +2351,8 @@ owns the name, and the line is refused where it does not.
     value from another line too, or is an argument or an input. By reading,
     one of them is between two named tuples, `tree = waiting` in
     `src/nuts.jl`, and the two have the same fields. In the tests it finds
-    81 beside those of this section, none of them between a state and a
-    value with other fields.
+    81 beside those of this section and of the one above, none of them
+    between a state and a value with other fields.
 - **Breaking: a name that holds a named tuple takes another one as in Julia
   where the update owns the name, and with the same fields only everywhere
   else.** After `kept = (; a=1.0, b=2.0)` the line `kept = (; a=x)` makes

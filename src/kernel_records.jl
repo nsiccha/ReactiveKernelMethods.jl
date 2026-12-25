@@ -763,12 +763,16 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
     begins = "$said gives a named tuple with the fields $(fieldnames(typeof(value))) to `$name`, $whose. The build does " *
         "not know that the value there is a named tuple with these fields"
-    _own_name(s, name) && throw(ArgumentError("$begins. A free update has every name that it assigns to itself, so the " *
-        "caller's value would stay as it is. $(_hints_said(caller)), and write `copy!($name, ...)` or assign the fields " *
-        "that change, as in `$name.field = value`; or give the new value a name of its own"))
+    _own_name(s, name) && throw(ArgumentError("$begins. $(_free_name_said(name, caller))"))
     throw(ArgumentError("$begins, so `$name` would stand for a named tuple of the update's own, and the caller's value " *
         "would stay as it is. $(_hints_said(caller)), or give the new value a name of its own"))
 end
+
+# The words for a free update, which has every name that it assigns to itself. With `hints` the line is refused too
+# (`_check_free_argument`), so they say what to write besides.
+_free_name_said(name::Symbol, caller::Symbol) = "A free update has every name that it assigns to itself, so the caller's " *
+    "value would stay as it is. $(_hints_said(caller)), and write `copy!($name, ...)` or assign the fields that change, as " *
+    "in `$name.field = value`; or give the new value a name of its own"
 
 # The same where a line of the update has found the fields since: `copy!(stats, a)` asks the equations of `a`. The name is a
 # copy of the caller's value, since the build did not know at the call that this is a named tuple (`_keep_unsure!`), and
@@ -777,17 +781,17 @@ Base.@nospecializeinfer function _check_unsure(s, name::Symbol, dest::Symbol, @n
     ctx = s.source
     value isa NamedTuple && !isnothing(ctx.layouts) && haskey(ctx.layouts.unsure, dest) || return
     isnothing(_whole_type(ctx, dest)) && return
-    update = _kernel_update(s)
-    throw(ArgumentError("`$name = ...`$(isnothing(update) ? "" : " in `$(update.name)`") gives a named tuple with the " *
-        "fields $(fieldnames(typeof(value))) to `$name`, an argument that " *
-        _unsure_said(ctx.layouts.unsure[dest], "the caller's value would stay as it is") *
-        ", or give the new value a name of its own"))
+    update, caller = _kernel_update(s), ctx.layouts.unsure[dest]
+    begins = "`$name = ...`$(isnothing(update) ? "" : " in `$(update.name)`") gives a named tuple with the fields " *
+        "$(fieldnames(typeof(value))) to `$name`, an argument that $(_unsure_said(caller))"
+    _own_name(s, name) && throw(ArgumentError("$begins. $(_free_name_said(name, caller))"))
+    throw(ArgumentError("$begins, so the caller's value would stay as it is. $(_hints_said(caller)), or give the new " *
+        "value a name of its own"))
 end
-# The words for a write to such a copy of the quantity `caller`, here and by a draw (`_check_unsure_draw`).
-function _unsure_said(caller::Symbol, stays::String)
+# What is said of such a copy of the quantity `caller`, here and where a draw would move it (`_check_unsure_draw`).
+function _unsure_said(caller::Symbol)
     whose = Base.isidentifier(caller) ? "`$caller`" : "the caller's value"
-    "holds a copy of $whose. The build did not know the fields of $whose where the update was called, so $stays. " *
-        _hints_said(caller)
+    "holds a copy of $whose. The build did not know the fields of $whose where the update was called"
 end
 
 # Whether the record `held` fixes a field, when the method is built, that the named tuple `given` has as another value.
