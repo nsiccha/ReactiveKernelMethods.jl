@@ -985,6 +985,20 @@ end
         pick_late!(__self__, v)
     end
 end
+# The same, handed to an update that only reads it: no line is read by the example of the input `at`.
+@kernel add_told!(t, a) = begin
+    t.x = sum(a)
+end
+@kernel hand_late!(t, v) = begin
+    at = opaque(v)
+    add_told!(t, at)
+    t.rows = at
+end
+@kernel late_told(at, rows, v, x) = begin
+    go!() = begin
+        hand_late!(__self__, v)
+    end
+end
 # Here the copy says what `at` is: it is like `rows`. `copy!` asks whether its two sides are named tuples with the same
 # fields, and an input that has nothing to do with the value but the name does not answer that.
 @kernel copy_late!(t, v) = begin
@@ -5343,6 +5357,37 @@ end
         out = peeks()
     end
 end
+# The default names a part of a value of which the build knows no fields: a named tuple in the result of a kernel, whose
+# text the build asks at the end alone.
+@kernel nested_of(x) = begin
+    value = (; part=(; mu=2 * x, n=x), n=x)
+end
+@kernel holds_nest(x, out) = begin
+    wipe_part!(; r=nest.part) = begin
+        r.mu = 0.0
+    end
+    read_told!(a) = begin
+        wipe_part!()
+        out = a.part.mu
+    end
+    of_part!() = begin
+        nest = nested_of(x)
+        wipe_part!()
+        out = nest.part.mu
+    end
+    told_nest!() = begin
+        nest = nested_of(x)
+        read_told!(nest)
+    end
+    peeks_part() = begin
+        wipe_part!()
+        return nest.part.mu
+    end
+    peeked_part!() = begin
+        nest = nested_of(x)
+        out = peeks_part()
+    end
+end
 # A value that has the name of an input, which is a named tuple with fewer fields: the build calls what `summed` and
 # `opened` return `result`. The build can ask `spread_of` for its fields. `opaque` is a function of `bindings`, which it
 # cannot ask. The two free updates give the name of the input to a value of their own.
@@ -7859,10 +7904,6 @@ end))
     # The example of an input does not say what the caller's value is where the two have only the name in common.
     @testset "an input `$(first(keys(input)))` says nothing of the caller's value: $update, $(repr(only(input)))" for
             (state, update, input, whose) in (
-            (S.hands_on_stats, :free!, (; stats=2.0), "`r = ...` in `reset_whole!` gives a named tuple with the fields " *
-                "(:mu, :n) to `r`, an argument that the call gave"),
-            (S.hands_on_stats, :free!, (; stats=[2.0, 3.0]), "`r = ...` in `reset_whole!` gives a named tuple with the " *
-                "fields (:mu, :n) to `r`, an argument that the call gave"),
             (S.hands_on_other, :free!, (; other=2.0), "`r = ...` in `reset_whole!` gives a named tuple with the fields " *
                 "(:mu, :n) to `r`, an argument that the call gave"),
             (S.hands_on_result, :go!, (; result=2.0), "`r = ...` in `reset!` gives a named tuple with the fields " *
@@ -7876,6 +7917,13 @@ end))
                 "the fields (:mu, :n, :var) to `r`, an argument that was told `made`"))
         @test_throws "$whose. The build does not know that the value there is a named tuple with these fields" compile_state_transition(
             state, update, (; input..., x=1.0, out=0.0); outputs=(:out,))
+    end
+    # Where the value has the name of the input itself, the build asks `moments_of` for its fields before it takes the
+    # example, and knows then that the call gave a named tuple.
+    @testset "an input `stats` says nothing of another value of that name: $(repr(stats))" for stats in (2.0, [2.0, 3.0])
+        @test_throws "`r = ...` in `reset_whole!` gives another value to `r`, an argument that was told a named tuple or a " *
+            "stream. A free update has every name that it assigns to itself, so the caller's value would stay as it is" compile_state_transition(
+                S.hands_on_stats, :free!, (; stats, x=1.0, out=0.0); outputs=(:out,))
     end
     # The call leaves the argument out, and its default names the value. With `hints` the line writes `made`, so `out` is
     # 0.0. Without them the name would stand for a named tuple of the update's own, and `out` would be 2.0: the `made` of
@@ -7935,6 +7983,19 @@ end))
     @testset "a method without `!` changes nothing by an update that it calls: $method" for (update, method) in (
             (:peeked!, :peeks), (:peeked_told!, :peeks_told)), kw in ((;), known)
         @test_throws "the method `$method` writes `made" writes_one(update; kw...)
+    end
+    # The default names a part of such a value. The write is one to `nest`: an update that is told `nest` reads the 2.0 that
+    # it was told, and a method without `!` does not call the one that writes.
+    nesting(update; kw...) = compile_state_transition(S.holds_nest, update, (; x=1.0, out=0.0); outputs=(:out,), kw...)
+    nest = (; hints=(; nest=(; part=(; mu=0.0, n=0.0), n=0.0)))
+    @testset "a write to the part of a value that a default names: $update" for (update, expected) in (
+            (:of_part!, 0.0), (:told_nest!, 2.0)), kw in ((;), nest)
+        s = nesting(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    @testset "a method without `!` writes no part by an update that it calls" for kw in ((;), nest)
+        @test_throws "the method `peeks_part` writes `nest" nesting(:peeked_part!; kw...)
     end
     # A number that a default names stays as it was: the update has a copy. `out` is 2 * 3 + 3.
     @testset "a number given to such an argument changes the update's copy" begin
@@ -9451,6 +9512,13 @@ end
         outputs=(:x, :rows), bindings)
     @test values(run!(late([1, 1]))) == (4.0, [2, 2])
     @test_throws "a line of the text was read by the example of the input `at`, `Int64`" late(1)
+    # An update that only reads such a value is not asked what it is.
+    @testset "a value of unknown fields is handed to an update that reads it, with an input `at`" begin
+        s = compile_state_transition(UpdateSyntax.late_told, :go!, (; at=1, rows=[1, 1], v=[1.0, 2.0], x=0.0);
+            outputs=(:x, :rows), bindings)
+        @test values(run!(s)) == (4.0, [2, 2])
+        @test values(transition!(prepare_julia(s))) == (4.0, [2, 2])
+    end
     # A copy does not read its source by such an example: `at` is an array here, or a named tuple with other fields
     # than those of the input `at`.
     @testset "a copy says what a value is, whatever the input `at` is: $(repr(at))" for (at, rows, made) in (
