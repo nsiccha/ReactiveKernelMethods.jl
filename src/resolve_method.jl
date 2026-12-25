@@ -1426,7 +1426,11 @@ arguments, and as often, as [`run!`](@ref) does on the method. The order of
 the calls can differ: a quantity that every path reads is computed before the
 branch or loop after which only some paths have it, or at the end of the paths
 that lack it. At a counted loop whose rounds read the quantity before they
-write what it is computed from, that is before the loop and at the end of a
+write what it is computed from, and after which every path of the same block
+reads it, that is before the loop and at the end of a round. Only the
+scheduler's pass that avoids copies computes a quantity there. A method that
+this pass cannot schedule is scheduled with copies alone, and there the first
+round of such a loop stands apart from the later ones, as a second copy of the
 round. On a path that ends in an error, a kernel can therefore have been
 called that `run!` had not reached. A count below zero is such a path: the
 loop refuses it where it is reached, and a quantity that was not current on
