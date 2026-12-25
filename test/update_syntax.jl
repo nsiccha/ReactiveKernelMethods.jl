@@ -4789,9 +4789,9 @@ const own_paths_text = """
 @kernel own_paths(y, scale, xs, rounds) = begin
     branched(x) = begin
         if x > 1
-            scale = 2.0
+            factor = 2.0
         end
-        return scale * x
+        return factor * x
     end
     looped(v, n) = begin
         for i in 1:n
@@ -4800,9 +4800,9 @@ const own_paths_text = """
         return newest
     end
     generated(v) = begin
-        total = sum(scale * v[i] for i in eachindex(v); init=0.0)
-        scale = 2.0
-        return total * scale
+        total = sum(factor * v[i] for i in eachindex(v); init=0.0)
+        factor = 2.0
+        return total * factor
     end
     recorded(x) = begin
         if x > 1
@@ -4823,6 +4823,11 @@ const own_paths_text = """
             x = 1.0
         end
         return x + 1
+    end
+    # The state has a `factor` too, which `branched` and `generated` do not read. It is no input, since a method without
+    # `!` that assigns an input is refused where it is defined.
+    hold!() = begin
+        factor = scale
     end
     branch!() = begin
         y = branched(y)
@@ -7019,8 +7024,8 @@ end))
     @testset "a method's own name is assigned on every path to its read" begin
         entry(y) = (; y, scale=3.0, xs=[1.0, 2.0], rounds=2)
         built(update; y=0.5) = owned(S.own_paths, update, entry(y), (:y, :scale))
-        @testset "$method" for (update, method, name, read) in ((:branch!, "branched", "scale", "return scale * x"),
-                (:loop!, "looped", "newest", "return newest"), (:generate!, "generated", "scale", "sum(scale * v[i]"),
+        @testset "$method" for (update, method, name, read) in ((:branch!, "branched", "factor", "return factor * x"),
+                (:loop!, "looped", "newest", "return newest"), (:generate!, "generated", "factor", "sum(factor * v[i]"),
                 (:record!, "recorded", "pair", "return pair.low"))
             @test_throws "the method `$method` reads `$name` (at own_paths.jl:$(S.own_paths_line(read))), and a path to that " *
                 "read does not assign it. A method without `!` owns every name that it assigns" built(update)
