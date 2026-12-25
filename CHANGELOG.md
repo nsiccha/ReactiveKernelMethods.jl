@@ -178,9 +178,22 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
     the field of that named tuple.
   - What to change: write the line that makes the state above the lines
     that read its fields, or name the state's value itself.
-  - Julia's parser finds no text under `@kernel` in this repository that
-    reads a field of a name above the equation which gives that name a
-    call, beside the one of the tests that asks for these words.
+- **Breaking: the same for a phase point.** With `level = init.logdensity`
+  above `init = point(q, p, target)`: "`init.logdensity` is read above the
+  line `init = ...` that makes `init` a phase point here. There `init` is
+  no phase point yet, so the dot would read a field of another value under
+  the name `init`, and not the phase point's. Write `init = ...` above the
+  first line that reads a field of it".
+  - What 0.1.96 gave, by reading its source: the dot read a field of a
+    value `init` of the method, and the phase point's own field of that
+    name took another name in the build. What the build made of such a
+    text after that is not traced, and no run of it is recorded.
+  - What to change: write the line that makes the phase point above the
+    lines that read its fields.
+- Julia's parser finds no text under `@kernel` in this repository that
+  reads a field of a name above the equation which gives that name a call,
+  beside the two of the tests that ask for these words. A call there is a
+  state, a phase point or any function.
 
 ## 0.1.96
 

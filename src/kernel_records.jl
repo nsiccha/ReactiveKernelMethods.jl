@@ -591,6 +591,9 @@ end
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
     ctx = s.source
+    # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
+    stem = _kernel_named(s, name)
+    stem isa Symbol && _check_read_above(s, name, stem, false)
     have = spec.have_names
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
@@ -676,7 +679,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
-    _check_read_above(s, name, stem)
+    _check_read_above(s, name, stem, true)
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
@@ -767,7 +770,9 @@ end
 # name of the value, `name_field`, the order of the two lines does not matter. With the dot it would, so the text is
 # refused and not built as something else. `projections` has every field that was read of a quantity, and the state's
 # stem is the name of none after the state is set up.
-function _check_read_above(s, name::Symbol, stem::Symbol)
+# The same for a phase point, `held` false: `name.field` above `name = point(q)`. There only the order is said, since
+# the fields of a phase point have names of the build's own.
+function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool)
     fields = Symbol[]
     for key in keys(s.source.projections)
         first(key) === stem && push!(fields, last(key))
@@ -775,10 +780,11 @@ function _check_read_above(s, name::Symbol, stem::Symbol)
     isempty(fields) && return
     sort!(fields)
     read = join(("`$name.$f`" for f in fields), ", ")
+    what = held ? "state" : "phase point"
     throw(ArgumentError("$read $(length(fields) == 1 ? "is" : "are") read above the line `$name = ...` that makes " *
-        "`$name` a state held here. There `$name` is no state yet, so the dot would read a field of another value " *
-        "under the name `$name`, and not the state's. Write `$name = ...` above the first line that reads a field of " *
-        "it, or name the state's value itself, as in `$(name)_$(first(fields))`"))
+        "`$name` a $what$(held ? " held" : "") here. There `$name` is no $what yet, so the dot would read a field of " *
+        "another value under the name `$name`, and not the $what's. Write `$name = ...` above the first line that " *
+        "reads a field of it" * (held ? ", or name the state's value itself, as in `$(name)_$(first(fields))`" : "")))
 end
 
 # What the text that holds a state has under the name `n` of that state, whose record has `slot` there.
