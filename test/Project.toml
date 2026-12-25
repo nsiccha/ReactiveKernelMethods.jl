@@ -97,7 +97,7 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "4b6d4498e8596b4cd814eef919bac910d2c8a361"
+rev = "026bc4289d6aafd2a729dc14201fe921a3dfe05d"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
@@ -109,7 +109,7 @@ rev = "d5119c56e68c7af0aab5f7dce84ef509b8950dc6"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "4b6d4498e8596b4cd814eef919bac910d2c8a361"
+rev = "026bc4289d6aafd2a729dc14201fe921a3dfe05d"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 # The package's own pin (Project.toml), named here so that every host builds the

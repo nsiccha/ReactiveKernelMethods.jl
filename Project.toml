@@ -21,7 +21,7 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "4b6d4498e8596b4cd814eef919bac910d2c8a361"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "026bc4289d6aafd2a729dc14201fe921a3dfe05d"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -54,7 +54,7 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.344"
+ReactiveKernels = "0.2.345"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported.
 ReactiveKernelsPPL = "0.2"
