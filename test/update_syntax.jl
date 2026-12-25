@@ -3048,6 +3048,13 @@ end
         copy!(full, part)
         out = full.twice
     end
+    # The same for one that stands inside another.
+    made_inside!() = begin
+        pair = (; low=(; d.x, d.scale, d.twice))
+        small = (; x=0.0, scale=0.0)
+        copy!(small, pair.low)
+        out = small.x
+    end
 end
 # What an update makes of a state. A named tuple written with `(; ...)` is of values: a field that an equation of the
 # state gave keeps its value where another field of the tuple is written. A copy of the state, with `copy` or under a
@@ -5385,7 +5392,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "a copy between a state and a named tuple: what stays refused" begin
         @test_throws "no reactive field scale" scaled(:lacks!, (:out,))
         @test_throws "incompatible reactive fields" scaled(:apart!, (:out,))
-        # `full` holds everything that the equation of `twice` reads, and an update made it: a record of values.
+        # `pair.low` holds everything that the equation of `twice` reads, and an update made it inside another one.
+        @test_throws "`copy!(small, pair.low)` in `made_inside!` copies between two named tuples that do not have the " *
+            "same fields" scaled(:made_inside!, (:out,))
+        # The same for `full`, which is made under a name of its own: a record of values.
         @test_throws "`copy!(full, part)` in `made!` copies between two named tuples that do not have the same " *
             "fields: `full` has the fields (:x, :scale, :twice) and `part` has (:x,)" scaled(:made!, (:out,))
     end
