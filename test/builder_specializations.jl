@@ -26,9 +26,25 @@ kernel_types!(found, _) = found
 kernel_types(T) = kernel_types!(Set{Any}(), T)
 names_kernel(T) = !isempty(kernel_types(T))
 
-# The signature of each method instance of the package's functions and closures.
+# The constructors that a build hands a kernel.
+const KERNEL_HOLDERS = (R.Quantity, R.ResolvedCall, R.Transition)
+
+# The signature of each method instance of the package's functions and closures, of the
+# constructors that a build hands a kernel, and of the package's methods that sort the
+# keywords of a call. A constructor is no function, and a method that sorts keywords is a
+# method of `Core.kwcall`: up to 0.1.95 neither was read here, so the constructor of
+# `Quantity`, which was compiled for each kernel before 0.1.95, passed the set below.
 function builder_signatures()
     found = Set{Any}()
+    others = Method[]
+    foreach(T -> append!(others, methods(T)), KERNEL_HOLDERS)
+    append!(others, methods(Core.kwcall))
+    for method in others
+        method.module === R || continue
+        for instance in Base.specializations(method)
+            isnothing(instance) || push!(found, instance.specTypes)
+        end
+    end
     for name in names(R; all=true)
         isdefined(R, name) || continue
         f = getglobal(R, name)
@@ -78,6 +94,10 @@ end
     @test length(kernels) >= 5
     @test names_kernel(Tuple{typeof(R._julia_call!),first(kernels)})
     @test any(s -> s <: Tuple{typeof(R._julia_call!),Vararg{Any}}, builder_signatures())
+    # The build made a `Quantity` for each equation and sorted the keywords of a call, and the
+    # probe reads both: a constructor or a sorter compiled for each kernel is in `added` below.
+    @test any(s -> s <: Tuple{Type{R.Quantity},Vararg{Any}}, builder_signatures())
+    @test any(s -> s <: Tuple{typeof(Core.kwcall),Vararg{Any}}, builder_signatures())
     # The state kernel is an argument of the call, as the target and the inputs are.
     added = setdiff(builder_signatures(), before)
     @test filter(s -> names_kernel(s) && typeof(state) ∉ kernel_types(s), collect(added)) == []

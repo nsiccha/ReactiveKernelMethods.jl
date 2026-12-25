@@ -46,8 +46,9 @@ from rkm_bundle import ExportBundle, FitJob
 
 directory = Path(sys.argv[1])
 bundle = ExportBundle(directory, kind="fixed_dense", chains=1)
-# A dense export has no centring module, and one without cells no control.
-assert bundle.maps is None
+# An export without cells has no control. That it wrote no centring module is
+# held where the export is written (test/brm_export.jl): the loader gives every
+# dense bundle `maps = None` and does not look for the file.
 check = bundle.metadata["check"]
 assert check["control"] == [] and check["point"] == check["model_point"]
 prepared = bundle.prepare(bundle.metadata["inputs"])
@@ -123,6 +124,8 @@ for prefix in ("", "left_", "right_", "proposal_"):
 first = start["model_position"][0].tolist()
 moved = [point["name"] for point in points if point["position"] != first]
 assert moved, "every state of the round is the start: the round evaluated nothing new"
-(directory / "round.json").write_text(json.dumps(dict(evaluations=EVALUATIONS, start=first, points=points)))
+# The file holds what the script cannot hold itself: the start and the four states, for the
+# native target. The round's count of evaluations is held above, from the state.
+(directory / "round.json").write_text(json.dumps(dict(start=first, points=points)))
 print(f"BRM fixed-dense export without centring cells: one round of {EVALUATIONS} evaluations ran; "
       f"{len(points)} states carry the emitted model's density and gradient, {len(moved)} away from the start")

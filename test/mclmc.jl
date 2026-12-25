@@ -1,12 +1,15 @@
 # MCLMC and its tuning: properties and closed forms, on a correlated Gaussian
 # of five coordinates. Nothing here compares digits with another
-# implementation. Two methods are compiled, the step and the tuning; every
-# other check runs a method in the interpreter, and the last sets run the two
-# methods' JAX modules and the tuning's compiled C++ against compiled Julia.
+# implementation. The step and the tuning are compiled on that Gaussian, each
+# once more on a target that has no density outside a ball, where some steps
+# are not taken, and the tuning on a target that counts its calls. Every other
+# check runs a method in the interpreter. The last sets run the methods' JAX
+# modules and the tuning's compiled C++ against compiled Julia.
 module TestMCLMC
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
+using ReactiveKernels: random_normals
 import ReactiveKernelMethods as RKM
 
 # The C host that the package's other compiled checks build (random_draws.jl, nuts_advance.jl).
@@ -38,6 +41,14 @@ slope(q) = -(CURVATURE * q)
 # density outside it. The gradient outside is zero, so a path that has left
 # does not turn back.
 walled(q, limit) = dot(q, q) > limit ? (-Inf, zero(q)) : (-dot(q, q) / 2, -q)
+# Such a ball as equations, for the forms that print the target with the method. Its gradient goes on outside,
+# where the value is not finite all the same.
+@kernel ball(x::Vector{Float64}, limit::Float64) = begin
+    squared = dot(x, x)
+    value = ifelse(squared < limit, -squared / 2, oftype(squared, -Inf))
+    score = .-x
+    return value, score
+end
 
 # The lengths of the three stages that the tuning is built with, and two sets for a call
 # that another form runs too: `SHORT`, whose one position gives the scale no variance and the
@@ -46,13 +57,20 @@ walled(q, limit) = dot(q, q) > limit ? (-Inf, zero(q)) : (-dot(q, q) / 2, -q)
 const STAGES = (; n_step_size=2000, n_scale=20_000, n_length=5000)
 const SHORT = (; n_step_size=2, n_scale=1, n_length=1)
 const ESTIMATING = (; n_step_size=10, n_scale=30, n_length=60)
+# At this scale and step size no step on the Gaussian is taken: it ends about 4e154 from its start, where the square
+# of the distance is no Float64 number and the log density is -Inf. So a method that is compiled already runs steps
+# that are not taken. The step size may fall by ten times and this still holds, for another reason: the log density
+# is finite there, and the square of the force overflows in the second kick.
+const FAR = (; scale=fill(1e151, D), step_size=1e4)
 step_method(; options...) = mclmc_method(; value_and_gradient=gaussian, control=CURVATURE, position=START,
     direction=DIRECTION, rng=random_stream(0), step_size=0.4, decoherence_length=sqrt(D), options...)
 tuning_method(; options...) = mclmc_tuning_method(; value_and_gradient=gaussian, control=CURVATURE, position=START,
     rng=random_stream(0), STAGES..., step_size=1.0, options...)
 
 const STEP_OUTPUTS = (:position, :direction, :logdensity, :gradient, :energy_error, :rng)
-const TUNING_OUTPUTS = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng)
+const NOT_TAKEN = (:n_step_size_failed, :n_scale_failed, :n_length_failed)
+const TUNING_OUTPUTS = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng,
+    NOT_TAKEN...)
 const STEP = step_method()
 const TUNING = tuning_method()
 const PREPARED_STEP = prepare_julia(STEP)
@@ -63,7 +81,7 @@ alike(names, a, b) = all(n -> isapprox(a[n], b[n]; rtol=1e-9, atol=1e-12, nans=t
 
 # What a tuning returns, copied out of the prepared method's buffers.
 kept(out) = (; out.step_size, out.decoherence_length, scale=copy(out.scale), position=copy(out.position),
-    direction=copy(out.direction))
+    direction=copy(out.direction), not_taken=Tuple(out[n] for n in NOT_TAKEN))
 tune(key; options...) = kept(transition!(PREPARED_TUNING; rng=random_stream(key), options...))
 
 # `n` steps of the compiled step from a tuning's result, each step with a
@@ -93,6 +111,11 @@ end
 variance_bias(X) = sum(abs.(diag(covariance(X)) ./ diag(COVARIANCE) .- 1)) / D
 
 # ---- The kick, the drift and the refresh ---------------------------------
+
+# The refresh for the time `duration` by equations 27 to 30 of arXiv:2212.08549, as they are printed:
+# (u + ν z) / |u + ν z| with ν² = (exp(2 t / L) - 1) / d.
+printed_refresh(u, noise, duration, decoherence_length) =
+    normalize(u .+ sqrt(expm1(2 * duration / decoherence_length) / length(u)) .* noise)
 
 # One update alone, on the package's phase point.
 alone(update!, more; outputs) = compile_state_transition(RKM.microcanonical_phasepoint, update!,
@@ -134,6 +157,12 @@ end
     long = run!(KICK; step_size=1e6)
     @test long.direction ≈ e atol = 1e-12
     @test long.kinetic ≈ (D - 1) * (1e6 * norm(force) / (D - 1) + log((1 + c) / 2)) rtol = 1e-12
+    # Straight against the gradient the sum cosh δ + c sinh δ is exp(-δ), and with every term over exp(δ) it is zero
+    # for a long kick. The direction is a unit vector to rounding alone, so the sum can fall below zero, where no
+    # form takes the logarithm. Here the direction is longer than one by 1e-12, which no rounding hides.
+    up = normalize(START)
+    against = run!(KICK; position=up, direction=(1 + 1e-12) .* up, control=Matrix(1.0I, D, D), step_size=1e3)
+    @test against.kinetic == -Inf
     # Where the gradient is zero the direction stays and nothing is gained.
     still = run!(KICK; position=zeros(D))
     @test still.direction == DIRECTION
@@ -147,11 +176,9 @@ end
 end
 
 @testset "the refresh is the printed one, and none at an infinite length" begin
-    # Equations 27 to 30 of arXiv:2212.08549: (u + ν z) / |u + ν z| with ν² = (exp(2 t / L) - 1) / d.
     for (duration, decoherence_length) in ((0.2, 1.5), (3.0, 0.5), (1e-9, 1.0))
-        nu = sqrt(expm1(2 * duration / decoherence_length) / D)
         out = run!(REFRESH; duration, decoherence_length)
-        @test out.direction ≈ normalize(DIRECTION .+ nu .* NOISE) rtol = 1e-12
+        @test out.direction ≈ printed_refresh(DIRECTION, NOISE, duration, decoherence_length) rtol = 1e-12
         @test norm(out.direction) ≈ 1 atol = 1e-14
     end
     # The printed ν overflows at a short length; the direction is then the noise's.
@@ -250,6 +277,23 @@ end
     end
 end
 
+@testset "a step has one half of its refresh before the splitting's step and the other after it" begin
+    step_size, decoherence_length = 0.4, 1.5
+    for key in (7, 831)
+        # The step draws the noise of the first half and then that of the second.
+        before, after = random_normals(key, 0, D), random_normals(key, D, D)
+        out = run!(STEP; rng=random_stream(key), step_size, decoherence_length)
+        # The splitting's step alone, from the direction that the first half gives. A step without the first half
+        # ends at another position.
+        flow = run!(STEP; direction=printed_refresh(DIRECTION, before, step_size / 2, decoherence_length), step_size,
+            decoherence_length=Inf)
+        @test out.position ≈ flow.position rtol = 1e-12
+        @test out.energy_error ≈ flow.energy_error atol = 1e-12
+        # A step without the second half ends with the direction of the flow.
+        @test out.direction ≈ printed_refresh(flow.direction, after, step_size / 2, decoherence_length) rtol = 1e-12
+    end
+end
+
 @testset "a step whose energy error is not finite is not taken" begin
     start, ahead = [0.6, 0.0, 0.0], [1.0, 0.0, 0.0]
     wall = mclmc_method(; value_and_gradient=walled, control=1.0, position=start, direction=ahead,
@@ -260,23 +304,37 @@ end
     @test out.logdensity == walled(start, 1.0)[1]
     @test out.gradient == walled(start, 1.0)[2]
     @test out.direction ≈ ahead atol = 1e-14
-    # The direction is refreshed all the same, before the step and after it.
-    turned = run!(wall; decoherence_length=1.0)
+    # The direction is refreshed all the same, before the step and after it: both halves, one after the other.
+    turned = run!(wall; decoherence_length=20.0)
     @test !isfinite(turned.energy_error)
     @test turned.position == start
-    @test norm(turned.direction - ahead) > 1e-3
+    before, after = random_normals(3, 0, 3), random_normals(3, 3, 3)
+    @test turned.direction ≈ printed_refresh(printed_refresh(ahead, before, 10.0, 20.0), after, 10.0, 20.0) rtol = 1e-12
     @test norm(turned.direction) ≈ 1 atol = 1e-14
     # A step that stays inside is taken.
     inside = run!(wall; step_size=0.1)
     @test isfinite(inside.energy_error)
     @test inside.position != start
+    # Compiled Julia takes and leaves the same steps, with the refresh and without it. Where `data` names the
+    # splitting's weights, it also walks a row with another number of stages than the build's.
+    compiled = prepare_julia(wall; data=(:kicks, :drifts))
+    row = SYMMETRIC_SPLITTINGS.leapfrog
+    other_row = (; row.kicks, row.drifts)
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    for call in ((;), (; decoherence_length=20.0), (; step_size=0.1), (; step_size=0.1, decoherence_length=1.0),
+            other_row, (; step_size=0.1, other_row...))
+        interpreted, out = run!(wall; call...), transition!(compiled; call...)
+        @test alike(names, interpreted, out)
+        @test interpreted.rng == out.rng
+        @test isfinite(out.energy_error) == haskey(call, :step_size)
+    end
 end
 
 @testset "what a method refuses when it is made" begin
     @test_throws "at least two coordinates" mclmc_method(; value_and_gradient=joint, position=[0.5], direction=[1.0],
         rng=random_stream(0), step_size=0.1, decoherence_length=1.0)
     @test_throws "vector of Float64" step_method(; position=Float32.(START))
-    @test_throws "random_stream(key)" step_method(; rng=nothing)
+    @test_throws "`rng` is a stream made with" step_method(; rng=nothing)
     @test_throws "unknown splitting" step_method(; splitting=:verlet)
     @test_throws ArgumentError step_method(; step_size=0.0)
     @test_throws ArgumentError step_method(; decoherence_length=0.0)
@@ -288,6 +346,178 @@ end
     @test_throws "capacity" tuning_method(; capacity=STAGES.n_length - 1)
     @test_throws "n_averaged" tuning_method(; n_averaged=1)
     @test_throws ArgumentError tuning_method(; energy_error_target=0.0)
+end
+
+# Every number that a caller writes where a method is made is an input of a call too, and so are the weights of
+# the splitting. A call is held to what the constructor asks of them, by the same function, on the interpreter
+# and in compiled Julia. A call that is refused runs no step.
+@testset "a call is refused what the constructor refuses, in the same words" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    for call in (updates -> run!(STEP; updates...), updates -> transition!(PREPARED_STEP; updates...))
+        # Without the refresh, a step size below zero ran the flow backwards and no word said so.
+        @test_throws "step_size must be finite and positive" call((; step_size=-0.1, decoherence_length=Inf))
+        for step_size in (-0.1, 0.0, NaN, Inf)
+            @test_throws "step_size must be finite and positive" call((; step_size))
+        end
+        for decoherence_length in (0.0, -1.0, NaN)
+            @test_throws "decoherence_length must be positive" call((; decoherence_length))
+        end
+        for scale in ([1.0, 1.0, 0.0, 1.0, 1.0], -ones(D), fill(NaN, D), fill(Inf, D))
+            @test_throws "scale must be finite and positive" call((; scale))
+        end
+        for direction in (zeros(D), [NaN; DIRECTION[2:end]], fill(Inf, D))
+            @test_throws "direction must be finite and not zero" call((; direction))
+        end
+        @test_throws "vector of Float64" call((; position=Float32.(START)))
+        @test_throws "`rng` is a stream made with" call((; rng=nothing))
+        @test_throws "`rng` is a stream made with" call((; rng=Xoshiro(1)))
+        # The weights of a call are a row, as those of the build are.
+        @test_throws "sum to 1" call((; kicks=[0.3, 0.5, 0.3]))
+        @test_throws "from both ends" call((; kicks=[0.2, 0.5, 0.3]))
+        @test_throws "the weights of a splitting must be finite" call((; drifts=[NaN, 0.5]))
+        @test_throws "one kick more" call((; kicks=[0.5, 0.5]))
+        @test_throws "each a vector of numbers" call((; kicks=nothing))
+        # A position of another length than the build's is refused by name, and so is a vector that does not
+        # match the position.
+        @test_throws "`position` has the axes (Base.OneTo($(D + 1)),), and the method is built for the axes" call(
+            (; position=zeros(D + 1)))
+        @test_throws "direction must be a vector matching position" call((; direction=ones(D + 1)))
+        @test_throws "scale must be a vector matching position" call((; scale=ones(D - 1)))
+        # After the refusals the method takes the step that it took before.
+        @test alike(names, call((; rng=random_stream(7))), run!(STEP; rng=random_stream(7)))
+        # A number is converted as the constructor converts it: an integer, and a number of single precision.
+        @test alike(names, call((; step_size=1, decoherence_length=2)), run!(step_method(; step_size=1, decoherence_length=2)))
+        @test alike(names, call((; step_size=0.5f0)), run!(STEP; step_size=0.5))
+    end
+    # The tuning. Each call has short stages, so that a call that is not refused costs four steps.
+    brief(updates) = merge(SHORT, updates)
+    for call in (updates -> run!(TUNING; brief(updates)...), updates -> transition!(PREPARED_TUNING; brief(updates)...))
+        for counts in ((; n_step_size=-1), (; n_scale=-1), (; n_length=-1), (; n_scale=2.5))
+            @test_throws "numbers of steps" call(counts)
+        end
+        for energy_error_target in (0.0, -5e-4, NaN, Inf)
+            @test_throws "energy_error_target must be finite and positive" call((; energy_error_target))
+        end
+        for n_averaged in (1.0, 0.0, -3.0, NaN, Inf)
+            @test_throws "n_averaged is the number of steps" call((; n_averaged))
+        end
+        for trust in (0.0, -1.5, NaN, Inf)
+            @test_throws "trust must be finite and positive" call((; trust))
+        end
+        @test_throws "step_size must be finite and positive" call((; step_size=-0.4))
+        @test_throws "decoherence_length must be positive" call((; decoherence_length=0.0))
+        @test_throws "scale must be finite and positive" call((; scale=zeros(D)))
+        @test_throws "`rng` is a stream made with" call((; rng=nothing))
+        # The row's order is an input of the tuning beside its weights.
+        @test_throws "even number" call((; order=3))
+        @test_throws "sum to 1" call((; kicks=[0.3, 0.5, 0.3]))
+        @test_throws "`position` has the axes (Base.OneTo($(D + 1)),)" call((; position=zeros(D + 1)))
+        # After the refusals the tuning runs: a direction, then two normal vectors for each of its four steps. The
+        # step size and the numbers of the rule can be integers, as they can where the method is made.
+        @test call((; rng=random_stream(4), step_size=1, n_averaged=50, trust=2)).rng == random_stream(4, D * (1 + 2 * 4))
+    end
+    # A refused call takes no key from a generator.
+    rng = Xoshiro(5)
+    @test_throws "step_size must be finite and positive" transition!(PREPARED_STEP, rng; step_size=-0.1)
+    @test_throws "step_size must be finite and positive" run!(STEP, rng; step_size=-0.1)
+    @test_throws "numbers of steps" transition!(PREPARED_TUNING, rng; SHORT..., n_scale=-1)
+    @test rng == Xoshiro(5)
+    # A generator and a stream in one call are refused: the generator's key would replace the stream. The words
+    # are those of every method of `draws_from`.
+    together = "a Julia generator and `rng = random_stream(key)` were both given"
+    @test_throws together transition!(PREPARED_STEP, rng; rng=random_stream(2))
+    @test_throws together run!(STEP, rng; rng=random_stream(2))
+    @test_throws together transition!(PREPARED_TUNING, rng; SHORT..., rng=random_stream(2))
+    @test_throws together run!(TUNING, rng; SHORT..., rng=random_stream(2))
+    @test rng == Xoshiro(5)
+end
+
+# The text walks the row it is given, so the interpreter takes one with any number of stages and takes the step of
+# a method that is made with it. Compiled Julia holds the arrays of the build and refuses another number of stages.
+@testset "a call with a row of another number of stages" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    for scheme in (:leapfrog, :omelyan)
+        (; kicks, drifts) = SYMMETRIC_SPLITTINGS[scheme]
+        @test length(drifts) != length(STEP.inputs.drifts)
+        @test alike(names, run!(STEP; kicks, drifts), run!(step_method(; splitting=scheme)))
+        @test_throws DimensionMismatch transition!(PREPARED_STEP; kicks, drifts)
+        @test_throws "`kicks`: an array has the axes" transition!(PREPARED_STEP; kicks, drifts)
+    end
+end
+
+# A step that is built with `cached` never evaluates the target at the position it is given: it takes the entry's
+# `logdensity` and `gradient` as that position's. A call that moved the position and gave neither took its first
+# kick by the build's gradient, and no word said so. On the interpreter: the rule stands in the entry of a call,
+# which compiled Julia shares.
+@testset "a step with a cached target is given the target with the position" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    other = START .+ 0.1
+    value, gradient = joint(other, CURVATURE)
+    cached = step_method(; cached=joint(START, CURVATURE))
+    @test_throws "supply the cached target for the updated position or control" run!(cached; position=other)
+    @test_throws "supply the cached target for the updated position or control" run!(cached; control=CURVATURE ./ 2)
+    @test_throws "supply cached logdensity and gradient together" run!(cached; position=other, logdensity=value)
+    @test_throws "supply cached logdensity and gradient together" run!(cached; gradient)
+    @test_throws DimensionMismatch run!(cached; position=other, logdensity=value, gradient=ones(D + 1))
+    # Given the target with the position, the step is the one that evaluates the target there itself.
+    @test alike(names, run!(cached; position=other, logdensity=value, gradient), run!(STEP; position=other))
+    # A call that gives none of them starts where the method was made, as before.
+    @test alike(names, run!(cached), run!(STEP))
+end
+
+# From a start where the target or its gradient is not finite no step is ever taken: the energy error of every step
+# is NaN or infinite. The chain stood still and the tuning returned numbers like any others, and no word said so.
+@testset "a start that is not finite is refused" begin
+    names = (:position, :direction, :logdensity, :gradient, :energy_error)
+    # A position with an entry that is no finite number, where a method is made and at a call. A tuning without a
+    # step in any stage refuses it too.
+    still = (; n_step_size=0, n_scale=0, n_length=0)
+    for entry in (NaN, Inf, -Inf)
+        position = [START[1], entry, START[3:end]...]
+        words = "position must be finite, as the chain starts there; position[2] is $entry"
+        for refused in (() -> step_method(; position), () -> tuning_method(; position), () -> run!(STEP; position),
+                () -> transition!(PREPARED_STEP; position), () -> run!(TUNING; position, SHORT...),
+                () -> transition!(PREPARED_TUNING; position, SHORT...), () -> run!(TUNING; position, still...))
+            @test_throws ArgumentError refused()
+            @test_throws words refused()
+        end
+    end
+    # A finite position at which the target has no finite value. The method finds it when it runs: a build never
+    # evaluates a target.
+    value = "the log density at the start is not finite"
+    far = fill(1e200, D)
+    @test !isfinite(joint(far, CURVATURE)[1])
+    for refused in (() -> run!(STEP; position=far), () -> transition!(PREPARED_STEP; position=far),
+            () -> run!(TUNING; position=far, SHORT...), () -> transition!(PREPARED_TUNING; position=far, SHORT...),
+            () -> run!(TUNING; position=far, still...))
+        @test_throws ArgumentError refused()
+        @test_throws value refused()
+    end
+    # After the refusals the compiled methods return what they returned before.
+    @test alike(names, transition!(PREPARED_STEP; rng=random_stream(7)), run!(STEP; rng=random_stream(7)))
+    @test alike((:step_size, :scale, :position), transition!(PREPARED_TUNING; rng=random_stream(7), SHORT...),
+        run!(TUNING; rng=random_stream(7), SHORT...))
+    # Outside the ball the value is -Inf and the gradient is finite.
+    outside, ahead = [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]
+    wall = mclmc_method(; value_and_gradient=walled, control=1.0, position=zeros(3), direction=ahead,
+        rng=random_stream(3), step_size=0.1, decoherence_length=Inf)
+    @test_throws value run!(wall; position=outside)
+    @test isfinite(run!(wall).energy_error)
+    # A finite value whose gradient is not: -sum(sqrt(abs(x))) at zero.
+    cusp(q, control) = (-sum(sqrt.(abs.(q))), .-sign.(q) ./ (2 .* sqrt.(abs.(q))))
+    peak = mclmc_method(; value_and_gradient=cusp, position=zeros(3), direction=ahead, rng=random_stream(3),
+        step_size=0.1, decoherence_length=1.0)
+    @test isfinite(cusp(zeros(3), ())[1]) && !any(isfinite, cusp(zeros(3), ())[2])
+    @test_throws "the gradient at the start is not finite" run!(peak)
+    @test isfinite(run!(peak; position=ones(3)).energy_error)
+    # A cached target is known before the method runs, so it is refused where the method is made too, with its value.
+    logdensity, gradient = joint(START, CURVATURE)
+    broken = [NaN; gradient[2:end]]
+    @test_throws "the log density at the start is not finite: it is -Inf" step_method(; cached=(-Inf, gradient))
+    @test_throws "the gradient at the start is not finite: gradient[1] is NaN" step_method(; cached=(logdensity, broken))
+    cached = step_method(; cached=(logdensity, gradient))
+    @test_throws "the log density at the start is not finite: it is NaN" run!(cached; logdensity=NaN, gradient)
+    @test_throws "the gradient at the start is not finite: gradient[1] is NaN" run!(cached; logdensity, gradient=broken)
 end
 
 # ---- The tuning ----------------------------------------------------------
@@ -306,6 +536,49 @@ end
     @test norm(out.direction) ≈ 1 atol = 1e-14
     # A direction, then two normal vectors for the step.
     @test out.rng == random_stream(2, 3 * 3)
+    @test kept(out).not_taken == (1, 0, 0)
+end
+
+@testset "the tuning counts the steps it did not take, for each stage" begin
+    # From the origin, where the gradient is zero, a step goes straight and ends as far out as its step size. The
+    # ball has the radius 1e-3 and nine steps bring the step size from 0.8 to no less than 0.006, so none is taken.
+    pit = mclmc_tuning_method(; value_and_gradient=walled, control=1e-6, position=zeros(3), rng=random_stream(2),
+        n_step_size=3, n_scale=4, n_length=2, step_size=0.8)
+    lost = run!(pit)
+    @test lost.step_size > 1e-3
+    @test lost.position == zeros(3)
+    @test kept(lost).not_taken == (3, 4, 2)
+    # The third stage counts the steps that it runs, which are no more than it can store.
+    @test kept(run!(pit; n_length=10)).not_taken == (3, 4, 2)
+    @test kept(run!(pit; n_step_size=0, n_scale=0, n_length=0)).not_taken == (0, 0, 0)
+    # On the Gaussian every step from a step size of 1 is taken, in both ways of running.
+    @test kept(run!(TUNING; SHORT...)).not_taken == (0, 0, 0)
+    @test kept(transition!(PREPARED_TUNING; ESTIMATING...)).not_taken == (0, 0, 0)
+end
+
+# The tuning in a ball of the radius 2, from its centre at the step size 8: the first steps are not taken (8 and 4
+# are too long), and near the wall more are not. So the first stage takes neither of its two steps, and the second
+# and the third have steps of both kinds, with positions enough for their estimates. A path from the centre is a
+# straight line, whose kicks are exactly against the direction. At the step size 16 the rounding of that kick decides
+# for one direction in some hundreds whether the step is taken; at 8 the kick is too short for it.
+const BALL = mclmc_tuning_method(; value_and_gradient=ball, control=4.0, position=zeros(3), rng=random_stream(0),
+    n_step_size=2, n_scale=24, n_length=16, step_size=8.0)
+const PREPARED_BALL = prepare_julia(BALL)
+
+@testset "the interpreter and compiled Julia run the same tuning where some steps are not taken" begin
+    for key in (11, 12)
+        interpreted, compiled = run!(BALL; rng=random_stream(key)), transition!(PREPARED_BALL; rng=random_stream(key))
+        @test alike((:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient),
+            interpreted, compiled)
+        @test interpreted.rng == compiled.rng == random_stream(key, 3 * (1 + 2 * 42))
+        not_taken = kept(compiled).not_taken
+        @test kept(interpreted).not_taken == not_taken
+        @test not_taken[1] == 2 && 2 <= not_taken[2] <= 14 && 1 <= not_taken[3] <= 11
+        # Both estimates were made, of the positions that were reached.
+        @test all(compiled.scale .!= 1) && all(<(2), compiled.scale)
+        @test isfinite(compiled.decoherence_length) && compiled.decoherence_length != sqrt(3)
+        @test norm(compiled.position) < 2
+    end
 end
 
 @testset "one estimate of the rule proposes the step size that its exponent gives" begin
@@ -345,6 +618,71 @@ end
     @test maximum(abs, base.scale .- 1) > 0.05
 end
 
+@testset "the second stage tries the step size at the scale it sets" begin
+    # One narrow coordinate, tuned from a unit scale without a third stage. The narrow coordinate sets the step size
+    # at the old scale and has a fifth of the energy error at the new one. Three texts that this set has to tell
+    # apart, by the tuning's text as plain Julia functions with the same draws: a step size divided by the root mean
+    # square of new scale over old comes out 7 to 100 times too small, and fails the first bound; one converted by
+    # the rule's law alone comes out up to 5.4 times too large, after 100 steps and after 300, and fails the second;
+    # with the last fifth of the stage at the new scale it was between 0.47 and 1.5 times the settled one.
+    narrow = (; control=Matrix(Diagonal([1e4, 1, 1, 1, 1])), position=[0.01, 0.5, -0.5, 1.0, -1.0])
+    for n in (100, 300)
+        found = map(1:200) do key
+            tuned = kept(transition!(PREPARED_TUNING; narrow..., rng=random_stream(key), step_size=0.005,
+                n_step_size=400, n_scale=n, n_length=0))
+            # What the rule settles at with that scale.
+            settled = kept(transition!(PREPARED_TUNING; narrow.control, tuned.position, tuned.scale, tuned.step_size,
+                rng=random_stream(1000 + key), n_step_size=400, n_scale=0, n_length=0))
+            tuned.step_size / settled.step_size
+        end
+        @test minimum(found) > 1 / 4
+        @test maximum(found) < 3
+    end
+end
+
+@testset "a second stage of fewer than fifteen steps leaves the scale" begin
+    # Two positions gave each coordinate half of its move from one to the other as a standard deviation.
+    given = [0.5, 1.0, 2.0, 1.0, 1.5]
+    second(n; rng=random_stream(23)) = run!(TUNING; rng, scale=copy(given), step_size=0.4, n_step_size=0, n_scale=n,
+        n_length=0)
+    for n in (2, 3, 9, 14)
+        out = second(n)
+        @test out.scale == given
+        @test out.decoherence_length == sqrt(D)
+        # The step size stays in the unit of the scale that was left: it is the one that as many steps of the
+        # first stage give, which are the same steps.
+        first_stage = run!(TUNING; rng=random_stream(23), scale=copy(given), step_size=0.4, n_step_size=n, n_scale=0,
+            n_length=0)
+        @test out.position == first_stage.position
+        @test out.step_size == first_stage.step_size
+    end
+    # With fifteen the scale is that of the first ten positions, and the last five steps run at it.
+    out = second(15)
+    @test all(out.scale .!= given)
+    @test all(s -> isfinite(s) && s > 0, out.scale)
+    # The first steps of the stage are those of a first stage of as many. Each position weighs with the size of its step.
+    first_ten = [kept(run!(TUNING; rng=random_stream(23), scale=copy(given), step_size=0.4, n_step_size=t, n_scale=0,
+        n_length=0)) for t in 1:10]
+    weights = [0.4; [stage.step_size for stage in first_ten[1:9]]]
+    centre = sum(w .* stage.position for (w, stage) in zip(weights, first_ten)) ./ sum(weights)
+    spread = sum(w .* abs2.(stage.position .- centre) for (w, stage) in zip(weights, first_ten)) ./ sum(weights)
+    @test out.scale ≈ sqrt.(spread) rtol = 1e-10
+    # A step that was not taken gives no position. From the centre of the ball at the step size 16 the first four
+    # are not taken (see "a step of the third stage that is not taken adds no distance"). Up to eighteen steps the
+    # first part has thirteen at most, and so nine positions.
+    ball = mclmc_tuning_method(; value_and_gradient=walled, control=4.0, position=zeros(3), rng=random_stream(19),
+        n_step_size=0, n_scale=0, n_length=0, step_size=16.0)
+    for n in 15:18
+        stage = run!(ball; n_scale=n)
+        @test stage.n_scale_failed >= 4
+        @test stage.scale == ones(3)
+    end
+    # A longer stage has ten positions in its first part and sets the scale, though many more fail near the wall.
+    stage = run!(ball; n_scale=300)
+    @test 4 <= stage.n_scale_failed <= 290
+    @test all(stage.scale .!= 1)
+end
+
 @testset "the third stage sets the decoherence length by the mean of the steps for one effective draw" begin
     # The stage's positions and step sizes come from calls that end it after 0 to n steps: a call
     # of t steps returns the position that a longer one stores in its column t, and the step size
@@ -376,11 +714,11 @@ end
     # the mean of the sizes, gives another length, the shorter one.
     printed = 0.4 * (elapsed / n) * n / (sum(ess[moved]) / count(moved))
     @test expected > printed * (1 + 1e-6)
-    # The coordinate that did not move has a size all the same, the smallest there is: its
-    # sixty copies of 0.3 have a mean that rounds, and with it a variance. The method goes by
-    # the positions and leaves the coordinate out; counted, it would lengthen the result.
-    @test isfinite(ess[still])
-    @test 0.4 * (elapsed / n) * sum(n ./ ess) / D > expected * (1 + 1e-6)
+    # The coordinate that did not move has no size, though its sixty copies of 0.3 have a mean
+    # that rounds, and with it a variance: the estimator asks whether its values change, as the
+    # method asks it of the positions, and the coordinate is left out.
+    @test isnan(ess[still])
+    @test foldl(+, positions[still, :]) / n != START[still]
     # The mean itself, on these positions and where no coordinate moved: there it has no value,
     # and the stage leaves the length as it is.
     @test RKM.mean_inverse_effective_sample_size(positions, n) ≈ steps_for_a_draw / n rtol = 1e-12
@@ -409,6 +747,8 @@ end
     # A step that is not taken leaves the position.
     taken = [path[:, t] != path[:, t+1] for t in 1:n]
     @test !any(taken[1:4]) && taken[5]
+    # The tuning counts them: a call of t steps, those among its t.
+    @test [e.not_taken for e in ends] == [(0, 0, count(!, taken[1:t])) for t in 0:n]
     @test norm(path[:, 6]) ≈ step_sizes[5] rtol = 1e-12
     elapsed = sum(step_sizes[taken])
     ess = [RKM.effective_sample_size(positions[i, :], 1, n) for i in 1:3]
@@ -480,13 +820,21 @@ end
 #   covariance by at most sqrt(2 / n), both under 1.5%, the latter beside the
 #   bias: the 15% below is eight standard errors and more.
 #
-# What the first run found (24 December 2026, Julia 1.10.14): a step of 1.06 and
-# a decoherence length of 3.06, so 97_476 effective draws of the slowest square
-# where the estimate has 30_000 to 70_000; variances off by 0.25% on average,
-# where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25% is no more than
-# the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one variance, so at 5e-5
-# the bias is below what this chain resolves. Both tolerances held with more
-# room than the estimate gives them.
+# What the first run found (24 December 2026, Julia 1.10.14, RKM 0.1.95): a
+# step of 1.06 and a decoherence length of 3.06, so 97_476 effective draws of
+# the slowest square where the estimate has 30_000 to 70_000; variances off by
+# 0.25% on average, where it has 2.3%, and by 2.2% at the target 5e-2. The 0.25%
+# is no more than the Monte Carlo error, sqrt(2 / 97_476) = 0.45% for one
+# variance, so at 5e-5 the bias is below what this chain resolves. Both
+# tolerances held in that run with more room than the estimate gives them.
+#
+# That run had the effective sample size of 0.1.95: numpyro's rule on one
+# chain, with Stan's bound. That estimator counted the 97_476. In the tuning's
+# third stage it also set the decoherence length of each of the two chains,
+# 3.06 for the one at 5e-5, so both percentages are of chains that ran with a
+# length it gave. The step size takes no effective sample size. After 0.1.95
+# `effective_sample_size` is the sum of MCMCDiagnosticTools (src/diagnostics.jl),
+# and no run of this set with it is recorded here.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
     started = time()
@@ -520,6 +868,13 @@ calls(f) = (CALLS[] = 0; f(); CALLS[])
         step = mclmc_method(; value_and_gradient=counted, control=CURVATURE, position=START, direction=DIRECTION,
             rng=random_stream(0), step_size=0.1, decoherence_length=sqrt(D), cached)
         @test calls(() -> run!(step)) == 2 + isnothing(cached)
+        # The places at which its program calls the target, by the regions around each. With the value given, the
+        # row's first round is set apart for the log density, which is read after the row and in no round. Without
+        # it the target is called at the start, and the log density is read off its last result after the row, so
+        # the row is one loop. A row of more drifts has the same places.
+        sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(getfield(step, :program)))
+        @test [map(first, site.regions) for site in sites] ==
+            (isnothing(cached) ? [(), (:repeat,)] : [(:first,), (:body,)])
     end
 end
 
@@ -538,11 +893,14 @@ end
         @test calls(() -> transition!(prepared; lengths...)) == expected
     end
     # What the text has: a step once in each of the three stages. A step's program calls the
-    # target at two places, in the rounds of its row after the first and before its last kick;
-    # at the first kick the gradient is at hand, from the step before or from the tuning's
-    # start. With the read at the start that makes 1 + 3 * 2 places. A stage whose first round
-    # is set apart, or which is copied into both exits of the stage before, shows here as more
-    # places, and each copy of a step is compiled.
+    # target at two places, each after a drift: in the first round of its row, which is set
+    # apart for the log density, and in the rounds after it. At the first kick the gradient is
+    # at hand, from the step before or from the tuning's start. The text reads the target once
+    # before the first stage, to refuse a start that is not finite; without that read the
+    # scheduler would compute it there, where every path reads it first. That makes 1 + 3 * 2
+    # places. A stage whose first round is set apart, or
+    # which is copied into both exits of the stage before, shows here as more places, and each
+    # copy of a step is compiled.
     program = getfield(counting, :program)
     places = count(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
     scheduled, in_text = RKM._program_size(program).instructions, RKM._method_size(counting.method.body)
@@ -603,7 +961,7 @@ line(name, x::AbstractFloat) = join(Any[name, "number", x], ' ')
 written(call) = join(["case"; ["in " * line(n, call.entry[n]) for n in keys(call.entry)];
     ["out " * line(n, call.result[n]) for n in keys(call.result)]], '\n')
 
-# The two calls of the tuning that its other forms run, from one stream, by compiled Julia.
+# The three calls of the tuning that its other forms run, from one stream, by compiled Julia.
 #
 # The stages 2, 1 and 1 are the smallest call that hands the stream down two calls of updates
 # and back, a stage after a stage: a direction, then two normal vectors for each of four
@@ -616,11 +974,14 @@ written(call) = join(["case"; ["in " * line(n, call.entry[n]) for n in keys(call
 # positions and the decoherence length from the effective sample size of sixty, which is the
 # `@traceable` function that the third stage calls.
 #
+# The last call has the short one's stages far out (`FAR`), where no step is taken: each stage counts its own.
+#
 # What each call has is held here, before another form is compared with it.
 function tuning_calls(key)
     short = call_of(TUNING, PREPARED_TUNING; rng=random_stream(key), SHORT...)
     estimating = call_of(TUNING, PREPARED_TUNING; rng=random_stream(key), ESTIMATING...)
-    for (call, stages) in ((short, SHORT), (estimating, ESTIMATING))
+    lost = call_of(TUNING, PREPARED_TUNING; rng=random_stream(key), SHORT..., FAR...)
+    for (call, stages) in ((short, SHORT), (estimating, ESTIMATING), (lost, SHORT))
         @test call.result.rng == random_stream(key, D * (1 + 2 * sum(stages)))
     end
     @test short.result.scale == short.entry.scale
@@ -629,7 +990,11 @@ function tuning_calls(key)
     @test all(s -> isfinite(s) && s > 0, estimating.result.scale)
     @test isfinite(estimating.result.decoherence_length) && estimating.result.decoherence_length > 0
     @test estimating.result.decoherence_length != sqrt(D)
-    (short, estimating)
+    @test Tuple(lost.result[n] for n in NOT_TAKEN) == Tuple(SHORT)
+    @test lost.result.position == START
+    @test lost.result.scale == FAR.scale
+    @test 0 < lost.result.step_size < FAR.step_size / 8
+    (; short, estimating, lost)
 end
 
 @testset "the JAX modules take the same step and run the same tuning" begin
@@ -640,15 +1005,26 @@ end
         mktempdir() do dir
             write(joinpath(dir, "mclmc_step.py"), jax_source(STEP))
             write(joinpath(dir, "mclmc_tuning.py"), jax_source(TUNING))
+            write(joinpath(dir, "mclmc_ball.py"), jax_source(BALL))
             steps = [call_of(STEP, PREPARED_STEP; rng=random_stream(key)) for key in (7, 831, -3)]
             @test all(call -> call.result.rng.counter == 2D, steps)
-            # Two streams, so that each of the tuning's two calls is also two lanes of a batch.
+            lost_steps = [call_of(STEP, PREPARED_STEP; rng=random_stream(key), FAR..., decoherence_length=FAR.step_size)
+                for key in (7, 831, -3)]
+            @test all(call -> call.result.energy_error == Inf && call.result.position == START, lost_steps)
+            # Two streams, so that each of the tuning's three calls is also two lanes of a batch.
             tunings = [tuning_calls(key) for key in (7, 831)]
             write(joinpath(dir, "mclmc_step.txt"), join(written.(steps), '\n'))
-            write(joinpath(dir, "mclmc_tuning.txt"), join(written.(first.(tunings)), '\n'))
-            write(joinpath(dir, "mclmc_tuning_estimating.txt"), join(written.(last.(tunings)), '\n'))
-            # One Python process: each module alone and as lanes of a batch, four compilations.
-            # The lengths of the stages are arguments, so the longer call compiles nothing.
+            write(joinpath(dir, "mclmc_step_lost.txt"), join(written.(lost_steps), '\n'))
+            write(joinpath(dir, "mclmc_tuning.txt"), join([written(calls.short) for calls in tunings], '\n'))
+            write(joinpath(dir, "mclmc_tuning_estimating.txt"), join([written(calls.estimating) for calls in tunings], '\n'))
+            write(joinpath(dir, "mclmc_tuning_lost.txt"), join([written(calls.lost) for calls in tunings], '\n'))
+            # The ball: two lanes that leave different steps of one stage.
+            balls = [call_of(BALL, PREPARED_BALL; rng=random_stream(key)) for key in (11, 12)]
+            @test allunique([call.result.n_scale_failed for call in balls])
+            write(joinpath(dir, "mclmc_ball.txt"), join(written.(balls), '\n'))
+            # One Python process and five compilations: the step's and the tuning's module alone and as lanes of a
+            # batch, and the ball's as lanes. The lengths of the stages are arguments, and so are the scale and the
+            # step size, so the other calls compile nothing.
             script = joinpath(@__DIR__, "mclmc.py")
             @test success(pipeline(`$python $script $dir`; stdout, stderr))
         end
@@ -656,8 +1032,9 @@ end
 end
 
 @testset "compiled C++ runs the same tuning" begin
-    # One program and one compilation: the short call is case 1, the longer one case 2.
-    calls = tuning_calls(7)
+    # One program and one compilation: the short call is case 1, the longer one case 2, the one without a step that
+    # is taken case 3, and a call that is refused.
+    calls = values(tuning_calls(7))
     decl, body = String[], IOBuffer()
     for (k, call) in enumerate(calls)
         println(body, "static void case_$k(void) {\n  mclmc_tuning_inputs in = {0};\n  mclmc_tuning_outputs out = {0};")
@@ -667,7 +1044,10 @@ end
         emit_print(body, "$k out", "out.rk_result", call.result)
         println(body, "}")
     end
-    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(calls)])
+    far = merge(first(calls).entry, (; position=fill(1e200, D)))
+    refusal!(body, decl, :mclmc_tuning, "refused", 1,
+        NamedTuple{TUNING.program.inputs}(map(n -> far[n], TUNING.program.inputs)), first(calls).result)
+    host = host_program(decl, String(take!(body)), [["case_$k" for k in eachindex(calls)]; "refused_1"])
     lines = output_lines(compile_and_run(cpp_source(TUNING; name=:mclmc_tuning), cpp_header(TUNING; name=:mclmc_tuning), host))
     for (k, call) in enumerate(calls)
         @test lines[("case", "$k")] == "status 0"
@@ -686,7 +1066,13 @@ end
         for n in (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient)
             @test parity(lines, k, "out.$n", call.result[n]; atol=1e-9)
         end
+        for n in NOT_TAKEN
+            @test parity(lines, k, "out.$n", call.result[n]; exact=true)
+        end
     end
+    # A start at which the target has no finite value is an `ArgumentError` of the text: the status 1, and nothing
+    # is written.
+    @test lines[("refused", "1")] == "status 1 unchanged 1"
 end
 
 end

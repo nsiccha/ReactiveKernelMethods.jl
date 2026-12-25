@@ -88,6 +88,21 @@ end
 BlackBoxKernel(name; native::NativeBinding, jax::Union{JAXBinding,Nothing}=nothing) =
     BlackBoxKernel(Symbol(name), native, jax)
 
+# That a binding writes none of its inputs is asked of its author, and nothing
+# checks it. So the Julia driver hands a kernel the caller's own array under
+# another name only where this package answers for the kernel
+# (`_julia_vouched`, julia.jl): where its specification, or the function of a
+# black box, is on this list. The list is filled in one place, where the last
+# of its entries is defined (nuts_segment.jl), which says what an entry
+# promises and which test holds each entry to it.
+const _READS_ONLY = Any[]
+Base.@nospecializeinfer function _reads_only(@nospecialize(x))
+    for entry in _READS_ONLY
+        entry === x && return true
+    end
+    false
+end
+
 target_binding(k::BlackBoxKernel, ::Val{:native}) = k.native
 target_binding(k::BlackBoxKernel, ::Val{:jax}) = k.jax
 invoke_kernel(k::BlackBoxKernel, args...) = k.native.callable(args...)

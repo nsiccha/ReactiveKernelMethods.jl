@@ -39,10 +39,11 @@ _entry_start(x::_KeyStart, key, d) = x.role === :tree ? :key : x.role === :leave
 # inside the call, as jax_nuts_source's pack_inputs does. The transition
 # itself is the resolved method, unchanged.
 #
-# Not public yet (kernel_extensions.jl): `outputs` names what the result
-# carries, for the fields of an observer beside `nuts_outputs(method)`, and an
-# input that an extension added is a further argument, behind the entry's own.
-# Its example is among the prototypes, as `inputs=(; name=value)`.
+# `outputs` names what the result carries, for the fields of an observer
+# beside `nuts_outputs(method)`, and an input that an extension added
+# (kernel_extensions.jl) is a further argument, behind the entry's own. Its
+# example is among the prototypes, as `inputs=(; name=value)`. Both are public
+# on the three entries below, and their docstrings say so.
 function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
         outputs=nuts_outputs(method), prototypes...)
     graph = method.graph
@@ -128,29 +129,44 @@ end
 _portable_kernel(entry::ReactiveKernels.KernelSpec) = PureKernel(entry; have=Tuple(entry.have_names), want=:result)
 
 """
-    nuts_transition_kernel(method; cached=true, bindings=(;), prototypes...)
+    nuts_transition_kernel(method; cached=true, bindings=(;), outputs=nuts_outputs(method), prototypes...)
 
 The portable entry [`nuts_cpp_source`](@ref) emits, as a `PureKernel` that
 another closed method binds. Its arguments are the entry's, in its order:
 `key`, `position`, then `logdensity` and `gradient` when `cached`,
 `step_size`, `inverse_mass`, `control`, `max_depth` and
 `divergence_threshold`. Its one result, `result`, is a named tuple of
-`nuts_outputs(method)` in that order. Every workspace is created inside the
+`outputs` in that order. Every workspace is created inside the
 call, sized by the arguments. Shape errors throw natively and are status 1
 when emitted. `prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords;
 they fix types only. See [`nuts_segment_kernel`](@ref) for binding one.
+
+`outputs` names what the result carries: the method's own outputs, or those
+and fields of its observers, as in `outputs = (nuts_outputs(method)..., :worst)`.
+An input that an extension added (`inputs=` of the method's builder) is a
+further argument, behind the entry's own and in the method's order. Its
+example is given among the prototypes, as `inputs=(; name=value)`.
 """
 nuts_transition_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_cpp_spec(method; kwargs...))
 
 """
-    nuts_cpp_source(method; cached=true, name=:nuts_transition, bindings=(;), prototypes...)
+    nuts_cpp_source(method; cached=true, name=:nuts_transition, bindings=(;), outputs=nuts_outputs(method),
+                    prototypes...)
 
 Emit one fixed-metric NUTS transition through RK's portable C++ record ABI:
 `int name(const name_inputs*, name_outputs*)`. The inputs are `key`,
 `position`, then `logdensity` and `gradient` when `cached`, `step_size`,
 `inverse_mass`, `control`, `max_depth` and `divergence_threshold`. Every
 workspace is created inside the call. The result record `rk_result` carries
-`nuts_outputs(method)` by name. Shape errors return status 1.
+`outputs` by name. Shape errors return status 1.
+
+`outputs` names what the result carries: the method's own outputs, or those
+and fields of its observers, as in `outputs = (nuts_outputs(method)..., :worst)`.
+An input that an extension added (`inputs=` of the method's builder) is a
+further field of the record of inputs, `rk_<name>`, behind the entry's own.
+Its example is given among the prototypes, as `inputs=(; name=value)`, and
+gives the field its type. C cannot refuse a field that the caller did not
+set: one left unset in a zeroed record is 0, and the call runs with 0.
 
 `prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords. They fix
 types only: the emitted bytes do not depend on their values or dimensions.
@@ -164,9 +180,11 @@ function nuts_cpp_source(method::MethodSpec; name=:nuts_transition, kwargs...)
 end
 
 """
-    nuts_cpp_header(method; cached=true, name=:nuts_transition, bindings=(;), prototypes...)
+    nuts_cpp_header(method; cached=true, name=:nuts_transition, bindings=(;), outputs=nuts_outputs(method),
+                    prototypes...)
 
-The C declarations for [`nuts_cpp_source`](@ref) with the same arguments.
+The C declarations for [`nuts_cpp_source`](@ref) with the same arguments. A
+comment at the record of inputs names the fields that an extension added.
 """
 function nuts_cpp_header(method::MethodSpec; name=:nuts_transition, kwargs...)
     spec = _nuts_cpp_spec(method; kwargs...)

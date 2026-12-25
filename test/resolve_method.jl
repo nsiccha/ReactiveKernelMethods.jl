@@ -104,12 +104,28 @@ end
     record = traced(log, :record, (a, i) -> a + i)
     m = MethodSpec(g, Repeat(:n, Sequence(Transition(:result, record, (:cached, :index2)),
         SetValue(:x, 5), SetValue(:n, 0)); index=:i))
+    # `cached` comes in with a value of its own, and every round reads it and
+    # then writes `x`. Nothing reads it after the loop: the first round, which
+    # reads the value that came in, stands apart from the rounds that compute it.
+    for n in (0, 1, 3)
+        p = differential(m, (x=1, i=-5, n=n, cached=99, index2=-999, result=0),
+            (:result, :index2, :i, :n), log)
+        loop = only(p.body.instructions)
+        @test loop isa R.ResolvedPeelRepeat
+        @test Set(loop.merged) == Set((:result, :index2, :i, :n))
+        @test count(t -> first(t) === :cached, log) == max(n - 1, 0)
+        @test_throws ArgumentError run_resolved(p, 1, -5, -1, 99, -999, 0)
+    end
+    # With `cached` read after the loop, every path from the loop's head reads
+    # it first: it is computed at the end of a round, and the loop is one loop.
+    # The value that came in still serves the first round, and a call without a
+    # round returns it.
     for n in (0, 1, 3)
         p = differential(m, (x=1, i=-5, n=n, cached=99, index2=-999, result=0),
             (:result, :index2, :cached, :i, :n), log)
-        loop = only(p.body.instructions)
-        @test loop isa R.ResolvedPeelRepeat
-        @test Set(loop.merged) == Set((:result, :index2, :cached, :i, :n))
+        @test only(p.body.instructions) isa R.ResolvedRepeat
+        @test count(t -> first(t) === :cached, log) == n
+        @test run_resolved(p, 1, -5, n, 99, -999, 0)[3] == (n == 0 ? 99 : 6)
         @test_throws ArgumentError run_resolved(p, 1, -5, -1, 99, -999, 0)
     end
 
@@ -267,6 +283,97 @@ end
         @test sites(program, :a) == [()]
         @test count(==(:a), first.(log)) == 1
     end
+
+    # Every round of a counted loop reads `a` and then writes what `a` is
+    # computed from, and `a` is read after the loop. It is current on the way
+    # into the loop and not after a round, and every path from the loop's head
+    # reads it first: it is computed at the end of a round, at one place, and
+    # no first round stands apart. That is one evaluation a round, as the method
+    # makes them: in each round after the first, and at the read after the loop.
+    move = traced(log, :move, (x, a) -> x + a)
+    round = Sequence(Transition(:y, use, (:y, :a)), Transition(:x, move, (:x, :a)))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, round), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:x, :y, :z), log)
+        @test sites(program, :a) == [(), (:repeat => :n,)]
+        @test sites(program, :use) == [(:repeat => :n,)]
+        @test count(==(:a), first.(log)) == n + 1
+    end
+    # A round that ends with a read of `a`, as a step does that reads the
+    # gradient at its start and has it again at its end. `a` is not current on
+    # the way into the loop and is current after a round, and a round reads it
+    # first. It is computed before the loop, at one place, which a call without
+    # a round needs for the read after the loop, and the loop is one loop.
+    closing = Sequence(round, Materialize(:a))
+    m = MethodSpec(graph, Sequence(Repeat(:n, closing), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:x, :y, :z), log)
+        @test sites(program, :a) == [(), (:repeat => :n,)]
+        @test sites(program, :use) == [(:repeat => :n,)]
+        @test count(==(:a), first.(log)) == n + 1
+    end
+    # A round that writes what `a` is computed from before it reads `a`, and
+    # again after: `a` is computed in the round, and after the loop if a round
+    # ran. A computation at the end of a round would be one more for every
+    # round, so none stands there.
+    shift = traced(log, :shift, x -> x + 1)
+    early = Sequence(Transition(:x, shift, (:x,)), Transition(:y, use, (:y, :a)), Transition(:x, shift, (:x,)))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, early), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        differential(m, (x=1, y=0, z=0, c=false, n=n), (:x, :y, :z), log)
+        @test count(==(:a), first.(log)) == 1 + n + (n > 0)
+    end
+    # A quantity computed from the round's index: every round reads `b` first
+    # and then writes `x`, and `b` is read after the loop. Computed at the end
+    # of a round it would not be the next round's, whose index is written
+    # first, so it is computed where the method computes it: in each round,
+    # and after the loop if a round ran.
+    indexed = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:z), Quantity(:n), Quantity(:i),
+        Quantity(:b, (:x, :i), traced(log, :b, (x, i) -> x + i))])
+    turn = Sequence(Transition(:y, use, (:y, :b)), Transition(:x, shift, (:x,)))
+    m = MethodSpec(indexed, Sequence(Materialize(:b), Repeat(:n, turn; index=:i), Transition(:z, other, (:z, :b))))
+    for n in 0:3
+        differential(m, (x=1, y=0, z=0, n=n, i=0), (:x, :y, :z), log)
+        @test count(==(:b), first.(log)) == 1 + n + (n > 0)
+    end
+    # A round that reads `a` in one arm of a branch only and then writes what
+    # `a` is computed from, on both arms. A round on the other arm writes
+    # before it has read, so a computation at the end of a round would be one
+    # that the method does not make where no round reads: none stands there.
+    # The first round, which finds `a` current, stands apart from the later
+    # ones, which do not.
+    one_arm = Sequence(Choose(:c, Transition(:y, use, (:y, :a)), Sequence()), Transition(:x, shift, (:x,)))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, one_arm), Transition(:z, other, (:z, :a))))
+    for n in 0:3, c in (false, true)
+        differential(m, (x=1, y=0, z=0, c=c, n=n), (:x, :y, :z), log)
+        @test (n, c, count(==(:a), first.(log))) == (n, c, 1 + (c ? max(n - 1, 0) : 0) + (n > 0))
+    end
+    # The read and the write in the same arm: a round that writes has read
+    # first, and a round on the other arm does neither. `a` is computed at the
+    # end of the arm that writes, the loop is one loop, and the round's call
+    # stands at one place.
+    same_arm = Choose(:c, Sequence(Transition(:y, use, (:y, :a)), Transition(:x, shift, (:x,))), Sequence())
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, same_arm), Transition(:z, other, (:z, :a))))
+    for n in 0:3, c in (false, true)
+        program = differential(m, (x=1, y=0, z=0, c=c, n=n), (:x, :y, :z), log)
+        @test length(sites(program, :use)) == 1
+        @test (n, c, count(==(:a), first.(log))) == (n, c, 1 + (c ? n : 0))
+    end
+    # A count below zero is refused where the loop is reached, by `run!` and by
+    # the program. The program has computed `a` before the loop by then, where
+    # `a` was not current on the way in: on a path that ends in an error the
+    # equation of a black box has been called that `run!` had not reached.
+    m = MethodSpec(graph, Sequence(Repeat(:n, closing), Transition(:z, other, (:z, :a))))
+    entry, below_zero = (:x, :y, :z, :c, :n), (1, 0, 0, false, -1)
+    stopped = resolve_method(m; valid=entry, outputs=(:x, :y, :z))
+    empty!(log)
+    @test_throws ArgumentError run_resolved(stopped, below_zero...)
+    @test log == [(:a, (1,))]
+    state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+    assign!(state, entry, below_zero)
+    empty!(log)
+    @test_throws ArgumentError run!(state, m)
+    @test isempty(log)
 end
 
 @testset "a copy of fields sees which fields are current" begin
@@ -1137,7 +1244,6 @@ end
     for (body, runs) in ((both_arms, [(true, 0, 5, 0) => (5,), (false, 0, 5, 0) => (3,)]),
                          (each_round, [(false, 0, 5, 7) => (7,), (false, 2, 5, 7) => (5,)]))
         program = resolved(body)
-        @test program.inputs == entry
         @test check_program(program) === program
         @test [run_resolved(program, args...) for (args, _) in runs] == last.(runs)
         @test program_text(resolved(body; locals=(:scratch,))) == program_text(program)
@@ -1146,7 +1252,6 @@ end
     # neither does an output that every path assigns.
     straight = Sequence(Assign(:scratch, :x), Assign(:out, :scratch))
     alone = resolved(straight; valid=(:x,))
-    @test alone.inputs == (:x,)
     @test check_program(alone) === alone
     @test run_resolved(alone, 5) == (5,)
     # `locals` takes the names it took: sources without an entry value.
@@ -1232,6 +1337,26 @@ end
         @test run_resolved(flagged, 3, c, 0) == (4,)
         @test log == [(:a, (3,))]
     end
+
+    # A field with a second producer in front of such a join. Neither pass can
+    # schedule the second producer there, so the first pass notes the field's
+    # name and schedules once more, which is no parting, and it ends at the
+    # read of the joint result. The pass with copies alone takes the name with
+    # it and goes on from that read: three schedules, as with copies alone
+    # from the start. Without the name it meets the second producer once more,
+    # notes the field for itself and makes a fourth schedule: the same
+    # program, and more blocks than copies alone from the start take.
+    supplied = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:s),
+        Quantity(:ok, (), PureKernel(always_true; have=(), want=:ok)),
+        Quantity(:joint, (:x,), PureKernel(double_value; have=(:x,), want=:result)),
+        Quantity(:field, (:joint,), PureKernel(double_value; have=(:x,), want=:result)),
+        Quantity(:second, (:x,), binding(:second, x -> 4x))])
+    handed = MethodSpec(supplied, Sequence(Choose(:ok, Choose(:c, Materialize(:joint), Sequence()), Sequence()),
+        R.Supply(:field, :joint, :second), Assign(:s, :field)))
+    @test R._resolve_schedule(handed, valid, outputs).copies_alone
+    @test scheduled(handed, R._Scheduling()) == scheduled(handed, alone())
+    program = resolve_method(handed; valid, outputs)
+    @test [run_resolved(program, 3, c, 0) for c in (true, false)] == [(12,), (12,)]
 end
 
 @testset "the NUTS forms and the step-size search resolve without a list of their scratch" begin
@@ -1269,11 +1394,49 @@ end
         every, outputs = Tuple(union(inputs(m), sources)), results(m)
         valid = read_first(m, every, outputs)
         scratch = Tuple(n for n in sources if n ∉ valid)
-        # Every form has scratch, and none of it needs a place in the call.
+        # Every form has scratch, and none of it needs a place in the call:
+        # the checker starts with the values of `valid` and nothing else.
         @test (form, isempty(scratch)) == (form, false)
         program = resolve_method(m; valid, outputs)
-        @test (form, program.inputs) == (form, valid)
         @test check_program(program) === program
+        # The form's own list names what its program reads first.
+        @test (form, setdiff(valid, inputs(m))) == (form, Symbol[])
+    end
+end
+
+@testset "a resolve with a form's list of inputs takes the schedule that the list was read off" begin
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
+    # The transition under each stopping rule: the first is the default,
+    # DynamicHMC's. (A method with an observer and one with a layer are
+    # compared in test/extensions.jl, which has the texts of both.)
+    forms = ("transition" => (reactive_nuts_method(; value_and_gradient=target), nuts_inputs, nuts_outputs),
+        "transition, Stan's rule" => (reactive_nuts_method(; value_and_gradient=target, rule=:stan), nuts_inputs, nuts_outputs),
+        "transition, BlackJAX's rule" => (reactive_nuts_method(; value_and_gradient=target, rule=:blackjax), nuts_inputs, nuts_outputs),
+        "segment" => (nuts_segment_method(; value_and_gradient=target), nuts_segment_inputs, nuts_segment_outputs),
+        "leaf" => (nuts_advance_method(; value_and_gradient=target), nuts_advance_inputs, nuts_advance_outputs))
+    for (form, (m, inputs, results)) in forms
+        # The list is read off a schedule that is given every source, and that
+        # schedule is kept with the list.
+        valid, outputs = inputs(m), results(m)
+        kept = R._kept_schedule(m, valid, outputs)
+        @test (form, kept isa R._KeptSchedule) == (form, true)
+        kept isa R._KeptSchedule || continue
+        # The program of the kept schedule is the one of a schedule made for the
+        # list, and no block is scheduled for it.
+        anew, taken = R._Scheduling(), R._Scheduling()
+        scheduled = R._resolve_program(m, valid, outputs, :static, (), anew)
+        finished = R._resolve_program(m, valid, outputs, :static, (), taken, kept)
+        @test (form, anew.blocks[] > 0, taken.blocks[]) == (form, true, 0)
+        @test (form, program_text(finished) == program_text(scheduled)) == (form, true)
+        @test check_program(finished) === finished
+        # `resolve_method` finds it by the method, the list and the outputs.
+        @test (form, program_text(resolve_method(m; valid, outputs)) == program_text(scheduled)) == (form, true)
+        # Nothing is kept for other outputs, for another list, or for another
+        # method of the same text, which is scheduled for itself.
+        @test (form, isnothing(R._kept_schedule(m, valid, outputs[1:1]))) == (form, true)
+        @test (form, isnothing(R._kept_schedule(m, valid[2:end], outputs))) == (form, true)
+        again = form == "transition" ? reactive_nuts_method(; value_and_gradient=target) : nothing
+        isnothing(again) || @test isnothing(R._kept_schedule(again, valid, outputs))
     end
 end
 
