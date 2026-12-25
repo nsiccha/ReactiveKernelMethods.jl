@@ -4944,6 +4944,35 @@ end
         rescale!(m)
         out = 1.0 + F.info
     end
+    # The method writes a field of its own copy and then gives the name of the argument another factor.
+    rescaled_own(r) = begin
+        r.factors = 2 * r.factors
+        low = sum(diag(r.factors))
+        r = cholesky(Symmetric(2 * A))
+        return low + logdet(r)
+    end
+    rescaled_left_out(; r=F) = begin
+        r.factors = 2 * r.factors
+        low = sum(diag(r.factors))
+        r = cholesky(Symmetric(2 * A))
+        return low + logdet(r)
+    end
+    own_told!() = begin
+        out = rescaled_own(F)
+    end
+    own_left_out!() = begin
+        out = rescaled_left_out()
+    end
+    # Built. The name of the method says that it changes what it is given, and the new factor has a name of its own.
+    rescale_and_read!(r) = begin
+        r.factors = 2 * r.factors
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    own_advised!() = begin
+        rescale_and_read!(F)
+        out += sum(diag(F.factors))
+    end
     # `L` is no field. It is computed from `factors`.
     by_property!() = begin
         rescale!(m)
@@ -5312,6 +5341,29 @@ end
         r = (; mu=1.0, n=1.0)
         return low + r.mu
     end
+    # `copy!` finds the fields of `r`, so an update that is handed the name afterwards is handed the method's copy itself.
+    empty_it!(a) = begin
+        a = (; mu=0.0, n=a.n)
+    end
+    refill_it!(a) = begin
+        a = moments_of(5.0)
+    end
+    halved_by_value(r) = begin
+        kept = (; mu=0.0, n=0.0)
+        copy!(kept, r)
+        empty_it!(r)
+        low = r.mu + kept.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
+    halved_by_result(r) = begin
+        kept = (; mu=0.0, n=0.0)
+        copy!(kept, r)
+        refill_it!(r)
+        low = r.mu + kept.mu
+        r = (; mu=1.0, n=1.0)
+        return low + r.mu
+    end
     # The name has another value after the first arm alone.
     halved_after_arm(r) = begin
         if r.n > 5.0
@@ -5335,6 +5387,11 @@ end
     own_first(r) = begin
         r = moments_of(r.n)
         r.mu = 0.0
+        return r.mu + r.n
+    end
+    own_by_value(r) = begin
+        r = (; mu=1.0, n=r.n)
+        empty_it!(r)
         return r.mu + r.n
     end
     own_in_arm(r) = begin
@@ -5409,6 +5466,21 @@ end
         made = moments_of(x)
         other = moments_of(3 * x)
         out = halved_by_copy(made, other)
+        out += made.mu
+    end
+    by_value!() = begin
+        made = moments_of(x)
+        out = halved_by_value(made)
+        out += made.mu
+    end
+    by_result!() = begin
+        made = moments_of(x)
+        out = halved_by_result(made)
+        out += made.mu
+    end
+    own_value!() = begin
+        made = moments_of(x)
+        out = own_by_value(made)
         out += made.mu
     end
     in_arm!() = begin
@@ -8188,6 +8260,8 @@ end))
             ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
             ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
+            ("factor_own_advised", () -> factor(:own_advised!),
+                (logdet(Symmetric(2 * spd)) + 2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("told_same_fields", () -> clears(:same!), (0.0, (; mu=1.0, n=3))),
             # The caller's named tuple takes the whole value: `stats` comes back with the new `mu`.
             ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
@@ -8596,17 +8670,30 @@ end))
     moments = (; made=(; mu=0.0, n=0.0))
     @testset "a method without `!` writes into an argument whose name it assigns: $update" for (update, name) in (
             (:field!, "halved"), (:left_out!, "halved_left_out"), (:onto!, "halved_onto"), (:spread!, "halved_spread"),
-            (:by_update!, "halved_by_update"), (:by_copy!, "halved_by_copy"), (:in_arm!, "halved_in_arm"),
+            (:by_update!, "halved_by_update"), (:by_copy!, "halved_by_copy"), (:by_value!, "halved_by_value"),
+            (:by_result!, "halved_by_result"), (:in_arm!, "halved_in_arm"),
             (:after_arm!, "halved_after_arm"), (:beside_arm!, "halved_beside_arm")), kw in ((;), (; hints=moments))
         @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a " *
             "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" own_argument(update; kw...)
+    end
+    # The same for a value with fields that is no named tuple, which `(; r..., field=value)` does not make anew. By reading
+    # its source, 0.1.96 leaves the factor of the caller as it is, without a word.
+    own_factor(update; kw...) = compile_state_transition(S.holds_factor, update, (; A=spd, out=0.0); outputs=(:out,),
+        hints=(; F_factors=zeros(2, 2), F_info=0, kw...))
+    @testset "a method without `!` writes a field of a factor whose name it assigns: $update" for (update, name) in (
+            (:own_told!, "rescaled_own"), (:own_left_out!, "rescaled_left_out"))
+        @test_throws "`r = ...` in `$name` gives another value to the name of an argument of which the method writes a " *
+            "field. The method has a copy under that name, so the caller's value would stay as it is. Give the new value a " *
+            "name of its own, and name the method `$(name)!` if it is to change what it is given" own_factor(update;
+                F=cholesky(Symmetric(spd)))
+        @test_throws "`r = ...` in `$name` gives another value to the name of an argument" own_factor(update)
     end
     # Built: the write comes after the name has a value of the method's own, or the method gives its value another name, or
     # what the call gives is an array. `out` is what the method returns and 2.0, which `made.mu` and `list[1]` still are.
     @testset "a method without `!` writes what is its own: $update" for (update, kw, expected) in (
             (:first!, (;), 3.0), (:first_in_arm!, (;), 4.0), (:first_in_both!, (;), 4.0),
-            (:under_name!, (; hints=moments), 3.0), (:entry!, (;), 14.0), (:copy_array!, (;), 11.0),
-            (:spread_array!, (;), 11.0))
+            (:own_value!, (;), 3.0), (:under_name!, (; hints=moments), 3.0), (:entry!, (;), 14.0),
+            (:copy_array!, (;), 11.0), (:spread_array!, (;), 11.0))
         s = own_argument(update; kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)

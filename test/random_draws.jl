@@ -889,6 +889,23 @@ end
         x += noise_by_update(made)
         drawn = made.counter
     end
+    # An update that is handed the name gives the method's copy another stream.
+    restream!(a) = begin
+        a = noted
+    end
+    noise_restreamed(r) = begin
+        kept = noted
+        copy!(kept, r)
+        restream!(r)
+        z = randn(r)
+        r = kept
+        return z
+    end
+    own_restreamed!() = begin
+        made = stream_at(n)
+        x += noise_restreamed(made)
+        drawn = made.counter
+    end
     # The draw is from the stream that the line before it gives the name, and nobody else has that one.
     noise_anew(r) = begin
         low = r.counter
@@ -928,7 +945,8 @@ end
 # is refused in the same words, whichever of the two the build meets.
 @testset "a method without `!` draws from the name of an argument that it assigns: $update" for (update, name) in
         ((:own!, "noise"), (:own_left_out!, "noise_left_out"), (:own_second!, "noise_second"),
-        (:own_by_update!, "noise_by_update")), kw in ((;), (; hints=(; made=random_stream(0))))
+        (:own_by_update!, "noise_by_update"), (:own_restreamed!, "noise_restreamed")), kw in
+        ((;), (; hints=(; made=random_stream(0))))
     @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a stream. " *
         "Give the new value a name of its own" part_alike(update; kw...)
 end
