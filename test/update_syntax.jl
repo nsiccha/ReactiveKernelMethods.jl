@@ -1202,6 +1202,37 @@ end
         advance!(path)
     end
 end
+# This state takes a value from an update among its inputs, which can be left out.
+@kernel takes_measure(x, y; measure! = nothing) = begin
+    take!() = begin
+        y = measure!(x)
+    end
+end
+# A free update that answers.
+@kernel half_of!(position) = begin
+    return position / 2
+end
+# Held, and given the free update.
+@kernel gives_free_update(x, y) = begin
+    inner = takes_measure(x, y; measure! = half_of!)
+    run!() = begin
+        take!(inner)
+    end
+end
+# Held, and given none.
+@kernel gives_no_update(x, y) = begin
+    inner = takes_measure(x, y)
+    run!() = begin
+        take!(inner)
+    end
+end
+# Held, and given what the holder was given itself, under a name of the holder's.
+@kernel hands_update_on(x, y; ask! = nothing) = begin
+    inner = takes_measure(x, y; measure! = ask!)
+    run!() = begin
+        take!(inner)
+    end
+end
 
 # ---- calls with keywords, and anonymous functions ------------------------
 @traceable shifted(x; scale, by=0.0) = scale * x + by
@@ -4568,6 +4599,7 @@ end))
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     walked = (; x=0.0, n=0, total=0.0, seen=0, last=7, step=1.5, limit=2.0, choosy_kept_n=0.0, choosy_kept_total=0.0)
+    measured = (; x=3.0, y=0.0)
     span = (; x=[1.0, 2.0], v=[0.5, -1.0], path_grown=0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
@@ -5012,6 +5044,12 @@ end))
         "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
             (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
             bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
+        # A free update that a holder gives, and the same one bound where the state is compiled.
+        "member_given_free_update" => (owned(S.gives_free_update, :run!, measured, (:y,)), (1.5,), 0),
+        "update_input_bound" => (compile_state_transition(S.takes_measure, :take!, measured; outputs=(:y,),
+            bindings=(; measure! = S.half_of!)), (1.5,), 0),
+        "update_input_bound_and_handed_on" => (compile_state_transition(S.hands_update_on, :run!, measured; outputs=(:y,),
+            bindings=(; ask! = S.half_of!)), (1.5,), 0),
         "member_record_made" => (owned(S.spanned, :run!, span, (:path_left, :path_right, :width, :path_grown)),
             ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
         "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
@@ -5506,6 +5544,14 @@ end))
     # Nor is it given one by states compiled with it of which none defines the update.
     @test_throws "the state has no update for its input `told!`; bind one, as in `bindings=(; told! = ...)`" owned(
         (S.asks, S.counter), :step!, (; x=1.0), (:x,))
+    # A call that takes a value from an update which was left out. The words say where to give one: where the state is
+    # compiled, also for a state that hands on what it was given itself, or where another state holds it.
+    @test_throws "the state was given no update `measure!` here, so the call returns no value; bind one where the state " *
+        "is compiled, as in `bindings=(; measure! = ...)`" owned(S.takes_measure, :take!, measured, (:y,))
+    @test_throws "the state was given no update `ask!` here, so the call returns no value; bind one where the state " *
+        "is compiled, as in `bindings=(; ask! = ...)`" owned(S.hands_update_on, :run!, measured, (:y,))
+    @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
+        "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
     @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
         "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
