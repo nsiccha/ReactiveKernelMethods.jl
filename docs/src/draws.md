@@ -97,7 +97,7 @@ A draw is a 64-bit number. A vector of draws as long as a `Float32` vector is `F
 
 The vector can be an input of the method or a vector that the method computes in the lines before the draw. The build chooses the type of a draw where it builds the draw. It has the type of an input by then, and for a computed vector it asks the lines before the draw. `test/random_draws.jl` draws as long as a computed `Float32` vector and as long as a computed `Float64` one, and holds the numbers in the vector's type from the interpreter and from compiled Julia. Up to 0.1.96 the build did not ask, and a draw as long as a computed `Float32` vector was 64-bit numbers.
 
-Where the lines before the draw do not give the vector's type, the draw is 64-bit numbers. Write the length of an input of that length there.
+Where the lines before the draw do not give the vector's type, the build takes the draw that converts its numbers to the type which the finished method has for the vector. For a `Float64` vector those are the 64-bit numbers themselves. So no vector gets numbers of another type than its own. No test has a method that gets there.
 
 A draw written with its type, `rand(rng, Float64, length(x))` or `randn(rng, Float64, length(x))`, is a vector of 64-bit numbers for every `x`.
 

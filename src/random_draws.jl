@@ -97,9 +97,10 @@ const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms
 
 # A vector of draws as long as a `Float32` vector is the same draws in
 # `Float32`, so that it can stand where the vector stands. The build takes
-# these where it finds the vector's type as it builds the draw
-# (`_draws_single`), and not where the draw is written with `Float64`. A
-# normal number is
+# these where it finds that type as it builds the draw, and where it finds
+# no type for the vector (`_draws_single`), and not where the draw is written
+# with `Float64`. They convert with `oftype.(like, …)`, which leaves the
+# numbers of a `Float64` vector as they are. A normal number is
 # rounded to the nearest one. A uniform number is rounded toward zero, which
 # keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
 # Where rounding to the nearest went up, the number is the next `Float32`
@@ -147,16 +148,21 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
     single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) && _draws_single(s.source, like)
     getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
 end
-# Whether the vector `like` holds `Float32` numbers, as far as the build can say where it builds a draw as long as it.
-# The source has the type of an input, of a hint and of a copy of either from their examples. For a vector that the
-# method computes it has no type yet, and the lines before the draw are asked for the vector's layout
-# (`_layout_so_far`), which records nothing. Where they do not give one, the draw is 64-bit numbers, as every draw as
-# long as a computed vector was up to 0.1.96.
+# Whether a vector of draws as long as `like` takes the update that converts its numbers to `like`'s type, where the
+# build builds the draw. With a type for `like`, that is so for a `Float32` vector. The source has the type of an
+# input, of a hint and of a copy of either from their examples. For a vector that the method computes it has no type
+# yet, and the lines before the draw are asked for the vector's layout (`_layout_so_far`), which records nothing.
+#
+# Where neither gives a type, the draw takes that update too. It converts with `oftype.(like, …)`, by the type that
+# the finished method has for `like`, and for a `Float64` vector that leaves the 64-bit numbers as they are. So no
+# vector gets numbers of another type than its own. No method that could be written for a test reaches this place
+# with a draw that runs. The probe that finds the fields an update reads has no layouts and gets here, and both
+# updates read the same names.
 function _draws_single(source, like::Symbol)
     T = get(source.types, like, nothing)
     if isnothing(T)
         example = _layout_so_far(source, like)
-        isnothing(example) && return false
+        isnothing(example) && return true
         T = typeof(example)
     end
     T <: AbstractArray{Float32}

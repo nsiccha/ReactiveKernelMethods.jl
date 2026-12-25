@@ -79,8 +79,10 @@ this file. An entry that breaks something a dependant relies on says
     `randn(rng, Float64, length(y))`, which gives them for every `y`.
   - The build chooses a draw's type where it builds the draw. It has the type
     of an input by then, and for a computed vector it now asks the lines
-    before the draw. Where they do not give the type, the draw is 64-bit
-    numbers as before.
+    before the draw. Where they do not give the type, the draw converts its
+    numbers to the type that the finished method has for the vector, which
+    leaves those of a `Float64` vector as they are. No test has a method
+    that gets there.
   - A draw as long as an input, or as long as a `Float64` vector, is built
     as before, with the same numbers. Every vector of draws in the package's
     own samplers is as long as `position`, an input of its method.
