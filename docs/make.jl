@@ -9,7 +9,7 @@ KernelPages.prepare!()
 # `master`, at a push or a manual run: .github/workflows/Docs.yml then runs
 # docs/deploy.jl on what this file built. Such a build is made for the address
 # it will have, under `dev/`. Documenter decides that itself only with a token
-# in its reach, and this build has none, so the decision is written here.
+# in its environment, and this build has none, so the decision is written here.
 # docs/deploy.jl has the token, and there Documenter decides once more before
 # anything is written. Every other build is as it was.
 online = get(ENV, "GITHUB_ACTIONS", "") == "true" &&

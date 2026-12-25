@@ -100,10 +100,11 @@ this file. An entry that breaks something a dependant relies on says
 - **New: `docs/deploy.jl` writes the built pages to the branch `gh-pages`.**
   The workflow runs it in a step of its own, the one step with the token that
   can write the repository. The build before it, which installs the site's
-  npm packages and runs them, has no token. In a local build `docs/deploy.jl`
-  says that it found nothing to deploy and writes nothing. `docs/make.jl`
-  still builds and writes nothing outside `docs/build`; on GitHub's runner,
-  for `master`, it builds the pages for the address under `dev/`.
+  npm packages and runs them, has no token in its environment. In a local
+  build `docs/deploy.jl` says that it found nothing to deploy and writes
+  nothing. `docs/make.jl` still builds and writes nothing outside
+  `docs/build`; on GitHub's runner, for `master`, it builds the pages for the
+  address under `dev/`.
 - `test/environment.jl` reads the tables for both: `collect_pins` takes the
   nearest tables as an argument, and the file's command line is read only
   where the file is the script that Julia was started with. For the tests,

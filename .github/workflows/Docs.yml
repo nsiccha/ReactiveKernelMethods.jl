@@ -13,7 +13,8 @@
 #    docs/Project.toml, of Project.toml and of the pinned packages name. No
 #    address is written in this file.
 # 2. docs/make.jl builds the pages and stops on a stale program or a warning.
-#    It installs the site's npm packages and runs them, and it has no token.
+#    It installs the site's npm packages and runs them, and it has no token
+#    in its environment.
 # 3. docs/deploy.jl writes the built pages to the branch `gh-pages`, under
 #    `dev/`, with a page at the root that leads there. It is the one step
 #    with the token that can write the repository, and it runs that call
@@ -133,9 +134,9 @@ jobs:
             ~/.cache/rkm-docs
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      # Without a token: this step installs the site's npm packages and runs
-      # them. docs/make.jl builds for the address under `dev/` where the
-      # next step will deploy.
+      # No token in this step's environment: it installs the site's npm
+      # packages and runs them. docs/make.jl builds for the address under
+      # `dev/` where the next step will deploy.
       - name: Build the manual
         run: julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" docs/make.jl
 
