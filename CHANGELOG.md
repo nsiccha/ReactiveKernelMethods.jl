@@ -155,7 +155,16 @@ each with what to write. No default of a keyword changes.
   ad_backend=AutoEnzyme())`. A prototype with fixed controls builds as
   before. The two answers of `warmuphmc_method` that advise `centering=k`,
   for a keyword that the frame replaced and for a missing frame, name
-  `ad_backend` too: in 0.1.96 they show a call that this version refuses.
+  `ad_backend` too, and the `using` that it needs: in 0.1.96 they show a call
+  that this version refuses.
+- **The answer for a keyword that the frame replaced shows each prototype the
+  call that builds for it.** In 0.1.96 every prototype is shown
+  `centering=k`, which the method refuses for one with fixed controls. Now a
+  prototype with fixed controls is shown `to_model=k.map`, and one without
+  centring cells a call without a frame. A caller who passed `to_model` for a
+  prototype that adapts is told that the frame takes its place, in this
+  answer and in the one for a missing frame: in 0.1.96 the caller who added
+  `centering=k` met "leave `to_model` out" next.
 - **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
   the package's accumulators, and its manual shows an observer that holds it
   as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
