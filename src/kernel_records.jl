@@ -405,6 +405,17 @@ function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x))
 end
+# Whether the record `held` fixes a field, when the method is built, that the named tuple `given` has as another value.
+# Only a record has such a field: a quantity that holds a named tuple as one value has none, so the two forms in which
+# the build holds a value do not come apart here. A field that `given` alone fixes is not asked.
+Base.@nospecializeinfer function _fixes_given(@nospecialize(held), @nospecialize(given))
+    held isa _Built && return held !== given
+    held isa NamedTuple && given isa NamedTuple || return false
+    for k in _julia_names(fieldnames(typeof(held)))
+        isdefined(given, k) && _fixes_given(getfield(held, k), getfield(given, k)) && return true
+    end
+    false
+end
 
 # `said = ...`, where the line itself makes the named tuple `value`, as `(; mu=0.0)` does, and `said` is its left side
 # as the text has it. What others read as a named tuple takes the fields that it has, and no others:
@@ -418,7 +429,8 @@ end
 # asks: its fields were copied by the fields in common.
 # A name of the update's own takes any named tuple. So does a name of the state that holds no named tuple yet, or one
 # of which the build knows no fields: it comes to stand for the new one, as before. A value that is not made in the
-# line, as in `m.a = other`, is not asked here.
+# line, as in `m.a = other`, is not asked here. Nor is a named tuple that gives another value to a field which the
+# record there fixes when the method is built, as for a table of `constants`: that has a refusal of its own.
 Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @nospecialize(dest), @nospecialize(value), said::String)
     value isa NamedTuple || return
     ctx = s.source
@@ -440,6 +452,9 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
     if dest isa NamedTuple
         # A state that another state holds is no named tuple: what it takes is asked field by field (`_kernel_copy_asked`).
         isnothing(_kernel_held(s, dest)) || return
+        # A field that the record fixes is refused in the words it has (`_kernel_store!`, `_kernel_copy_fields!`). The
+        # advice below would lead to them.
+        _fixes_given(dest, value) && return
     elseif dest isa Symbol && dest !== :self
         if isnothing(_whole_type(ctx, dest))
             # A name keeps its older answer. So does a field that holds what the build knows to be no named tuple:

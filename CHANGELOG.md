@@ -20,14 +20,15 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1101 texts under `@kernel` in this repository, with
-1245 methods of states and 203 free updates. Outside the tests these are
-274 texts with 165 methods and 52 free updates, and none of them is
+Julia's parser finds 1102 texts under `@kernel` in this repository, with
+1247 methods of states and 205 free updates. Outside the tests these are
+274 texts with 165 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes, and none under
 `ReactiveKernels.@kernel` or in this changelog, whose blocks show the texts
 that it speaks of. A method of a state is a definition in the body of such
-a text, and a free update is a text without one whose name ends in `!`.
+a text, and a free update is a text without one whose name ends in `!`,
+also where the code around the text makes that name.
 Of the texts outside the tests:
 
 - No method of a state there assigns the name of one of its arguments.
@@ -300,15 +301,26 @@ it. This version gives the line one meaning in both forms.
   - A named tuple with the same fields in which a field is fixed when the
     method is built, as the `4` in `m.a = (; mu=0.0, n=4)`, is answered as
     in 0.1.96.
-- Julia's parser finds 91 assignments to a dotted target in the texts under
-  `@kernel` outside the tests, and none of them has a named tuple written
-  in the line on its right side. The one text there that assigns such a
-  named tuple to an input of its state is `_field_sweep` of the SVI source,
-  which has its own point above. No state outside the tests gives one name
-  two named tuples with different fields. In the tests, the eleven dotted lines of this section's tests are
-  the only ones with a named tuple on the right. By reading, no text that
-  the tests build gives a name which holds a named tuple one with other
-  fields.
+  - A named tuple that gives another value to a field which is fixed
+    there when the method is built keeps the refusal of that field, also
+    where it has other fields. For a table of `constants` with
+    `rounds=3`, the line `bucket = (; rounds=n)` is refused as "`bucket`
+    holds a record with fields fixed when the method is built", and with
+    a dot, as in `t.bucket = (; rounds=t.n)`, as "a record with 3, fixed
+    when the method is built, cannot take a value of the run in the same
+    field". To assign the field alone would be refused as well, so the
+    words of a value written in part, which advise that, are not said
+    here.
+- Julia's parser finds 98 assignments with a dotted target in the texts
+  under `@kernel` outside the tests, three of them to a tuple of targets,
+  and none of them has a named tuple written in the line on its right
+  side. The one text there that assigns such a named tuple to an input of
+  its state is `_field_sweep` of the SVI source, which has its own point
+  above. No state outside the tests gives one name two named tuples with
+  different fields. In the tests, the twelve dotted lines of this
+  section's tests are the only ones with a named tuple on the right. By
+  reading, no text that the tests build gives a name which holds a named
+  tuple one with other fields.
 
 ## 0.1.96
 
