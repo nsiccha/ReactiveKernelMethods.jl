@@ -931,7 +931,8 @@ ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(
     lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
     for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),
             :(s.x = weighed(randn(rng); k=randn(rng), extra...)) => :(s.x = weighed(draw; k=draw_2, extra...)))
-        statements = lowered(text).args
+        # The step before which a name stands goes to the build with a question (`_ask_beside`).
+        statements = [Meta.isexpr(x, :kr_beside) ? first(x.args) : x for x in lowered(text).args]
         @test [first(x.args) for x in statements if Meta.isexpr(x, :kr_call)] == [(:draw,), (:draw_2,)]
         @test last(statements) == call
     end

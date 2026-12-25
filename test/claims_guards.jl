@@ -412,44 +412,46 @@ end
 
 # --- 4. The call of an update in a lowered text ---------------------------------
 
-# The syntax pass writes the call of an update as `Expr(:kr_call, targets, call)`,
-# with a third argument where names go to the build with it: those that stand
-# before the call in one statement, of which the pass could not tell whether the
-# call changes what they hold. A place that makes the form without asking for the
-# names, or that builds it again from two arguments, drops them without a word,
-# and with them the refusal of a wrong value. So one function makes the form, and
-# these are all that name it. Before you add one, read what it does with the
-# third argument.
-const NAMES_KR_CALL = [:_assignment_within, :_assignments!, :_kernel_locals!, :_kr_block, :_kr_effects,
-    :_kr_written_arguments!, :_read_names!, :_step_statement, :_written_records!]
+# The syntax pass writes the call of an update as `Expr(:kr_call, targets, call)`.
+# Where names stand before a step in one expression, and the pass cannot say from
+# the texts whether the step changes what they hold, the statement of the step
+# goes to the build inside `Expr(:kr_beside, statement, asked, said)`. A place that
+# makes a `kr_call` without asking for such names, or that takes the statement out
+# of its `kr_beside`, drops the question without a word, and with it the refusal of
+# a wrong value. So one function makes each form, and these are all that name them.
+# Before you add one, read what it does with the question.
+const NAMES_LOWERED = (
+    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_kernel_locals!, :_kr_block, :_kr_effects,
+        :_kr_written_arguments!, :_read_names!, :_step_statement, :_written_records!]),
+    kr_beside=(:_ask_beside, [:_ask_beside, :_assignment_within, :_kr_block, :_kr_effects, :_read_names!]))
 
-@testset "one function makes the call of an update in a lowered text" begin
+@testset "one function makes the `$form` of a lowered text" for (form, (maker, names)) in pairs(NAMES_LOWERED)
     tree = Meta.parseall("""
-        f(x::T) where {T} = Expr(:kr_call, x)
+        f(x::T) where {T} = Expr(:$form, x)
         function g(x)::Int
-            h(y) = y.head === :kr_call
+            h(y) = y.head === :$form
             h(x)
         end
-        const FORM = :kr_call
-        k(x) = "kr_call"
+        const FORM = :$form
+        k(x) = "$form"
         """)
-    @test functions_spelling(tree, :kr_call) == [:f, :g, :none]
+    @test functions_spelling(tree, form) == [:f, :g, :none]
     trees = [parse_julia(joinpath(ROOT, file)) for file in julia_sources(ROOT, ("src", "ext"))]
-    @test sort(unique(reduce(vcat, [functions_spelling(tree, :kr_call) for tree in trees]))) == NAMES_KR_CALL
-    # Who writes `Expr(:kr_call, ...)`.
-    makes(x) = Meta.isexpr(x, :call) && length(x.args) > 1 && x.args[1] === :Expr && x.args[2] == QuoteNode(:kr_call)
+    @test sort(unique(reduce(vcat, [functions_spelling(tree, form) for tree in trees]))) == names
+    # Who writes `Expr(form, ...)`.
+    makes(x) = Meta.isexpr(x, :call) && length(x.args) > 1 && x.args[1] === :Expr && x.args[2] == QuoteNode(form)
     made = 0
     for tree in trees
         walk_expr(x -> makes(x) && (made += 1), tree)
     end
-    maker = 0
+    by_maker = 0
     for tree in trees
         walk_expr(tree) do x
-            Meta.isexpr(x, (:function, :(=))) && Meta.isexpr(first(x.args), :call) && first(first(x.args).args) === :_step_statement &&
-                walk_expr(y -> makes(y) && (maker += 1), x)
+            Meta.isexpr(x, (:function, :(=))) && Meta.isexpr(first(x.args), :call) && first(first(x.args).args) === maker &&
+                walk_expr(y -> makes(y) && (by_maker += 1), x)
         end
     end
-    @test made == maker > 0
+    @test made == by_maker > 0
 end
 
 end

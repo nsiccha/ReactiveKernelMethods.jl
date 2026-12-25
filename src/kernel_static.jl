@@ -1543,37 +1543,108 @@ Base.@nospecializeinfer function _kernel_keeps(s, @nospecialize(value))
 end
 
 """
-Ask whether what `name` stands for, `value`, is what Julia hands on where the name stands before `step`, the
-call of an update or a draw.
+Ask whether what the call gets for `name`, which stands before the later step `step` in one expression, is what Julia
+hands on. `values` are the value that the name stands for and those of what holds it, and `writes` are the quantities
+that the step can write. The rest is what the syntax pass found (`_asked_beside`).
 
-`writes` are the quantities that the step can write. `held` says that the syntax pass holds the value of the name in a
-name of its own, made before the step. `read` says that the pass has read the text of the step: it gives the name
-another value on some path, and writes into the old one at most where that is a record.
+- **`assigned`:** the step gives the name another value on some path, and writes into the old one at most where that is
+  a record. A number or an array that is held is the value from before, which is Julia's. The hold of a record is a
+  copy, and what the step or the call writes into the record would be lost or would come too late. It is refused.
+- **`unread`:** the pass cannot say what the step does to the value, so whatever the step can write counts. So it is with
+  `as_own` where the name stands for a state that this one holds.
+- **Otherwise** the pass has read what the step does under this name, and what counts is what the step writes under one of
+  `others` that stands for the same value: a record under a second name, an input of a held state.
 
-- **Read:** a number or an array that is held is the value from before, which is Julia's. The hold of a record is a copy,
-  and what the step or the call writes into the record would be lost or would come too late. It is refused.
-- **Not read:** the step can write into the value, which Julia's call sees, or give the name another one, which it does
-  not. A held number is the value from before in both cases. Anything else is refused if the step can change it.
+What counts can be a write into the value, which Julia's call sees, or a new value, which it does not. A held copy
+(`held`) has neither. That is right for a number, and for an array or a record that is only computed anew by an
+equation. A record that the call has as itself is right where the step leaves one of its fields alone, and a state
+always. Anything else is refused.
 """
-Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(value), held::Bool,
-        read::Bool, step::String)
-    # No step changes what the build fixed. One that assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
-    (value isa _Built || value isa Symbol && _constant_value(s, value) !== _not_built) && return nothing
+Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
+        held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String)
+    value = getfield(values, 1)
+    # An update or a function that is handed on is no quantity, and no step changes what the build fixed. One that
+    # assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
+    value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
+    value isa Symbol && _constant_value(s, value) !== _not_built && return nothing
     of_run = value isa Symbol && !_kernel_keeps(s, value)       # a number or an array of the run, which a hold copies
     words = "`$name` is read before the later step `$step` of the same statement, which "
-    if read
-        held && of_run && return nothing
-        throw(ArgumentError(words * "gives the name another value, and `$name` holds a named tuple, a stream or a state here; " *
-            _say_which(name)))
-    end
-    slots = Set{Symbol}()
+    assigned && !(of_run && held !== :no) && throw(ArgumentError(words * "gives the name another value, and `$name` " *
+        "holds a named tuple, a stream or a state here; " * _say_which(name)))
+    # A state, this one or one that it holds, is given no other value: what a step writes, the call sees through it.
+    held !== :copy && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
+    slots, whole = Set{Symbol}(), _wholes(s.source)
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
-    whole = _wholes(s.source)
-    any(slot -> _kernel_affected(s.source, slot, writes, whole), slots) || return nothing
+    counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
+    isempty(counts) && return nothing
+    # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
+    copied = held === :copy || held === :name && of_run
+    partly = _partly_written(whole, counts)
+    written = any(slot -> slot in partly || any(in(counts), _slot_and_holders(whole, slot)), slots)
+    # `through`: an equation can hand another value on as it is, so a write into that one is a write into this one.
+    written || (!copied || through) && any(slot -> _kernel_affected(s.source, slot, counts, whole), slots) || return nothing
+    # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
+    # call, which has the record itself, sees that.
+    !copied && _kernel_keeps(s, value) && !all(slot -> any(in(counts), _slot_and_holders(whole, slot)), slots) && return nothing
     words *= "can write into it or give the name another value; " * _say_which(name)
-    held && of_run || throw(ArgumentError(words))
+    copied && of_run || throw(ArgumentError(words))
     # Whether it is a number is known with the layouts.
     _layout_rule!(_BesideRule(words), s.source, (), (value::Symbol,))
+end
+# The quantity `slot`, and the named tuples that it is a field of, one in the other.
+function _slot_and_holders(whole::Dict{Symbol,Symbol}, slot::Symbol)
+    found = Symbol[slot]
+    while haskey(whole, slot) && whole[slot] ∉ found
+        slot = whole[slot]
+        push!(found, slot)
+    end
+    found
+end
+# What the name `root.field` stands for that a step writes or hands on, for `others` above. The pass reads every arm of
+# the step's text, so the name can be one that this build does not have: `()`. The text of the step is asked for what it
+# reads where it is built, and not here.
+function _kernel_other(s, root::Symbol, fields::Symbol...)
+    x = haskey(s.arguments, root) ? s.arguments[root] : _kernel_named(s, root)
+    for field in fields
+        x = x === :self ? _kernel_named(s, field) : x isa _KernelWhole ? _kernel_named(x.scope, field) :
+            x isa NamedTuple ? (isdefined(x, field) ? getfield(x, field) : ()) :
+            x isa Union{Symbol,_Part} ? _kernel_peek(s, x, field) : ()
+    end
+    x
+end
+# Those of `writes` that are, or are a field of, what one of `others` stands for. Such a name can be a part of a named
+# tuple that has no quantity so far (`_Part`). Of a named tuple that also holds the name asked about, whose quantities are
+# `slots`, that is another field. A state that was handed whole has every quantity.
+Base.@nospecializeinfer function _written_as(writes::Set{Symbol}, @nospecialize(others::Tuple), slots::Set{Symbol},
+        whole::Dict{Symbol,Symbol})
+    around = Set{Symbol}()
+    foreach(slot -> union!(around, _slot_and_holders(whole, slot)[2:end]), slots)
+    found = Set{Symbol}()
+    for i in 1:nfields(others)
+        _name_slots!(found, getfield(others, i), around) || return writes
+    end
+    Set{Symbol}(n for n in writes if any(in(found), _slot_and_holders(whole, n)))
+end
+# The quantities that `x` stands for, for `_written_as`: `false` where they are all that a state has.
+Base.@nospecializeinfer function _name_slots!(found::Set{Symbol}, @nospecialize(x), around::Set{Symbol})
+    (x === :self || x isa _KernelWhole) && return false
+    if x isa Symbol
+        push!(found, x)
+    elseif x isa _Part
+        x.of in around || push!(found, x.of)
+    elseif x isa Union{Tuple,NamedTuple}
+        for i in 1:nfields(x)
+            _name_slots!(found, getfield(x, i), around) || return false
+        end
+    end
+    true
+end
+Base.@nospecializeinfer function _on_held_state(s, @nospecialize(values::Tuple))
+    for i in 1:nfields(values)
+        value = getfield(values, i)
+        value isa NamedTuple && !isnothing(_kernel_held(s, value)) && return true
+    end
+    false
 end
 struct _BesideRule <: Function
     words::String

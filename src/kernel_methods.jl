@@ -2331,10 +2331,10 @@ function _kr_block(x, env, line, caller, derived)
         return isempty(names) ? code : Expr(:block,_kr_call(:_kernel_early!,env,QuoteNode(names),QuoteNode(kept)),code)
     elseif x.head === :kr_call
         targets, call = x.args
-        length(x.args) == 2 && return _kr_invoke(call,env,caller; targets)
-        # Names go with the call (`_step_statement`). Without targets it is one that stands as a statement.
-        isempty(targets) || return _kr_beside(last(x.args),call,_kr_invoke(call,env,caller; targets),env,caller)
-        return _kr_beside(last(x.args),call,_kr_block(call,env,line,caller,derived),env,caller)
+        return _kr_invoke(call,env,caller; targets)
+    elseif x.head === :kr_beside
+        statement, asked, said = x.args
+        return _kr_beside(statement,asked,said,_kr_block(statement,env,line,caller,derived),env,caller)
     elseif x.head === :kr_while
         test, flag, body = x.args
         return _kr_call(:While,_kr_call(:_source_slot,ctx,_kr_member(flag,env)),
@@ -2389,16 +2389,26 @@ function _kr_block(x, env, line, caller, derived)
     throw(ArgumentError("unsupported reactive method statement $x"))
 end
 
-# The step `call`, made by the code `made`, after the build was asked of each of `names` whether the value that its place
-# has is Julia's (`_kernel_beside`). They stand before the call in one statement, and the syntax pass could not say it
-# from the texts (`_riding`). What the call can write is collected as for the update that makes it (`_kr_effects`).
-function _kr_beside(names, call, made, env, caller)
-    writes, f = gensym(:writes), first(call.args)
-    step = f in values(_DRAW_METHODS) ? String(f) : "$f(...)"      # a draw is called by its form
+# The statement `step`, made by the code `made`, after the build was asked of each name in `asked` whether the value that
+# its place has is Julia's (`_kernel_beside`). The names stand before the step in one expression, and the syntax pass
+# could not say it from the texts (`_asked_beside`). What the step can write is collected as for the update that makes it.
+function _kr_beside(step, asked, said, made, env, caller)
+    writes = gensym(:writes)
+    questions = Any[]
+    for a in asked
+        # The value of the name, and those of what holds it.
+        values, x = Any[_kr_member(a.name,env)], a.name
+        while x isa Expr
+            x = first(x.args)
+            push!(values,_kr_member(x,env))
+        end
+        push!(questions,_kr_call(:_kernel_beside,env,writes,QuoteNode(a.name),Expr(:tuple,values...),QuoteNode(a.held),
+            a.unread,a.as_own,a.through,a.assigned,
+            Expr(:tuple,(_kr_call(:_kernel_other,env,QuoteNode.(_name_parts(o))...) for o in a.others)...),said))
+    end
     :(let $writes = Set{Symbol}()
-        $(_kr_invoke(call,env,caller; writes))
-        $((_kr_call(:_kernel_beside,env,writes,QuoteNode(n),_kr_member(n,env),held,read,step)
-            for (n,held,read) in names)...)
+        $(_kr_effects(step,env,writes,caller))
+        $(questions...)
         $made
     end)
 end
@@ -2437,6 +2447,8 @@ function _kr_effects(x, env, writes, caller)
         targets, call = x.args
         return Expr(:block,_kr_effects(call,env,writes,caller),
             (_kr_call(:_kernel_write!,writes,_kr_member(t,env)) for t in targets)...)
+    elseif x.head === :kr_beside
+        return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :for
         return Expr(:block,_kr_effects(first(x.args),env,writes,caller),
             _kr_effects(last(x.args),env,writes,caller))
@@ -2841,9 +2853,9 @@ function _kr_mark_known(x, names, added, env)
     Expr(x.head,(_kr_mark_known(a,names,added,env) for a in x.args)...)
 end
 
-# `method_texts` are the methods of the state as they are written (`_method_texts`), none for a free update.
+# `state` has the methods and the equations of the state as they are written (`_StateTexts`), none for a free update.
 function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}(),
-        method_texts=Dict{Symbol,Any}())
+        state=_StateTexts())
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -2852,7 +2864,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
-    body, returns, added, early, kept, texts = _lower_method(caller,name,[pos;kw],body; methods,pure,texts=method_texts)
+    body, returns, added, early, kept, texts = _lower_method(caller,name,[pos;kw],body; methods,pure,state)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
@@ -2875,7 +2887,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
             continue
         end
         block, _, fresh, held[n], held_names[n], stated_texts[n] = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x));
-            methods,pure,reserved,texts=method_texts)
+            methods,pure,reserved,state)
         append!(reserved,fresh)
         append!(locals,fresh)
         push!(defaults,n => block)
@@ -3011,8 +3023,8 @@ macro kernel(given)
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(defs,first.(replaces))
-    method_texts = _method_texts(defs,first.(replaces))
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
+    state = _state_texts(__module__,defs,first.(replaces),equations.args,defaults)
     inner = _assignment_within(Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...))
     isnothing(inner) || throw(ArgumentError("an equation of a state cannot use the assignment `$(_text_said(inner))` " *
         "inside an expression; $_ASSIGN_BEFORE, as an equation of its own"))
@@ -3029,7 +3041,7 @@ macro kernel(given)
     # A method without `!` changes nothing. One that a text puts in place of another state's writes what that one may.
     changes(x) = (n = first(first(x.args).args); endswith(String(n),"!") || n in first.(replaces))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; named(x)...,single,changes=changes(x),method_texts)) for x in defs)...))
+        _kr_routine(x,__source__,__module__; named(x)...,single,changes=changes(x),state)) for x in defs)...))
     inputs = (pos...,keywords...)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)

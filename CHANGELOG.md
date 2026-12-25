@@ -186,19 +186,30 @@ this file. An entry that breaks something a dependant relies on says
   not. The steps are read from the texts of the state's methods.
   - The steps write into it and do not give the name another value: the call
     gets it with what they wrote. In `x = total(w, poke!())`, where `poke!`
-    does `w[1] = 5.0`, the total has the 5. 0.1.96 gave the total of before
-    the step. In `update!(rng, randn(rng))` the update gets the stream after
-    the draw, as before.
+    does `w[1] = 5.0`, the total has the 5. 0.1.96 held the name before the
+    step. Read in its source, and not run. In `update!(rng, randn(rng))` the
+    update gets the stream after the draw, as before.
   - They give the name another value and do not write into the old one: the
     call gets the value of before, a number, an array or a named tuple. In
     `x = total(w, renew!())`, where `renew!` does `w = 0 .* w`, it is the
     total of the old `w`. What a step does after it gave the name another
     value is done to the new one.
+  - An expression that hands on the array itself is computed after such a
+    step as well: `flag ? w : v`, `(w, 2.0)`, `vec(w)`, `w'` and
+    `view(w, 1:2)`. What is computed from the array, as `sum(w)`, `w[1]` or
+    `w .+ 1`, is computed where it stands. A function of your own that
+    returns its argument is taken to compute a value.
+  - Two names of one value are followed: `__self__.w` is `w`, and with the
+    equation `near = m` a step that writes `m.w[1]` writes into `near.w`.
   - A step that the state has no text of, such as an update defined outside
-    it: the name is held as before the step, and the build asks what the
-    update can write. Where that cannot change what the name holds, the call
-    is built, and so it is for a number, which is the value of before in any
-    case.
+    it or one of a state that it holds: the build asks what the step can
+    write. The call is built where that cannot change what the name holds and
+    where the name is a number. It is built too where the call and the step
+    are given the same record, as in `update!(m, poke!(m))`, and where the
+    call is given a record of which the step leaves a field alone.
+  - An array that an update is given is still a copy of its own, unlike in
+    Julia. With `go!(v) = read!(v, poke!())`, the call `go!(w)` reads the
+    `w` of before `poke!`.
 - **Breaking: where no value of the name is Julia's, the text is refused.**
   Give the value a name in a statement before the call, as in `before = w`,
   or write the step in a statement before it.
@@ -216,10 +227,15 @@ this file. An entry that breaks something a dependant relies on says
     its argument, and a later one gives the name another value, as in
     `f(m, reset!(m), renew!())`.
   - Where the method is built, if a step that the state has no text of can
-    change the array or the record: `total(m.w, poke!(m))` with a `poke!`
-    that is defined outside the state and writes `m.w[1]`. That is so too
-    for `update!(m, poke!(m))`, although the step only writes into the
-    record there: the build knows that `m.w` is written, and not how.
+    write the array: `total(m.w, poke!(m))` with a `poke!` that is defined
+    outside the state and writes `m.w[1]`, and `total(w, poke!(inner))` with
+    a held state `inner` that writes the `w` it was given. The build knows
+    that the array is written, and not whether the step wrote into it or gave
+    the name another one.
+  - Where the method is built, if a step can give every field of a record
+    another value under a second name of it: in `go!(p) = put!(p, renew!())`
+    called with `m`, where `renew!` gives `m` another value. The build cannot
+    tell this from a write into the record.
 - **Breaking: a named tuple before a step that gives its name another value**
   is the one of before the step also in the call of an update. In 0.1.96 the
   update got the new one. Read in the source of 0.1.96, and not run.
