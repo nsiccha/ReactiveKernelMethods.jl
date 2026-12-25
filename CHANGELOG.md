@@ -267,6 +267,47 @@ it. This version gives the line one meaning in both forms.
   Where it held it as one value that is no input of the method, the name
   came to stand for another named tuple in the state's update, and the
   holder read the old one.
+- **Breaking: a value that a held state has to itself takes no named tuple
+  where the build cannot write its fields.** An equation of the held state
+  makes such a value, as in `a = moments_of(x)`, and the build knows no
+  fields of it without `hints`. In a state held as `m`, an update that
+  writes `a = (; mu=0.0, n=a.n)` came to hold another named tuple under the
+  name `a`, and the holder read the old one by `m.a`, without a word and
+  with the same fields too. By reading its source, 0.1.96 does that; no run
+  of it is on record. Now the line is refused when the method is built, in
+  the words of the point on unknown fields: "`a = ...` in `blank!` gives a
+  named tuple with the fields (:mu, :n) to `a`. The build does not know that
+  the value there is a named tuple with these fields, so it cannot write
+  them there. Say which fields `m_a` has with `hints`, as in
+  `hints=(; m_a=(; field=0.0))`".
+  - The same where the line gives the named tuple by a name, as in
+    `a = part`, and where an update of the held state gave the value, as in
+    `t = moments_of(x)`.
+  - With `hints` the same fields are written, and the holder reads them.
+    Other fields are refused, in the words of the first point or, for
+    `a = part`, in those of the section on copies below.
+  - Two more values were left as they were in the same way, and are refused
+    in words of their own. One is a named tuple with the same fields of
+    which one is fixed when the method is built, as `table.rounds` of a
+    table of `constants` in `a = (; mu=0.0, n=table.rounds)`: "gives `a` a
+    named tuple in which `n` is fixed when the method is built". The other
+    is a value that is no named tuple, as a number: "to `twice`, which holds
+    no named tuple".
+  - **One form that was right is refused too:** the holder does not read the
+    value after the line. By reading its source, 0.1.96 builds that text as
+    it is meant. The build does not know at the line what comes after it.
+  - What to change: say the fields with `hints`, as the words do. Where only
+    the update reads the new value, give it a name of its own.
+  - Not refused: a first value, as in `fresh = (; mu=x + 2.0)` for a name
+    that has none yet, and a state that no other holds. Its method returns
+    what the name stands for.
+  - No text has the form. Outside the tests Julia's parser finds five names
+    that a method of a state gives a named tuple written as `(; ...)` and
+    that another line of the state gives something else. By reading, that is
+    a named tuple as well for three of them, `nothing` for the fourth, and
+    the other arm of a condition that the build decides for the fifth. In
+    the tests of 0.1.96 it finds nine, and none of them is in a state that
+    another state holds.
 - **Breaking: a named tuple inside the one that is given has the fields of
   the one inside the value there.** With `box.inner` of the fields `x` and
   `y`, the line `box = (; inner=(; x=0.0), n=box.n)` is refused, and the
@@ -294,15 +335,17 @@ it. This version gives the line one meaning in both forms.
     update is handed, with every field that `prepare!` assigns.
 - What stays as it was.
   - A name of the update's own takes any named tuple.
-  - A name of the state that holds no named tuple yet, or one of which the
-    build knows no fields, comes to stand for the new one.
-  - A line whose right side is a name, as in `m.a = other`, is not asked
-    here. It is a copy between two named tuples: with other fields it
-    writes the fields in common in the one form and is refused in the
-    words "cannot store a record in the field" in the other, as in 0.1.96.
-  - A named tuple with the same fields in which a field is fixed when the
-    method is built, as the `4` in `m.a = (; mu=0.0, n=4)`, is answered as
-    in 0.1.96.
+  - A name of the state that holds no named tuple yet comes to stand for the
+    new one. So does one of which the build knows no fields, in a state that
+    no other holds.
+  - A line whose right side is a name, as in `m.a = other`, is a copy
+    between two named tuples, and the section on copies below says what it
+    takes. Where the build holds the value as one value and cannot write the
+    fields there, it is refused in the words "cannot store a record in the
+    field", as in 0.1.96.
+  - A named tuple with the same fields that is given with a dot and in which
+    a field is fixed when the method is built, as in
+    `m.a = (; mu=0.0, n=table.rounds)`, is answered as in 0.1.96.
   - A named tuple that gives another value to a field which is fixed
     there when the method is built keeps the refusal of that field, also
     where it has other fields. For a table of `constants` with
@@ -321,8 +364,8 @@ it. This version gives the line one meaning in both forms.
   above. No state outside the tests gives one name two named tuples with
   different fields. In the tests, the twelve dotted lines of this
   section's tests are the only ones with a named tuple on the right. By
-  reading, no text that the tests build gives a name which holds a named
-  tuple one with other fields.
+  reading, no other text that the tests build gives a name which holds a
+  named tuple one with other fields.
 
 ### An assignment to the name of an argument is refused where the build does not know the fields of the caller's value
 
