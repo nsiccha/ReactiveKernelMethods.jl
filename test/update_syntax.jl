@@ -527,6 +527,10 @@ nearest_whole(x) = round(Int, x)
     from_type!() = begin
         total = sum(v[k] * k for k in eachindex(v); init=zero(Float64))
     end
+    # A function that the equation calls can name it.
+    add_rounded!() = begin
+        total = total + nearest_whole(v[2])
+    end
     # A function of `bindings` is called by the build, which a term is not.
     through_function!() = begin
         total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
@@ -7672,6 +7676,10 @@ end))
     # An equation reads the name of a type as a value of the run, which nothing gives. The words call it a type.
     @test_throws r"^ArgumentError: `Float64` is the name of a type, and `total = sum\(.*zero\(Float64\)\)` reads it as a value" owned(
         S.summed, :from_type!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
+    let s = owned(S.summed, :add_rounded!, (; total=7.0, A=X, v=[1.0, 2.25]), (:total,))
+        @test only(values(run!(s))) === 9.0
+        @test only(values(transition!(prepare_julia(s)))) === 9.0
+    end
     @test_throws "write the bound call to curve as a direct field equation or inside an if statement" compile_state_transition(
         S.summed, :through_function!, (; total=0.0, A=X, v=[1.0, 2.0]); outputs=(:total,), bindings=(; curve=x -> 2x))
     # One value per index: three values do not go to two entries.
@@ -9860,7 +9868,8 @@ end
     @test words(() -> R._refuse_absent(ctx, [typed], [1], [:half, :Float64])) == "`Float64` is the name of a type, and " *
         "`half = zero(Float64)` reads it as a value. An equation reads every name in it as a value of the run, beside those " *
         "of the functions that it calls, and nothing gives a value to the name of a type. Write the number itself, as `0.0` " *
-        "for `zero(Float64)`, or make it from a value that has the type, as `zero(x)` does for a number `x`"
+        "for `zero(Float64)`, make it from a value that has the type, as `zero(x)` does for a number `x`, or call a function of " *
+        "your own that names the type, as `whole(x) = round(Int, x)` does"
     nowhere = R._LayoutRule((:Float64,), (:half,), R._MathLayout([:Float64], Any[:(zero(Float64))], Module(:Bare, false, false)))
     @test startswith(words(() -> R._refuse_absent(ctx, [nowhere], [1], [:Float64])), "cannot infer sampler layout for Float64: ")
     # A name that another line gives is a value of the text, also where the module has a type under it.
