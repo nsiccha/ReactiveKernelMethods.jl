@@ -3389,7 +3389,9 @@ allowed, also one written with `@doc`: the method is read without it, and
 its text is dropped. A body of one statement may define a function for that
 statement's own use, as a helper that an arm of an `if` calls; a function
 there that nothing in the statement reads is refused. A `@node(...)` that is
-the last statement of a body has the same rule.
+the last statement of a body of several statements has the same rule where
+no method stands among those statements. In a state a function behind
+`@node` is refused, read or not.
 """
 macro kernel(given)
     def = _kr_semicolons(given)

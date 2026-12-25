@@ -6590,6 +6590,11 @@ DOCUMENTED_STATE = defined_alone(Meta.parse("""
             ("a helper in a `let` that is the last statement and no `@node`", "the method `twice` in `@kernel counter` " *
                 "stands in a `let`, where a method is not looked for",
                 defined(:counter, :(m = 2n), in_let(:(twice(u) = 2u), :(twice(m))))),
+            # A state is left out of the rule of a last `@node`: a method stands among its statements, and
+            # ReactiveKernels takes none of them. A helper that the node calls is refused there as well.
+            ("a helper in a last `@node` of a state", "the method `twice` in `@kernel hidden` stands behind `@node`, " *
+                "where a method is not looked for. Write it among the statements of the body of `hidden`",
+                defined(:hidden, stay, Expr(:macrocall, Symbol("@node"), at, in_let(:(twice(u) = 2u), :(twice(n)))))),
             # `@doc f() = 1 g() = 2` is one statement for the parser, with the first definition where a docstring's
             # text stands.
             ("two definitions behind one `@doc`", "`@doc` stands before the definition of `stay!` and the definition " *

@@ -506,11 +506,13 @@ refusal of this version meets a text of PreWarmupHMC.
   several statements is refused where nothing in that statement reads its
   name,** as in `@kernel k(n) = begin m = 2n; @node(tick!() = m + 1) end`.
   Up to 0.1.96 such a text was handed to `ReactiveKernels.@kernel`. By
-  reading its source, ReactiveKernels takes it: it lifts what stands behind
-  `@node` out under a name of its own, a function's definition too, and
-  gives that name as the kernel's value. So a method that was meant for a
-  state went by here as well. It is refused in the words for a method, with
-  `@node` as the place.
+  reading its source, ReactiveKernels takes it where the function is
+  written in short form, as here: it lifts what stands behind `@node` out
+  under a name of its own, a function's definition too, and gives that name
+  as the kernel's value. So a method that was meant for a state went by
+  here as well. It is refused in the words for a method, with `@node` as
+  the place. A function in long form, `function tick!() ... end`, behind
+  such a node was refused by ReactiveKernels, and only the words change.
   - **A helper that the node defines and calls goes to ReactiveKernels as
     before,** as in `@node(let; f(u) = 2u; f(m); end)`. This is the rule of
     a body of one statement, so the same node has one answer as the one
