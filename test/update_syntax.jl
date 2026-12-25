@@ -1090,6 +1090,69 @@ end
     left_out!() = weigh_nowhere!()
     given!() = weigh_nowhere!(; k=7.0)
 end
+# The name that a default calls is no argument declared after it either. `round` in the default of `a` is Julia's
+# function, whether the call gives the later argument `round` or leaves it out: the build keeps the name of a call as
+# written, and asks its scope only for an update or a function of `bindings`. In the body `round` is the argument.
+# A state of its own, so that a text which is refused costs its own tests.
+const CALLED = quote
+    weigh_called!(; a=round(n / 2), round=5.0) = begin
+        x = a + 10round
+    end
+    default_called!() = weigh_called!()
+    given_called!() = weigh_called!(; round=7.0)
+end
+@eval @kernel default_called(n, x) = begin
+    $(CALLED.args...)
+end
+@eval function julia_default_called(method, n, x)
+    $(CALLED.args...)
+    getfield((; default_called!, given_called!), method)()
+    (x, n)
+end
+# An update that a default calls is the state's update of that name, also where the call gives another one under that
+# name for an argument declared after the default. In the body the name is the argument: `a` is what `step_one!`
+# returns, and `b` what `step_ten!` returns after it.
+const CALLED_STEP = quote
+    step_one!() = begin
+        n += 1
+        return n
+    end
+    step_ten!() = begin
+        n += 10
+        return n
+    end
+    weigh_step!(; a=step_one!(), step_one!) = begin
+        b = step_one!()
+        x = a + 100b
+    end
+    given_step!() = weigh_step!(; step_one! = step_ten!)
+end
+@eval @kernel default_step(n, x) = begin
+    $(CALLED_STEP.args...)
+end
+@eval function julia_default_step(n, x)
+    $(CALLED_STEP.args...)
+    given_step!()
+    (x, n)
+end
+# A free update whose body assigns the argument that a default before it names. The update has a name of its own for
+# `n`, which is in its scope before the defaults are built. The default of `a` reads the `n` outside the call all the
+# same: the state's here, and in Julia the `n` of the function around the definition.
+const ASSIGNED = :(bump_later!(t, a=2n; n=5.0) = begin
+    n += 1
+    t.x = a + 10n
+end)
+@eval @kernel $ASSIGNED
+@eval function julia_default_assigned(given, n, x)
+    $ASSIGNED
+    t = Ref(x)
+    given ? bump_later!(t; n=7.0) : bump_later!(t)
+    (t.x, n)
+end
+@kernel default_assigned(n, x) = begin
+    left_out!() = bump_later!(__self__)
+    given!() = bump_later!(__self__; n=7.0)
+end
 # A name beside a later step is read where Julia reads it, also at the three places that keep a name as a name:
 # the call of an update, a named tuple and a `return` of several values. The methods stand once, for the state and
 # for Julia. They are a state of their own, so that a text which is refused costs its own tests.
@@ -4322,6 +4385,34 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(prepare_julia(s))), expected)
     end
+    # The name that a default calls. `round` is Julia's function in the default, also where an argument declared after
+    # it is called `round`: 0.1.96 built both and gave these values, by reading. The update `step_one!` that a default
+    # calls is the state's, also where the call gives `step_ten!` under that name: up to 0.1.96 the default called the
+    # given one, which by reading gives `x` 2313 and `n` 23. Each text is held to plain Julia, 1.10.12 to 1.14.0-beta2.
+    @testset "scope_$(chop(string(method)))" for (method, value) in ((:default_called!, 52.0), (:given_called!, 72.0))
+        expected = S.julia_default_called(method, 3.0, 0.0)
+        @test expected == (value, 3.0)
+        s = owned(S.default_called, method, (; n=3.0, x=0.0), (:x, :n))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    @testset "scope_given_step" begin
+        expected = S.julia_default_step(3.0, 0.0)
+        @test expected == (1404.0, 14.0)
+        s = owned(S.default_step, :given_step!, (; n=3.0, x=0.0), (:x, :n))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    # A free update whose body assigns the later argument: the default reads the state's `n`, 3, and not the update's
+    # own. Up to 0.1.96 it read the update's own: by reading, `x` was 94 where the call gives 7, and where the call
+    # leaves `n` out the default read a name that has no value yet.
+    @testset "scope_assigned_$(chop(string(method)))" for (method, given, value) in ((:left_out!, false, 66.0), (:given!, true, 86.0))
+        expected = S.julia_default_assigned(given, 3.0, 0.0)
+        @test expected == (value, 3.0)
+        s = owned(S.default_assigned, method, (; n=3.0, x=0.0), (:x, :n))
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
     # A name beside a later step, at the three places that keep a name as a name. `tick!` adds one to `n` and returns
     # ten times the new value. The values are those of the same text in plain Julia, 1.10.12 to 1.14.0-beta2. Up to
     # 0.1.96 the name was read after the step: the first value was 2 in `step_after_name!`, `step_after_keyword!`,
@@ -5290,11 +5381,17 @@ end
 
 # A dotted call of a Julia function with a keyword on each side of the `;` and a step before the `;`. Julia reads the
 # keyword before the `;` when it makes the call, after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4.
-# Read before the step it would be 11. Julia 1.10.12 to 1.14.0-beta2 give 12.
+# Julia 1.10.12 to 1.14.0-beta2 give 12, for a plain call as well.
 #
-# The text is defined inside the test. ReactiveKernels 0.2.267 writes a call that has a keyword on each side of the `;`
-# with two parts after a `;`, and Julia refuses that where the text is defined: here that is this test's failure and not
-# the file's. Written for the pin that takes such a call, and not run.
+# Broken for two reasons, which is why the build stands inside one `@test_broken` (row `1aj9v0f` of the scheduler lane):
+# - ReactiveKernels 0.2.267, the pin, writes a call that has a keyword on each side of the `;` with two parts after a
+#   `;`, and Julia refuses that where the text is defined (snag `a-call-with-a-ke-7e346efc` of ReactiveKernels). The
+#   test waits for the pin that holds that repair.
+# - By reading, the build gives 11 at any pin: a keyword written with a comma is held before a later step wherever the
+#   call has a `;` with something after it (`_is_read_by_call`, since 0.1.96), also where that step stands before the
+#   `;`. Julia reads it before the steps after the `;` only.
+# The line turns red by itself once both are repaired. The text is defined inside the test, so that its refusal is
+# this test's and not the file's. Written and not run.
 @testset "a dotted call with a keyword on each side of the `;` reads the one before it after a step" begin
     text = quote
         tick!() = begin
@@ -5311,13 +5408,14 @@ end
         (x, n)
     end))
     @test Base.invokelatest(julia, 3.0, 0.0) == (12.0, 4.0)
-    state = Core.eval(UpdateSyntax, :(@kernel dotted_order(n, x) = begin
-        $(text.args...)
-    end))
-    s = Base.invokelatest(compile_state_transition, state, :read_dotted!, (; n=3.0, x=0.0); outputs=(:x, :n))
-    @test isapprox_values(values(Base.invokelatest(run!, s)), (12.0, 4.0))
-    native = Base.invokelatest(prepare_julia, s)
-    @test isapprox_values(values(Base.invokelatest(transition!, native)), (12.0, 4.0))
+    built() = begin
+        state = Core.eval(UpdateSyntax, :(@kernel dotted_order(n, x) = begin
+            $(text.args...)
+        end))
+        s = Base.invokelatest(compile_state_transition, state, :read_dotted!, (; n=3.0, x=0.0); outputs=(:x, :n))
+        (values(Base.invokelatest(run!, s)), values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))))
+    end
+    @test_broken all(out -> isapprox_values(out, (12.0, 4.0)), built())
 end
 
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
