@@ -44,10 +44,15 @@ this file. An entry that breaks something a dependant relies on says
   the C++ of a method needs nothing new in your text. Whoever names the
   sources of the unregistered dependencies by hand, as the recipe in the
   README does, adds it: the repository of ReactiveKernels at the pinned
-  commit, with `subdir = "packages/ReactiveKernelsCpp"`. With
-  ReactiveKernelsPPL in the environment, that package is 0.2.150 or later;
-  an earlier one does not load beside ReactiveKernels 0.2.346, by
-  ReactiveKernels' changelog.
+  commit, with `subdir = "packages/ReactiveKernelsCpp"`. The same holds
+  for the environment of a package that depends on this one. The
+  dependency is a stopgap: a later version will load the C++ of a method
+  only together with ReactiveKernelsCpp, so that a caller writes
+  `using ReactiveKernelsCpp`, and that change will stand under
+  **Breaking**.
+- **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
+  version does not load beside ReactiveKernels 0.2.346 or later, by
+  ReactiveKernels' changelog. The tests run with 0.2.153.
 - **ReactiveKernels warns about a name that nothing defines** (0.2.348).
   Where the code of a kernel uses a name that its module does not define,
   such as a misspelled function, `prepare` prints a warning once in a
