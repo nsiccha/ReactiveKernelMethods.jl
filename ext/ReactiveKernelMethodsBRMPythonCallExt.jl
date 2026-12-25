@@ -12,8 +12,9 @@ const RKM = ReactiveKernelMethods
 const _FIT_ID = "brm-fixed-hyper"
 
 # RKM's Python driver imports `treebars`, which ships in Treebars.jl's `python`
-# directory. When Treebars is installed in Julia's environment stack, that
-# directory joins `sys.path`; otherwise the Python must already import it.
+# directory. Treebars is a dependency of this package, so Julia's environment
+# has it, and that directory joins `sys.path` where the installed Treebars has
+# one; otherwise the Python must already import it.
 const _TREEBARS = Base.PkgId(Base.UUID("e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"), "Treebars")
 function _treebars_python()
     path = Base.locate_package(_TREEBARS)
@@ -46,8 +47,7 @@ function _python()
         pyimport("treebars")
     catch err
         err isa PyException || rethrow()
-        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. Add " *
-            "Treebars.jl to the Julia environment (its `python` directory is then found), or put " *
+        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. Put " *
             "Treebars.jl's `python` directory on PYTHONPATH. Python said: " * sprint(showerror, err)))
     end
     (; base..., json=pyimport("json"), bundle=pyimport("rkm_bundle"),

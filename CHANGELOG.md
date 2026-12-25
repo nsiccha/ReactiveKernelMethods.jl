@@ -49,6 +49,24 @@ this file. An entry that breaks something a dependant relies on says
     first such call with ReactiveKernels' `KeptChanged`: set what they keep
     again with `keep!`.
 
+### Two refusals advise what their reader can do
+
+- **Fixed: the refusal of a copy between two fields that do not have the same
+  `PureKernel`.** `resolve_method` takes two fields for one equation only where
+  both have the same `PureKernel`, and each call of `PureKernel` makes another,
+  also from one specification. The refusal said "the two have different
+  equations" and advised "Give the two fields one equation". An author who
+  then wrote the one specification for each field met the same refusal.
+  - It now says that the two fields do not have the same `PureKernel` and that
+    two made from one specification count as two equations. It advises to give
+    both fields the same `PureKernel` if they have one equation.
+  - What is refused is as before, and so is the other advice,
+    `cache_mode=:auto`.
+- **Fixed: the refusal of a fit with `device=:gpu` whose Python cannot import
+  `treebars`** no longer advises to add Treebars.jl to the Julia environment.
+  Treebars is a dependency of this package, so the environment has it. The
+  refusal advises what is left: Treebars.jl's `python` directory on PYTHONPATH.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools
