@@ -4203,12 +4203,21 @@ the write, and `var` is gone without a word. The same for a spread, as in
   through the method, and it asked the call for a second result, where the
   call has one that both names share.
   - Met is a function that is no kernel, as `divrem`, `sincos` or one of the
-    author's own that returns a tuple. A kernel and a function of `bindings`
-    that names its results have a result for each name.
+    author's own that returns a tuple, and a function of `bindings` with one
+    result that is a tuple, as `PureKernel(spec; have=(:k,), want=(:value,))`.
+    A kernel with a result for each name is not met.
   - It was an error in the build and never a wrong value.
-  - 0.1.96 has it, read in its source; no build of such a line has run.
-- **Tested,** and not run yet: both forms, two calls against plain Julia, on
-  the interpreter and as compiled Julia.
+- **Fixed: `check_program` refused a right program,** in which one call gives
+  several names the parts of its result, or one name all its results as a
+  tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
+  kernel of 1 arguments and 1 results", in any method. The two numbers may
+  differ now where one of them is 1. Two results for three names are still
+  refused.
+- 0.1.96 has both, read in its source; no build and no check of such a line
+  has run.
+- **Tested,** and not run yet: both forms of the line, two calls against plain
+  Julia, on the interpreter and as compiled Julia; a scheduled call with one
+  result for two quantities and with two for one; and the checker on each.
 
 ### The arguments of a call are computed in Julia's order
 

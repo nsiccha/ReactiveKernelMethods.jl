@@ -304,6 +304,10 @@ Base.@nospecializeinfer function _kernel_arity(@nospecialize(kernel))
     (length(getfield(inner, :have)), want isa Tuple ? length(want) : 1)
 end
 
+# Whether a call can give the `results` of its kernel to `places` quantities: one to each, the parts of one result to
+# several, as in `half, rest = divrem(k, 2)`, or several results to one quantity as a tuple.
+_results_fit(results, places) = results == places || min(results, places) == 1
+
 # For each result of a kernel, `true` or `false` when its equation is that literal.
 Base.@nospecializeinfer function _literal_bools(@nospecialize(kernel), count)
     values = Union{Nothing,Bool}[nothing for _ in 1:count]
@@ -375,7 +379,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         foreach(n -> known(n, "reads") && only_tested(n), call.inputs)
         foreach(n -> known(n, "writes") && written(n), call.outputs)
         arity = _kernel_arity(call.kernel)
-        isnothing(arity) || arity == (length(call.inputs), length(call.outputs)) ||
+        isnothing(arity) || arity[1] == length(call.inputs) && _results_fit(arity[2], length(call.outputs)) ||
             _problem!(check, :malformed, nothing, at, step, string("passes ", length(call.inputs),
                 " arguments for ", length(call.outputs), " results to a kernel of ", arity[1], " arguments and ", arity[2], " results"))
     elseif kind === :copy
