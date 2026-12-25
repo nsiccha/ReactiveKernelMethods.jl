@@ -251,7 +251,12 @@ function _src_globals!(used, x)
     x.head === :generator && union!(used, _generator_names(x))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
-        _src_head_names!(used, f)
+        # A quantity in a larger head, as the `u` of `(y -> y * u).(w)`, is left there by its name (`_src_operands`), so
+        # its port must have that name, and it is not among these.
+        while Meta.isexpr(f, :.)
+            f = first(f.args)
+        end
+        f isa Symbol && push!(used, f)
         if f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3
             op = x.args[2]
             op isa Symbol && push!(used, op)
@@ -260,17 +265,32 @@ function _src_globals!(used, x)
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
 
-# The names in the head of a call: `f`, the `M` of `M.f(a)` and the `kernels` of `kernels[1](a)`.
-_src_head_names!(used, @nospecialize(f)) = f isa Symbol ? push!(used, f) :
-    f isa Expr && !_src_splice(f) && f.head !== :quote ? foreach(a -> _src_head_names!(used, a), f.args) : nothing
+# The names in `x` that stand in the head of a call: `f`, the `M` of `M.f(a)` and the `kernels` of `kernels[1](a)`; the
+# function that `sum(f, a)` hands on; and the operators of `a < b < c`. `own` are the names that a function or a generator around `x` binds. They are
+# none of the block's, and `_` cannot be read at all. `head` says that `x` stands in such a head itself.
+function _src_called!(called, x, own=(), head=false)
+    x isa Symbol && head && x ∉ own && push!(called, x)
+    x isa Expr && !_src_splice(x) && x.head !== :quote || return
+    if x.head === :->
+        return _src_called!(called, last(x.args), (own...,_kr_own_names(first(x.args))...))
+    elseif x.head === :generator
+        _walk_generator((part,bound) -> (_src_called!(called,part,(own...,bound...)); part),x)
+        return
+    end
+    call = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+    called_at(i) = call && i == 1 || x.head === :comparison && iseven(i)
+    call && first(x.args) in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3 &&
+        x.args[2] isa Symbol && _src_called!(called, x.args[2], own, true)
+    foreach(i -> _src_called!(called, x.args[i], own, head || called_at(i)), eachindex(x.args))
+end
 
 # The code that tells the build where the text `x` stands (`_TextPlace`): its module `author`, and of each name that a
 # call in `x` calls what the block around the text gives it. `Expr(:islocal, f)` is Julia's own answer whether a block
 # binds `f`, and is known where the code is lowered.
 function _src_place(x, author)
-    used = Set{Symbol}()
-    _src_globals!(used, x)
-    names = sort!(unique!(Symbol[_kr_undotted(f) for f in used]))
+    called = Set{Symbol}()
+    _src_called!(called, x)
+    names = sort!(unique!(Symbol[_kr_undotted(f) for f in called]))
     held = (Expr(:if, Expr(:islocal,f), Expr(:if, Expr(:isdefined,f), f, _src_ref(:_unknown_layout)), _src_ref(:_not_built))
         for f in names)
     _src_call(:_text_place, author, QuoteNode(Tuple(names)), Expr(:tuple, held...))

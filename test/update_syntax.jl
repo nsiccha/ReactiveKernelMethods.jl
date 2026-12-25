@@ -2708,6 +2708,36 @@ const enclosed_same = let same_there = same_value, same_through = same_value
     end
     encloses_same
 end
+# A quantity in the head of a call and beside it, and `_` as the name of an argument. The module has a number under the
+# name of the quantity `head_slope` too, which none of these texts reads.
+const head_slope = 100.0
+head_times(a) = b -> a * b
+const head_table = ((a, b) -> a + b, (a, b) -> a * b)
+const HEAD_TEXTS = quote
+    in_function!() = begin
+        z = (y -> y * head_slope).(w) .+ head_slope
+    end
+    in_call!() = begin
+        x = head_times(head_slope)(v) + head_slope
+    end
+    in_index!() = begin
+        x = head_table[k](v, k)
+    end
+    unread_in_sum!() = begin
+        x = sum(head_slope for _ in 1:3)
+    end
+    unread_in_map!() = begin
+        x = sum(map(_ -> head_slope, w))
+    end
+end
+@eval @kernel names_in_heads(head_slope, k, v, w, x, z) = begin
+    $(HEAD_TEXTS.args...)
+end
+@eval function julia_names_in_heads(update, head_slope, k, v, w, x, z)
+    $(HEAD_TEXTS.args...)
+    (; in_function!, in_call!, in_index!, unread_in_sum!, unread_in_map!)[update]()
+    (; x, z)
+end
 # A `let` in an equation of a kernel without methods. Its names get other values before they are compared: from a function
 # that it holds, and from another `let` in it, which has a `local` line or a function in its head that reads them, and no
 # name of its own for them. So what the head of the first `let` gives them says nothing of the two sides. The test set
@@ -5558,6 +5588,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     for (update, name) in ((:arrays!, "same_there"), (:arrays_through!, "same_through"))
         @test_throws one_object("a === b", "two arrays") enclosed_same(update)
         @test_throws "The comparison is made by the kernel `$name`, which is called here" enclosed_same(update)
+    end
+    # What the build asks of the names in the head of a call leaves the value of the text as it is.
+    @testset "names_$(chop(string(update)))" for (update, out, value) in ((:in_function!, :z, [20.0, 36.0]),
+            (:in_call!, :x, 16.0), (:in_index!, :x, 6.0), (:unread_in_sum!, :x, 12.0), (:unread_in_map!, :x, 8.0))
+        inputs = (; head_slope=4.0, k=2, v=3.0, w=[4.0, 8.0], x=0.0, z=zeros(2))
+        @test S.julia_names_in_heads(update, values(deepcopy(inputs))...)[out] == value
+        @test both_values(compile_state_transition(S.names_in_heads, update, inputs; outputs=(out,))) == (value, value)
     end
     @testset "$name" for (name, equations) in pairs(S.LATE_EQUATIONS)
         in_julia = Core.eval(S, :((u, w, x) -> ($(equations.args...); same ? 1.0 : 2.0)))
