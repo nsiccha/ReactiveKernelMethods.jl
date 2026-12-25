@@ -188,7 +188,7 @@ const RK_FIELD_READS = Dict(
     # `_name_returned` and `_known_result`, which ask the type of the port that
     # holds what a target returns, and the second also the layout of that
     # result for examples of the inputs.
-    "src/warmuphmc.jl" => [:graph => 1, :ports => 3],
+    "src/warmup_target.jl" => [:graph => 1, :ports => 3],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
