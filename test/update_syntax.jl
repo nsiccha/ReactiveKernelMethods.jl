@@ -5765,48 +5765,44 @@ end
     @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end
 
-# A dotted call of a Julia function with a keyword on each side of the `;` and a step before the `;`. Julia reads the
-# keyword before the `;` after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4. Julia 1.10.12 to
-# 1.14.0-beta2 give 12, for a plain call as well.
-#
-# Broken, which is why the build stands inside `@test_broken`: ReactiveKernels 0.2.267, the pin, writes a call that
-# has a keyword on each side of the `;` with two parts after a `;`, and Julia refuses that where the text is defined
-# (snag `a-call-with-a-ke-7e346efc` of ReactiveKernels). The line turns red by itself at the pin that holds that
-# repair, and is a plain `@test` from then on. What this package writes for the call is held by the testset after
-# this one. The text is defined inside the test, so that its refusal is this test's and not the file's. Written and
-# not run.
-@testset "a dotted call with a keyword on each side of the `;` reads the one before it after a step" begin
+# A call of a Julia function with a keyword on each side of the `;` and a step before the `;`. Julia reads the keyword
+# before the `;` after the step: `by` is the 4 that `tick!` leaves, and `x` is 8 + 4. Julia 1.10.12 to 1.14.0-beta2
+# give 12, with a dot and without one. 0.1.96 read the name of the dotted call before the step and gave 11.
+# ReactiveKernels takes the call without a dot since 0.2.330; before, Julia refused what it wrote for the call where
+# the text is defined. The text is defined inside the test, so that a refusal is this test's and not the file's.
+# Written and not run.
+@testset "a call with a keyword on each side of the `;` reads the one before it after a step: `$call`" for call in (
+        :(shifted.(by=n, tick!(); scale=1.0)), :(shifted(by=n, tick!(); scale=1.0)))
     text = quote
         tick!() = begin
             n += 1
             return 2n
         end
-        read_dotted!() = begin
-            x = shifted.(by=n, tick!(); scale=1.0)
+        read_both!() = begin
+            x = $call
         end
     end
-    julia = Core.eval(UpdateSyntax, :(function julia_dotted(n, x)
+    julia = Core.eval(UpdateSyntax, :(function (n, x)
         $(text.args...)
-        read_dotted!()
+        read_both!()
         (x, n)
     end))
     @test Base.invokelatest(julia, 3.0, 0.0) == (12.0, 4.0)
-    built() = begin
-        state = Core.eval(UpdateSyntax, :(@kernel dotted_order(n, x) = begin
-            $(text.args...)
-        end))
-        s = Base.invokelatest(compile_state_transition, state, :read_dotted!, (; n=3.0, x=0.0); outputs=(:x, :n))
-        (values(Base.invokelatest(run!, s)), values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))))
-    end
-    @test_broken all(out -> isapprox_values(out, (12.0, 4.0)), built())
+    state = Core.eval(UpdateSyntax, :(@kernel both_sides(n, x) = begin
+        $(text.args...)
+    end))
+    s = Base.invokelatest(compile_state_transition, state, :read_both!, (; n=3.0, x=0.0); outputs=(:x, :n))
+    @test isapprox_values(values(Base.invokelatest(run!, s)), (12.0, 4.0))
+    @test isapprox_values(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))), (12.0, 4.0))
 end
 
 # What the syntax pass writes for a call of a Julia function that has a keyword written with a comma, without the
-# build: the pin builds no call with a keyword on each side of the `;`, and no other text has a dotted call with a
-# keyword written with a comma. The statements that the pass writes are plain Julia but for the call of a method,
-# which is written out as a call here, and they run as the body of a Julia function. `tick!` adds one to `n`, which
-# is 3, and returns twice the new value, and `shifted(x; scale, by)` is `scale * x + by`. Each value is that of the
-# text as written in plain Julia, 1.10.12 to 1.14.0-beta2.
+# build. The build takes the calls without a dot and the dotted one with a keyword on each side of the `;`. The run
+# of a dotted call without a `;` stops at a `MethodError` in ReactiveKernels, so its order is held here alone. The
+# statements that the pass writes are plain Julia but for the call of a method, which is written out as a call here,
+# and they run as the body of a Julia function. `tick!` adds one to `n`, which is 3, and returns twice the new value,
+# and `shifted(x; scale, by)` is `scale * x + by`. Each value is that of the text as written in plain Julia, 1.10.12
+# to 1.14.0-beta2.
 # - A plain call: Julia reads the name where it gathers the keywords, after the steps before the `;` and before
 #   those after it. Where nothing stands after the `;`, that is when it makes the call.
 # - A dotted call: Julia computes every keyword after the arguments that are none, those written with a comma first,
@@ -5832,7 +5828,7 @@ end
             (:(shifted(by=n, tick!(); scale=tick!())), :n, 84.0),
             # The control: nothing after the `;`, so the name is read when the call is made: 8 + 4.
             (:(shifted(1.0, by=n, scale=tick!())), :n, 12.0),
-            # The dotted call of the testset before this one.
+            # The dotted call with a keyword on each side of the `;`: 8 + 4. With the name read before the step: 11.
             (:(shifted.(by=n, tick!(); scale=1.0)), :n, 12.0),
             # Dotted, the keywords from left to right: `by` is 3 before the step of `scale`. Read at the call: 12.
             (:(shifted.(1.0, by=n, scale=tick!())), :n, 11.0),
