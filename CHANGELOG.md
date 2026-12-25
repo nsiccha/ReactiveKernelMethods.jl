@@ -676,7 +676,8 @@ What each of the last nine of the same list meets is counted in its section.
   differs: "inconsistent sampler layout for r.high: Vector{Int64} and
   Vector{Float64} must agree in type and array axes" for `r = f(x)`, where
   it said "for r_high", and "for the result `high` of `f`" for `(; low,
-  high) = f(x)`.
+  high) = f(x)`. For `(; high) = f(x)` with an `f` that names one result it
+  says the same.
 - **The stop of a name without a shape names ways out that build for a
   function that names its results.** With `r = f(x)`, an example of each
   result does it, wherever the line stands: `hints=(; f=(; low=value,
@@ -718,6 +719,10 @@ What each of the last nine of the same list meets is counted in its section.
     `ReactiveKernelMethods._BankPower(2, :depth)`, and says `2^depth`.
   - A copy that does not fit listed the quantities of a named tuple, and
     says its fields.
+  - One place is left as it is: the refusal of an instruction that a caller
+    attaches to a built method and that gives the length of a declared array
+    another value. Such an instruction is written with the names of the
+    method's graph, and the refusal says them.
 - **Words: a name that comes to stand for another value keeps its name.** An
   argument that was `nothing` when the method was built and is assigned, and
   a name that takes a named tuple with other fields, were shown as
@@ -753,7 +758,7 @@ What each of the last nine of the same list meets is counted in its section.
   kept argument, a value of an expression and a result of two `return`s;
   both ways out for an own name of a method without `!`, the earlier line
   and the example in `hints`; the whole message of the stop of two shapes
-  that do not agree, for three texts; and the form that the stop of values
+  that do not agree, for four texts; and the form that the stop of values
   taken by their place names in a method without `!` of a state which has
   those names. For the last three: an own name of a method without `!` that
   is given a transposed vector, a result of two `return`s that is one, and

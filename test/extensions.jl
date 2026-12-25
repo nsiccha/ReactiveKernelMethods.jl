@@ -2046,6 +2046,13 @@ end
         x = x .+ low .* high
     end
 end
+# The same for a function that names one result.
+@kernel shapeless_field(x) = begin
+    (; high) = parted(x)
+    go!() = begin
+        x = x .+ high
+    end
+end
 @kernel handed_pair(x, shape) = begin
     low = shape(x)
     high = 2 .* low
@@ -2196,6 +2203,9 @@ end
         @test stopped(state, :go!, (; x), (:x,), (; parted=known); hints=(; parted=(; low=x, high=[1, 2, 3]))) ==
             "inconsistent sampler layout for $name: Vector{Int64} and Vector{Float64} must agree in type and array axes"
     end
+    @test stopped(shapeless_field, :go!, (; x), (:x,), (; parted=PureKernel(scaled_ends; have=(:x,), want=(; high=:high)));
+        hints=(; parted=(; high=[1, 2, 3]))) == "inconsistent sampler layout for the result `high` of `parted`: " *
+        "Vector{Int64} and Vector{Float64} must agree in type and array axes"
     # Each way out builds, and the method has Julia's value.
     ends = (; low=sort(x), high=sort(2 .* x))
     @testset "a way out for the results of a function that names them: `$state`, `$update`" for (state, update, more, expected) in (
