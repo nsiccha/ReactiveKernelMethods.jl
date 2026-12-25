@@ -4288,22 +4288,25 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "$name" for (name, build, expected) in [
             # A copy from a held state whose field stands for a name of `constants` into one whose field is a
             # value of the run sets that value: `flag` is `true` after it, and `add!` takes the arm for it.
-            # Up to 0.1.95 the field was left out of the copy without a word, `flag` stayed `false`, and the
-            # first three gave (12.0, false). The last two copied from a quantity `fast` that nothing had set.
+            # A copy that left the field out without a word would leave `flag` at `false` and give (12.0, false).
+            # The last two give the value by `copy!!`, and beside a call that is told `fast` in a branch which the
+            # run does not take.
             ("held_copy_sets_constant", () -> copies_back(:go!), (3.0, true)),
             ("held_assignment_sets_constant", () -> copies_back(:named!), (3.0, true)),
             ("held_copy_in_free_update_sets_constant", () -> copies_back(:handed!), (3.0, true)),
             ("held_copy_by_value_sets_constant", () -> copies_back(:by_value!), (3.0, true)),
             ("held_copy_sets_constant_told_elsewhere", () -> copies_back(:told_elsewhere!), (3.0, true)),
-            # A name of `constants` that a call is told where the run does not come. In 0.1.95 the call alone set it, so
-            # each of these was refused: a path of the run read a value that nothing on it had given. In the second the
-            # copy takes the number by itself, and the function after it reads the name.
+            # A name of `constants` that a call is told where the run does not come has its value on every path of
+            # the run, and not only after that call: for a function that takes the state whole, for a copy under a
+            # new name and where the text reads the name. In the second the copy takes the number by itself, and
+            # the function after it reads the name.
             ("held_function_has_constant_told_elsewhere", () -> through_copy(:function_told_elsewhere!), (20.0, false)),
             ("held_copy_of_copy_sets_constant_told_elsewhere", () -> through_copy(:copy_told_elsewhere!), (23.0, true)),
             ("constant_read_told_elsewhere", () -> through_copy(:read_told_elsewhere!), (2.0, false)),
-            # The same through a copy under a new name, which was built in 0.1.95 and left the field out: `flag`
-            # stayed as it was. Two were right or refused there: `held_copy_of_changed_copy`, where the text assigns
-            # the field of the copy, and `held_function_has_constant`, where the function had no such field.
+            # The same through a copy under a new name: `snap` keeps `true` for `enabled`, and the copy from it
+            # sets `flag`. A copy that left the field out would leave `flag` as it was. In
+            # `held_copy_of_changed_copy` the text assigns the field of the copy, and in
+            # `held_function_has_constant` a function that takes the state whole reads the field.
             ("held_copy_of_copy_sets_constant", () -> through_copy(:go!), (3.0, true)),
             ("held_assignment_of_copy_sets_constant", () -> through_copy(:named!), (3.0, true)),
             ("held_copy_of_copy_in_free_update", () -> through_copy(:handed!), (3.0, true)),
@@ -4326,17 +4329,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_from_bank_sets_constant", () -> saves(:into_spare!, (:b, :flag)), (2.0, true)),
             ("held_saved_symbol_restored", () -> steps_of(:restored!, (:a, :b)), (1.0, 2.0)),
             ("held_copy_given_value_for_symbol", () -> steps_of(:given!, (:a, :b)), (6.0, 2.0)),
-            # What an equation of the held state fixed. In 0.1.95 the first gave (12.0, false).
+            # What an equation of the held state fixed is copied in the same way. Left out of the copy, the first
+            # would give (12.0, false).
             ("held_copy_sets_fixed", () -> rules(:go!, (:a, :flag)), (3.0, true)),
             ("held_fixed_saved_and_restored", () -> rules(:restored!, (:b,)), (3.0,)),
-            # In 0.1.95 the function had no field `enabled`.
+            # A function that takes the state whole reads the field that the equation fixed.
             ("held_function_has_fixed", () -> rules(:function_of!, (:a,)), (20.0,)),
-            # One value that the build knows in two ways is one value: built, as in 0.1.95.
+            # One value that the build knows in two ways is one value: the copy is built.
             ("held_copy_constant_onto_fixed", () -> both_ways(:go!), (2.0,)),
             ("held_copy_of_copy_constant_onto_fixed", () -> both_ways(:of_copy!), (2.0,)),
             ("held_copy_fixed_onto_constant", () -> both_ways(:back!; outputs=(:a,)), (3.0,)),
             ("bank_of_two_tables_with_one_value", () -> two_tables(true), (2.0,)),
-            # `warm.steps` is 6 and `warm_steps` of `constants` is 100. The first two gave 200 and 103 in 0.1.95.
+            # `warm.steps` is 6 and `warm_steps` of `constants` is 100. With the one taken for the other, the first
+            # two would give 200 and 103.
             ("held_value_spelt_as_constant_read", () -> spelt_counts(:read!), (106.0,)),
             ("held_value_spelt_as_constant_in_update", () -> spelt_counts(:grown!), (9.0,)),
             # The caller has the state's own value as `warm_steps_`.
@@ -4345,15 +4350,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_input_from_constant_of_its_spelling", () -> compile_state_transition(S.holds_ungiven_gate, :go!, (; a=1.0);
                 outputs=(:a,), constants=(; gate_enabled=true)), (2.0,)),
             # The holder handed whole to an update of the state it holds: `whole.seen` there is the holder's
-            # `seen`. 0.1.95 read and wrote the held state's own `inner_seen` in its place, so the first
-            # gave (5.0, 2.0) and the second left `seen` at 5.0.
+            # `seen`. With the held state's own `inner_seen` in its place, the first would give (5.0, 2.0)
+            # and the second would leave `seen` at 5.0.
             ("holder_handed_to_held_read", () -> owned(S.hands_itself, :go!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
                 (5.0, 6.0)),
             ("holder_handed_to_held_write", () -> owned(S.hands_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
                 (1.0, 1.0)),
-            # The holder given whole where the state is held is the holder too. In 0.1.95 the first gave
-            # (5.0, 2.0) and the second left `seen` at 5.0, since the held state has a `seen` of its own. The
-            # third gave 5.0 there as well: `part` has no `n`, and the name was the quantity of that spelling.
+            # The holder given whole where the state is held is the holder too. The held state has a `seen` of its
+            # own: with that in the holder's place, the first would give (5.0, 2.0) and the second would leave
+            # `seen` at 5.0. `part` in the third has no `n` of its own.
             ("holder_kept_read", () -> owned(S.gives_itself, :go!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
                 (5.0, 6.0)),
             ("holder_kept_write", () -> owned(S.gives_itself, :back!, (; seen=5.0, inner_seen=1.0), (:seen, :inner_seen)),
@@ -4363,15 +4368,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 (6.0, 6.0)),
             ("holder_kept_function", () -> owned(S.holds_part, :function_of!, (; kept..., n=5.0), (:inner_total, :out)),
                 (5.0, 10.0)),
-            # The holder is itself held: its `n` is `m_n`. In 0.1.95 the first took the outer `n`, and gave 7.0.
+            # The holder is itself held: its `n` is `m_n`. With the outer `n` the first would give 7.0.
             ("held_holder_kept", () -> owned(S.holds_holder, :outer!, held_kept, (:m_inner_total,)), (5.0,)),
             ("held_holder_two_dots", () -> owned(S.holds_holder, :two_dots!, held_kept, (:seen,)), (5.0,)),
             # In a copy of the holder the holder is the copy.
             ("copied_holder_read", () -> owned(S.holds_holder, :copied!, held_kept, (:seen, :m_n)), (5.0, 0.0)),
             ("copied_holder_written", () -> owned(S.holds_holder, :copy_written!, held_kept, (:seen, :m_n)), (1.0, 5.0)),
             ("copied_holder_copied", () -> owned(S.holds_holder, :copy_of_copy!, held_kept, (:seen, :m_n)), (5.0, 2.0)),
-            # One dot deep in a free update, where the held state and the module both have the update. In
-            # 0.1.95 the free one ran, and gave 12.0.
+            # One dot deep in a free update, where the held state and the module both have the update: the held
+            # state's runs. The free one would give 12.0.
             ("one_dot_call_own_update", () -> owned(S.holds_hoisted, :go!, (; x=0.0, inner_n=2.0), (:inner_n,)), (3.0,)),
             # A copy between two held states that were given the same name of `constants`, or two names with one value:
             # built, as before.
@@ -4379,17 +4384,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 constants=(; fast=true)), (3.0,)),
             ("held_copy_two_names_one_value", () -> compile_state_transition(S.holds_two_names, :go!, (; a=1.0, b=2.0);
                 outputs=(:a,), constants=(; fast=true, quick=true)), (3.0,)),
-            # A field two dots deep is the inner state's: read, written, and its update called. Up to
-            # 0.1.95 the first two were a field of a quantity `m_inner` that nothing has, and the build
-            # asked for an example of it; the third found no update.
+            # A field two dots deep is the inner state's: read, written, and its update called. The tests are
+            # there for a build that takes `m.inner` for a quantity `m_inner`, which nothing has, or that finds
+            # no update for `add!(m.inner, x)`.
             ("two_dots_read", () -> reaches(:read!), (4.0, 1.0, 4.0)),
             ("two_dots_write", () -> reaches(:write!), (4.0, 0.0, 3.0)),
             ("two_dots_call", () -> reaches(:call!), (1.0, 1.0, 4.0)),
             # A copy of the whole of a state that holds a state copies the inner state's values with it.
             ("two_dots_copy", () -> reaches(:copied!), (13.0, 1.0, 13.0)),
-            # A record that the equations of a held state make. The first four were not built up to 0.1.95:
-            # `m.reach` was a bare name that no quantity has. The two copies were, and left the record's
-            # values out without a word: `m.reach.hi` stayed 3.0, and each gave 4.0.
+            # A record that the equations of a held state make: `m.reach` is that record in the first four. A
+            # copy of the whole of `m` copies the record's values. Left out of the copy without a word,
+            # `m.reach.hi` would stay 3.0, and each of the two copies would give 4.0.
             ("held_record_read", () -> spans(:read!), (4.0,)),
             ("held_record_write", () -> spans(:write!), (1.0,)),
             ("held_record_handed", () -> spans(:handed!), (4.0,)),
@@ -4397,9 +4402,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("held_record_copied", () -> spans(:copied!), (6.0,)),
             ("held_record_assigned", () -> spans(:named!), (6.0,)),
             # A named tuple that the caller carries and that only a held state writes comes back as written,
-            # and a function that reads it whole after the write gets the written value. Up to 0.1.95
-            # `stats` came back as it went in, with `mu = 1.0`, and `out` was 1.0; `whole!` and `filled!` were not
-            # built.
+            # and a function that reads it whole after the write gets the written value. With a write that is
+            # lost, `stats` would come back as it went in, with `mu = 1.0`, and `out` would be 1.0. `whole!` and
+            # `filled!` give the name a whole value.
             ("carried_by_field", () -> means(:by_field!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             ("carried_whole", () -> means(:whole!), (3.0, (; mu=3.0, n=3), (; mu=9.0, n=8))),
             ("carried_handed", () -> means(:handed!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
@@ -4425,15 +4430,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
             ("left_out_before", () -> left_out(:before!), (2.0,)),
             ("left_out_nowhere", () -> left_out(:first_values!), (4.0,)),
-            # A field of a value that is no named tuple is written, and the whole is not read after that: as in 0.1.95.
+            # A field of a value that is no named tuple is written, and the whole is not read after that: built.
             ("factor_told", () -> factor(:told!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
             ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
             ("told_same_fields", () -> clears(:same!), (0.0, (; mu=1.0, n=3))),
-            # The caller's named tuple takes the whole value. In 0.1.95 `stats` stayed as it was.
+            # The caller's named tuple takes the whole value: `stats` comes back with the new `mu`.
             ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
-            # The phase point moves with it. In 0.1.95 a copy of it did, and `out` was 35.0.
+            # The default of the argument names a phase point, and the phase point moves with the write. With a
+            # copy of it in `z`, `here` would stay where it was, and `out` would be 35.0.
             ("default_names_phase_point", () -> owned(S.holds_spot, :go!, (; x=1.5, out=0.0), (:out,)), (55.0,)),
             # The named tuple of a kernel's results takes a whole value, and no result is read by itself after that.
             ("results_given_whole", () -> results(:whole!), (12.0,)),
@@ -4451,20 +4457,23 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(native)), expected)
     end
-    # Up to 0.1.95 `in_loop!` gave `out = 2.0`, what `b.seen` was before the loop, and `returned!` gave it as `b_seen`.
-    # The value of the last copy is 4.0. `under_new_name!` was refused in words about the layout of `snap_seen`.
+    # Built without a word, `in_loop!` would give `out = 2.0`, what `b.seen` was before the loop, and `returned!` would
+    # give it as `b_seen`, where the value of the last copy is 4.0. The words name the field, also for a copy under a
+    # new name.
     @testset "a field that a copy leaves out is not read: $update" for (update, outputs, field) in (
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
-    # `out`, `size_of` or `F` would be that of the factor before the write. So it was for `by_property!` up to 0.1.95.
-    # `copied!` reads nothing from its copy of the whole state: the copy counts as a read of the whole.
+    # `out`, `size_of` or `F` would be that of the factor before the write. The same for `by_property!`: `L` is no field,
+    # and it is computed from the whole. `copied!` reads nothing from its copy of the whole state: the copy counts as a
+    # read of the whole.
     @testset "a value that is no named tuple is not read whole after a write: $update, $outputs" for (update, outputs) in (
             (:rescaled!, (:out,)), (:in_rounds!, (:out,)), (:by_field!, (:out, :size_of)), (:read_before!, (:F,)),
             (:by_property!, (:out,)), (:copied!, (:out,)))
         @test_throws "only a named tuple is made of its fields again" factor(update; outputs)
     end
-    # Up to 0.1.95 `replaced!` gave `out` the kernel's own result, and `one_of_whole!` that of 1.0 and the kernel's slope.
+    # Built without a word, `replaced!` would give `out` the kernel's own result, and `one_of_whole!` that of 1.0 and
+    # the kernel's slope.
     @testset "a result of a kernel is not read after its named tuple took a whole value: $update" for (update, read) in (
             (:replaced!, "r_value"), (:one_of_whole!, "r"))
         @test_throws "`r` takes a whole value, and `$read` is read or returned after that" results(update)
@@ -4724,9 +4733,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end))
     end
     # `a += 1` among the equations is no step either: it is `a = a + 1`, which as an equation gives the name
-    # its value from the name itself. Up to 0.1.95 the text was read without a word, and the method was
-    # refused where it is built, "method dependencies contain a cycle", which names neither the name nor
-    # the statement. It is refused where the text is read, also in a branch, with the same form to write.
+    # its value from the name itself. The words name the name and the statement, which a refusal of a cycle
+    # among the dependencies of a method would not. The text is refused where it is read, also in a branch,
+    # with the same form to write.
     no_update(statement, name) = "`$statement` stands among the equations of a state, where nothing runs: an equation " *
         "gives a name its value, and this would give `$name` its value from `$name` itself. Write the statement inside " *
         "an update of the state"
@@ -5003,8 +5012,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "Give the value of the run another name" compile_state_transition(S.holds_switched, :go!, (; a=1.0); outputs=(:a,),
             constants=(; fast=true))
         # A copy of a whole state into a state that another state holds is asked field by field, in the
-        # words of the write of the one field, and says what to write in its place. Up to 0.1.95 the three
-        # texts were built, `enabled` was left out of the copy, and `add!` kept the arm for `fast`.
+        # words of the write of the one field, and says what to write in its place. Built with `enabled` left
+        # out of the copy, `add!` would keep the arm for `fast` without a word.
         copies(update) = compile_state_transition(S.holds_two, update, (; a=1.0, b=2.0, flag=false); outputs=(:a,),
             constants=(; fast=true))
         no_copy = "`gate.enabled` takes a value of the run here, and `constants` gives `fast`, which it stands for here, " *
@@ -5017,9 +5026,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # The same where the two were given two names of `constants` with two values.
         @test_throws no_copy compile_state_transition(S.holds_two_names, :go!, (; a=1.0, b=2.0); outputs=(:a,),
             constants=(; fast=true, quick=false))
-        # The other way round with a `Symbol` of `constants`, which no quantity of the run can hold. Up to
-        # 0.1.95 the first two were built and left the field out without a word: `level` stayed 4.0, and they
-        # gave 6.0.
+        # The other way round with a `Symbol` of `constants`, which no quantity of the run can hold. Built
+        # with the field left out without a word, `level` would stay 4.0, and the method would give 6.0.
         for update in (:go!, :named!, :by_value!)
             @test_throws "a copy gives `level` the value of `family`, and `constants` gives `family` as :normal, fixed when " *
                 "the method is built, which is no value of the run. Copy the fields that the run gives one by one, as in " *
@@ -5044,7 +5052,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end
         @test_throws "a copy gives `gate.enabled` the value of `rows_enabled`, and the build decides by `gate.enabled`" restores(
             :bank_of_others!)
-        # An entry with another value of a field that is fixed when the method is built. 0.1.95 stored it.
+        # An entry with another value of a field that is fixed when the method is built is not stored.
         @test_throws "every entry of the bank rows must have the fields it was declared with" compile_state_transition(
             S.holds_two_tables, :go!, (; a=1.0, b=2.0); outputs=(:a,), constants=(; left=(; on=true), right=(; on=false)))
         # A bank like a state that was given its holder whole. Up to here it ended in a recursion without an end.
@@ -5159,9 +5167,10 @@ end
 
 @testset "a call on a held state that two states of different texts answer to is refused where the method is built" begin
     build(name) = compile_state_transition(UpdateSyntax.two_rules, name, (; t=3.0, u=5.0, shown=0.0); outputs=(:t, :u, :shown))
-    # Up to 0.1.95 the first two were built, and both ran the update of the same state: one of them the other's.
-    # The words name each state that has the update. A call in the default of an
-    # argument is said to be of the update whose argument it is.
+    # Built, the first two would both run the update of the same state, one of them the other's. A run of 0.1.95 is on
+    # record for that in the changelog of 0.1.96: in a state that holds `up` and `twice` alone, `run_it!(twice)` gave
+    # 4.0 from `t = 3.0`, the update of `up`, where 6.0 is right. The words name each state that has the update. A call
+    # in the default of an argument is said to be of the update whose argument it is.
     either = "`step!(up)` or `step!(twice)`"
     @testset "$name" for (name, begins, instead) in (
             (:hands_up!, "`run_it!` calls `step!` on `p`, a state that it was handed", either),
@@ -5324,15 +5333,15 @@ end
     rng = random_stream(3, 2)
     one_value(name) = compile_state_transition(UpdateSyntax.given_stream, name, (; y=4.0, v=[1.0, 2.0], rng); outputs=(:y, :v))
     record(name) = compile_state_transition(UpdateSyntax.given_record, name, (; y=4.0, rng); outputs=(:y,))
-    # Up to 0.1.95 `restart!` was built in both. In `given_record` it set the caller's counter to 0, and the draw after
-    # the call was the stream's second, wherever the stream stood.
+    # The words are the same however the build holds the stream. Built, `r = ...` would either move the caller's stream,
+    # which a method without `!` does not do, or leave it where it was without a word.
     @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
             (name, method) in ((:restart!, "restarted"), (:replace!, "replaced"), (:late!, "late"), (:default!, "defaulted"))
         @test_throws "`r = ...` in `$method` gives another value to the name of an argument that holds a named tuple or a " *
             "stream. Give the new value a name of its own, as in `mine = (; r..., field=value)`" build(name)
     end
-    # A write into the stream: up to 0.1.95 `zero!` set the caller's counter in `given_record`. In `given_stream` the
-    # caller's next draw came from the new counter and the stream came back as it was, and `take!` changed a copy.
+    # A write into the stream, by a field, by `.=` and by `copy!`. Built, it would either change the caller's stream,
+    # which a method without `!` does not do, or change a copy without a word.
     @testset "$name, held as $held" for (held, build) in (("one value", one_value), ("a record", record)),
             (name, method) in ((:zero!, "zeroed"), (:advance!, "advanced"), (:take!, "copied"),
                 (:spread!, "spread"))
@@ -5383,8 +5392,8 @@ end
     drawn(at) = ReactiveKernels.random_uniform(Int64(3), Int64(at))
     p, moved = (; rng=random_stream(3, 2), scale=1.5), (; rng=random_stream(3, 4), scale=1.5)
     once = 4 + 4 * drawn(2)
-    # The second draw is the one after the first, and the stream comes back at 4. Up to 0.1.95 all but the first were
-    # refused, or built with a stream that came back at 2, so that the caller drew the same numbers again.
+    # The second draw is the one after the first, and the stream comes back at 4. With a stream that came back at 2, a
+    # caller that carries it from step to step would draw the same numbers again.
     @testset "$name" for (name, state, inputs, expected) in (
             ("by its name", UpdateSyntax.drawn_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved)),
             ("through an argument", UpdateSyntax.given_inside, (; y=4.0, p), (4 + drawn(2) + drawn(3), moved)),
