@@ -589,11 +589,11 @@ end
 
 """`name = spec(args...; kws...)` in a state: a phase point with its own sources."""
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
-        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), inline::Tuple=())
     ctx = s.source
     # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
     stem = _kernel_named(s, name)
-    stem isa Symbol && _check_read_above(s, name, stem, false)
+    stem isa Symbol && _check_read_above(s, name, stem, false, inline)
     have = spec.have_names
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
         throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
@@ -674,12 +674,12 @@ field of that input, `owner.n` in the text of `part`, is the enclosing state's
 value of the name.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
-        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), inline::Tuple=())
     ctx = s.source
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
-    _check_read_above(s, name, stem, true)
+    _check_read_above(s, name, stem, true, inline)
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
@@ -772,19 +772,33 @@ end
 # stem is the name of none after the state is set up.
 # The same for a phase point, `held` false: `name.field` above `name = point(q)`. There only the order is said, since
 # the fields of a phase point have names of the build's own.
-function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool)
+#
+# Two texts have words of their own. `inline` are the fields of the name that the line itself reads
+# (`_kr_fields_of!`): where no other was read, nothing stands above the line, as in `name = part(name.a)`. And where
+# the method is given a value under the name, as it is for an input of the text itself, Julia reads that value's field
+# before the line and the state's after it: the name is two things, and one of them takes another name.
+function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, inline::Tuple)
     fields = Symbol[]
     for key in keys(s.source.projections)
         first(key) === stem && push!(fields, last(key))
     end
     isempty(fields) && return
-    sort!(fields)
+    above = sort!(filter(f -> f ∉ inline, fields))
+    fields = isempty(above) ? sort!(fields) : above
     read = join(("`$name.$f`" for f in fields), ", ")
+    is = length(fields) == 1 ? "is" : "are"
     what = held ? "state" : "phase point"
-    throw(ArgumentError("$read $(length(fields) == 1 ? "is" : "are") read above the line `$name = ...` that makes " *
-        "`$name` a $what$(held ? " held" : "") here. There `$name` is no $what yet, so the dot would read a field of " *
-        "another value under the name `$name`, and not the $what's. Write `$name = ...` above the first line that " *
-        "reads a field of it" * (held ? ", or name the state's value itself, as in `$(name)_$(first(fields))`" : "")))
+    stem in s.source.entries && throw(ArgumentError("`$name` names two things here: a value that the method is given, of " *
+        "which $read $is read $(isempty(above) ? "in" : "above") the line `$name = ...`, and the $what that this line " *
+        "makes. Give one of the two another name"))
+    here = "that makes `$name` a $what$(held ? " held" : "") here"
+    isempty(above) && throw(ArgumentError("$read $is read in the line `$name = ...` $here. In that line `$name` is no " *
+        "$what yet, so the dot would read a field of another value under the name `$name`, and not the $what's. Give " *
+        "that value or the $what another name"))
+    throw(ArgumentError("$read $is read above the line `$name = ...` $here. There `$name` is no $what yet, so the dot " *
+        "would read a field of another value under the name `$name`, and not the $what's. Write `$name = ...` above " *
+        "the first line that reads a field of it" *
+        (held ? ", or name the state's value itself, as in `$(name)_$(first(fields))`" : "")))
 end
 
 # What the text that holds a state has under the name `n` of that state, whose record has `slot` there.

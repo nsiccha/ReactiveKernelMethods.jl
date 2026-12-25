@@ -2100,7 +2100,18 @@ function _kr_instance(lhs, rhs, env, line, caller)
         end
     end
     _kr_call(:_kernel_instance!,env,QuoteNode(lhs),GlobalRef(caller,f),caller,
-        Expr(:tuple,args...),Expr(:tuple,Expr(:parameters,kws...)))
+        Expr(:tuple,args...),Expr(:tuple,Expr(:parameters,kws...)),QuoteNode(Tuple(_kr_fields_of!(Symbol[],rhs,lhs))))
+end
+# The fields of `name` that `x` reads with a dot, as `a` in `part(name.a.mu)`: what the line that makes `name` a state
+# or a phase point reads of that name itself (`_check_read_above`).
+function _kr_fields_of!(found, x, name::Symbol)
+    x isa Expr && x.head ∉ (:->,:quote) || return found
+    if Meta.isexpr(x,:.,2) && x.args[2] isa QuoteNode
+        x.args[1] === name && x.args[2].value isa Symbol && push!(found,x.args[2].value)
+        return _kr_fields_of!(found,x.args[1],name)
+    end
+    foreach(a -> _kr_fields_of!(found,a,name),x.args)
+    found
 end
 
 # `x op= y` is `x = x op y`. `&` and `|` compute both sides, as in Julia.

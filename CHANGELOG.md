@@ -190,10 +190,23 @@ what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
     text after that is not traced, and no run of it is recorded.
   - What to change: write the line that makes the phase point above the
     lines that read its fields.
+- **Two texts have words of their own.** A field that is read in the line
+  itself, as in `kept = shrinks_mean(kept.a)`: "`kept.a` is read in the
+  line `kept = ...` that makes `kept` a state held here. In that line
+  `kept` is no state yet, so the dot would read a field of another value
+  under the name `kept`, and not the state's. Give that value or the state
+  another name". And a text for which the call that builds the method
+  gives a value under the state's name, as it does for an input `kept` of
+  the text itself: "`kept` names two things here: a value that the method
+  is given, of which `kept.a` is read above the line `kept = ...`, and the
+  state that this line makes. Give one of the two another name". By
+  reading its source, 0.1.96 built the second where it held the value as
+  one value, and the dot read that value's field above the line and the
+  state's below it.
 - Julia's parser finds no text under `@kernel` in this repository that
   reads a field of a name above the equation which gives that name a call,
-  beside the two of the tests that ask for these words. A call there is a
-  state, a phase point or any function.
+  or in that equation, beside the four of the tests that ask for these
+  words. A call there is a state, a phase point or any function.
 
 ## 0.1.96
 
