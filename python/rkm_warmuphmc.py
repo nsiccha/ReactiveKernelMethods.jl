@@ -146,8 +146,9 @@ def stream_key(seed):
     ``warmuphmc_randomness(:stream)`` draws from an integer key with
     ReactiveKernels' counter-based draws. An integer is taken by its low 64
     bits, as Julia takes it (``key % Int64``): ``2**64 - 1`` is the key -1. A
-    module without JAX's 64-bit mode holds such a key as one of JAX's typed
-    keys, which this does not build yet.
+    module without JAX's 64-bit mode cannot hold such a key, and in this
+    version it refuses one of JAX's typed keys in its place
+    (``test/random_draws.jl``).
     """
     if not jax.config.jax_enable_x64:
         raise ValueError("a chain that draws from a stream needs JAX's 64-bit mode: "
