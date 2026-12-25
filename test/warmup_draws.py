@@ -11,7 +11,9 @@ differently). A case with a spec starts from the state that
 chain has two keys: the builder gives the two that Julia's state has, and
 refuses to build the chain from one. It refuses the same warm-up with the
 default draws, whose keys are JAX keys, in the same words, and the state that a
-dense bundle builds has two keys.
+dense bundle builds has two keys. The dense chain's first transition takes the
+target's value and gradient at the start from the state: the builder is given
+both and refuses the chain without them.
 
 A ``Float32`` case, where the directory has one, is not among the cases that
 must agree: what its module does with the builder's state is written to
@@ -80,6 +82,8 @@ def check_jax_keys(case):
     words = refused(lambda: build(key=key), "sampling_key=jax.random.fold_in(key, 0)")
     assert "`sampling_key` is missing" in words, words
     refused(lambda: build(key=key, sampling_key=17), "`sampling_key` is an integer, the key of a stream")
+    # With its two keys the chain still lacks the target's value at its start.
+    refused(lambda: build(key=key, sampling_key=jax.random.fold_in(key, 0)), "`logdensity` and `gradient` are missing")
 
 
 def check_bundle_keys():
@@ -104,10 +108,21 @@ def check_keys(case, method, built, build):
     refused(lambda: build(key=1.5), "whose key is an integer")
     check_jax_keys(case)
     if "sampling_key" not in case:
-        # A chain with one key takes no second one.
+        # A chain with one key takes no second one. It evaluates the target at its start, so it takes no value
+        # of the target either.
         refused(lambda: build(sampling_key=1), "leave `sampling_key` out")
+        refused(lambda: build(logdensity=0.0, gradient=jnp.zeros(3)), "leave `logdensity` and `gradient` out")
+        refused(lambda: build(gradient=jnp.zeros(3)), "leave `logdensity` and `gradient` out")
         return
     refused(lambda: build(sampling_key=jax.random.key(1)), "`sampling_key` is a JAX key")
+    # The dense chain's first transition takes the target's value and gradient at the start from the state.
+    # The builder does not hold the target, so it refuses the chain without both, and with one of them.
+    words = refused(lambda: build(sampling_key=case["sampling_key"], logdensity=None, gradient=None),
+                    "`logdensity` and `gradient` are missing")
+    assert "jax.value_and_grad" in words and "at `position`" in words, words
+    refused(lambda: build(sampling_key=case["sampling_key"], gradient=None), "`gradient` is missing")
+    refused(lambda: build(sampling_key=case["sampling_key"], gradient=jnp.zeros(2)),
+            "gradient must match the exported dimension")
     # Julia's two keys. In 0.1.95 the builder gave the dense chain one integer for both.
     chain, sampling = read("chain_key"), read("sampling_key")
     assert sampling == case["sampling_key"], (sampling, case["sampling_key"])
@@ -132,19 +147,24 @@ def check_keys(case, method, built, build):
     refused(build, "sampling_key=rkm_warmuphmc.stream_fold(key, 0)")
 
 
-def bound(case, directory):
-    """The case's emitted module with the test's target bound, in the case's floating-point type."""
-    name = case["name"]
-    spec = importlib.util.spec_from_file_location(f"warmup_draws_{name}", directory / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def target(case):
+    """The test's target in the case's floating-point type."""
     scales = jnp.asarray(case["scales"], dtype=DTYPES[case.get("float", "Float64")])
 
     # The native target's own formulas (test/warmuphmc_targets.jl), so both sides round alike.
     def value_and_gradient(q, control):
         return -jnp.sum((q / scales) ** 2) / 2, -q / scales ** 2
 
-    return module.bind(value_and_gradient=value_and_gradient)
+    return value_and_gradient
+
+
+def bound(case, directory):
+    """The case's emitted module with the test's target bound, in the case's floating-point type."""
+    name = case["name"]
+    spec = importlib.util.spec_from_file_location(f"warmup_draws_{name}", directory / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.bind(value_and_gradient=target(case))
 
 
 def advance(method, state, rounds):
@@ -187,10 +207,16 @@ def check(case, directory):
     method = bound(case, directory)
     state = method.initialize(**{n: value(v) for n, v in case["initial"].items()})
     if "spec" in case:
-        # The package's loader builds the same first state from the exported spec and an integer key.
-        def build(**keys):
-            keys = {"key": case["key"], **keys}
-            return warmuphmc_state(method, case["spec"], **keys, position=case["position"],
+        # The package's loader builds the same first state from the exported spec and an integer key. For the
+        # dense chain it is given the target's value and gradient at the start too.
+        at_start = {}
+        if "sampling_key" in case:
+            density, gradient = target(case)(jnp.asarray(case["position"], dtype=jnp.float64), None)
+            at_start = {"logdensity": density, "gradient": gradient}
+
+        def build(**given):
+            given = {"key": case["key"], **at_start, **given}
+            return warmuphmc_state(method, case["spec"], **given, position=case["position"],
                                    inverse_mass=case["inverse_mass"], dtype=jnp.float64)
 
         built = build(sampling_key=case["sampling_key"]) if "sampling_key" in case else build()
@@ -207,6 +233,10 @@ def check(case, directory):
             if quantity in method.QUANTITIES:
                 index = method.QUANTITIES.index(quantity)
                 np.testing.assert_array_equal(built[0][index], state[0][index], err_msg=quantity)
+        # The interpreter's first state has the target at the start, which Julia computes where it is first read.
+        for quantity in at_start:
+            index = method.QUANTITIES.index(quantity)
+            np.testing.assert_allclose(built[0][index], state[0][index], rtol=1e-12, atol=0, err_msg=quantity)
         state = built
     state = advance(method, state, case["rounds"])
     checked, worst, failures = compare(method, state, case["final"])

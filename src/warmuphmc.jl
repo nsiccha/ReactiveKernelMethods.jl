@@ -847,13 +847,19 @@ and the default keeps 0.0100 ([`dual_averaging_update`](@ref) has the weights).
 A limit of 0 or 1 adapts no step size, and whatever the search found, the chain
 samples at a step size of 1: with 1 from the second transition on, with 0 from
 the first restart on. With 0 a chain whose windows need no restart never has
-one, and returns all its draws at the step size of the search. WarmupHMC does
-the same. Neither step size is a calibrated one. One of 1 suits a target whose
-metric is fitted; with a badly scaled metric that no restart refits it does not,
-and in WarmupHMC a limit of 1 gave only divergent draws there in three runs of
-three. That of the search is a start for adaptation: where the search doubles,
-it is the first step size to fail its test. In WarmupHMC, chains from its default
-start that were kept at it were stuck in 8 runs of 12. Give 2 or more to adapt.
+one, and returns all its draws at the step size of the search. This is a fault
+of this version and no rule that it keeps: neither step size is a calibrated
+one. One of 1 suits a target whose metric is fitted; with a badly scaled metric
+that no restart refits it does not. That of the search is a start for
+adaptation: where the search doubles, it is the first step size to fail its
+test. Give 2 or more to adapt.
+
+WarmupHMC did the same up to 0.3.60. There, with such a metric, a limit of 1
+gave only divergent draws in three runs of three, and chains from its default
+start that were kept at the step size of the search were stuck in 8 runs of 12.
+From 0.3.61 it samples at these limits with a step size that passed the test of
+its search, half of the first to fail where the search doubled, and it searches
+again after each restart.
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the

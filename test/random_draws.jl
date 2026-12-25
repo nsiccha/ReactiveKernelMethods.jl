@@ -833,9 +833,9 @@ mutable struct StreamNumbers
 end
 Random.randn(g::StreamNumbers) = (g.counter += 1; random_normal(g.key, g.counter - 1))
 const JULIA_CALLS = map(call -> eval(:(rng -> $call)), CALLS)
-function call_numbers(rng)
+function call_numbers(rng, calls=JULIA_CALLS)
     g = StreamNumbers(rng.key, rng.counter)
-    numbers = map(call -> call(g), JULIA_CALLS)
+    numbers = map(call -> call(g), calls)
     (; numbers..., rng=random_stream(g.key, g.counter))
 end
 const CALL_STREAMS = [random_stream(key, 3) for key in KEYS]
@@ -886,16 +886,24 @@ end
     same_as_julia(called(by_default!, (:x,)), default_numbers, 3)
 end
 
+# The same texts as calls of a Julia function, all but `both_kinds`. A call of a Julia function with a keyword
+# before the `;` and one after it does not build: ReactiveKernels, at the version this package pins, writes such a
+# call with two parts after a `;`, and Julia refuses it where the text is defined. The call of an update with
+# both builds (`by_update!`), because this package writes that call itself.
+of_a_function(calls) = NamedTuple{filter(!=(:both_kinds), keys(calls))}(calls)
+const FUNCTION_CALLS = of_a_function(CALLS)
 @eval @kernel by_function!(s; rng) = begin
-    $((:($name = $call) for (name, call) in pairs(CALLS))...)
-    return $(Expr(:tuple, keys(CALLS)...))
+    $((:($name = $call) for (name, call) in pairs(FUNCTION_CALLS))...)
+    return $(Expr(:tuple, keys(FUNCTION_CALLS)...))
 end
+function_numbers(rng) = call_numbers(rng, of_a_function(JULIA_CALLS))
+function_step() = called(by_function!, keys(FUNCTION_CALLS))
 # Each step with what Julia gives for it, for the checks of C++ and JAX.
-ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(called(by_function!), call_numbers),
+ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(function_step(), function_numbers),
     by_default=(called(by_default!, (:x,)), default_numbers))
 
 @testset "the draws of one call of a Julia function come in Julia's order" begin
-    same_as_julia(called(by_function!), call_numbers, 13)
+    same_as_julia(function_step(), function_numbers, 10)
     # A splat stands beside the named arguments in the order of the text, and its record is not copied.
     lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
     for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),

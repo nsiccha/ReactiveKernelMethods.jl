@@ -130,7 +130,8 @@ def spec_value(entry, dtype):
     return jnp.asarray(data, dtype=dt).reshape(tuple(entry["shape"]))
 
 
-def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_mass, control=None, dtype):
+def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_mass, control=None,
+                    logdensity=None, gradient=None, dtype):
     """One chain's state from Julia's ``warmuphmc_state_spec`` (export.json).
 
     WarmupHMC's ``init = (; position, squared_scale)``: the start and the
@@ -147,6 +148,13 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     ``sampling_key``. Pass ``sampling_key=jax.random.fold_in(key, 0)``, or
     ``sampling_key=stream_fold(key, 0)`` for a chain that draws from a stream:
     no transition of the warm-up draws under it.
+
+    A dense chain also takes ``logdensity`` and ``gradient``, the target's
+    value and its gradient at ``position``, as ``jax.value_and_grad`` gives
+    them: its first transition takes both from the state, and the builder
+    does not hold the target. Such a chain is refused without them. A chain
+    of ``warmuphmc_method`` evaluates the target at its start, so it takes
+    neither.
     """
     kinds = {entry["name"]: entry["kind"] for entry in spec}
     _check_key("key", key, kinds)
@@ -164,6 +172,21 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     elif sampling_key is not None:
         raise ValueError("`sampling_key` is the second key of a dense chain (`fixed_dense_method`), and this "
                          "method's chain has one key: leave `sampling_key` out")
+    # A dense chain is known as for its keys. Its first transition takes the
+    # target's value from the state, where a chain of `warmuphmc_method`
+    # evaluates the target before its first transition.
+    at_start = {"logdensity": logdensity, "gradient": gradient}
+    missing = [f"`{name}`" for name, value in at_start.items() if value is None]
+    if two_keys and missing:
+        raise ValueError(
+            "the first transition of this chain takes the target's value and gradient at the start as the "
+            f"state has them, and {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing. The "
+            "builder does not hold the target: pass its value and gradient at `position`, as "
+            "`jax.value_and_grad` gives them (`logdensity, gradient = jax.value_and_grad(density)(position)`)")
+    if not two_keys and len(missing) < 2:
+        raise ValueError("`logdensity` and `gradient` are the target's value and gradient at the start of a "
+                         "dense chain (`fixed_dense_method`), and this method's chain evaluates the target at "
+                         "its start: leave `logdensity` and `gradient` out")
     values = {}
     for entry in spec:
         name, kind = entry["name"], entry["kind"]
@@ -180,6 +203,11 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     if position.shape != values["position"].shape or inverse_mass.shape != values["inverse_mass"].shape:
         raise ValueError("position and inverse_mass must match the exported dimension")
     values.update(position=position, inverse_mass=inverse_mass)
+    if two_keys:
+        logdensity, gradient = jnp.asarray(logdensity, dtype=dtype), jnp.asarray(gradient, dtype=dtype)
+        if logdensity.shape != values["logdensity"].shape or gradient.shape != values["gradient"].shape:
+            raise ValueError("logdensity must be one number and gradient must match the exported dimension")
+        values.update(logdensity=logdensity, gradient=gradient)
     if control is not None:
         control = jnp.asarray(control, dtype=dtype)
         if control.shape != values["control"].shape:

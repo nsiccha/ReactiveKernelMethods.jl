@@ -95,7 +95,9 @@ state = warmuphmc_state(method, prototype; key=17, position, inverse_mass)
 
 A draw has one definition for the interpreter, compiled Julia and an emitted JAX module, so one key gives the same chain on each, up to the rounding of each target's arithmetic. For `Float64` the directions and the uniform numbers have the same bits on every target, and the normal numbers agree to the last places. For `Float32` a chain in Julia takes the 64-bit normal numbers rounded. Its choices of a leaf and of a doubling compare the 64-bit uniform number. The halo's choice of a leaf compares that number rounded to the nearest `Float32`, so the halo also takes a leaf whose number lies up to half a `Float32` step above the threshold. A 32-bit JAX module draws the uniform numbers cut to `Float32`, which decides a leaf and a doubling as Julia does. Its halo also takes a leaf whose number lies up to a whole step above the threshold. So the two can record another leaf where the number lies in the upper half of that step, at most once in 2^25 leaves.
 
-In Python, `rkm_warmuphmc.warmuphmc_state(module, spec, key=17, ...)` builds the chain's state from the integer. It needs JAX's 64-bit mode. It takes the integer by its low 64 bits, as `warmuphmc_state` does in Julia, and refuses a JAX key in words of its own, as it refuses an integer for a method of the default mode. No test has run a `Float32` warm-up of this mode as a JAX module: `test/warmup_draws.jl` tries it from the builder's state and counts the form as broken where JAX does not take that state.
+In Python, `rkm_warmuphmc.warmuphmc_state(module, spec, key=17, ...)` builds the chain's state from the integer. It needs JAX's 64-bit mode. It takes the integer by its low 64 bits, as `warmuphmc_state` does in Julia, and refuses a JAX key in words of its own, as it refuses an integer for a method of the default mode.
+
+**In this version a `Float32` warm-up of this mode does not run as a JAX module from the state that the builder gives.** `test/warmup_draws.jl` tries it, and JAX refuses the module: "TypeError: cond branches must have equal output types but they differ". The builder gives the keys that a round computes as `int64`, and a round of a `Float32` module computes them as typed JAX keys. The test counts the form as broken. With those keys written into the state as typed JAX keys, the module agrees with the interpreter after 3 rounds. The builder does not make them.
 
 `fixed_dense_method` takes two keys for a chain: `key` for its warm-up and `sampling_key` for its draws. Transition `t` of either part draws under `random_fold(root, t)` of its root, with `t` counted from 1. The same integer for both would give the draws the random numbers of the warm-up, and `key + 100` would give them the numbers of another chain's warm-up. Take the key with 0 folded in, under which no transition of the warm-up draws:
 
@@ -106,12 +108,16 @@ method = fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
 state = fixed_dense_state(method, prototype; key=17, sampling_key=random_fold(17, 0), position, step_size, inverse_mass)
 ```
 
-Python's builder takes the two keys as `fixed_dense_state` does and refuses a dense chain from one, in this mode and in the default mode. `rkm_warmuphmc.stream_fold(key, data)` is `random_fold` in Python:
+Python's builder takes the two keys as `fixed_dense_state` does and refuses a dense chain from one, in this mode and in the default mode. `rkm_warmuphmc.stream_fold(key, data)` is `random_fold` in Python. The builder also takes the target's value and gradient at the start, and refuses a dense chain without them:
 
 ```python
 from rkm_warmuphmc import stream_fold, warmuphmc_state
-state = warmuphmc_state(module, spec, key=17, sampling_key=stream_fold(17, 0), position=position, inverse_mass=inverse_mass, dtype=jnp.float64)
+logdensity, gradient = value_and_gradient(position, control)
+state = warmuphmc_state(module, spec, key=17, sampling_key=stream_fold(17, 0), position=position, inverse_mass=inverse_mass,
+    logdensity=logdensity, gradient=gradient, dtype=jnp.float64)
 ```
+
+`value_and_gradient` is the function that the module was bound with. A dense chain's first transition takes the target's value and gradient at the start from the state, and the builder does not hold the target. A chain of `warmuphmc_method` evaluates the target before its first transition, so the builder takes neither for it.
 
 In the default mode the keys are JAX keys, and transition `t` draws under `jax.random.fold_in(root, t)`. The second key is then `sampling_key=jax.random.fold_in(key, 0)`.
 

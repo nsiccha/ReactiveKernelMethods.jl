@@ -131,7 +131,10 @@ const KNOWN_UNPREPARED = Set{String}()
 # the function called is `@traceable`. Each call is a local of its update, and so
 # is each field read from its result: their names carry the number of quantities
 # the method had when the update was written into it, one number for every place
-# that calls the update.
+# that calls the update. The warm-up calls `restart!` at two places and `fit!` at
+# one. The JAX lists had `da_mu`, `da_log_step` and `da_log_step_bar` up to
+# 0.1.95, where each was a kernel of its own; each is now a field read from the
+# record.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
@@ -170,18 +173,21 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
-            :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
-            :stopped, :summary, :thin, :variance_cond]),
+        julia = [Symbol("#fit!_330_record"), Symbol("#restart!_136_record"), Symbol("#restart!_350_record"),
+            :block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition7"), Symbol("#fit!_330_record"), Symbol("#restart!_136_record"),
+            Symbol("#restart!_350_record"), :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
+            :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths, :stopped, :summary, :thin,
+            :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
-            :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond,
-            :warmup_depths],
-        jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
-            :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
-            :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
-            :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
+        julia = [Symbol("#fit!_352_record"), Symbol("#restart!_147_record"), Symbol("#restart!_373_record"),
+            :block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
+            :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition8"), Symbol("#fit!_352_record"), Symbol("#restart!_147_record"),
+            Symbol("#restart!_373_record"), :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
+            :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :log_density_rise,
+            :logdensity, :mass, :moved_position, :pending_control, :row_model, :row_returns, :sampling_depths,
+            :stopped, :summary, :thin, :variance_cond]),
 )
 
 # Guarded branches in each sampler's program; a sampler without an entry has none.
@@ -206,7 +212,9 @@ const GUARDED = Dict{String,Int}(
 # 74+1+1, 88+1+27 and 145+4+54 places and asked 10, 122, 49, 87 and 5852 times
 # in a warm call. The numbers below are those of the same five texts with a
 # question only where a value may be a lent array; by the counts of that day
-# they ask 0, 12, 21, 21 and 214 times.
+# they ask 0, 12, 21, 21 and 214 times. A store of a quantity that has no
+# storage does not ask and is not among them: no array is in what such a
+# quantity holds.
 const ASKING = Dict{String,@NamedTuple{keep::Int,results::Int,own::Int}}(
     "hmc step, diagonal metric, d=20" => (keep=0, results=0, own=0),
     "nuts transition, dynamichmc, diagonal metric, d=20" => (keep=9, results=1, own=0),
