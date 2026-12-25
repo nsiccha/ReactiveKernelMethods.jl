@@ -306,7 +306,7 @@ end
 _schedule!(s, x::Assign, _) = _schedule!(s, Publish((x.destination,), (x.source,)), nothing)
 function _schedule!(s, x::Transition, _)
     _emit_write!(s, ResolvedCall(x.outputs, x.kernel, x.inputs), x.outputs, x.inputs)
-    _learn!((c, i) -> _literal_bool(x.kernel, i), s, x.outputs)
+    _learn!((c, i) -> _literal_bool(x.kernel, i, length(x.outputs)), s, x.outputs)
 end
 function _schedule!(s, x::SetValue, _)
     _emit_write!(s, ResolvedConst(x.destination, x.value), (x.destination,), ())
@@ -387,11 +387,12 @@ end
 # for all of them, by the rule at the head of bindings.jl: `getfield` reads the kernel, and no closure holds
 # its specification. `_field_id` takes a `KernelSpec` and nothing else, and the `getproperty` of a `KernelSpec`
 # answers `ports` and `graph` with the fields of those names.
-Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
-    kernel isa PureKernel || return nothing
+# `count` is the number of quantities that the call gives a value. Where the kernel has another number of results,
+# several quantities take the parts of one result, as in `half, rest = divrem(k, 2)`, or one quantity has all of them
+# as a tuple, and none holds a literal (as in `_literal_bools` of the checker).
+Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int, count::Int)
+    kernel isa PureKernel && _procedure_results(kernel) == count || return nothing
     want = getfield(kernel, :want)
-    # One result that several quantities take by position, as in `half, rest = divrem(k, 2)`, is no literal.
-    want isa Symbol && i > 1 && return nothing
     name = want isa Symbol ? want : want isa Tuple ? getfield(want, i) : want[i]
     spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
     id = _field_id(spec, getfield(spec, :ports)[name])
@@ -413,7 +414,7 @@ function _const_bool_recipe(graph, name)
     # The same field: a specification of another kind is read as before.
     recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
-    _literal_bool(kernel, 1)
+    _literal_bool(kernel, 1, 1)
 end
 
 function _known_bool_condition(s, name)
