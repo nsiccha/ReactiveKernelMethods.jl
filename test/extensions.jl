@@ -133,15 +133,17 @@ function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.positi
                 print("depth_refused", refused)
                 if $(held ? "True" : "False"):
                     # The limit as an array that a traced function holds: its value is known, and a comparison of it is
-                    # traced. `pack_inputs` and the transition take it so, and refuse 0.
+                    # traced. `pack_inputs` and the transition take it so, and refuse 0. The numbers are arguments, as in
+                    # the call above: held, JAX would compute with constants, and a last digit could differ.
                     at = compiled.INPUTS.index("max_depth")
 
                     def holding(workspace, limit):
-                        def run(q):
-                            given = extended.pack_inputs(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
-                                jnp.ones_like(q), (), workspace, 1000.0$more)
+                        def run(key, q, logdensity, gradient, step_size, inverse_mass):
+                            given = extended.pack_inputs(key, q, logdensity, gradient, step_size, inverse_mass, (),
+                                workspace, 1000.0$more)
                             return compiled.transition(*given[:at], limit, *given[at + 1:])
-                        return dict(zip(compiled.OUTPUTS, jax.jit(run)(q)))
+                        return dict(zip(compiled.OUTPUTS, jax.jit(run)(jax.random.key(731), q, joint(q, ())[0], -q,
+                            $(EXT_ARGS.step_size), jnp.ones_like(q))))
 
                     deep, none = jnp.asarray($(EXT_ARGS.max_depth)), jnp.asarray(0)
                     same = holding(deep, deep)
