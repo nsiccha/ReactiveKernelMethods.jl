@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### The Pareto smoothing runs once in a call of `pathfinder_method` and of `importance_resampling_method`
+
+- **It ran twice in 0.1.95 and 0.1.96,** once for the weights and once for
+  their Pareto shape. The results are the same. **This needs ReactiveKernels
+  0.2.281 or later.**
+
 ## 0.1.96
 
 ### Dual averaging is written once, as three plain functions that a package can take
@@ -210,13 +218,6 @@ this file. An entry that breaks something a dependant relies on says
   that meets both conditions" and "the forms of the two methods, and a
   compiled iteration that allocates nothing"; `test/pathfinder_method.jl`, "a
   start that is drawn, and what the constructor refuses".
-
-### The Pareto smoothing runs once in a call of `pathfinder_method` and of `importance_resampling_method`
-
-- **It ran twice in 0.1.95,** once for the weights and once for their Pareto
-  shape, because ReactiveKernels up to 0.2.280 prepares no kernel for compiled
-  Julia that takes two results from one call. One statement now gives both.
-  The results are the same. **This needs ReactiveKernels 0.2.281 or later.**
 
 ### `lbfgs_method` and `pathfinder_method` say whether their start was finite
 
