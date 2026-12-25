@@ -228,10 +228,11 @@ end
     # after each restart (`search_stepsize!`, `restart_epoch!`). Each of these
     # searches draws its momentum under a key of its own, so it takes a number
     # between those of the transitions: after `restarts` of them the next step,
-    # a transition or a search, is step `transitions + restarts`. The four
-    # places that ask write the comparison out, or keep it as `adapts` for the
-    # length of one update: an equation of its own would be computed again in
-    # every pass of the round's loop.
+    # a transition or a search, is step `transitions + restarts`. Every place
+    # that asks writes the comparison out. An equation of its own would be
+    # computed again in every pass of the round's loop, and a name for it in
+    # an update would be one more quantity of the chain. The same holds for
+    # `step_number`, which the search and the start of a transition share.
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
@@ -308,9 +309,8 @@ end
         # evaluated before they are read. The search of a caller that brings an
         # evaluated point has no such line (`_step_size_search`).
         point.position = point.position
-        adapts = stepsize_adaptation_limit > 1
-        search_transition = ifelse(adapts, 0, transitions + restarts)
-        key = transition_key(chain_key, search_transition)
+        step_number = ifelse(stepsize_adaptation_limit > 1, 0, transitions + restarts)
+        key = transition_key(chain_key, step_number)
         momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
         point.momentum = momentum0
         search_energy = energy
@@ -334,9 +334,10 @@ end
         # transition adapts takes half of it, the last step size that passed
         # (WarmupHMC's `_unadapted_stepsize`). Where the search halved, its
         # result is the first that passed.
-        step_size = ifelse(adapts | !doubling_search, search_step, search_step / 2)
-        initial_step = step_size
-        restart!(da, step_size)
+        search_step = ifelse((stepsize_adaptation_limit > 1) | !doubling_search, search_step, search_step / 2)
+        step_size = search_step
+        initial_step = search_step
+        restart!(da, search_step)
         # The search after a restart gives the step size at the window end
         # before it, which is what WarmupHMC publishes there: its restart
         # searches before the boundary is reported. A new chain has no window
@@ -397,11 +398,10 @@ end
         sampling_divergences = 0
         rise_first = zero(rise_first)
         rise_second = zero(rise_second)
-        adapts = stepsize_adaptation_limit > 1
-        phase = ifelse(adapts, 1, 2)
-        final_step = ifelse(adapts, da.average, step_size)
+        phase = ifelse(stepsize_adaptation_limit > 1, 1, 2)
+        final_step = ifelse(stepsize_adaptation_limit > 1, da.average, step_size)
         restart!(da, final_step)
-        step_size = ifelse(adapts, da.step, final_step)
+        step_size = ifelse(stepsize_adaptation_limit > 1, da.step, final_step)
         epoch_transitions = 0
         if adapt_centering
             select_centering!()
@@ -678,7 +678,8 @@ end
         if adapt_centering
             centering_recorded = false
         end
-        key = transition_key(chain_key, transitions + ifelse(stepsize_adaptation_limit > 1, 0, restarts))
+        step_number = transitions + ifelse(stepsize_adaptation_limit > 1, 0, restarts)
+        key = transition_key(chain_key, step_number)
         begin_transition!()
         begin_doubling!()
         in_transition = true
