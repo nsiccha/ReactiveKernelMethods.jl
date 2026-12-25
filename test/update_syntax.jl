@@ -5134,12 +5134,15 @@ end
     free_of_literal!() = begin
         same_told_if!(__self__, (; mu=5.0, n=3.0))
     end
-    # A named tuple with a field that is fixed when the method is built, and a line that nothing reads the name after.
+end
+# The call makes a named tuple whose field `on` is fixed when the method is built, by a table of `constants`. The line of
+# the update gives `on` a value of the run, as every literal of an update is, and nothing reads the name after it.
+@kernel switches_off(table, out) = begin
     switch_off!(r) = begin
         r = (; mu=0.0, on=false)
     end
     unread_of_fixed!() = begin
-        switch_off!((; mu=5.0, on=true))
+        switch_off!((; mu=5.0, on=table.on))
     end
 end
 # The same two updates in a state that holds `stats` as a record: `settled!` hands it to an update by its name.
@@ -8362,7 +8365,8 @@ end))
     # the name comes to stand for another named tuple, and where nothing reads it after, the older refusal speaks as it
     # does for other fields. By reading, the commit before this test builds the text, with a line that does nothing.
     @test_throws "`switch_off!` assigns `r`, the name of one of its arguments, in `r = (; mu = 0.0, on = false)`, and " *
-        "nothing else in it reads `r` after that" of_settled(:unread_of_fixed!, 0.0)
+        "nothing else in it reads `r` after that" compile_state_transition(S.switches_off, :unread_of_fixed!, (; out=0.0);
+        outputs=(:out,), constants=(; table=(; on=true)))
     # An update that is told a named tuple of which the build knows no fields: an equation of the state makes `stats`.
     # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
     # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
