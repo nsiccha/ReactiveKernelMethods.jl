@@ -304,9 +304,14 @@ Base.@nospecializeinfer function _kernel_arity(@nospecialize(kernel))
     (length(getfield(inner, :have)), want isa Tuple ? length(want) : 1)
 end
 
-# Whether a call can give the `results` of its kernel to `places` quantities: one to each, the parts of one result to
-# several, as in `half, rest = divrem(k, 2)`, or several results to one quantity as a tuple.
-_results_fit(results, places) = results == places || min(results, places) == 1
+# Whether a call can give the `results` of `kernel` to `places` quantities: one to each, the parts of one result to
+# several, as in `half, rest = divrem(k, 2)`, or several results to one quantity as a tuple. A kernel that names its
+# results, as with `want=(; low=:low)`, gives one named tuple, and a slice gives an array: neither goes to several.
+Base.@nospecializeinfer function _results_fit(@nospecialize(kernel), results, places)
+    results == places && return true
+    inner = kernel isa MappedKernel ? getfield(kernel, :kernel) : kernel
+    min(results, places) == 1 && inner isa PureKernel && !(getfield(inner, :want) isa NamedTuple)
+end
 
 # For each result of a kernel, `true` or `false` when its equation is that literal.
 Base.@nospecializeinfer function _literal_bools(@nospecialize(kernel), count)
@@ -379,7 +384,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         foreach(n -> known(n, "reads") && only_tested(n), call.inputs)
         foreach(n -> known(n, "writes") && written(n), call.outputs)
         arity = _kernel_arity(call.kernel)
-        isnothing(arity) || arity[1] == length(call.inputs) && _results_fit(arity[2], length(call.outputs)) ||
+        isnothing(arity) || arity[1] == length(call.inputs) && _results_fit(call.kernel, arity[2], length(call.outputs)) ||
             _problem!(check, :malformed, nothing, at, step, string("passes ", length(call.inputs),
                 " arguments for ", length(call.outputs), " results to a kernel of ", arity[1], " arguments and ", arity[2], " results"))
     elseif kind === :copy
@@ -770,7 +775,9 @@ The checker follows every path through the program with the rules of
 stale, and computing a quantity from its equation makes it current. It checks that
 
 - every instruction names only quantities of the graph, and passes each kernel
-  the number of arguments and results it takes;
+  the number of arguments it takes;
+- a call gives each of its quantities one result of the kernel, or the parts of
+  one result to several quantities, or several results to one quantity;
 - every value an instruction reads is current on every path that reaches it:
   the arguments of a `compute` or an `update`, the sources of a `copy`, the
   condition of an `if` or a `while` when it is tested, the count of a `repeat`,

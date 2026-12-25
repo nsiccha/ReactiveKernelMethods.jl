@@ -153,6 +153,12 @@ end
         @test isempty(found((:low, :high), (:x, :spare)))
         # Two results have no parts for three quantities.
         @test :malformed in found((:low, :high), (:x, :spare, :total))
+        # Results under names are one named tuple, and a slice is an array: one quantity takes them, and two do not.
+        @test isempty(found((; low=:low, high=:high), (:spare,)))
+        @test :malformed in found((; low=:low, high=:high), (:x, :spare))
+        slice(places) = R.ResolvedSequence(R.ResolvedCall(places, R._ReadSlice{1}(1), (:x, :n)))
+        @test isempty(rules(program_form_fixture(no=slice((:spare,)))))
+        @test :malformed in rules(program_form_fixture(no=slice((:x, :spare))))
     end
 
     @testset "a value that only some paths set is read where a flag says it is there" begin
