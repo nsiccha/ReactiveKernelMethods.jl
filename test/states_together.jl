@@ -118,9 +118,68 @@ end
     shelved!() = begin
         y = Shelf.takn(x)
     end
+    # The name is called in an arm of a choice. With `fast` in `constants` the build takes one arm, which is built as
+    # an assignment of its own. Beside the choice the call is of the statement, and under a computed condition the
+    # statement is built whole.
+    in_arm!() = begin
+        y = fast ? nowhere(x) : x
+    end
+    # A named tuple in the arm, written without a `;`.
+    in_arm_with_parts!() = begin
+        y = fast ? nowhere((low=x, high=2x)) : x
+    end
+    beside_arm!() = begin
+        y = (fast ? x : 2 * x) + nowhere(x)
+    end
+    computed!() = begin
+        y = sum(xs) > 0 ? nowhere(x) : x
+    end
+    # The same under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes such a
+    # choice apart before the build reads the text, and hands it an assignment for each arm.
+    absent_arm!() = begin
+        y = isnothing(x) ? x : nowhere(x)
+    end
+    typed_arm!() = begin
+        y = x isa Real ? nowhere(x) : x
+    end
+    sized_arm!() = begin
+        y = length(xs) > 1 ? nowhere(x) : x
+    end
+    # The syntax pass leaves a size compared with a name, `&&` with a computed side, and a choice inside an arm of one
+    # on a name. The build knows each of these conditions, the first and the third with a name in `constants`.
+    sized_by_name_arm!() = begin
+        y = length(xs) > least ? nowhere(x) : x
+    end
+    half_computed_arm!() = begin
+        y = isnothing(x) && sum(xs) > 0 ? x : nowhere(x)
+    end
+    typed_inner_arm!() = begin
+        y = fast ? (x isa Real ? nowhere(x) : x) : x
+    end
+    # A choice that holds a step: the syntax pass writes it out as an `if`, also under a computed condition.
+    given!() = begin
+        return x
+    end
+    beside_step_arm!() = begin
+        y = sum(xs) > 0 ? nowhere(x) : given!()
+    end
 end
 @kernel asks_in_equation(x) = begin
     y = nowhere(x) + 1
+    read_it!() = begin
+        z = y
+    end
+end
+# The syntax pass does not read the equations of a state.
+@kernel asks_in_equation_arm(x) = begin
+    y = x isa Real ? nowhere(x) : x
+    read_it!() = begin
+        z = y
+    end
+end
+# The same with a named tuple that is written without a `;`.
+@kernel asks_with_parts(x) = begin
+    y = nowhere((low=x, high=2x), x)
     read_it!() = begin
         z = y
     end
@@ -155,6 +214,19 @@ defined_below(x) = 3x
         else
             y = never_bound(x) + 1
         end
+    end
+end
+# One choice that the run decides, and behind it three that the build decides, side by side and inside an arm of the
+# first. The arms that the build cuts call a function that nothing defines, so a method is built only where the build
+# has decided all three. The first line of each starts `y`, since the build has no shape for a choice of the run.
+@kernel armed_behind(x, up) = begin
+    beside!() = begin
+        y = zero(x)
+        y = (up ? x : -x) + (near ? 1.0 : never_bound(x)) + (mid ? 2.0 : never_bound(x)) + (far ? 4.0 : never_bound(x))
+    end
+    within!() = begin
+        y = zero(x)
+        y = up ? x + (near ? 1.0 : never_bound(x)) + (mid ? 2.0 : never_bound(x)) + (far ? 4.0 : never_bound(x)) : x
     end
 end
 # A free update that assigns a name and calls the function of `bindings` with that name.
@@ -283,6 +355,41 @@ end
         @test startswith(text, "ArgumentError: `condition!` calls `nowhere` in `")
         @test endswith(text, ", and nothing in its reach defines `nowhere`")
     end
+    @testset "in an arm of a choice" begin
+        chosen(update; fast) = something(refused(() -> compile_state_transition(asks, update, inputs; outputs=(:y,),
+            constants=(; fast))), "")
+        # The arm that the build takes is an assignment that the author did not write: the words have the author's
+        # statement and the arm. The other arm calls nothing that is undefined, and is built.
+        @test first_line(chosen(:in_arm!; fast=true)) == "ArgumentError: `in_arm!` calls `nowhere` in the arm " *
+            "`nowhere(x)` of `y = fast ? nowhere(x) : x`, and nothing in its reach defines `nowhere`"
+        @test chosen(:in_arm!; fast=false) == ""
+        # The front end reads a named tuple without a `;` as one with it. The words show the arm and the statement as
+        # they are written.
+        @test first_line(chosen(:in_arm_with_parts!; fast=true)) == "ArgumentError: `in_arm_with_parts!` calls `nowhere` " *
+            "in the arm `nowhere((low = x, high = 2x))` of `y = fast ? nowhere((low = x, high = 2x)) : x`, " *
+            "and nothing in its reach defines `nowhere`"
+        # A call beside the arm is of the statement, and a choice is said as it is written. The words are Julia's
+        # printing of the statement, which has `2x` for `2 * x`.
+        @test first_line(chosen(:beside_arm!; fast=true)) == said("beside_arm!", "nowhere", "y = (fast ? x : 2x) + nowhere(x)")
+        @test first_line(asked(:computed!)) == said("computed!", "nowhere", "y = sum(xs) > 0 ? nowhere(x) : x")
+        # Under `isnothing`, `isa` and a size the syntax pass made the arm an assignment before the build read it, and
+        # handed over nothing of the author's statement: the words have the assignment of the arm that is taken.
+        for update in (:absent_arm!, :typed_arm!, :sized_arm!)
+            @test first_line(asked(update)) == said(String(update), "nowhere", "y = nowhere(x)")
+        end
+        # Such a condition does not decide the words alone: where the syntax pass leaves the choice, they have the
+        # statement and the arm.
+        for (update, statement) in (:sized_by_name_arm! => "y = length(xs) > least ? nowhere(x) : x",
+                :half_computed_arm! => "y = isnothing(x) && sum(xs) > 0 ? x : nowhere(x)",
+                :typed_inner_arm! => "y = fast ? x isa Real ? nowhere(x) : x : x")
+            text = something(refused(() -> compile_state_transition(asks, update, inputs; outputs=(:y,),
+                constants=(; fast=true, least=1))), "")
+            @test first_line(text) == "ArgumentError: `$update` calls `nowhere` in the arm `nowhere(x)` of " *
+                "`$statement`, and nothing in its reach defines `nowhere`"
+        end
+        # Where it writes out a choice that holds a step, they have the name that it gave the choice.
+        @test first_line(asked(:beside_step_arm!)) == said("beside_step_arm!", "nowhere", "value = nowhere(x)")
+    end
     @testset "the default of an argument" begin
         @test first_line(asked(:leaves_out!)) == said("rated!", "nowhere", "rate = nowhere(x)")
     end
@@ -299,6 +406,13 @@ end
     @testset "among the equations of a state" begin
         text = something(refused(() -> compile_state_transition(asks_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere(x) + 1`, " *
+            "and nothing in its reach defines `nowhere`"
+        text = something(refused(() -> compile_state_transition(asks_in_equation_arm, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `nowhere` in the arm `nowhere(x)` of " *
+            "`y = x isa Real ? nowhere(x) : x`, and nothing in its reach defines `nowhere`"
+        # The front end reads a named tuple without a `;` as one with it. The refusal shows the statement as it is written.
+        text = something(refused(() -> compile_state_transition(asks_with_parts, :read_it!, (; x=1.0); outputs=(:z,))), "")
+        @test first_line(text) == "ArgumentError: an equation calls `nowhere` in `y = nowhere((low = x, high = 2x), x)`, " *
             "and nothing in its reach defines `nowhere`"
         text = something(refused(() -> compile_state_transition(own_in_equation, :read_it!, (; x=1.0); outputs=(:z,))), "")
         @test first_line(text) == "ArgumentError: an equation calls `raised` in `y = raised(x)`, " *
@@ -324,6 +438,19 @@ end
         text = something(refused(() -> compile_state_transition(armed, :go!, (; x=1.0); constants=(; plain=false),
             outputs=(:y,))), "")
         @test startswith(text, "ArgumentError: `go!` calls `never_bound` in `y = never_bound(x) + 1`")
+    end
+    @testset "a call in an arm that the build cuts, behind a choice that the run decides" begin
+        chosen(update, up; far=true) = compile_state_transition(armed_behind, update, (; x=1.5, up);
+            constants=(; near=true, mid=true, far), outputs=(:y,))
+        for (up, beside, within) in ((true, 8.5, 8.5), (false, 5.5, 1.5))
+            @test both(chosen(:beside!, up)) == ((beside,), (beside,))
+            @test both(chosen(:within!, up)) == ((within,), (within,))
+        end
+        # The last choice is decided too where the build takes its other arm.
+        for (update, statement) in (:beside! => "y = (up ? x : -x) + (near ? ", :within! => "y = up ? x + (near ? ")
+            text = something(refused(() -> chosen(update, true; far=false)), "")
+            @test startswith(text, "ArgumentError: `$update` calls `never_bound` in the arm `never_bound(x)` of `$statement")
+        end
     end
     @testset "a function of `bindings` under a name that the update assigns" begin
         run = compile_state_transition(gives_double, :go!, (; x=1.5, y=0.0); bindings=(; double=v -> 2v),

@@ -328,6 +328,7 @@ end
     set_to!(r, q) = begin
         r = q
     end
+    # Refused: a method without `!` writes the stream by its draws alone, also where an update that it calls does more.
     restarted(r) = begin
         restart!(r)
         coin = rand(r)
@@ -442,7 +443,6 @@ end
             (:by_copy!, () -> random_uniform(9, 5), random_stream(9, 6)),
             (:by_record!, () -> random_uniform(7, 3), random_stream(7, 4)),
             (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
-            (:in_a_function!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
             (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
@@ -456,6 +456,14 @@ end
         @test out.rng == stream
         @test out.spare == spare
     end
+end
+# A method without `!` changes nothing but the stream that it draws from, also not through an update that it calls.
+# Up to 0.1.96 `restarted` was built, and set the caller's counter through `restart!`. With a `!` of its own it does
+# (`in_an_update!`).
+@testset "a method without `!` that writes the stream through an update is refused, held as $held" for (held, state) in (
+        ("a record", restarts), ("one value", holds_restarts))
+    @test_throws r"the method `restarted` writes `[^`]*`.* It changes nothing else: it writes no field of the state, no part of one and no argument, also not through a routine that it calls\. .*`restarted!`" compile_state_transition(
+        state, :in_a_function!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 
 # A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
@@ -491,7 +499,7 @@ end
 end
 
 # What the build knows of a stream only where the draw stands: `pack.rng` is `nothing` here and the build cuts the arm,
-# and `r` of `start_anew!` has a value by the line before the draw. These were built up to 0.1.95 too.
+# and `mine` of `start_own!` has a value by the line before the draw.
 @kernel kicks_if_given(x, pack) = begin
     kick!(; p=pack) = begin
         if !isnothing(p.rng)
@@ -523,6 +531,13 @@ end
         told!(inner)
     end
 end
+# A free update that gives the stream a new counter under a name of its own, and one that assigns the name of its
+# argument, whose default names the stream. `skip!` writes a field of `rng`, so the build holds `rng` as a record in
+# `starts_anew`. In `starts_anew_whole` no method does, and `rng` is one value.
+@kernel start_own!(z; r=z.rng) = begin
+    mine = (; r..., counter=0)
+    z.x += randn(mine)
+end
 @kernel start_anew!(z; r=z.rng) = begin
     r = (; r..., counter=0)
     z.x += randn(r)
@@ -531,6 +546,14 @@ end
     skip!() = begin
         rng.counter += 1
     end
+    own!() = begin
+        start_own!(__self__)
+    end
+    go!() = begin
+        start_anew!(__self__)
+    end
+end
+@kernel starts_anew_whole(x, rng) = begin
     go!() = begin
         start_anew!(__self__)
     end
@@ -541,11 +564,23 @@ end
         step = compile_state_transition(holds_kicks, update, (; x=.5, pack); outputs=(:x,))
         @test run!(step).x == transition!(prepare_julia(step)).x == x
     end
-    step = compile_state_transition(starts_anew, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+    # The draw takes its number from the stream `mine`, and the state's stream stays where it is.
+    step = compile_state_transition(starts_anew, :own!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(7, 0)
         @test out.rng == random_stream(7, 2)
     end
+end
+# A free update has every name that it assigns to itself. With `r = (; r..., counter=0)` the stream that the default of
+# `r` names would stay where it is without a word, where an update of a state writes it with the same line. The line is
+# refused in the same words however the build holds the stream.
+@testset "a free update does not assign the name of an argument whose default names a stream, held as $held" for (held, state) in
+        (("a record", starts_anew), ("one value", starts_anew_whole))
+    @test_throws "`r = ...` in `start_anew!` gives another value to `r`, an argument whose default names a named tuple or a " *
+        "stream. A free update has every name that it assigns to itself, so the value that the default names would stay as " *
+        "it is. Write `copy!(r, ...)` to give it the fields of another value, assign the fields that change, as in " *
+        "`r.field = value`, or give the new value a name of its own" compile_state_transition(
+            state, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
 end
 
 # A vector of draws has the float type of the vector whose length it takes.
@@ -802,6 +837,12 @@ end
     end
     @test !held(stored)
     @test held(later)
+    # The copy has a name of the build's in the two other texts too. What a refusal says of such a value, "the
+    # argument `a` of `read_later!`", is asked by no emitter.
+    for text in (jax_source(later), program_text(later.program))
+        @test occursin("arg_a", text)
+        @test !occursin("of `read_later!`", text)
+    end
     # The stream's counter at the call, not after the default's draw.
     noted = compile_state_transition(tally, note_counter!, (; n=0, rng=random_stream(0)); outputs=(:n, :coin, :rng))
     @test occursin("arg_before", string(julia_expr(prepare_julia(noted))))

@@ -144,11 +144,11 @@ end
 # submodule) is asked of that submodule and would stand here as
 # `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
-    :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
+    :_GatherStep => 1, :_KernelCallSignature => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
-    :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
-    :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
-    :kernel_sourceop_form => 4,
+    :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_kernel_straight_child => 1, :_native_mul => 1,
+    :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
+    :_stable_generated_name => 1, :kernel_sourceop_form => 4,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has
@@ -172,22 +172,43 @@ const RK_FIELD_READS = Dict(
     # NonAllocatingKernel (ast, callables), _KernelSplit (call), _KernelSource
     # (captures, companion), _KernelSignatureCallable (target)
     "src/julia_math.jl" => [:ast => 1, :call => 1, :callables => 1, :captures => 1, :companion => 1, :target => 1],
-    # KernelSpec
+    # KernelSpec. Where a method is built, a kernel's fields are read with `getfield`: `spec.ports` would call
+    # ReactiveKernels' own `getproperty`, which Julia compiles once for each kernel's specification, and this
+    # scanner does not see a read with a dot.
+    # `_separate_results`, which finds the one producer of each result of a kernel.
+    "src/authoring.jl" => [:graph => 1, :ports => 2],
+    # `_factor_operation`, which asks whether a kernel is one operation on a factor.
+    "src/bindings.jl" => [:graph => 1],
     # `_equation_end` and `_value_end`, which follow a length to its end
     # through a kernel that the text calls.
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
-    "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
-    "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
+    # `_kr_kernel_arguments`, which reads a kernel's inputs and the type of its signature for the words of a refusal;
+    # and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a
+    # comprehension (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of
+    # `bindings` among its arguments (`_kernel_passed_call`).
+    "src/kernel_methods.jl" => [:call_signature => 1, :graph => 1, :have_names => 4, :port_order => 2, :ports => 6,
+        :want_names => 2],
+    # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
+    "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
+    "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
+    # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
+    "src/resolve_liveness.jl" => [:graph => 1],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
+    # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
+    "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     # `_kernel_example`, which asks a kernel of one result for the layout of
     # that result.
     "src/source_layout.jl" => [:graph => 1, :have_names => 1, :ports => 1, :want_names => 1],
-    # `_name_returned`, which asks the type of the port that holds what a
-    # target returns.
-    "src/warmuphmc.jl" => [:ports => 1],
+    # `_name_returned` and `_known_result`, which ask the type of the port that
+    # holds what a target returns, and the second also the layout of that
+    # result for examples of the inputs; `_check_chain_types`, which asks the
+    # type that a kernel declares for an input; `_model_boundary`, which reads
+    # the inputs and the result of a model's kernel; and `_join_part!`, which
+    # names the ports of a kernel that it joins to others.
+    "src/warmup_target.jl" => [:graph => 1, :have_names => 1, :port_order => 1, :ports => 6, :want_names => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the

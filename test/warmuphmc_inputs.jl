@@ -73,6 +73,33 @@ end
     end
 end
 
+# Up to 0.1.96 the prototype had seven more fields: the halo row and the draw that its rounds stored after every
+# evaluation. A method that is built from one keeps them as fields that nothing reads or writes, and its chain is
+# that of a method built from this version's prototype. So is a chain of the latter from the older prototype.
+@testset "a prototype of 0.1.96 gives the same chain" begin
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=24, segment_length=8)
+    pending = (; halo_pending=false, halo_pending_slot=1, halo_pending_q=zeros(2), halo_pending_g=zeros(2),
+        draw_pending=false, draw_pending_slot=1, draw_pending_column=zeros(2))
+    @test isempty(intersect(keys(prototype), keys(pending)))
+    older = merge(prototype, pending)
+    build(p) = warmuphmc_method(; prototype=p, value_and_gradient=gaussian_target(ScaledGaussian([1.0, 2.0])))
+    method, of_older = build(prototype), build(older)
+    carried = warmuphmc_carried(method)
+    @test issetequal(setdiff(warmuphmc_carried(of_older), carried), keys(pending))
+    function chain(method, prototype)
+        state = warmuphmc_state(method, prototype; key=UInt64(17), position=[0.3, -0.4], inverse_mass=ones(2))
+        foreach(_ -> run!(state, method.method), 1:3)
+        state
+    end
+    reference, own, mixed = chain(method, prototype), chain(of_older, older), chain(method, older)
+    @test read!(reference, :transitions) > 5
+    for state in (own, mixed)
+        @test isempty(filter(n -> !isequal(read!(state, n), read!(reference, n)), carried))
+    end
+    @test all(n -> isequal(read!(own, n), pending[n]), keys(pending))
+end
+
 # A prototype that adapts its centring takes its frame as one argument, so that
 # the frame's leaf score cannot be left out. Every refusal comes before any
 # kernel is prepared.
@@ -81,22 +108,46 @@ end
     value_and_gradient = one_cell_target(OneCellFunnel(1.5, 0.5))
     fixed = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4])
     adapt = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4], centering=:adapt, indices=[1])
+    plain = warmuphmc_prototype(Float64, 3)
     build(prototype; arguments...) = warmuphmc_method(; value_and_gradient, prototype, arguments...)
     # A frame without `score` is refused, and the message says what to write.
     @test_throws "`score=nothing` if every block has one cell" build(adapt;
         centering=(; k.map, k.from_model, k.geometry))
     @test_throws "kernel `geometry`" build(adapt; centering=(; k.map, k.from_model, score=nothing))
     @test_throws "kernel or `nothing`" build(adapt; centering=(; k.map, k.from_model, k.geometry, score=1))
-    # The four keywords the frame replaced are answered with the new spelling.
+    # The four keywords the frame replaced are answered with the new spelling, and each kind of prototype with
+    # the call that builds a method for it. A prototype with fixed controls is not shown `centering=k`, which the
+    # method refuses for it (the case of `fixed` with `centering=k`, further down in this set).
     for old in (:from_model, :geometry, :level, :score)
-        @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
-        @test_throws "centering=k" build(fixed; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
+        given = NamedTuple{(old,)}((nothing,))
+        @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, given...)
+        @test_throws "no longer takes `$old`. The prototype's centring is fixed" build(fixed; to_model=k.map, given...)
+        @test_throws "the frame's map alone: `warmuphmc_method(; value_and_gradient, prototype, to_model=k.map)`" build(
+            fixed; to_model=k.map, given...)
+        @test_throws "takes no frame: `warmuphmc_method(; value_and_gradient, prototype)`" build(plain; given...)
     end
+    # A prototype that adapts names the backend too, with what the backend needs loaded. A caller who passed
+    # `to_model` is told that the frame takes its place: with both, the method answers "leave `to_model` out".
+    @test_throws "centering=k, ad_backend)" build(adapt; to_model=k.map, score=nothing)
+    @test_throws "one argument, in place of `to_model` too: `warmuphmc_method(" build(adapt;
+        to_model=k.map, score=nothing)
+    @test_throws "one argument: `warmuphmc_method(" build(adapt; score=nothing)
+    @test_throws "`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`" build(adapt; score=nothing)
+    @test_throws "as `ad_backend`, as in `ad_backend=AutoEnzyme()`" build(adapt; to_model=k.map)
+    @test_throws "`centering=k` in place of `to_model`, with `k` what" build(adapt; to_model=k.map)
+    @test_throws "pass its frame as `centering=k`, with `k` what" build(adapt)
+    @test_throws "`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`" build(adapt)
     @test_throws "has no keyword `scores`" build(adapt; centering=k, scores=nothing)
     # Each prototype takes its own spelling, and the map has one source.
     @test_throws "pass its frame as `centering=k`" build(adapt; to_model=k.map)
     @test_throws "leave `to_model` out" build(adapt; to_model=k.map, centering=k)
     @test_throws "`to_model=k.map`, and no `centering`" build(fixed; centering=k)
+    # A prototype without centring cells is not told `to_model=k.map`: the method takes a map exactly when there
+    # are cells. With the frame alone and with the map beside it, the answer shows the call without either.
+    neither = "takes neither `centering` nor `to_model`: `warmuphmc_method(; value_and_gradient, prototype)`"
+    for given in ((; centering=k), (; centering=k, to_model=k.map))
+        @test_throws neither build(plain; given...)
+    end
 end
 
 function regression(q, control)

@@ -388,7 +388,7 @@ function _entry_conditions(s, bodies)
                 # trace knows the sizes of its inputs and not their values.
                 numbers = made_from!(_EntryPath[], root, Set{Symbol}(), true)
                 isempty(numbers) || throw(ArgumentError(
-                    "a size of `$(_local_name(root))` decided a branch when the method was built, and no array that the " *
+                    "a size of $(_said_name(s, root)) decided a branch when the method was built, and no array that the " *
                     "method is given has that size: it follows from the value of $(join(map(_entry_text, numbers), ", ")), " *
                     "which the method knows only when it runs. Test that value in place of the size, or give it in `constants`"))
             end
@@ -568,6 +568,23 @@ Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple))
     union!(s.source.build.frame.early, _julia_names(names))
     nothing
 end
+# The build is told the names in which the syntax pass holds what an argument of a call made itself, as the result of
+# `g(x)` in `f!(g(x))`, the literal in `f!((; a=1.0))` and the copy in `f!(copy(x))`. Nobody else holds such a value, so
+# an update that is told it loses nothing of a caller's where it gives the name of its argument another value
+# (`_check_told_unknown`, `_made_anew`). The frame keeps the names with the table in which the update's scope has
+# what they stand for, a quantity or a record: the call of a held state's update is built in that state's scope,
+# which does not have them.
+Base.@nospecializeinfer function _kernel_made!(s, @nospecialize(names::Tuple))
+    push!(s.source.build.frame.made, (s.arguments, _julia_names(names)))
+    nothing
+end
+# Whether `value`, a quantity or a record, is what an argument of a call made itself in the update of `frame`.
+Base.@nospecializeinfer function _made_by_call(frame::_BuildFrame, @nospecialize(value))
+    for (arguments, names) in frame.made, n in names
+        get(arguments, n, nothing) === value && return true
+    end
+    false
+end
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that
 # update, until the update assigns it (`_kernel_target`).
@@ -657,11 +674,14 @@ end
 # held state, whose scope does not hold this one. Two held states with the same names for the same
 # quantities have one record, and this gives the first. For a field that is read, written or copied that
 # is right: they own no field, so no equation of theirs fixed one, and what `constants` gives is asked by
-# the quantity. For the call of an update it is not, and the call is refused where the two states have
-# different texts (`_check_one_held`).
+# the quantity. For the call of an update it is not. A call knows a state by the names that its text gives
+# it (`_kernel_handing`), and comes here only with a record that reached it with no name of a state: there
+# it is refused where the two states have different texts (`_check_one_held`).
 Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTuple))
     for held in s.source.build.held_states
-        last(held).record === record && return held
+        # A holder hands the record on with the records that the state has made so far in the place of
+        # their fields (`_member_record`), and it is still that state's (`_reads_member`).
+        _reads_member(last(held), record) && return held
     end
     nothing
 end
@@ -755,8 +775,8 @@ function _kernel_copied(s, d::Symbol, n::Symbol)
         return source
     end
     _declared(ctx, d) || get(ctx.build.kept, d, known) !== known || return nothing
-    target, name = _local_name(d), _local_name(n)
-    throw(ArgumentError("a copy gives `$target` the value of `$name`, " * (known isa _Built ?
+    target, name = _said_name(ctx, d), _said_name(ctx, n)
+    throw(ArgumentError("a copy gives $target the value of $name, " * (known isa _Built ?
         "which is $(repr(value)), fixed when the method is built, and no value of the run" :
         (known === n ? "" : "a copy of `$known`, ") * "and `constants` gives `$known` as $(repr(value)), fixed when the " *
         "method is built, which is no value of the run") *
@@ -833,8 +853,8 @@ function _read_quantity(s, x::Symbol)
         value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x) &&
             push!(s.prologue, _source_literal(ctx, x, value))
     elseif x in ctx.build.rebound && !_declared(ctx, x)
-        throw(ArgumentError("`$(_local_name(x))` is read in the assignment that gives it its first value of the run; " *
-            "until then it is `nothing`, which is no value of the run"))
+        throw(ArgumentError("$(uppercasefirst(_said_name(ctx, x))) is read in the assignment that gives it its first " *
+            "value of the run; until then it is `nothing`, which is no value of the run"))
     end
     x
 end
