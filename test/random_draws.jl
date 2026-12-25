@@ -644,36 +644,55 @@ end
     end
 end
 
-# As long as a vector that the update computes. The build chooses a draw's
-# type where it builds the draw, and by reading it knows no type for a
-# computed vector there, so that the draws would be 64-bit numbers. Nothing
-# has run this form. The test holds the numbers in whichever type they come,
-# and counts the form as broken where they are not `Float32`.
+# As long as a vector that the update computes. The draws have that vector's
+# type, as they have for an input. The build chooses a draw's type where it
+# builds the draw. It has recorded the type of an input by then, and for a
+# computed vector it asks the lines before the draw. 0.1.96 did not ask, and
+# drew 64-bit numbers as long as a computed `Float32` vector.
 @kernel computed32!(s; rng) = begin
     doubled = 2f0 .* s.x
+    uniforms = rand(rng, length(doubled))
     normals = randn(rng, length(doubled))
-    return normals
+    return uniforms, normals
 end
-function computed_draws(key)
-    step = compile_state_transition(like32, computed32!, (; x=ones(Float32, D), rng=random_stream(0));
-        outputs=(:normals, :rng))
-    out = run!(step; rng=random_stream(key))
-    T = eltype(out.normals)
-    (; T, same=out.normals == T.(random_normals(key, 0, D)) && out.rng == random_stream(key, D))
+# The same lines for a `Float64` vector, whose draws are the 64-bit numbers as before.
+@kernel computed64!(s; rng) = begin
+    doubled = 2 .* s.x
+    uniforms = rand(rng, length(doubled))
+    normals = randn(rng, length(doubled))
+    return uniforms, normals
+end
+# What the step draws, interpreted and compiled: the type the numbers come
+# in, and whether they are the stream's numbers in that type for every key.
+function computed_draws(update, x)
+    step = compile_state_transition(like32, update, (; x, rng=random_stream(0)); outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    T = eltype(run!(step; rng=random_stream(first(VECTOR_KEYS))).normals)
+    same = all(VECTOR_KEYS) do key
+        exact = random_uniforms(key, 0, D)
+        expected = (; uniforms=T === Float32 ? Float32.(exact, RoundToZero) : exact,
+            normals=T.(random_normals(key, D, D)), rng=random_stream(key, 2D))
+        all((run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))) do out
+            out.uniforms isa Vector{T} && out.normals isa Vector{T} && out == expected
+        end
+    end
+    (; T, same)
 end
 
-@testset "a vector of draws as long as a Float32 vector that the update computes" begin
+@testset "a vector of draws as long as a $T vector that the update computes is $T" for (T, update) in
+        ((Float32, computed32!), (Float64, computed64!))
+    # The answer is printed whatever it is, so that a build that fails is read in the log with its words.
     answer = try
-        computed_draws(first(KEYS))
+        computed_draws(update, ones(T, D))
     catch error
         sprint(showerror, error)
     end
-    println("A vector of draws as long as a computed Float32 vector: ", answer)
+    println("A vector of draws as long as a computed $T vector: ", answer)
     built = answer isa NamedTuple
-    # The numbers are the stream's, in the type they come in.
-    @test !built || answer.same
-    float32 = built && answer.T === Float32
-    @test float32 broken=!float32
+    @test built
+    # The numbers are the stream's, in the type they come in, and that type is the vector's.
+    @test built && answer.same
+    @test built && answer.T === T
 end
 
 @testset "a refused draw lists the calls that the page on draws lists" begin
