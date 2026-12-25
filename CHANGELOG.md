@@ -647,6 +647,24 @@ What each of the last nine of the same list meets is counted in its section.
     author could know reaches it. The words give the first way alone: a
     name for the value in that method's text, which an earlier line starts.
   - For a quantity of the state, as before.
+- **Words: the stop of a name without a shape lists no name that the build
+  made and that has no words.** It gave such names beside those of the text,
+  up to 0.1.96 too. One of them had a number that changes from one session
+  to the next.
+  - Of `a, b = f(x)` among the equations of a state it said "cannot infer
+    sampler layout for ##joint#225, a, b", and says "for a, b" now. Of
+    `a = 2 .* f(x)` in an update it said "for #call_9_1, a", and says
+    "for a". So for `a = g(x, f)`, where the kernel `g` is given the
+    function `f` (`#passed12_value`), for a named tuple that a call takes
+    whole (`#record11`), and for the second producer of a field
+    (`#second_energy`).
+  - Where only such a value lacks a shape, as in `v[1] = f(x)`, it says "for
+    a value that has no name in the text".
+  - A result that is read by its name is said with the dot: of the equation
+    `r = f(x)` with an `f` that names its results it said "for #joint7,
+    r_low, r_high, #record11, r", and says "for r.low, r.high, r". In an
+    update the fields of such an `r` are shown as before, `r_low`.
+  - The equation that it shows and the two ways out are as before.
 - **Words: the stop of values taken by their place** no longer says that
   `(; low, high) = f(x)` writes a field of the state where the names on the
   left are a called method's own. It says so where one of them is the
@@ -655,7 +673,8 @@ What each of the last nine of the same list meets is counted in its section.
   without `!` that assigns a name which the state carries is refused where
   the state is defined.
 - **Shown as before:** a value that the build names from one of these, as a
-  field of a record under a name of the method (`r_low`); and a name that
+  field of a record under a name of the method (`r_low`), except in the stop
+  of a name without a shape where a line reads the field; and a name that
   this package made inside the right side of a line that a stop shows. Two
   kinds of value keep the build's name, `#name_<number>`, which has no
   method in it: an argument that was `nothing` when the method was built
@@ -664,8 +683,9 @@ What each of the last nine of the same list meets is counted in its section.
   the text of a program take their names as before, and none asks these
   words.
 - **Tested** on the functions that make the words, with names made by hand,
-  for each of the four kinds and both stops; and by builds: `left, right =
-  f(x)` and `left, _ = f(x)` in a method without `!`; the stop of a name
+  for each of the four kinds and both stops; and by builds: the whole
+  message of the stop of a name without a shape for six texts whose value
+  has a name of the build's own; `left, right = f(x)` and `left, _ = f(x)` in a method without `!`; the stop of a name
   without a shape for an own name, a kept argument, a value of an expression
   and a result of two `return`s; both ways out for an own name of a
   method without `!`, the earlier line and the example in `hints`; and the

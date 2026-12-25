@@ -1991,6 +1991,43 @@ end
         x = x .+ picked()
     end
 end
+# Texts whose value without a shape has a name of the build's own, beside names of the text or alone. `opaque` is a
+# function of `bindings`, `parted` one that names its two results, and the build has a shape for the result of neither.
+reach_of(ends) = maximum(ends.a) - minimum(ends.x)
+@kernel sorted_ends(x) = begin
+    low = sort(x)
+    high = sort(2 .* x)
+end
+@kernel handed_on(x, shape) = begin
+    value = shape(x)
+end
+@kernel shapeless(x, v) = begin
+    twice!() = begin
+        a = 2 .* opaque(x)
+    end
+    entry!() = begin
+        v[1] = opaque(x)
+    end
+    handed!() = begin
+        a = handed_on(x, opaque)
+    end
+    whole!() = begin
+        a = opaque(x)
+        b = reach_of((; a, x))
+    end
+end
+@kernel shapeless_record(x) = begin
+    r = parted(x)
+    go!() = begin
+        x = x .+ r.low
+    end
+end
+@kernel shapeless_pair(x) = begin
+    a, b = opaque(x)
+    go!() = begin
+        x = x .+ a .* b
+    end
+end
 
 @testset "the result of a kernel of the module has the shape that the kernel's equations give it" begin
     x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
@@ -2060,6 +2097,28 @@ end
         "whose shape is known, as `name = zero(x)` does")
     # None of the three shows a name that the build made.
     @test !any(occursin('#', text) for text in (own, kept, picked))
+    # A value of the build's own that has no words is left out of the list, and where nothing else lacks a shape, the
+    # words say that it has no name. A result that an equation reads by its name is said with the dot. Each text is
+    # held by the whole message, so no name that the build made stands in it, and no number of the session.
+    opaque = u -> 2 .* u
+    stopped(state, update, inputs, outputs, bindings) = try
+        compile_state_transition(state, update, inputs; outputs, bindings)
+        "a method was built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    stop(listed, line, name) = "cannot infer sampler layout for $listed: the build knows no shape for the result of " *
+        "`$line`. " * ways(name)
+    @testset "`$update`" for (update, output, words) in (
+            (:twice!, :a, stop("a", "opaque(x)", "name")),
+            (:entry!, :v, stop("a value that has no name in the text", "opaque(x)", "name")),
+            (:handed!, :a, stop("a", "shape(x)", "name")),
+            (:whole!, :b, stop("a, b", "a = opaque(x)", "a")))
+        @test stopped(shapeless, update, (; x, v=[1.0, 2.0]), (output,), (; opaque)) == words
+    end
+    parted = PureKernel(sorted_ends; have=(:x,), want=(; low=:low, high=:high))
+    @test stopped(shapeless_record, :go!, (; x), (:x,), (; parted)) == stop("r.low, r.high, r", "parted(x)", "name")
+    @test stopped(shapeless_pair, :go!, (; x), (:x,), (; opaque)) == stop("a, b", "opaque(x)", "name")
     # The build writes the equation of a read at a vector of indices itself, with names of its own.
     read = R._MathLayout([:x, :i], Any[:(x[i, :])], R)
     @test R._equation_text(read, (:A, :rows), (:picked,)) == "picked = A[rows, :]"

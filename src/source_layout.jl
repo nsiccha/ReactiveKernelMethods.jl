@@ -294,7 +294,9 @@ _equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), ou
 # method. It shows an equation that the build has every operand of and no answer
 # for. The first way out works in every update; `hints` is not taken by each
 # of those functions, and a builder of a sampler that takes observers has none.
-# - The names are shown as the text has them, and a value without a name in the text by its words (`_said_bare`).
+# - The names are shown as the text has them, and a value without a name in the text by its words (`_listed`). A name of
+#   the build's own that has no words is left out, and where only such names lack a shape, the words say that the value
+#   has no name.
 # - The ways out are written for one of the names, with what the author can type (`_ways_out`).
 # - The name of a type is no name to start from a value, and has words of its own (`_type_read`).
 function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
@@ -304,8 +306,15 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         "gives a value to the name of a type. Write the number itself, as `0.0` for `zero(Float64)`, make it from a value " *
         "that has the type, as `zero(x)` does for a number `x`, or call a function of your own that names the type, as " *
         "`whole(x) = round(Int, x)` does"))
-    name, shown = first(absent), "any of these names"
-    length(absent) == 1 && (shown = "this name")
+    # Two calls of one update keep an argument each, and the words for both are the same: they are said once.
+    name, listed = first(absent), String[]
+    for n in absent
+        said = _listed(s, n)
+        isnothing(said) && continue
+        isempty(listed) && (name = n)
+        said in listed || push!(listed, said)
+    end
+    shown = isempty(listed) ? "it" : length(listed) == 1 ? "this name" : "any of these names"
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
@@ -314,9 +323,24 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         name, shown = rule.outputs[at], "the result of `$text`"
         break
     end
-    # Two calls of one update keep an argument each, and the words for both are the same: they are said once.
-    listed = join(unique!(map(n -> _said_bare(s, n), absent)), ", ")
-    throw(ArgumentError("cannot infer sampler layout for $listed: the build knows no shape for $shown. $(_ways_out(s, name))"))
+    what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
+    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. $(_ways_out(s, name))"))
+end
+# The quantity `n` as that refusal lists it, or nothing for a name of the build's own that has no words, as `#joint7` for
+# the results of one call together. The text has no such name, and the number in it can be another one in the next session.
+# A field that is read of a named tuple is a quantity with a name of the build's own too, `r_low`. It is said as the text
+# reads it, `r.low`, and of a value that has words as a field of that.
+function _listed(s, n::Symbol)
+    said = get(s.build.said, n, nothing)
+    said isa String && return said
+    for ((whole, field), slot) in s.projections
+        slot === n || continue
+        of = _listed(s, whole)
+        isnothing(of) && return nothing
+        return occursin(' ', of) ? "the field `$field` of $of" : "$of.$field"
+    end
+    name = String(_text_name(s, n))
+    occursin('#', name) ? nothing : name
 end
 # The first of the `absent` names that is a type in the module of an equation which reads it, and that equation as its
 # text has it; or nothing. The front end makes a quantity of every name in an equation beside those of the functions that

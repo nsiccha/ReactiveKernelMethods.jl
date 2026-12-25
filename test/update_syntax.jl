@@ -11304,7 +11304,7 @@ end
     # What the build writes down where it expands a call, made by hand: the names of the third call are those of
     # `gap`, a method without `!`.
     facts = R._BuildFacts()
-    ctx = (; build=facts, entries=Set{Symbol}())
+    ctx = (; build=facts, entries=Set{Symbol}(), projections=Dict{Pair{Symbol,Symbol},Symbol}())
     push!(facts.starts, "#gap_3_" => :gap, "#gap_31_" => :gap, "#go!_1_" => :go!, "#own_4_" => :own)
     slot(n) = Symbol("#gap_3_", n)
     foreach(n -> facts.said[slot(n)] = R._said_local(:gap, names, n), (:kept, :dropped, :value, :result))
@@ -11381,7 +11381,7 @@ end
         "cannot infer sampler layout for the argument `k` of `gap`, kept: the build knows")
     # Where an input of the build has that name, an example under it is the input's, and the words give the first
     # way alone.
-    with_input = (; build=facts, entries=Set([:kept]))
+    with_input = (; ctx..., entries=Set([:kept]))
     @test endswith(words(() -> R._refuse_absent(with_input, [rule(slot(:kept))], [0], absent)), "the result of `kept = " *
         "widened(ends, scale)`. In the text of `gap`, an earlier line can start the name from a value whose shape is " *
         "known, as `kept = zero(x)` does")
@@ -11398,6 +11398,23 @@ end
         "build knows no shape for the result of `half = widened(ends, scale)`. In an update, an earlier line can start the " *
         "name from a value whose shape is known, as `half = zero(x)` does. Where the function that builds the method takes " *
         "`hints`, an example of the value does it too: `hints=(; half=value)`"
+    # A field that is read of a named tuple is said with the dot, and of a value that has words as a field of that. A name
+    # of the build's own that has no words is left out, and so is a field of one.
+    fields = (; ctx..., projections=Dict((slot(:kept) => :low) => slot(:kept_low), (:r => :low) => :r_low,
+        (:r_low => :far) => :r_low_far, (slot(:arg_k) => :low) => slot(:arg_k_low), (Symbol("#joint7") => :low) => Symbol("#joint7_low")))
+    @test R._listed(fields, slot(:kept_low)) == "kept.low" && R._listed(fields, :r_low_far) == "r.low.far"
+    @test R._listed(fields, slot(:arg_k_low)) == "the field `low` of the argument `k` of `gap`"
+    @test R._listed(fields, Symbol("#joint7")) === R._listed(fields, Symbol("#joint7_low")) === nothing
+    # The second producer of a field, as `@recipe` declares one, takes its shape from the field. The field alone is listed.
+    second = [:half, Symbol("#second_half")]
+    @test words(() -> R._refuse_absent(fields, [rule(:half)], [0], second)) == words(() -> R._refuse_absent(ctx, [rule(:half)], [0], [:half]))
+    # Where no equation can be shown, the words are about the names that are listed, or about the value.
+    @test startswith(words(() -> R._refuse_absent(fields, Any[], Int[], [Symbol("#passed12_value"), :half])), "cannot infer sampler " *
+        "layout for half: the build knows no shape for this name. In an update, an earlier line can start the name from a value " *
+        "whose shape is known, as `half = zero(x)` does.")
+    @test startswith(words(() -> R._refuse_absent(fields, Any[], Int[], [Symbol("#joint7")])), "cannot infer sampler layout for " *
+        "a value that has no name in the text: the build knows no shape for it. In an update, an earlier line can start the " *
+        "name from a value whose shape is known, as `name = zero(x)` does.")
     # The name of a type that an equation reads as a value: the words say so, and advise no line that assigns the name.
     # The type is one of the text's module, whatever the build's own module has under the name.
     zeroed = R._MathLayout([:Float64], Any[:(zero(Float64))], @__MODULE__)
