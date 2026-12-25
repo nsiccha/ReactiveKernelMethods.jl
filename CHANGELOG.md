@@ -261,8 +261,9 @@ this file. An entry that breaks something a dependant relies on says
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
     function or a generator in the expression binds itself.
   - The last line of an update is such a statement too, also with a block or
-    `.=` after the `&&`, as in `flag && (w .= 2.0)`. Up to 0.1.96 such a line
-    was read as the value of the update.
+    `.=` after the `&&`, as in `flag && (w .= 2.0)`. 0.1.96 read such a line
+    as the value of the update, and refused it where the method is built, in
+    words that name a result which the text does not have.
   - A kernel without methods is as before: there such a name is the
     expression's own.
   - No update and no equation of a state of this package that is built has
