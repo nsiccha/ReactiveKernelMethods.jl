@@ -135,6 +135,28 @@ end
         y = r.value + r.slope * (1 - x)
     end
 end
+# An array that a function gives under one name, held by an equation of the state and taken in an update. A call with one
+# result gives it as it is, so nothing may read the first entry of a tuple there.
+ReactiveKernels.@kernel twofold(x) = begin
+    value = 2 .* x
+end
+@kernel one_named_result(x) = begin
+    r = twice(x)
+    held!() = begin
+        x = x .+ r.doubled
+    end
+    taken!() = begin
+        s = twice(x)
+        x = x .+ s.doubled
+    end
+end
+# Two results that an equation takes by their place.
+@kernel results_by_place(x, rate, y) = begin
+    height, incline = curve(x, rate)
+    read!() = begin
+        y = height + 2 * incline
+    end
+end
 # A kernel of the module with two results, called by name.
 ReactiveKernels.@kernel pair(x, rate) = begin
     value = exp(rate * x)
@@ -442,6 +464,16 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
     end
     on_route("results_in_equation", (1.75 * exp(0.75),)) do
         owned(touched, :from_equation!, at, (:y,); bindings=(; curve))
+    end
+    twice = PureKernel(twofold; have=(:x,), want=(; doubled=:value))
+    on_route("one_result_in_equation", ([3.0, 30.0],); native=true) do
+        owned(one_named_result, :held!, (; x=[1.0, 10.0]), (:x,); bindings=(; twice))
+    end
+    on_route("one_result_in_update", ([3.0, 30.0],); native=true) do
+        owned(one_named_result, :taken!, (; x=[1.0, 10.0]), (:x,); bindings=(; twice))
+    end
+    on_route("results_in_equation_by_place", (4 * exp(0.75),); native=true) do
+        owned(results_by_place, :read!, at, (:y,); bindings=(; curve))
     end
     on_route("kernel_results_by_name", (4 * exp(0.75),)) do
         owned(recorded, :by_name!, at, (:y,))

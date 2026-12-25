@@ -703,7 +703,7 @@ What each of the last nine of the same list meets is counted in its section.
   words.
 - **Tested** on the functions that make the words, with names made by hand,
   for each of the four kinds and both stops; and by builds: the whole
-  message of the stop of a name without a shape for ten texts whose value
+  message of the stop of a name without a shape for eleven texts whose value
   has a name of the build's own; each way out for the results of a function
   that names them, with the method's value beside Julia's on the interpreter
   and in compiled Julia; `left, right = f(x)` and `left, _ = f(x)` in a
@@ -715,6 +715,45 @@ What each of the last nine of the same list meets is counted in its section.
   name of a method without `!` that is given a transposed vector, a result
   of two `return`s that is one, and the function that finds the equation
   which does not fit other sizes, asked by itself.
+
+### A function that names one result, and two results that an equation takes by their place
+
+These are functions of `bindings` that name their results, as
+`PureKernel(f; have=(:x,), want=(; value=:value))` does. What 0.1.96 gave is
+read from its source and was not run.
+
+- **Fixed: a wrong value.** Among the equations of a state, and in a kernel
+  that is given the function, `r = f(x)` with an `f` that names one result
+  took the first entry of that result for `r.value` where the result is an
+  array. With `value = 2 .* x` and `x = [1.0, 10.0]`, `x .+ r.value` was
+  `[3.0, 12.0]` on the interpreter, and is `[3.0, 30.0]` now, as in Julia.
+  Nothing stopped the build, since the shape of `r.value` was the array's. A
+  number as the one result was right on the interpreter. So was every
+  function that names two results or more, and one that is given with
+  `want=:value`.
+- **Fixed: a line that could not be built.** In an update, the shape of the
+  one result of `r = f(x)` was a tuple with one entry, while the method gave
+  the result itself. So a line that reads `r.value` was refused, with
+  "inconsistent sampler layout" or "cannot infer sampler layout", unless
+  `hints` had an example of the result. It builds now, and so does a call of
+  a function that is given with `want=(:value,)`: one result has the shape
+  that it has under its name alone.
+- **`a, b = f(x)` among the equations of a state takes the results by their
+  place,** in the order in which `f` names them, as the same line in an
+  update does. It was always refused, with "inconsistent sampler layout for
+  ##joint#225", a name that the text does not have. An example for the
+  function builds it where the build has no shape for the results, by their
+  names as elsewhere: `hints=(; f=(; low=value, high=value))`. With fewer
+  names than results, or with more, it is refused in the words of an update,
+  which name `r = f(x)` and `(; low, high) = f(x)`.
+- **Tested** by builds, with the values beside Julia's: one result, an array
+  and a number, in equations, in updates and in a kernel that is given the
+  function, on the interpreter and in compiled Julia; the array in an
+  equation and in an update, and two results by their place, as one kernel,
+  as C++ text and under JAX too; two results in both orders; the whole
+  message for fewer names than results and for more; and the stop of a name
+  without a shape for `a, b = f(x)` with its way out. No test had a function
+  with one named result in these places.
 
 ### A named tuple without a `;`, in two more places
 

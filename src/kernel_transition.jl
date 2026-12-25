@@ -75,7 +75,8 @@ Base.@nospecializeinfer function _own_layout(@nospecialize(kernel::PureKernel))
     wants isa Tuple && all(n -> n isa Symbol, wants) || return nothing
     spec = getfield(kernel, :spec)
     plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
-    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), kernel.want isa Symbol)
+    # One result is handed as it is, also where its name is given in a tuple.
+    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), length(wants) == 1)
 end
 _own_layout(kernel::BlackBoxKernel) = _CallableLayout(getfield(getfield(kernel, :native), :callable))
 _own_layout(@nospecialize(kernel)) = nothing

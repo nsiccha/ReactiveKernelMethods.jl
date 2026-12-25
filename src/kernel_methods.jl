@@ -1949,7 +1949,8 @@ end
 Base.@nospecializeinfer _names_results(@nospecialize(kernel)) = kernel isa PureKernel &&
     getfield(kernel,:want) isa NamedTuple && all(n -> n isa Symbol,Any[getfield(kernel,:want)...])
 
-# The same kernel with its results by position, in the order it names them.
+# The same kernel with its results by position, in the order it names them. A call of it gives several as a tuple, and
+# one as it is.
 Base.@nospecializeinfer _by_position(@nospecialize(kernel::PureKernel)) = PureKernel(getfield(kernel,:spec);
     have=getfield(kernel,:have),want=Tuple(getfield(kernel,:want)),types=getfield(kernel,:types))
 Base.@nospecializeinfer function _by_position(@nospecialize(bindings::NamedTuple), name::Symbol)
@@ -1957,40 +1958,60 @@ Base.@nospecializeinfer function _by_position(@nospecialize(bindings::NamedTuple
     _names_results(kernel) ? merge(bindings,NamedTuple{(name,)}((_by_position(kernel),))) : bindings
 end
 
-# `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns.
-function _hint_results!(ctx, name, actual, slots, fields)
-    !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual) || return
+# `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns. Whether there is one for f, by the
+# names of its results.
+function _results_hinted(ctx, name, actual, fields)
+    !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual) || return false
     example = _given_example(ctx.layouts,actual)
     example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
         "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), " *
         "but it returns (; $(join(fields, ", ")))"))
-    foreach((slot,n) -> _hand_example!(ctx,slot,x -> getfield(_given_example(x,actual),n)),slots,fields)
+    true
 end
+_hint_results!(ctx, name, actual, slots, fields) = _results_hinted(ctx,name,actual,fields) &&
+    foreach((slot,n) -> _hand_example!(ctx,slot,x -> getfield(_given_example(x,actual),n)),slots,fields)
 
 # `r = f(x)` as an equation, of a state or of a pure kernel that is given `f`.
 # Every result is a quantity, and `r` is the named tuple of them, which other
 # equations read as one value. The quantity of all results together takes its
 # shape from the call, or from the results where `hints` gives an example of
 # each, as that of `a, b = f(x)` does from `a` and `b` (`_kr_assign`).
+# `a, b = f(x)` itself takes the results by their place, in the order `f` names
+# them, as in an update. There `dest` is the quantity of all results together,
+# and its equations read it as a tuple.
 Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, actual, @nospecialize(kernel::PureKernel),
         @nospecialize(args::Tuple))
     ctx = s.source
     fields = _julia_names(fieldnames(typeof(getfield(kernel,:want))))
-    flat = _by_position(kernel)
-    joint = _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
-    # `a, b = f(x)` comes here with a rule from `a` and `b` to `dest` (`_kr_assign`). It takes a tuple apart, and an
-    # example of the results by name is none.
-    parted = !isnothing(ctx.layouts) && any(rule -> rule.infer === _layout_tuple && rule.outputs == (dest,),ctx.layouts.rules)
-    named = parted ? nothing : _NamedResults(dest,fields,actual,true)
-    _bound_layout!(ctx,name,joint,args,flat,named)
-    _source_recipe(ctx,true,joint,flat,args)
-    slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
-    for (i,slot) in enumerate(slots)
-        _source_recipe(ctx,true,slot,_tuple_part(i),(joint,))
-        _layout_rule!(xs -> only(xs)[i],ctx,(slot,),(joint,))
-        ctx.projections[dest => fields[i]] = slot
+    flat, named = _by_position(kernel), _NamedResults(dest,fields,actual,true)
+    # `a, b = f(x)` comes here with a rule from `a` and `b` to `dest`.
+    parted = isnothing(ctx.layouts) ? nothing :
+        findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (dest,),ctx.layouts.rules)
+    if !isnothing(parted)
+        length(ctx.layouts.rules[parted].inputs) == length(fields) || _refuse_places(name,fields)
+        _bound_layout!(ctx,name,dest,args,flat,named)
+        _results_hinted(ctx,name,actual,fields) &&
+            _hand_example!(ctx,dest,x -> Tuple(Any[getfield(_given_example(x,actual),n) for n in fields]))
+        return _source_recipe(ctx,true,dest,flat,args)
     end
-    _layout_rule!(_layout_tuple,ctx,(joint,),Tuple(slots))
+    # A call with one result gives it as it is, so the quantity of the result takes the call itself.
+    joint = length(fields) == 1 ? nothing : _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
+    if !isnothing(joint)
+        _bound_layout!(ctx,name,joint,args,flat,named)
+        _source_recipe(ctx,true,joint,flat,args)
+    end
+    slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
+    foreach((slot,n) -> ctx.projections[dest => n] = slot,slots,fields)
+    if isnothing(joint)
+        _bound_layout!(ctx,name,only(slots),args,flat,named)
+        _source_recipe(ctx,true,only(slots),flat,args)
+    else
+        for (i,slot) in enumerate(slots)
+            _source_recipe(ctx,true,slot,_tuple_part(i),(joint,))
+            _layout_rule!(xs -> only(xs)[i],ctx,(slot,),(joint,))
+        end
+        _layout_rule!(_layout_tuple,ctx,(joint,),Tuple(slots))
+    end
     _hint_results!(ctx,name,actual,slots,fields)
     record = _pack!(ctx,NamedTuple{Tuple(fields)}(Tuple(slots)))
     _source_recipe(ctx,true,dest,PureKernel(_phase_identity; have=(:x,),want=:value),(record,))
@@ -2026,6 +2047,12 @@ Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(des
     elseif isnothing(target) && dest isa Tuple && nfields(dest) == length(fields)
         return Symbol[_source_names(ctx,dest)...]
     end
+    _refuse_places(name,fields)
+end
+# The left side of a call of `name` is none that its results `fields` can go to: it has more names or fewer, or it is
+# one that holds another value.
+function _refuse_places(name, fields)
+    described = "(; $(join(fields, ", ")))"
     throw(ArgumentError("$name returns the record $described; give it a name of its own, as in `r = $name(...)`, " *
         "or name its results, as in `$described = $name(...)`"))
 end

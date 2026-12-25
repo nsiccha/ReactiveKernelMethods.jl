@@ -2028,6 +2028,12 @@ end
         x = x .+ a .* b
     end
 end
+@kernel shapeless_places(x) = begin
+    a, b = parted(x)
+    go!() = begin
+        x = x .+ a .* b
+    end
+end
 # The results of `parted` by their names in the other places: taken apart by an equation, and in updates.
 @kernel shapeless_fields(x) = begin
     (; low, high) = parted(x)
@@ -2167,6 +2173,7 @@ end
     @test stopped(shapeless_record, :go!, (; x), (:x,), (; parted)) == named("r.low, r.high, r", "r = parted(x)")
     @test stopped(shapeless_fields, :go!, (; x), (:x,), (; parted)) == named("low, high", "parted(x)")
     by_name(update) = stopped(shapeless_results, update, (; x), (:x,), (; parted, opaque))
+    @test stopped(shapeless_places, :go!, (; x), (:x,), (; parted)) == named("a, b", "parted(x)")
     @test by_name(:record!) == named("r.low, r.high", "r = parted(x)", start_line("In an update", "r"))
     @test by_name(:fields!) == named("the value of `parted(x)` in `fields!`, low, high", "parted(x)", "In the text of " *
         "`fields!`, the results can have a name, which an earlier line starts from values whose shapes are known, as " *
@@ -2181,6 +2188,7 @@ end
     @testset "a way out for the results of a function that names them: `$state`, `$update`" for (state, update, more, expected) in (
             (shapeless_record, :go!, (; hints=(; parted=ends)), x .+ ends.low),
             (shapeless_fields, :go!, (; hints=(; parted=ends)), x .+ ends.low .* ends.high),
+            (shapeless_places, :go!, (; hints=(; parted=ends)), x .+ ends.low .* ends.high),
             (shapeless_results, :record!, (; hints=(; parted=ends)), x .+ ends.low),
             (shapeless_results, :fields!, (; hints=(; parted=ends)), x .+ ends.low .* ends.high),
             (shapeless_results, :called!, (; hints=(; parted=ends)), x .+ 2 .* ends.low),
@@ -2199,6 +2207,114 @@ end
     @test only(values(run!(hinted))) == [1.0, 2.0, 3.0]
     held = compile_state_transition(holds_sorted, :go!, (; x); outputs=(:x,), hints=(; ordered=x))
     @test only(values(run!(held))) == [4.0, 3.0, 5.0]
+end
+
+# Functions of `bindings` that name their results: `twice` names one, an array, `summed` one, a number, and `pair` two.
+@kernel doubled_values(x) = begin
+    value = 2 .* x
+end
+@kernel sum_of_values(x) = begin
+    value = sum(x)
+end
+@kernel moved_and_scaled(x, by) = begin
+    low = x .- by
+    high = x .* by
+    both = low .+ high
+end
+@kernel one_named_result(x, by) = begin
+    r = twice(x)
+    s = summed(x)
+    (; doubled) = twice(by .* x)
+    added = x .+ r.doubled
+    record!() = begin
+        x = x .+ r.doubled
+    end
+    number!() = begin
+        x = x .+ s.total
+    end
+    fields!() = begin
+        x = x .+ doubled
+    end
+    equation!() = begin
+        x = added
+    end
+end
+@kernel handed_twice(x, shape) = begin
+    r = shape(x)
+    out = x .+ r.doubled
+end
+@kernel one_result_in_an_update(x, total) = begin
+    record!() = begin
+        r = twice(x)
+        x = x .+ r.doubled
+    end
+    fields!() = begin
+        (; doubled) = twice(x)
+        x = x .+ doubled
+    end
+    number!() = begin
+        r = summed(x)
+        total = r.total
+    end
+    # No other line gives `seen` a shape.
+    seen!() = begin
+        r = twice(x)
+        seen = r.doubled
+    end
+    handed!() = begin
+        x = handed_twice(x, twice)
+    end
+end
+@kernel results_by_place(x, by) = begin
+    a, b = pair(x, by)
+    go!() = begin
+        x = a .- 3 .* b
+    end
+end
+@kernel results_by_place_in_an_update(x, by) = begin
+    go!() = begin
+        a, b = pair(x, by)
+        x = a .- 3 .* b
+    end
+end
+
+@testset "the results of a function that names them: one result, and two that a line takes by their place" begin
+    x, by, total = [1.0, 10.0, 4.0], 3.0, 0.0
+    bindings = (; twice=PureKernel(doubled_values; have=(:x,), want=(; doubled=:value)),
+        summed=PureKernel(sum_of_values; have=(:x,), want=(; total=:value)))
+    # The method on the interpreter and in compiled Julia.
+    values_of(method) = (only(values(run!(method))), only(values(transition!(prepare_julia(method)))))
+    @testset "one result: `$update` of `$state`" for (state, update, output, more, expected) in (
+            (one_named_result, :record!, :x, (;), 3 .* x),
+            (one_named_result, :number!, :x, (;), x .+ sum(x)),
+            (one_named_result, :fields!, :x, (;), x .+ 2 .* by .* x),
+            (one_named_result, :equation!, :x, (;), 3 .* x),
+            (one_result_in_an_update, :record!, :x, (;), 3 .* x),
+            (one_result_in_an_update, :fields!, :x, (;), 3 .* x),
+            (one_result_in_an_update, :number!, :total, (;), sum(x)),
+            (one_result_in_an_update, :seen!, :seen, (;), 2 .* x),
+            (one_result_in_an_update, :handed!, :x, (;), 3 .* x),
+            # An example of the result says what the build finds itself.
+            (one_named_result, :record!, :x, (; hints=(; twice=(; doubled=x))), 3 .* x),
+            (one_result_in_an_update, :seen!, :seen, (; hints=(; twice=(; doubled=x))), 2 .* x))
+        start = state === one_named_result ? (; x, by) : (; x, total)
+        method = compile_state_transition(state, update, start; outputs=(output,), bindings, more...)
+        @test all(==(expected), values_of(method))
+    end
+    # The first name takes the first result, in the order in which the function names them.
+    low, high = x .- by, x .* by
+    pair(want) = (; pair=PureKernel(moved_and_scaled; have=(:x, :by), want))
+    @testset "two results by their place: `$state`" for state in (results_by_place, results_by_place_in_an_update)
+        build(want) = compile_state_transition(state, :go!, (; x, by); outputs=(:x,), bindings=pair(want))
+        @test all(==(low .- 3 .* high), values_of(build((; low=:low, high=:high))))
+        @test all(==(high .- 3 .* low), values_of(build((; high=:high, low=:low))))
+        # A line with fewer names than results, or with more, is refused in the same words in both places.
+        refused(want) = try build(want); "nothing thrown" catch err; err isa ArgumentError ? err.msg : rethrow() end
+        words(record) = "pair returns the record $record; give it a name of its own, as in `r = pair(...)`, or name its " *
+            "results, as in `$record = pair(...)`"
+        @test refused((; low=:low, high=:high, both=:both)) == words("(; low, high, both)")
+        @test refused((; low=:low)) == words("(; low)")
+    end
 end
 
 @testset "a second name for a record of the header's is no record of the observer's own, and a copy of it is" begin

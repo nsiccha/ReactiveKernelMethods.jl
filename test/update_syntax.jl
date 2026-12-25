@@ -723,6 +723,28 @@ end
         y = r.value + r.slope * (1 - x)
     end
 end
+# An array that a function gives under one name, held by an equation of the state and taken in an update. A call with one
+# result gives it as it is, so nothing may read the first entry of a tuple there.
+@kernel twofold(x) = begin
+    value = 2 .* x
+end
+@kernel one_named_result(x) = begin
+    r = twice(x)
+    held!() = begin
+        x = x .+ r.doubled
+    end
+    taken!() = begin
+        s = twice(x)
+        x = x .+ s.doubled
+    end
+end
+# Two results that an equation takes by their place.
+@kernel results_by_place(x, rate, y) = begin
+    height, incline = curve(x, rate)
+    read!() = begin
+        y = height + 2 * incline
+    end
+end
 @kernel handed_on(x, rate, y) = begin
     t = doubled_tangent(x, rate, curve)
     from_kernel!() = begin
@@ -7867,6 +7889,18 @@ end))
             bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
         "mapped_numbers" => (owned(S.ledger, :total, (; v=[1.0, 2.0, 3.0], w=[1.0, -1.0]), (:result,)), (24.0,), 0),
     ]
+    # Each of these is built by itself, so that one which is refused costs its own test and not the list. They stand in
+    # the list for the tests below, that under JAX too.
+    twofold = PureKernel(S.twofold; have=(:x,), want=(; doubled=:value))
+    one_result(update) = compile_state_transition(S.one_named_result, update, (; x=[1.0, 10.0]);
+        bindings=(; twice=twofold), outputs=(:x,))
+    @testset "$name builds" for (name, build, expected) in (
+            ("one_result_in_equation", () -> one_result(:held!), ([3.0, 30.0],)),
+            ("one_result_in_update", () -> one_result(:taken!), ([3.0, 30.0],)),
+            ("results_in_equation_by_place", () -> traced(:read!; state=S.results_by_place), (4 * exp(0.75),)))
+        push!(cases, name => (build(), expected, 0))
+        @test first(last(cases)) == name
+    end
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
         native = prepare_julia(s)
