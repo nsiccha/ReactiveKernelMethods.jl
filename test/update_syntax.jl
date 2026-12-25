@@ -3428,6 +3428,15 @@ end
         out = mean_of(kept_a)
     end
 end
+# The dot above the line of a state that the line gives its `a`: the state's `a` is `stats`, and `kept_a` names nothing.
+@kernel holds_shrunk_dotted_given(stats, out) = begin
+    lent = shrinks_mean(kept.a)
+    kept = shrinks_mean(stats)
+    fewer!() = begin
+        shrink!(lent)
+        out = mean_of(stats)
+    end
+end
 # The same order for a phase point: `init` is no phase point yet where `init.logdensity` is read.
 @kernel point_read_above(q, p, stepsize, target) = begin
     level = init.logdensity
@@ -4628,6 +4637,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "state yet, so the dot would read a field of another value under the name `kept`, and not the state's. Write " *
         "`kept = ...` above the first line that reads a field of it, or name the state's value itself, as in `kept_a`" owned(
             S.holds_shrunk_dotted_above, :fewer!, (; kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
+    # The words give the name `kept_a` only where that names the state's value. Where the line gives the state its
+    # `a`, as `kept = shrinks_mean(stats)` does, `kept_a` would be a value that nothing has, so the words end with the
+    # order of the lines.
+    @test_throws r"Write `kept = \.\.\.` above the first line that reads a field of it$" owned(
+        S.holds_shrunk_dotted_given, :fewer!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     # Where the method is given a value under the name `kept`, Julia reads the field of that value above the line and
     # the state's below it. The words name the two things of one name. The first call gives such a value to a text
     # that has no input of the name, and in the second the name is an input of the text itself.
