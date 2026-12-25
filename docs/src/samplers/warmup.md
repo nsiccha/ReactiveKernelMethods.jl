@@ -123,7 +123,7 @@ In the default mode the keys are JAX keys, and transition `t` draws under `jax.r
 
 The builder leaves the step size at the prototype's. Write another one into the state with the module's writer of `step_size`.
 
-The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. So an evaluation of the batch takes longer than the default mode's, and the more so the larger the dimension. One chain alone takes about the default mode's time.
+The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. So with four chains on a CPU an evaluation of the batch took longer than the default mode's, and at dimension 100 far more so than at 20. One chain alone took about the default mode's time.
 
 In compiled Julia a round of either warm-up takes about the default mode's time.
 
