@@ -994,6 +994,17 @@ end
         left, _ = widened((; low=low, high=high), scale)
         scale = 2 * left
     end
+    # Two lines take a named result by place. The names of the first have no shape from any line. Those of the
+    # second have theirs from lines below, as in `widen_shaped_below!`.
+    widen_twice!() = begin
+        left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+        lower, upper = widened((; low=low, high=high), scale)
+        kept = widened((; low=low, high=high), scale)
+        lower = kept.low
+        upper = kept.high
+        scale = upper - lower
+    end
     given_gap!() = begin
         scale = given((; low=low, high=high), scale)
     end
@@ -5236,8 +5247,11 @@ end
         "their place. Keep the values under one name and read each by its name, as in `r = f(x)` and `r.low`. " *
         "`(; low, high) = f(x)` takes them by name too, and where the state has a field of one of these names, it " *
         "writes that field"
+    # Each by-place line of an update is asked: in `widen_twice!` the stop is of the first line, whose names have no
+    # shape, though the names of the last one have theirs. By the source of `b749824` only the last such line was
+    # held to it, and this text met the refusal of a name without a shape, which names no way out.
     @testset "$name" for (name, lacking) in ((:widen_by_place!, "left, right"), (:widen_one_started!, "right"),
-            (:widen_dropped!, "left, _"))
+            (:widen_dropped!, "left, _"), (:widen_twice!, "left, right"))
         @test_throws "cannot infer sampler layout for $lacking: the right side of `" build(name, (:scale,))
         @test_throws way_out build(name, (:scale,))
     end
