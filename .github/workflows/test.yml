@@ -11,7 +11,9 @@
 # depends on no other job: Julia 1.10, the Python packages and the C++ compiler
 # the tests call, and the dependencies at the commits the [sources] tables name
 # (test/environment.jl). The built environment is cached under one key that all
-# groups share; a job that finds no cache builds everything itself.
+# groups share; a job that finds no cache builds everything itself. The packages
+# are compiled for one processor level (JULIA_CPU_TARGET below), so a job loads
+# the cached images whatever processor model it runs on.
 #
 # What a job's log says, one line per file and one at the end:
 #   === FILE END <file> pass=… fail=… error=… broken=… skipped=… secs=…
@@ -102,6 +104,18 @@ jobs:
       JULIA_CONDAPKG_BACKEND: 'Null'
       # Pkg clones the pinned repositories with the git program.
       JULIA_PKG_USE_CLI_GIT: 'true'
+      # The processor level Julia compiles the packages for. GitHub hands out
+      # several processor models, and Julia loads a compiled image only on a
+      # processor that has everything the image was compiled for. Without this
+      # line a job compiles for its own model, and a job on another model that
+      # restores those images compiles all of them again: 12 to 22 minutes
+      # where the same model needs 3. `haswell` is the highest level in Julia's
+      # own system image, and the seven models seen so far all have it; a runner
+      # without it would compile again, as before. The variable sets what is
+      # written to disk only: code compiled while the tests run still uses the
+      # runner's own processor. For x86 only: a job on another architecture
+      # needs its own value.
+      JULIA_CPU_TARGET: 'haswell,-rdrnd'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -119,17 +133,22 @@ jobs:
 
       # The system's release, for the cache key: `runner.os` is `Linux` on every
       # Ubuntu image, and the Python packages and Julia's compiled images depend
-      # on the system's libraries.
+      # on the system's libraries. And the processor level of the images, in a
+      # form the key takes: a key holds no comma.
       - name: Name the system
         id: system
         run: |
           . /etc/os-release
           echo "=== SYSTEM $ID-$VERSION_ID; $(ldd --version | head -n 1)"
           echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+          echo "target=${JULIA_CPU_TARGET//,/}" >> "$GITHUB_OUTPUT"
 
       # One entry for all groups: Julia's packages and their compiled images,
       # the built environment and the Python packages. The key names what
       # decides their content, so an entry is written once and then only read.
+      # That includes the processor level: Julia keeps the images of each level
+      # under names of their own, so an entry restored for another level would
+      # be carried along and never loaded.
       - name: Restore the built environment
         id: cache
         uses: actions/cache/restore@v6
@@ -142,10 +161,10 @@ jobs:
             ~/.julia/registries
             ~/.julia/scratchspaces
             ~/.cache/rkm-test
-          key: environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-python${{ steps.python.outputs.python-version }}
+          key: environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ steps.system.outputs.target }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-python${{ steps.python.outputs.python-version }}
           restore-keys: |
-            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-
-            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-
+            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ steps.system.outputs.target }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'test/environment.jl', 'test/requirements-jax.txt') }}-
+            environment-${{ steps.system.outputs.release }}-julia${{ steps.julia.outputs.julia-version }}-${{ steps.system.outputs.target }}-
 
       # test/portable_c_host.jl compiles with clang++-21 and clang-21 when they
       # are on PATH, as on the machines the tests are developed on. An image
