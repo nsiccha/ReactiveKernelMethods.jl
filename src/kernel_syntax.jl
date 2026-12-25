@@ -18,6 +18,7 @@ struct _SyntaxScope
     used::Set{Symbol}             # names the author wrote
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
+    made::Vector{Symbol}          # those among them that hold what an argument of a call made itself (`_method_call!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
 end
@@ -357,18 +358,26 @@ function _record_literal(s, out, x)
 end
 _is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) && _is_dotted_name(last(x.args))
 
-# A method takes names: evaluate every other argument first.
+# A method takes names: evaluate every other argument first. An argument that the author gave by a name is a value
+# that someone holds under that name. Every other argument is a value that the call itself made, and the build is
+# told the name that this pass gives it (`s.made`, `_kernel_made!`): nobody else holds it.
 function _method_call!(s, out, x)
     function argument(a, stem)
+        named = _is_dotted_name(a)
         a = _lift!(s, out, a)
-        _is_dotted_name(a) && return a
+        if _is_dotted_name(a)
+            named || a isa Symbol && push!(s.made, a)
+            return a
+        end
         Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args) && return a
         if _is_record(a) || _is_copy(a)
             name = _fresh!(s, stem)
             _lower_assignment!(s, out, Expr(:(=), name, a))
-            return name
+        else
+            name = _save!(s, out, a, stem)
         end
-        _save!(s, out, a, stem)
+        push!(s.made, name)
+        name
     end
     positional, keywords = Any[], Any[]
     for a in x.args[_in_order(x.args, 2:length(x.args))]
@@ -1076,13 +1085,14 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, the
-private names it added, and those of them that `_hold!` made. `reserved` holds
+private names it added, those of them that `_hold!` made, and those that hold
+what an argument of a call made itself (`_method_call!`). `reserved` holds
 names the pass must not add again: those of the same update's other parts,
 such as the defaults of its arguments.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
     body = _mark_draws(s, body)
@@ -1113,5 +1123,5 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(s.made)
 end

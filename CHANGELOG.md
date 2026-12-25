@@ -20,8 +20,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1102 texts under `@kernel` in this repository, with
-1247 methods of states and 205 free updates. Outside the tests these are
+Julia's parser finds 1104 texts under `@kernel` in this repository, with
+1253 methods of states and 206 free updates. Outside the tests these are
 274 texts with 165 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes, and none under
@@ -321,6 +321,64 @@ it. This version gives the line one meaning in both forms.
   section's tests are the only ones with a named tuple on the right. By
   reading, no text that the tests build gives a name which holds a named
   tuple one with other fields.
+
+### An assignment to the name of an argument is refused where the build does not know the fields of the caller's value
+
+An update of a state that gives the name of its argument a named tuple
+writes the caller's value, as `reset!(stats)` does with the line
+`r = (; mu=0.0, n=r.n)` in `reset!(r)`. For that the build has to know the
+fields of the caller's value. It knows them of an input from its example,
+and of any other value from `hints`. It knows none of a named tuple that an
+equation of the state gets from a function, as in `stats = moments_of(x)`.
+By reading its source, 0.1.96 built the line there too, with another
+meaning: the name of the argument stood for a named tuple of the update's
+own from the assignment on, and `stats` stayed as it was, without a word.
+With `hints=(; stats=(; mu=0.0, n=0.0))` the same text wrote `stats`. So one
+text had two results, by whether `hints` named the caller's quantity.
+
+- **Breaking: the assignment is refused when the method is built, where
+  the update reads the name after it.** The words name the caller's
+  quantity: "`r = ...` in `reset!` gives a named tuple with the fields
+  (:mu, :n) to `r`, an argument that was told `stats`. The build does not
+  know that the value there is a named tuple with these fields, so `r`
+  would stand for a named tuple of the update's own, and the caller's
+  value would stay as it is. Say which fields `stats` has with `hints`, as
+  in `hints=(; stats=(; field=0.0))`, or give the new value a name of its
+  own".
+  - With `hints` for the caller's quantity the text is built and writes
+    the caller's value, as before.
+  - What to change: give `hints` for the quantity that the words name, or
+    give the new value a name of its own, as in `mine = (; mu=0.0, n=r.n)`.
+- **Breaking: the same line in a free update is refused too.** A free
+  update has every name that it assigns to itself, so there the caller's
+  value stays as it is in any case, and the first section refuses the line
+  for a named tuple whose fields the build knows. Where it knows none, the
+  words are those above up to "these fields", and go on: "A free update
+  has every name that it assigns to itself, so the caller's value would
+  stay as it is. Say which fields `stats` has with `hints`, as in
+  `hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the
+  fields that change, as in `r.field = value`; or give the new value a
+  name of its own".
+- What stays as it was.
+  - A value that the call itself made, as in `reset!(moved_mean(stats))`,
+    is held by nobody else. The update is built and gives its name any
+    named tuple. The build is now told which arguments a call made itself,
+    so it knows such a value for what it is, and not by having no fields
+    for it.
+  - A line after which nothing in the update reads the name keeps the
+    refusal that it had: "assigns `r`, the name of one of its arguments",
+    "and nothing else in it reads `r` after that".
+  - A method of a state without `!` changes nothing that it is given, and
+    is not asked.
+  - A caller's value that the build knows to be no named tuple, as a
+    number with an example, is handed over in a copy as before.
+- Julia's parser finds 14 assignments to the name of an argument in the
+  methods of states and the free updates outside the tests. All are in
+  three free updates of `src/mclmc.jl`, and all assign numbers, so no text
+  outside the tests is refused. In the tests it finds 51, of which 24 give
+  the name a named tuple that is written in the line. By reading, none of
+  the 51 is told a caller's value whose fields the build does not know,
+  beside the three updates of this section's tests.
 
 ## 0.1.96
 

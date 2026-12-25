@@ -405,6 +405,34 @@ function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x))
 end
+# `name = ...` gives the record `value` to the name of an argument, in an update that was told a quantity of the
+# caller's for it of which the build knows nothing: no type, no example. The name would come to stand for a named tuple
+# of the update's own from here on (`_kernel_store!`), and the caller's value would stay as it is. If that value is a
+# named tuple with these fields, the same line writes the caller's once `hints` says the fields (`_kernel_taking`), so
+# one text would give two results. It is refused in the words that a held state has for an input that it was given
+# (`_other_record_said`), with the caller's quantity, for which `hints` says the fields.
+# A free update has the name to itself in any case (`_check_free_argument`), and its words say so.
+# Not asked: what the call itself made, which nobody else holds (`_kernel_made!`); a method without `!`, which changes
+# nothing that it is given; and a line that nothing reads the name after, which is refused before the body is built
+# in words that are true here (`_kernel_unread`).
+Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecialize(value))
+    value isa NamedTuple || return
+    ctx = s.source
+    caller = get(ctx.build.frame.callers, name, nothing)
+    isnothing(caller) && return
+    isnothing(_whole_type(ctx, caller)) && _unknown_value(ctx, caller) || return
+    update = _kernel_update(s)
+    said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
+    begins = "$said gives a named tuple with the fields $(fieldnames(typeof(value))) to `$name`, $whose. The build does " *
+        "not know that the value there is a named tuple with these fields"
+    _own_name(s, name) && throw(ArgumentError("$begins. A free update has every name that it assigns to itself, so the " *
+        "caller's value would stay as it is. $(_hints_said(caller)), and write `copy!($name, ...)` or assign the fields " *
+        "that change, as in `$name.field = value`; or give the new value a name of its own"))
+    throw(ArgumentError("$begins, so `$name` would stand for a named tuple of the update's own, and the caller's value " *
+        "would stay as it is. $(_hints_said(caller)), or give the new value a name of its own"))
+end
+
 # Whether the record `held` fixes a field, when the method is built, that the named tuple `given` has as another value.
 # Only a record has such a field: a quantity that holds a named tuple as one value has none, so the two forms in which
 # the build holds a value do not come apart here. A field that `given` alone fixes is not asked.
@@ -530,6 +558,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # The state's equations read an input as it was declared.
                 dest in s.source.entries && throw(ArgumentError(
                     "cannot assign a record to the input $dest here; assign its fields, or a named tuple `(; ...)`"))
+                # Nor does the name of an argument stand for one of the update's own where the caller's may be a named
+                # tuple that the build knows no fields of.
+                _check_told_unknown(s, target.name, value)
                 dest = _clone_record!(s, dest, value)
                 bound = haskey(s.arguments, target.name) ? s.arguments : s.records
                 bound[target.name] = dest
