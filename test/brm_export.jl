@@ -514,8 +514,12 @@ end
                     # asked for was refused. With no update and no rejection: no selection asked
                     # for a move. With two updates or more: it left 0 and came back. One control at
                     # 0 and the other away from it: a move sets both controls at once, so the last
-                    # move the chain took was to a selection that picked 0 for that cell. A chain
-                    # without controls fails here too, with its number.
+                    # move the chain took was to a selection that gave that cell 0. A selection
+                    # does that in two ways. The cell had no finite loss and kept the 0 it stood
+                    # at: a cell whose losses are never finite never moves while the other does,
+                    # and that is the fault this assertion is for. Or the candidate 0 had the
+                    # cell's least finite loss, which is the pick that the count above is of. A
+                    # chain without controls fails here too, with its number.
                     @test (chain, control, !isempty(control) && all(!iszero, control)) == (chain, control, true)
                 end
                 hold_draws("warmuphmc, adaptive centring", fit,
