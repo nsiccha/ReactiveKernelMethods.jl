@@ -70,8 +70,9 @@ const PYTHON_NUMERICS = Dict(
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
             "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
             "jnp.zeros", "jnp.zeros_like"]),
-    "rkm_stream.py" => (computes="a stream's key as a 64-bit integer, and the key that ReactiveKernels' " *
-            "`random_fold` gives for it, for a dense chain's second key",
+    "rkm_stream.py" => (computes="a stream's key as a 64-bit integer, the key that ReactiveKernels' " *
+            "`random_fold` gives for it, for a dense chain's second key, and the key's two words as a typed JAX " *
+            "key, for the keys that a round of a `Float32` module computes",
         # ReactiveKernels gives Python no function for the fold. `test/warmup_draws.jl` holds the two together.
         names=["jax.extend.random.threefry_2x32", # the block that the fold is, JAX's own
             "jax.lax.bitcast_convert_type",    # a signed key as unsigned bits, and the block's bits as a key

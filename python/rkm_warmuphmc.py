@@ -8,9 +8,14 @@ import numbers
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
-# A chain's key where its method draws from a stream. Callers find both names here too.
-from rkm_stream import stream_fold, stream_key
+# A chain's key where its method draws from a stream. Callers find `stream_fold` and `stream_key` here too.
+from rkm_stream import _typed_key, stream_fold, stream_key
+
+# The keys of a stream that a caller gives for a chain. Every other key of a
+# stream in a chain's state is one that a round computes.
+_CHAIN_KEYS = ("chain_key", "sampling_key")
 
 # Domain separator of the halo's uniforms from the NUTS streams of a transition key.
 _HALO_STREAM = 1000003
@@ -186,6 +191,12 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     key, or an integer for a spec whose keys are ``stream_key``. A key of the
     other kind is refused.
 
+    A chain that draws from a stream needs JAX's 64-bit mode. For a
+    ``float32`` export its state has the chain's own key as the integer and
+    the keys that a round computes as JAX's typed keys, of the same bits: a
+    ``float32`` module computes them in that form, and both branches of a
+    round have to give the same type.
+
     A dense chain (``fixed_dense_method``) has two keys, ``key`` for its
     warm-up and ``sampling_key`` for its draws, as Julia's
     ``fixed_dense_state`` takes them. Transition ``t`` of either part draws
@@ -234,6 +245,7 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
                          "dense chain (`fixed_dense_method`), and this method's chain evaluates the target at "
                          "its start: leave `logdensity` and `gradient` out")
     values = {}
+    single = np.dtype(dtype) == np.dtype("float32")
     for entry in spec:
         name, kind = entry["name"], entry["kind"]
         root = sampling_key if name == "sampling_key" else key
@@ -241,7 +253,7 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
             values[name] = root
             continue
         if kind == "stream_key":
-            values[name] = stream_key(root)
+            values[name] = stream_key(root) if name in _CHAIN_KEYS or not single else _typed_key(root)
             continue
         dt = {"bool": bool, "int": int, "float": dtype}[kind]
         if "shape" not in entry:

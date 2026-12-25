@@ -14,9 +14,13 @@ def stream_key(seed):
 
     A stream draws from an integer key with ReactiveKernels' counter-based
     draws. An integer is taken by its low 64 bits, as Julia takes it
-    (``key % Int64``): ``2**64 - 1`` is the key -1. A module without JAX's
-    64-bit mode holds such a key as one of JAX's typed keys, which this does
-    not build yet.
+    (``key % Int64``): ``2**64 - 1`` is the key -1. Needs JAX's 64-bit mode.
+
+    A ``float32`` module reads a chain's key as this integer too. The keys
+    that such a module computes from it are JAX's typed keys, and
+    ``rkm_warmuphmc.warmuphmc_state`` gives a state's computed keys in that
+    form. Without JAX's 64-bit mode a module would hold the chain's own key as
+    a typed key as well, and nothing here builds that one.
     """
     if not jax.config.jax_enable_x64:
         raise ValueError("a chain that draws from a stream needs JAX's 64-bit mode: "
@@ -24,6 +28,18 @@ def stream_key(seed):
     if isinstance(seed, numbers.Integral):
         seed = (int(seed) + 2**63) % 2**64 - 2**63
     return jnp.asarray(seed, dtype=jnp.int64)
+
+
+def _typed_key(seed):
+    """A stream's key as one of JAX's typed keys: its two 32-bit words, the high word first.
+
+    A ``float32`` module holds a key that it computes in this form:
+    ReactiveKernels' ``random_fold`` returns one there. The bits are those of
+    ``stream_key(seed)``. Needs JAX's 64-bit mode.
+    """
+    bits = jax.lax.bitcast_convert_type(stream_key(seed), jnp.uint64)
+    words = jnp.stack([(bits >> 32).astype(jnp.uint32), (bits & 0xFFFFFFFF).astype(jnp.uint32)], axis=-1)
+    return jax.random.wrap_key_data(words, impl="threefry2x32")
 
 
 def stream_fold(key, data):
