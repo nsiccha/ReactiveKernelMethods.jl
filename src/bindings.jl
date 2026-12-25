@@ -84,12 +84,15 @@ tuple, and for the factors of a `Cholesky`. An array inside another struct or
 inside an array is kept as the binding returned it, so such a result must be
 new at every call.
 The copy is of what the binding returns to the method. A value that a caller
-gives is held as it is given: `MethodState(graph; x=value)`, `assign!` and an
-input of a transition made by `compile_state_transition` take an array as it
-is, and no copy of it. So an array that such a binding returned to the caller
-is given to them as a copy. The built-in steps make that copy of a known
-`gradient` themselves: `run!` of a step that was built with `cached`, and
-`reactive_nuts_state`.
+gives is held as it is given: `MethodState(graph; x=value)`, `assign!`,
+`run_resolved(program, inputs...)` and an input of a transition made by
+`compile_state_transition` take an array as it is, and no copy of it. The
+prototypes of a NUTS method, as `reactive_nuts_prototypes`,
+`nuts_segment_prototypes` and `nuts_step_size_search_prototypes` make them,
+hand a known `gradient` on in the same way. So an array that such a binding
+returned to the caller is given to them as a copy. The built-in steps make
+that copy of a known `gradient` themselves: `run!` of a step that was built
+with `cached`, and `reactive_nuts_state`.
 Omit `jax` when the Python consumer supplies that callback with
 `module.bind(name=callable)`. Its implementation is required when reached.
 """

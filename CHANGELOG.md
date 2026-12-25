@@ -3094,10 +3094,15 @@ it.
   `run!` the copy goes by the name of the input, so a transition of one's
   own that has an input `gradient` gets it too. Every other value that a
   caller gives is held as it is given, as before:
-  `MethodState(graph; x=value)`, `assign!` and the other inputs of a
-  transition take an array as it is. The docstring of `BlackBoxKernel`
-  says that now, and that an array which a bound function returned to the
-  caller is given to them as a copy.
+  `MethodState(graph; x=value)`, `assign!`,
+  `run_resolved(program, inputs...)` and the other inputs of a transition
+  take an array as it is, and the prototypes of a NUTS method
+  (`reactive_nuts_prototypes`, `nuts_segment_prototypes`,
+  `nuts_step_size_search_prototypes`) hand a known gradient on as it was
+  given. So a caller who interprets a NUTS segment with `run_resolved` and
+  knows the gradient of the start gives a copy of it. The docstring of
+  `BlackBoxKernel` says that now, and that an array which a bound function
+  returned to the caller is given to them as a copy.
 - **Changed text of a refusal: the statement of an ordinary function in an
   update.** A statement such as `sort!(s.x)` is refused, since `sort!` is
   no update of a state. The refusal ended "assign the value it returns",
