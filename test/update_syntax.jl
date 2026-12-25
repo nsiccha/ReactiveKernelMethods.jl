@@ -5268,10 +5268,19 @@ end
         r = 2 * r
         out = r
     end
+    # The default of `r` names an argument that the call leaves out as well.
+    reset_second!(; q=made, r=q) = begin
+        r = (; mu=0.0, n=1.0)
+        out = r.mu + q.mu
+    end
     go!() = begin
         made = moments_of(x)
         reset!()
         out += made.mu
+    end
+    second!() = begin
+        made = moments_of(x)
+        reset_second!()
     end
     twice!() = begin
         size_made = total_moment(x)
@@ -5711,6 +5720,11 @@ end
     a = (; mu=0.0, n=1.0)
     t.out = a.mu
 end
+# The default of `a` names an argument that the call leaves out as well.
+@kernel renames_free_second!(t; q=t.made, a=q) = begin
+    a = (; mu=0.0, n=1.0)
+    t.out = a.mu + q.mu
+end
 @kernel refills_free!(t, a) = begin
     copy!(t.stats, a)
     copy!(a, (; mu=0.0, n=1.0))
@@ -5736,6 +5750,10 @@ end
         made = moments_of(x)
         renames_free_left_out!(__self__)
         out += made.mu
+    end
+    second_alone!() = begin
+        made = moments_of(x)
+        renames_free_second!(__self__)
     end
     refilled!() = begin
         made = moments_of(x)
@@ -8357,6 +8375,16 @@ end))
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
     end
+    # The same where the default names another argument that the call leaves out. By reading its source, 0.1.96 gives the
+    # 2.0 of `q.mu` there without `hints`.
+    @testset "an update leaves out two arguments, and the default of one names the other" begin
+        second(; kw...) = compile_state_transition(S.resets_left_out, :second!, (; x=1.0, out=0.0); outputs=(:out,), kw...)
+        @test_throws "`r = ...` in `reset_second!` gives a named tuple with the fields (:mu, :n) to `r`, an argument that " *
+            "was told `made`. The build does not know that the value there is a named tuple with these fields" second()
+        s = second(; hints=(; made=(; mu=0.0, n=0.0)))
+        @test values(run!(s)) == (0.0,)
+        @test values(transition!(prepare_julia(s))) == (0.0,)
+    end
     # A line that writes one field of the argument shows that the value has fields. So leaving the argument out is giving
     # it what the default names, with `hints` and without: `made.mu` is 0.0 after the call. By reading its source, 0.1.96
     # wrote a copy without `hints`, and `out` was the 2.0 of `made.mu` as it was before.
@@ -8550,12 +8578,13 @@ end))
             "copy of `made`. The build did not know the fields of `made` where the update was called. $advised" freed(update)
         @test_throws "`a = ...` in `$line` gives another value to `a`, an argument " freed(update; known...)
     end
-    @testset "a free update that leaves out the argument, where no line finds the fields" begin
-        @test_throws "`a = ...` in `renames_free_left_out!` gives a named tuple with the fields (:mu, :n) to `a`, an " *
+    @testset "a free update that leaves out the argument, where no line finds the fields: $line" for (update, line) in
+            ((:left_out_alone!, "renames_free_left_out!"), (:second_alone!, "renames_free_second!"))
+        @test_throws "`a = ...` in `$line` gives a named tuple with the fields (:mu, :n) to `a`, an " *
             "argument that was told `made`. The build does not know that the value there is a named tuple with these " *
-            "fields. $advised" freed(:left_out_alone!)
-        @test_throws "`a = ...` in `renames_free_left_out!` gives another value to `a`, an argument whose default names " *
-            "a named tuple or a stream" freed(:left_out_alone!; known...)
+            "fields. $advised" freed(update)
+        @test_throws "`a = ...` in `$line` gives another value to `a`, an argument whose default names " *
+            "a named tuple or a stream" freed(update; known...)
     end
     # 0.0 + 0.0, and 2 * 3 + 3.
     @testset "built in a free update: $update" for (update, expected, hints) in ((:refilled!, 0.0, known.hints),

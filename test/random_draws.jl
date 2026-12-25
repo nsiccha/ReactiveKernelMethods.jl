@@ -762,6 +762,63 @@ end
         x += randn(r)
         x += randn(q)
     end
+    # The call leaves out both arguments, and the default of the second names the first, or a field of it.
+    kick_second!(; q=made, r=q) = begin
+        noted = r
+        x += randn(r)
+        drawn = q.counter
+    end
+    kick_field!(; p=pair, r=p.rng) = begin
+        noted = r
+        x += randn(r)
+        drawn = p.rng.counter
+    end
+    kick_whole!(; p=pair, r=p) = begin
+        noted = r.rng
+        x += randn(r.rng)
+        drawn = p.rng.counter
+    end
+    # The default of `u` tells the build what `made` is, and by it `pair.rng`, before that of `p` is built.
+    learn(a) = begin
+        mine = noted
+        mine = a
+        return mine.counter
+    end
+    kick_learned!(; u=learn(made), p=pair) = begin
+        x += u * randn(p.rng)
+    end
+    # A method without `!` has the name of an argument that it assigns to itself, and starts it with a copy.
+    noise(r) = begin
+        mine = noted
+        mine = r
+        z = randn(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_left_out(; r=made) = begin
+        mine = noted
+        mine = r
+        z = randn(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_second(; q=made, r=q) = begin
+        mine = noted
+        mine = r
+        z = randn(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_by_update(r) = begin
+        mine = noted
+        mine = r
+        z = noise_of(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_of(r) = begin
+        return randn(r)
+    end
     part!() = begin
         made = opaque_stream(n)
         pair = (; rng=made, n)
@@ -790,11 +847,55 @@ end
         kick_again!(copy(made))
         drawn = made.counter
     end
+    second!() = begin
+        made = opaque_stream(n)
+        kick_second!()
+    end
+    second_field!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_field!()
+        noted = made
+    end
+    second_whole!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_whole!()
+        noted = made
+    end
+    learned!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_learned!()
+        drawn = pair.rng.counter
+    end
+    own!() = begin
+        made = opaque_stream(n)
+        x += noise(made)
+        drawn = made.counter
+    end
+    own_left_out!() = begin
+        made = opaque_stream(n)
+        x += noise_left_out()
+        drawn = made.counter
+    end
+    own_second!() = begin
+        made = opaque_stream(n)
+        x += noise_second()
+        drawn = made.counter
+    end
+    own_by_update!() = begin
+        made = opaque_stream(n)
+        x += noise_by_update(made)
+        drawn = made.counter
+    end
 end
 part_alike(update; kw...) = compile_state_transition(draws_part_alike, update, (; noted=random_stream(3), x=.5, n=1, drawn=0);
     outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
 @testset "a draw from a copy of a field that a line of the update has found to be a stream: $update" for (update, name, field) in
-        ((:part!, "kick_part!", :pair_rng), (:deep!, "kick_deep!", :nest_pair_rng))
+        ((:part!, "kick_part!", :pair_rng), (:deep!, "kick_deep!", :nest_pair_rng), (:second!, "kick_second!", :made),
+        (:second_field!, "kick_field!", :pair_rng), (:second_whole!, "kick_whole!", :pair_rng),
+        (:learned!, "kick_learned!", :pair_rng))
     @test_throws "`randn` in `$name` draws from an argument that holds a copy of `$field`. The build did not know the fields " *
         "of `$field` where the update was called, so the caller's stream would stay where it is. Say which fields `$field` " *
         "has with `hints`" part_alike(update)
@@ -810,6 +911,14 @@ end
 @testset "a copy of a field from which nothing draws" for kw in ((;), (; hints=(; made=random_stream(0))))
     step = part_alike(:other!; kw...)
     @test values(run!(step)) == values(transition!(prepare_julia(step))) == (1.5, 1)
+end
+# With `hints` for `made` the build knows at the call that `r` holds a stream, and refuses `r = mine`. A draw from the copy
+# is refused in the same words, whichever of the two the build meets.
+@testset "a method without `!` draws from the name of an argument that it assigns: $update" for (update, name) in
+        ((:own!, "noise"), (:own_left_out!, "noise_left_out"), (:own_second!, "noise_second"),
+        (:own_by_update!, "noise_by_update")), kw in ((;), (; hints=(; made=random_stream(0))))
+    @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a stream. " *
+        "Give the new value a name of its own" part_alike(update; kw...)
 end
 @testset "a draw from an argument whose default names another argument" begin
     @test_throws "`randn` in `kick_again!` draws from an argument that holds a copy of" part_alike(:again!)
