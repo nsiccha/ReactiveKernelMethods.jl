@@ -3392,6 +3392,94 @@ end
         out = mean_of(stats)
     end
 end
+# The holder gives the value that a held state was given a named tuple with a dot, `m.a = ...`. `sets_held` has `stats`
+# as one value and `sets_held_record` as a record, since `nudged!` writes a field of it. In `sets_held_computed` an
+# equation makes `stats`, and the build knows no fields of it unless `hints` says them. `handed!` does the same in a
+# free update that is handed the state.
+@kernel clear_mean_of!(p) = begin
+    p.a = (; mu=0.0)
+end
+@kernel sets_held(stats, out) = begin
+    m = shrinks_mean(stats)
+    fewer!() = begin
+        m.a = (; mu=0.0)
+        out = mean_of(stats)
+    end
+    more!() = begin
+        m.a = (; mu=0.0, n=stats.n, extra=1.0)
+        out = mean_of(stats)
+    end
+    other!() = begin
+        m.a = (; mu=0.0, extra=1.0)
+        out = mean_of(stats)
+    end
+    same!() = begin
+        m.a = (; mu=stats.mu + 2.0, n=stats.n)
+        out = mean_of(stats)
+    end
+    handed!() = begin
+        clear_mean_of!(m)
+        out = mean_of(stats)
+    end
+end
+@kernel sets_held_record(stats, out) = begin
+    m = shrinks_mean(stats)
+    nudged!() = begin
+        stats.mu += 1.0
+    end
+    fewer!() = begin
+        m.a = (; mu=0.0)
+        out = stats.mu
+    end
+    more!() = begin
+        m.a = (; mu=0.0, n=stats.n, extra=1.0)
+        out = stats.mu
+    end
+    other!() = begin
+        m.a = (; mu=0.0, extra=1.0)
+        out = stats.mu
+    end
+    same!() = begin
+        m.a = (; mu=stats.mu + 2.0, n=stats.n)
+        out = stats.mu
+    end
+    handed!() = begin
+        clear_mean_of!(m)
+        out = stats.mu
+    end
+end
+@kernel sets_held_computed(x, out) = begin
+    stats = moments_of(x)
+    m = shrinks_mean(stats)
+    same!() = begin
+        m.a = (; mu=stats.mu + 2.0, n=stats.n)
+        out = mean_of(stats)
+    end
+    fewer!() = begin
+        m.a = (; mu=0.0)
+        out = mean_of(stats)
+    end
+end
+# A value that a held state has to itself, assigned by its name in the state's own update. The holder carries it as
+# `kept_a` and reads it with the dot.
+@kernel holds_own_shrunk(kept_a, out) = begin
+    kept = shrinks_mean()
+    fewer!() = begin
+        shrink!(kept)
+        out = mean_of(kept.a)
+    end
+    more!() = begin
+        grow!(kept)
+        out = mean_of(kept.a)
+    end
+end
+# A named tuple inside a named tuple: `box.inner` has `x` and `y`, and the new value gives it `x` alone.
+@kernel nests(box, out) = begin
+    fewer!() = begin
+        box = (; inner=(; x=0.0), n=box.n)
+        out = box.n
+    end
+end
 # The same state held twice. `kept` has `a` as a value of its own, which the method carries as `kept_a`, and `lent` is
 # given that value. The two have the same names in their records: `a` is the first's own and the second's given.
 @kernel holds_shrunk_twice(kept_a, out) = begin
@@ -4335,6 +4423,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     means(update; state=S.holds_mean) = owned(state, update, mean_inputs, (:out, :stats, :spare))
     computed_mean(update) = compile_state_transition(S.holds_computed, update, (; x=1.0, out=0.0); outputs=(:out, :stats),
         hints=(; stats=(; mu=0.0, n=0.0)))
+    computed_set(update; hints=(;)) = compile_state_transition(S.sets_held_computed, update, (; x=1.0, out=0.0);
+        outputs=(:out, :stats), hints)
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
     spd = [4.0 1.0; 1.0 3.0]
@@ -4505,6 +4595,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 (1.0, 2.0, (; mu=2.0, n=3))),
             ("carried_computed", () -> computed_mean(:by_field!), (3.0, (; mu=3.0, n=1.0))),
             ("carried_computed_whole", () -> computed_mean(:whole!), (4.0, (; mu=4.0, n=1.0))),
+            # A field that is written with a dot takes a named tuple with the fields that it has, in both forms in which
+            # the build holds the holder's value.
+            ("dotted_same_fields", () -> owned(S.sets_held, :same!, (; stats=(; mu=1.0, n=3), out=5.0), (:out, :stats)),
+                (3.0, (; mu=3.0, n=3))),
+            ("dotted_same_fields_record", () -> owned(S.sets_held_record, :same!, (; stats=(; mu=1.0, n=3), out=5.0),
+                (:out, :stats)), (3.0, (; mu=3.0, n=3))),
+            ("dotted_same_fields_computed", () -> computed_set(:same!; hints=(; stats=(; mu=0.0, n=0.0))),
+                (4.0, (; mu=4.0, n=1.0))),
             # A field that a copy leaves out, and that the method does not read as it was left. `b.total` is copied.
             ("left_out_not_read", () -> left_out(:returned!), (7.0,)),
             ("left_out_given_again", () -> left_out(:given_again!), (20.0,)),
@@ -4620,6 +4718,43 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`a = ...` in `$name` gives a named tuple with the fields $fields to `a`, an input that the state was " *
             "given as a named tuple with the fields (:mu, :n). The value that it was given would stay as it is" shrunk(state, update)
     end
+    # A named tuple that the line itself makes, given to a value that others read, has the fields of that value and
+    # no others, in one set of words however the build holds the value. Written by the fields that both have, a field
+    # that is not given would stay as it is and one more would be left out, without a word. First a field that is
+    # written with a dot, `m.a = ...`, in the holder and in a free update that is handed the state.
+    part(said, update, gives, rest; place=said, has="(:mu, :n)") = "`$said = ...` in `$update` gives a named tuple with " *
+        "the fields $gives to `$place`, which holds a named tuple with the fields $has. The value would be written in " *
+        "part: $rest. Give `$place` the fields that it has and no others, or assign the fields that change, as in " *
+        "`$place.field = value`"
+    stays, left = "`n` would stay as it is", "`extra` would be left out"
+    @testset "a field written with a dot takes no other fields: $update, the holder's as $held" for
+            (state, held) in ((S.sets_held, "one value"), (S.sets_held_record, "a record")),
+            (update, said, gives, rest) in ((:fewer!, "m.a", "(:mu,)", stays), (:more!, "m.a", "(:mu, :n, :extra)", left),
+                (:other!, "m.a", "(:mu, :extra)", "$stays, and $left"), (:handed!, "p.a", "(:mu,)", stays))
+        at = update === :handed! ? "clear_mean_of!" : update
+        @test_throws part(said, at, gives, rest) owned(state, update, (; stats=(; mu=1.0, n=3), out=5.0), (:out, :stats))
+    end
+    # Where the build knows no fields of the value, it cannot write them one by one, also where they are the same.
+    # With `hints` it knows them: the same fields are written (`dotted_same_fields_computed` above), and other fields
+    # are refused in the words above.
+    @test_throws "`m.a = ...` in `same!` gives a named tuple with the fields (:mu, :n) to `m.a`. The build does not know " *
+        "that the value there is a named tuple with these fields, so it cannot write them there. Say which fields " *
+        "`stats` has with `hints`, as in `hints=(; stats=(; field=0.0))`" computed_set(:same!)
+    @test_throws part("m.a", "fewer!", "(:mu,)", stays) computed_set(:fewer!; hints=(; stats=(; mu=0.0, n=0.0)))
+    # The same for a value of the state itself, assigned by its name in an update of the state: an input of the state
+    # that is built, and a value that a held state has to itself and that its holder reads as `kept.a`.
+    @testset "a value of the state takes no other fields by its name: $update" for (update, gives, rest) in
+            ((:shrink!, "(:mu,)", stays), (:grow!, "(:mu, :n, :extra)", left))
+        @test_throws part("a", update, gives, rest) owned(S.shrinks_mean, update, (; a=(; mu=1.0, n=3)), (:a,))
+    end
+    @testset "a value that a held state has to itself takes no other fields: $update" for (update, at, gives, rest) in
+            ((:fewer!, "shrink!", "(:mu,)", stays), (:more!, "grow!", "(:mu, :n, :extra)", left))
+        @test_throws part("a", at, gives, rest) owned(S.holds_own_shrunk, update, (; kept_a=(; mu=1.0, n=3), out=0.0),
+            (:out, :kept_a))
+    end
+    # And for a named tuple inside the one that is given: the words name the place.
+    @test_throws part("box", "fewer!", "(:x,)", "`y` would stay as it is"; place="box.inner", has="(:x, :y)") owned(
+        S.nests, :fewer!, (; box=(; inner=(; x=1.0, y=2.0), n=3.0), out=0.0), (:out, :box))
     # The same state held twice, the second given the value that the first has as its own. The two have the same
     # names in their records, and each is asked by its own: `a` is given in `lent`.
     @test_throws "`a = ...` in `shrink!` gives a named tuple with the fields (:mu,) to `a`, an input that the state was " *
