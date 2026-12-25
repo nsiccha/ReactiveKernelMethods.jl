@@ -3428,15 +3428,6 @@ end
         out = mean_of(kept_a)
     end
 end
-# The holder's own input has the name of the state that it holds. Above the state's line `kept.a` is the input's field.
-@kernel holds_shrunk_named_as_input(kept, out) = begin
-    lent = shrinks_mean(kept.a)
-    kept = shrinks_mean()
-    fewer!() = begin
-        shrink!(lent)
-        out = mean_of(kept_a)
-    end
-end
 # The same order for a phase point: `init` is no phase point yet where `init.logdensity` is read.
 @kernel point_read_above(q, p, stepsize, target) = begin
     level = init.logdensity
@@ -4644,7 +4635,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "line `kept = ...`, and the state that this line makes. Give one of the two another name"
     @test_throws two_things owned(S.holds_shrunk_dotted_above, :fewer!,
         (; kept=(; a=(; mu=2.0, n=5)), kept_a=(; mu=1.0, n=3), out=0.0), (:out, :kept_a))
-    @test_throws two_things owned(S.holds_shrunk_named_as_input, :fewer!, (; kept=(; a=(; mu=1.0, n=3)), out=0.0), (:out,))
+    # The text stands here and not among the states above: it is the one text of this file in which an equation
+    # assigns a name of the header, and a refusal where it is defined would be one of this test alone.
+    @test_throws two_things owned(Core.eval(S, :(@kernel holds_shrunk_named_as_input(kept, out) = begin
+        lent = shrinks_mean(kept.a)
+        kept = shrinks_mean()
+        fewer!() = begin
+            shrink!(lent)
+            out = mean_of(kept_a)
+        end
+    end)), :fewer!, (; kept=(; a=(; mu=1.0, n=3)), out=0.0), (:out,))
     # The dot in the very line that makes the state: nothing stands above the line, and the words do not say so.
     @test_throws "`kept.a` is read in the line `kept = ...` that makes `kept` a state held here. In that line `kept` is " *
         "no state yet, so the dot would read a field of another value under the name `kept`, and not the state's. Give " *
