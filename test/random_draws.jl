@@ -1341,15 +1341,17 @@ end
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
             # A key beyond 32 bits enters a 32-bit module as a typed JAX key,
-            # by the page. No test passed one before, so the form is not among
-            # the checks that must hold: it counts as broken where the module
-            # does not take the key or gives other numbers than compiled Julia.
+            # by the page. The script writes in words what the `hmc` module
+            # gave for such streams against compiled Julia, and where JAX
+            # refused the key, JAX's words with the statements of the module.
+            # The answer is printed whatever it is, and the module has to
+            # agree for every stream. The step that reads the key out of the
+            # stream draws nothing, and ReactiveKernels hands a typed key on
+            # in such a step from 0.2.345.
             file = joinpath(dir, "typed_keys_answer.txt")
             answer = isfile(file) ? read(file, String) : "no answer"
             println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)
-            agrees = startswith(answer, "agrees")
-            @test agrees || startswith(answer, "differs") || startswith(answer, "refused")
-            @test agrees broken=!agrees
+            @test startswith(answer, "agrees with compiled Julia for $(length(TRANSITION_STREAMS)) keys")
         end
     end
 end

@@ -12,11 +12,12 @@ is checked by itself: the uniform numbers have the bits of compiled Julia's,
 alone and in a batch, which is their definition.
 
 The stream of a transition has a key beyond 32 bits, which enters a module
-here as one of JAX's typed keys. That form is not among the checks that must
-hold: what the `hmc` module does with such a key is written to
-`typed_keys_answer.txt` for Julia's test to report. Where JAX refuses the key,
-the answer has JAX's words and the statements of the module's text at which
-they were raised.
+here as one of JAX's typed keys. What the `hmc` module does with such a key
+is written in words to `typed_keys_answer.txt`. Julia's test prints the
+answer and asks that the module agrees with compiled Julia for every such
+stream. Where JAX refuses the key, the answer has JAX's words and the
+statements of the module's text at which they were raised. This script's own
+exit is the verdict on the other checks alone.
 """
 import importlib
 import os
@@ -59,7 +60,7 @@ def density(q, control):
 
 
 def stream(key):
-    # A small key enters as an integer; a key beyond 32 bits would be a typed JAX key.
+    # A small key enters as an integer; a key beyond 32 bits is a typed JAX key (`typed_key`).
     return dict(key=jnp.asarray(key, jnp.int32), counter=jnp.asarray(0, jnp.int32))
 
 
