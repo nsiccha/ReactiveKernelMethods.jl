@@ -54,6 +54,8 @@ In the text of a kernel or of a state:
 - **A name of a state that an equation makes or reads has one place.** A line
   that gives it a named tuple writes the fields of the value there, and is
   refused where that value has other fields or the build finds none for it.
+- **An entry of a bank goes into a name as any other named tuple does,** and
+  is refused where that one is.
 - **A copy between two named tuples of values takes the same fields,** and
   `to = from` between a state and a value with other fields is refused.
 - **A named tuple that an update writes with `(; ...)` takes no equation
@@ -92,7 +94,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last nine of the same list meets is counted in its section.
+What each of the last ten of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -577,7 +579,7 @@ What each of the last nine of the same list meets is counted in its section.
     the build. One test text of this package gets blocks there by
     interpolation, the free update `by_update!` in `test/random_draws.jl`;
     the macro gives the same code for it with this reading of a block and
-    without it, and for each of the 1365 texts in `src`, `ext` and `test`
+    without it, and for each of the 1367 texts in `src`, `ext` and `test`
     that hold no interpolation.
   - **Not looked for, as before:** a method under an `if`, in a `let`, in a
     loop or behind a macro. The next entry says what such a text meets.
@@ -1584,8 +1586,8 @@ one, as it was without a word, and says of three that a later version
 refuses them. This version refuses all four when the method is built, in
 the same words however the build holds the value.
 
-Julia's parser finds 1450 texts under `@kernel` in this repository, with
-2093 methods of states and 254 free updates. Outside the tests these are
+Julia's parser finds 1452 texts under `@kernel` in this repository, with
+2127 methods of states and 254 free updates. Outside the tests these are
 288 texts with 170 methods and 53 free updates, and none of them is
 refused. Counted is each definition under `@kernel` in a `.jl` file and in
 a Julia block of a `.md` file, also one that a test quotes or that names
@@ -2019,11 +2021,52 @@ it. This version gives the line one meaning in both forms.
   tuple in the method that has the line. **Not repaired:** another method that
   is built with it by `kernel_method` reads the value before, where the first
   one had such a name hold one value.
-- Julia's parser finds 737 states in this repository. Outside the tests no line
+- Julia's parser finds 739 states in this repository. Outside the tests no line
   gives a named tuple to a name that an equation of the state makes or reads:
   the names that a method with `!` assigns there hold numbers and arrays. The
   archived NUTS text in `docs/examples`, which no method is built from, has two
   lines that give such a name an entry of an array.
+
+### An entry of a bank goes into a name as any other named tuple does
+
+`rows = Vector{typeof(part)}(undef, n)` holds a named tuple in each entry,
+and `r = rows[i]` gives one to a name. It means what `r = (; ...)` with the
+same fields means. By reading its source, 0.1.96 did not ask that line what
+it asks every other one that gives a name a named tuple: a name that held one
+value stood for the entry alone from the line on.
+
+- **Fixed: `r = rows[1]` in `take!(r)` writes the caller's value,** as
+  `r = (; mu=0.0, n=r.n)` does there. The caller's `stats` stayed as it was,
+  without a word, also where `hints` says its fields.
+- **Fixed: in a loop the name takes the entry of each round.** With
+  `out += r.mu` and then `r = rows[i]` in `for i in 1:n`, every round read
+  the value of before the loop, without a word.
+- **An input of the state takes an entry with its fields,** as in
+  `stats = rows[1]`. It was refused where the build holds the input as one
+  value ("cannot assign an entry of rows to the input stats").
+- **The entry is taken by the names of its fields.** A name that holds a named
+  tuple took one with the same fields in the same order only, and was
+  refused in other words ("every entry of the bank rows must have the fields
+  it was declared with"). A name that the update owns takes an entry with any
+  fields now, outside the conditions and loops of the run.
+- **Breaking: the line is refused where `r = (; ...)` is.** The words are
+  those of the sections that say it, with `rows[...]` for the entry where they
+  show the right side.
+  - For the name of an argument: an entry with other fields than the caller's
+    value has, and any entry where the build does not know the fields of that
+    value. Say them with `hints`, or give the entry a name of its own.
+  - For a name that holds one value, under a condition or in a loop that the
+    run decides. With `kept = moments_of(x)` before the loop, write
+    `kept_made = moments_of(x)` and
+    `kept = (; mu=kept_made.mu, n=kept_made.n)` in its place. One form that
+    was right is refused with it: the name is read under the condition alone.
+    The one value can be an entry too, a number: `kept = ones[1]`, and then
+    `kept = (; mu=2 * u)` in an `if`.
+- No text of the package has the form. Outside the tests there are 14 lines
+  that read an entry of a bank into a name, and one of these entries is a
+  number. By reading, none of the names is an argument or an input, and each
+  line gives the name its first value or a named tuple with the fields that
+  it has there. They are built as before.
 
 ### An assignment to the name of an argument is refused where the build does not know the fields of the caller's value
 
@@ -2586,6 +2629,9 @@ owns the name, and the line is refused where it does not.
     build does not know at the line what comes after it. So this refusal
     is a stopgap: it goes when the build can carry the name as Julia does,
     with the value of before where the run does not take the line.
+  - The same for a tuple with a named tuple inside, as `made = p` in
+    `take!(p)`, which the method calls as `take!((left, right))`. Give the
+    new value a name of its own.
   - What runs of 0.1.96 gave for the other two:
     - Where the name is read after the condition, as here, it refuses the
       text too, in words that name no line of it: "source t_mu is read

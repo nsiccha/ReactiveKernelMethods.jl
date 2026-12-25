@@ -483,12 +483,17 @@ end
 # tuple.
 Base.@nospecializeinfer function _check_tuple_under_condition(s, name::Symbol, dest::Symbol, @nospecialize(value),
         left::String, right::String)
-    value isa NamedTuple || return
+    _holds_record(value) || return
     facts = s.source.build
     facts.depth > facts.frame.floor || return
     isempty(left) && (left = String(name))
     update = _kernel_update(s)
     line = "`$left = $(isempty(right) ? "..." : right)`" * (isnothing(update) ? "" : " in `$(update.name)`")
+    # A tuple with a named tuple inside, as a call can tell it: `take!((left, right))`.
+    value isa NamedTuple || throw(ArgumentError("$line gives `$name` a tuple with a named tuple inside under a condition " *
+        "or in a loop that the run decides, where `$name` holds one value. `$name` would stand for the tuple from that " *
+        "line on, whichever way the run goes: which of the two a name stands for is decided when the method is built. " *
+        "Give the new value a name of its own"))
     # The one value takes another name, and the name named tuples alone. That is built wherever the value is given: before
     # the condition, inside a loop, in an arm, and in an update that is built once for each of its calls. The name itself
     # cannot take the named tuple first: inside a loop that line would be refused here as well. The line reads every
@@ -1051,6 +1056,14 @@ Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTup
     "$said$within gives one value to `$name`, which holds a named tuple with the fields $fields. $unknown $advice"
 end
 
+# Whether `name`, which stands for `dest`, had a value before the line of the text that gives it one here: this update gave
+# it one, an argument among them (`_kernel_expanded`), or a value is declared under a name that is not the update's own
+# (`_check_tuple_under_condition`). A name of the update's own has its quantity before its first value.
+Base.@nospecializeinfer function _had_value(s, name::Symbol, @nospecialize(dest))
+    frame = s.source.build.frame
+    name in frame.set || dest isa Symbol && !haskey(frame.own, name) && _declared(s.source, dest)
+end
+
 # Assign records and ordinary values together, from the values held before. `said` is the left side as the text has
 # it where the line itself makes the named tuple (`_kernel_literal!`), and empty for every other store. `left` and
 # `right` are the two sides of a line between names as the text has them, for the words of a refusal.
@@ -1076,13 +1089,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             records = true
             continue
         end
-        # Whether the name had a value before this line of the text: this update gave it one, an argument among them
-        # (`_kernel_expanded`), or a value is declared under a name that is not the update's own
-        # (`_check_tuple_under_condition`). A name of the update's own has its quantity before its first value.
-        frame = s.source.build.frame
-        had = target isa _Name && (target.name in frame.set ||
-            (dest isa Symbol && !haskey(frame.own, target.name) && _declared(s.source, dest)))
-        target isa _Name && push!(frame.set, target.name)
+        had = target isa _Name && _had_value(s, target.name, dest)
+        target isa _Name && push!(s.source.build.frame.set, target.name)
         # A name that held `nothing` takes a quantity of its own.
         dest isa _Built && target isa _Name && !_holds_record(value) && (dest = _kernel_target(s, target.name))
         # `rec = p`, where the quantity `p` holds a named tuple as one value.

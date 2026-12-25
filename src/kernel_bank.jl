@@ -460,17 +460,26 @@ Base.@nospecializeinfer function _kernel_bank_declare!(s, name::Symbol, @nospeci
     Sequence()
 end
 
+# Whether `value` has the fields of an entry whose arrays are `bank`, in the order of the declaration, with the same value
+# where one is fixed when the method is built.
+Base.@nospecializeinfer function _entry_fits(@nospecialize(bank), @nospecialize(value))
+    bank isa Symbol && value isa Symbol && return true
+    bank isa _Built && return bank === value
+    (bank isa Union{Symbol,_KernelWhole} || value isa Union{Symbol,_Built,_KernelWhole}) && return false
+    nfields(bank) == nfields(value) && (bank isa NamedTuple) == (value isa NamedTuple) || return false
+    bank isa NamedTuple && fieldnames(typeof(bank)) != fieldnames(typeof(value)) && return false
+    for i in 1:nfields(bank)
+        _entry_fits(getfield(bank, i), getfield(value, i)) || return false
+    end
+    true
+end
 Base.@nospecializeinfer function _kernel_bank_transfers!(@nospecialize(f), out, name, @nospecialize(bank), @nospecialize(value))
-    if bank isa Symbol && value isa Symbol
+    _entry_fits(bank, value) || throw(ArgumentError("every entry of the bank $name must have the fields it was declared with"))
+    if bank isa Symbol
         step = f(bank, value)
         isnothing(step) || push!(out, step)
-    elseif bank isa _Built && bank === value
-        # The value fixed when the method is built that every entry has.
-    elseif bank isa Union{Symbol,_Built,_KernelWhole} || value isa Union{Symbol,_Built,_KernelWhole} || nfields(bank) != nfields(value) ||
-            (bank isa NamedTuple) != (value isa NamedTuple) ||
-            (bank isa NamedTuple && fieldnames(typeof(bank)) != fieldnames(typeof(value)))
-        throw(ArgumentError("every entry of the bank $name must have the fields it was declared with"))
-    else
+    elseif !(bank isa _Built)
+        # A value fixed when the method is built is the same in every entry.
         for i in 1:nfields(bank)
             _kernel_bank_transfers!(f, out, name, getfield(bank, i), getfield(value, i))
         end
@@ -485,20 +494,38 @@ function _kernel_bank_of(s, name::Symbol)
     bank
 end
 
-# `target = name[level]`, or `name[level + 1]` with `origin = 0`. A name that holds one value comes to stand for a record of
-# the entry's fields. Where the value has one place (`_one_place`), the entry is read into a record of its own, and the name
-# takes that as it takes any other named tuple.
+# `target = name[level]`, or `name[level + 1]` with `origin = 0`. The entry is read where the name keeps it: into the record
+# that the name stands for, where that has these fields, and into a new one, where the line gives the name its first value.
+# Any other name takes the entry as it takes any other named tuple (`_kernel_store!`), from a record of its own: a name that
+# holds one value, or a named tuple with other fields, and one whose value somebody else holds or reads.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
-    ctx = s.source
     bank = _kernel_bank_of(s, name)
-    dest, placed = _kernel_ref(s, target), false
-    if dest isa Symbol && _holds_record(bank.like)
+    dest = _kernel_ref(s, target)
+    if _holds_record(bank.like) && !_entry_fits(bank.slots, dest)
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
-        dest in ctx.entries && throw(ArgumentError("cannot assign an entry of $name to the input $dest"))
-        placed = _one_place(s, _Name(target), dest)
-        dest = _clone_record!(s, placed ? Symbol("#", target, "_", length(ctx.index) + 1) : dest, bank.like)
-        placed || _bind_name!(s, target, dest)
+        if !_first_value(s, target, dest)
+            entry = _clone_record!(s, Symbol("#", target, "_", length(s.source.index) + 1), bank.like)
+            return Sequence(_kernel_bank_read(s, target, name, bank, entry, level, origin),
+                _kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]"))
+        end
+        dest = _clone_record!(s, dest, bank.like)
+        _bind_name!(s, target, dest)
     end
+    dest isa Symbol && _own_assigned!(s, target, dest)
+    push!(s.source.build.frame.set, target)
+    _kernel_bank_read(s, target, name, bank, dest, level, origin)
+end
+# Whether a line gives `target`, which stands for `dest`, the first value that it has, and nobody else holds or reads one
+# there: an argument that the call gave, an input, or a value with one place (`_one_place`).
+Base.@nospecializeinfer function _first_value(s, target::Symbol, @nospecialize(dest))
+    dest isa Symbol && !_had_value(s, target, dest) || return false
+    frame = s.source.build.frame
+    !(target in frame.told || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
+end
+# The steps that read the entry into `dest`, for the line that gives it to `target`.
+Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symbol, bank::_KernelBank, @nospecialize(dest),
+        level::Symbol, origin::Int)
+    ctx = s.source
     # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
     asked = length(ctx.build.returned)
     _kernel_copy_asked(s, dest, bank.slots)
@@ -508,8 +535,7 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
             "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
     end
-    loaded = _kernel_returned(ctx, asked, Sequence(steps...))
-    placed ? Sequence(loaded, _kernel_store!(s, (_Name(target),), (dest,), "", String(target), "$name[...]")) : loaded
+    _kernel_returned(ctx, asked, Sequence(steps...))
 end
 
 # `name[level] = value`.
