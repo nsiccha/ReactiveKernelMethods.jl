@@ -1320,6 +1320,9 @@ each with what to write. No default of a keyword changes.
   In the judgment between the round of the restart and the round of the search
   the chain shows the two of before. A chain that is left out there does not
   search and stays at `phase` 2.
+- **The point at a chain's start comes once at these limits too.** The warm-up
+  calls `observe_chain_start!` after the chain's first search, and not after
+  the search that follows a restart: there `restarts` is above zero.
 - Differences from WarmupHMC: its restart searches before the window's end is
   reported, and here the search waits for the next round. WarmupHMC also
   divides the step size of such a search by two for each halving that its

@@ -702,11 +702,15 @@ end
         trace_epoch = restarts
         trace_start = draw_index
         trace_transition_start = transitions
-        # Once in a chain, in its first round: nothing sets `phase` to 2 again. The search leaves the point where
-        # the chain starts.
+        # A chain searches for a step size in its first round, and one whose step size no transition adapts
+        # searches again in the round after each restart (`restart_epoch!`). The chain starts once, at the first
+        # of these searches: a restart has counted itself before it leaves the chain to search. The search leaves
+        # the point where the chain starts.
         if (phase == 2) & !stopped
             search_stepsize!()
-            observe_chain_start!(; position=point.position)
+            if restarts == 0
+                observe_chain_start!(; position=point.position)
+            end
         end
         for _ in 1:segment_evaluations
             if adapt_centering
