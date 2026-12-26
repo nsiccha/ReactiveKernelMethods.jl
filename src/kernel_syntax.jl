@@ -1615,17 +1615,34 @@ end
 function _gather!(found::Vector{_Way}, ways)
     more = false
     for w in ways
-        i = findfirst(o -> o.name == w.name && o.part == w.part && issetequal(o.before, w.before), found)
+        i = findfirst(o -> (o.name === w.name || !(w.name isa Symbol) && o.name == w.name) && o.part == w.part &&
+            (isempty(o.before) ? isempty(w.before) : issetequal(o.before, w.before)), found)
         if isnothing(i)
             push!(found, _way_with(w; calls=Any[_Among([w.calls])]))
             more = true
         else
             among = only(found[i].calls)
             among === get(w.calls, 1, nothing) && length(w.calls) == 1 && continue
-            any(calls -> issetequal(calls, w.calls), among.ways) || push!(among.ways, w.calls)
+            any(calls -> _same_calls(calls, w.calls), among.ways) || push!(among.ways, w.calls)
         end
     end
     more
+end
+# Whether two lists hold the same calls, whatever their order: each has a call once. Every line of a long text brings
+# hundreds of ways here, each to be compared with all that its name has. So no `Set` is made, and two calls are told
+# apart by their functions first, which are names.
+function _same_calls(a, b)
+    length(a) == length(b) || return false
+    for x in a
+        found = false
+        for y in b
+            found = x === y || (x isa Tuple ? y isa Tuple && getfield(x, 1) === getfield(y, 1) && isequal(x, y) :
+                x isa Pair && y isa Pair && isequal(x, y))
+            found && break
+        end
+        found || return false
+    end
+    true
 end
 # Whether the way with `calls` holds as it stands: whatever the calls hand on, and with `arms` whatever the build decides.
 _holds_anyway(calls, arms::Bool=false) = isempty(calls) ||
