@@ -7167,6 +7167,28 @@ end
     lent.mu .= 2 .* lent.mu
     s.out = sum(diag(lent.mu)) + lent.n
 end
+# Julia knows what these two calls return, and the build does not ask it: neither calls a function by its name.
+const makers_of_stats = (stats_of,)
+@kernel stats_by_text!(s) = begin
+    lent = (x -> stats_of(x))(s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_by_entry!(s) = begin
+    lent = makers_of_stats[1](s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel drawn_by_text!(s) = begin
+    drawn = (x -> stats_of(x))(s.A)
+    drawn.mu .= 2 .* drawn.mu
+    s.out = sum(diag(drawn.mu)) + drawn.n
+end
+@kernel drawn_by_entry!(s) = begin
+    drawn = makers_of_stats[1](s.A)
+    drawn.mu .= 2 .* drawn.mu
+    s.out = sum(diag(drawn.mu)) + drawn.n
+end
 @kernel stats_or_factor!(s) = begin
     lent = s.out > 0 ? stats_of(s.A) : cholesky(Symmetric(s.A))
     lent.mu .= 2 .* s.A
@@ -7190,6 +7212,18 @@ end
     end
     or_factor!() = begin
         stats_or_factor!(__self__)
+    end
+    by_text!() = begin
+        stats_by_text!(__self__)
+    end
+    by_entry!() = begin
+        stats_by_entry!(__self__)
+    end
+    by_text_named!() = begin
+        drawn_by_text!(__self__)
+    end
+    by_entry_named!() = begin
+        drawn_by_entry!(__self__)
     end
 end
 # What a method returns has the name `result` in the build.
@@ -13267,9 +13301,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         typeof(lent) === typeof(opaque_factor(spd)) && !(lent isa SVD) || continue
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
     end
-    gives_stats(update) = compile_state_transition(S.gives_stats, update,
+    gives_stats(update; kw...) = compile_state_transition(S.gives_stats, update,
         (; A=spd, out=0.0, lent=S.stats_of(spd), held=copy(spd)); outputs=(:out,),
-        bindings=(; opaque_copy=A -> copy(A), opaque_stats=S.stats_of_matrix))
+        bindings=(; opaque_copy=A -> copy(A), opaque_stats=S.stats_of_matrix), kw...)
     # Built before as now.
     @testset "the fields of a named tuple that a function gives under the name of an input: $update" for (update, expected) in (
             (:by_module!, 15.0), (:by_keyword!, 16.0), (:by_choice!, 29.0), (:after_rounds!, 113.0), (:by_binding!, 15.0))
@@ -13280,15 +13314,22 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a value that can be of two types" begin
         @test_throws "the method writes `.mu` of `lent`, and the build does not know what `lent` is" gives_stats(:or_factor!)
     end
+    @testset "a function that is not called by its name: $update" for (update, named) in (
+            (:by_text!, :by_text_named!), (:by_entry!, :by_entry_named!))
+        @test_throws "the method writes `.mu` of `lent`, and the build does not know what `lent` is" gives_stats(update)
+        s = gives_stats(named; hints=(; drawn=S.stats_of(spd)))
+        @test only(values(run!(s))) ≈ 15
+        @test only(values(transition!(prepare_julia(s)))) ≈ 15
+    end
     # Julia infers nothing for a function that is called so.
     hidden(f) = A -> Base.invokelatest(f, A)
     named_anew = "Give the value a name that no input has, as in `drawn = f(x)`, also where a method returns it, and give " *
         "its example by that name, `hints=(; drawn=...)`"
     unknown_written(property, name, input, hint) = "the method writes `.$property` of `$name`, and the build does not know what " *
-        "`$name` is: Julia infers no type for it, and the example of the input `$input` is that of another value with the " *
+        "`$name` is: it finds no type for it, and the example of the input `$input` is that of another value with the " *
         "same name. If `$property` is no field of `$name`, as `U` is none of a factor of a matrix, what is written would be " *
-        "lost. Write the function that gives `$name` so that Julia infers what it returns, or, for a named tuple, tell the " *
-        "build what it is. " * hint
+        "lost. Give `$name` by a call of a function by its name, as in `r = f(x)`, for which Julia infers what it returns, or, " *
+        "for a named tuple, tell the build what it is. " * hint
     @testset "a write to a value that nothing tells: $update, $(typeof(lent))" for lent in lenders,
             (update, property, f) in ((:opaque!, :U, pair_of), (:opaque_reversed!, :factors, pair_of), (:opaque_v!, :V, svd),
                 (:opaque_by_field!, :factors, pair_of))

@@ -2498,8 +2498,8 @@ function _spare_parts_said(ctx, x::Symbol)
         "with the same name. $(_name_or_hint_said(x))"
 end
 # The type of `x`, a value of which nothing but the example of an input with its name says anything (`_parts_by_spare`), as
-# Julia infers it from the lines that give it. It is `Any` where Julia infers none, and no concrete type where two lines
-# give two. A field that the value has by this type has storage of its own, and any other property is computed.
+# Julia infers it from the lines that give it. It is `Any` where Julia infers none or the build cannot ask it, as for a
+# function that is written in the call, and no concrete type where two lines give two. A field that the value has by this type has storage of its own, and any other property is computed.
 # `held` has the values that are being asked for, each with its type so far, and `again` those of them that a line reads: a
 # round can make `x` from the `x` of the round before. Such a value is asked for again until its type stays.
 function _made_type(ctx, x::Symbol, held::Dict{Symbol,Any}=Dict{Symbol,Any}(), again::Set{Symbol}=Set{Symbol}())
@@ -2580,10 +2580,11 @@ Base.@nospecializeinfer _shared_fields_said(ctx, x::Symbol, @nospecialize(T), fi
 # The refusal of a write to a property of a value of which the build does not know what it is.
 function _unknown_written_said(ctx, x::Symbol, property::Symbol)
     name, whose = _said_name(ctx, x), _lender_said(ctx, first(ctx.layouts.told[x]))
-    "the method writes `.$property` of $name, and the build does not know what $name is: Julia infers no type for it, and " *
+    "the method writes `.$property` of $name, and the build does not know what $name is: it finds no type for it, and " *
         "the example of $whose is that of another value with the same name. If `$property` is no field of $name, as `U` " *
-        "is none of a factor of a matrix, what is written would be lost. Write the function that gives $name so that Julia " *
-        "infers what it returns, or, for a named tuple, tell the build what it is. $(_name_or_hint_said(x))"
+        "is none of a factor of a matrix, what is written would be lost. Give $name by a call of a function by its name, as " *
+        "in `r = f(x)`, for which Julia infers what it returns, or, for a named tuple, tell the build what it is. " *
+        "$(_name_or_hint_said(x))"
 end
 # Whose example a value was given for its name alone (`told`). A name of the state can have one too, from a hint for the
 # function that gives it (`_spare_hinted`).
