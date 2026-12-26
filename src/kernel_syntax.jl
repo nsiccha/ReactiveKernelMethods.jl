@@ -645,16 +645,25 @@ function _part_to_copy(names, x, caller)
             places = unique!(Any[place for (n, place) in zip(shown.names, shown.places) if n in left])
             isempty(places) || return parts[i], places
             # The part has a name of the text's own for what is written, as `[f][1]` in `[f][1][1]` behind `f = (y,)[1:1]`. A
-            # copy of that is a new list with the same arrays, so the entry that is taken from it is to be copied.
-            part = parts[i]
-            for outer in parts[i+1:end]
-                Meta.isexpr(outer, :ref) && first(outer.args) === part && (part = outer)
+            # copy of that is a new list with the same arrays. So the largest part is to be copied whose copy does as much. What
+            # `=` puts a value into is an entry of the array that is written, and no array itself.
+            assigned = _assigned_parts!(Any[], x)
+            part = findlast(parts) do p
+                !any(a -> a === p, assigned) && issubset(names(_with_copies(x, Any[parts[1:i-1]..., p])), now)
             end
-            return part, Any[setdiff(left, now)...]
+            return parts[something(part, i)], Any[setdiff(left, now)...]
         end
         left = now
     end
     nothing
+end
+# The left sides of `=`, `+=` and the like in `x`, without those of `.=` and `.+=`, which write into the array that they name.
+function _assigned_parts!(found, x)
+    x isa Expr && x.head ∉ (:quote, :inert) || return found
+    (x.head === :(=) || (haskey(_kr_updates, x.head) && !startswith(String(x.head), "."))) &&
+        append!(found, _targets(first(x.args)))
+    foreach(a -> _assigned_parts!(found, a), x.args)
+    found
 end
 # The calls in `x` that can hand on what the text names, the innermost first.
 function _handing_on!(parts, x, caller)

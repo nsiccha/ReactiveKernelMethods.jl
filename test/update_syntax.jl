@@ -6154,8 +6154,18 @@ end
         @test refused_alone(line) == "a method was built"
     end
     # ReactiveKernels 0.2.363 sees such a write behind a name of the text's own. The refusal then has the name that is written.
-    @test ReactiveKernelMethods._part_to_copy(e -> occursin("copy", string(e)) ? Symbol[] : [:y], :(sort!([f][1][1])), S) ==
-        (:([f][1][1]), [:y])
+    # The part to copy is the array that is written: no list that holds it, and no number in it.
+    @testset "the part to copy in $line" for (line, part) in ((:(sort!([f][1][1])), :([f][1][1])),
+            (:(sort!(first([f][1]))), :(first([f][1]))), (:(sort!(getindex([f][1], 1))), :(getindex([f][1], 1))),
+            (:(sort!(last([[f][1]][1]))), :(last([[f][1]][1]))), (:(([f][1][1])[1] = 0.0), :([f][1][1])),
+            (:(([f][1][1])[1] += 1.0), :([f][1][1])), (:([f][1][1] .= 0.0), :([f][1][1])))
+        # A copy of what `sort!` returns changes nothing about what it writes into.
+        written(e) = occursin("copy", string(e)) && !occursin("copy(sort!", string(e)) ? Symbol[] : [:y]
+        @test ReactiveKernelMethods._part_to_copy(written, line, S) == (part, [:y])
+    end
+    # Of two writes in a line, the refusal has the name and the part of one.
+    two(e) = Symbol[n for (n, list) in ((:y, "f"), (:x, "g")) if !occursin(Regex("copy\\(+\\[$list\\]"), string(e))]
+    @test ReactiveKernelMethods._part_to_copy(two, :(sum(sort!([f][1][1])) + sum(sort!([g][1][1]))), S) == (:([f][1][1]), [:y])
     # A right side gives `r` a value and reads a field of it, and the state has an `r` with such a field. The build would read
     # that one.
     r = (; b=[9.0, 9.0, 9.0])
