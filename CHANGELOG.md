@@ -11,6 +11,4075 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.97
 
+**Breaking in this version.** Each of these says Breaking where it stands
+below, with what it meets or what to change.
+
+In the text of a kernel or of a state:
+
+- **A name that a method of a state without `!` assigns is the method's
+  own,** and no field of the state. Five refusals of such a method, or of a
+  call of one, come with it: a read of such a name before its assignment;
+  the assignment of a name that the state carries; a name that some path
+  leaves unassigned; a call that stands alone and changes nothing; a write
+  into a field or an entry.
+- **`a, = f(x)` and `(a,) = f(x)` are refused,** also as a part of a larger
+  left side.
+- **A `begin ... end` among the statements of a body is read as its
+  statements.** A method whose body ends in a block returns the block's
+  last expression.
+- **A function that a statement defines and nothing in it reads is
+  refused,** where the statement is the one statement of a body, or a
+  `@node(...)` that is the last of several.
+- **A docstring before a method is allowed,** and a body whose one
+  statement is a documented method is a state.
+- **An input of a state whose name ends in `!` is an update,** and an input
+  and an update of one state have two names.
+- **A held state that is handed on runs its own update** in the text of
+  another held state and of an extension too, and two states that one text
+  gave the same field to write are refused wherever the two updates are
+  called.
+- **A held state that takes a value apart by names writes its own values,**
+  and not those that its holder has under these names. An update owns the
+  names of a tuple inside a tuple.
+- **`r, c = pair` gives `r` a named tuple by the names of its fields,** and
+  not by their order. The same for `a, (r, c) = p, (s, q)`.
+- **`transpose(x) * y` of two vectors is a number.** `r * y` is refused
+  where the name `r` was given a transposed vector, and an input that is a
+  transposed vector is a matrix of one row.
+- **A named tuple that someone else holds takes its own fields and no
+  others,** where an update gives another one to the name of an argument, and
+  a held state to the name of an input that it was given. A free update that
+  gives another value to the name of an argument which holds a named tuple or
+  a stream is refused, and so is an update that does so where the build does
+  not know the fields of the caller's value.
+- **An argument that a layer's routine adds to those of the routine it
+  replaces, assigns and then does not read is refused.**
+- **A field of a held state or of a phase point that is read above the line
+  which makes it is refused.**
+- **A named tuple that is given with a dot, to a value of the state by its
+  name, or inside another one, has the fields of the value there.**
+- **A name of a state that an equation makes or reads has one place.** A line
+  that gives it a named tuple writes the fields of the value there, and is
+  refused where that value has other fields or the build finds none for it.
+- **An entry of a bank goes into a name as any other named tuple does,** and
+  is refused where that one is.
+- **A copy between two named tuples of values takes the same fields,** and
+  `to = from` between a state and a value with other fields is refused.
+- **A named tuple that an update writes with `(; ...)` takes no equation
+  with it.**
+- **A name that holds a named tuple takes one with other fields only where
+  the update owns the name,** and a name that holds one value takes no named
+  tuple under a condition or in a loop that the run decides.
+- **A name that holds a named tuple takes no one value,** as what a function
+  of the module returned, or a number.
+- **A value whose fields no line says is not read whole after a write of one
+  of them, nor spread,** where only an input that shares its name has fields.
+- **A call whose function is computed in the call, and which reads a quantity
+  there, stops the build where a step follows it,** as in
+  `(y -> y * n)(2.0) + tick!()`.
+- **A quantity of another state that the module of the text also defines is
+  refused where the build would read it after a step that changes it.**
+
+In what is made of a built method:
+
+- **An instruction that is attached to a built method writes the length of
+  an array only as the text writes it,** and `QuorumMethod` refuses a
+  `between` that is a method of another graph than the round's.
+- **The size of an observer's field in a NUTS state is read at two
+  examples:** 5 entries are no longer the dimension, nor 7 the depth, and an
+  axis with one entry in the example stays one entry.
+- **`prepare_data` of a JAX module refuses a value that the cast would
+  change,** and `bind` refuses a name that the module does not take.
+
+In the warm-up:
+
+- **`warmuphmc_method` takes `ad_backend`** when the prototype adapts its
+  centring.
+- **`shifted_sums` takes `count`.** `store!` of `leaf_recorder` and
+  `store_draw!` of the chain are gone, and a chain's state has seven fields
+  fewer.
+- **A quorum of `warmuphmc_method` refuses chains that were built with
+  different `segment_evaluations`.**
+- **`warmuphmc_carried` lists more names** for a method with an observer, a
+  layer or a step-size rule of the caller's that notes a value which no round
+  reads. The emitted JAX module and a chain's state in it grow with the list.
+- **With a `stepsize_adaptation_limit` of 0 or 1, `warmuphmc_method` gives
+  other draws:** such a chain samples with a step size that passed its
+  search, and searches again after each restart.
+
+In NUTS:
+
+- **A depth limit of 0 is refused** among the prototypes with which a method is
+  built, also where they only fix types, by the C++ and JAX entries, and where a
+  call gives it or a state holds it.
+- **Low-rank `metric_directions` that are not orthonormal are refused** among
+  these prototypes too, and by the C++ entries of a segment and of a search. A
+  column that is not used is zero, as before.
+
+In Metropolis, Hamiltonian Monte Carlo, its Riemannian form and the exchange
+between two chains:
+
+- **A proposal whose log density is NaN or `Inf` is refused, and every other
+  one is taken with probability min(1, exp(log ratio)).** Only a run that met a
+  log density of NaN, `Inf` or `-Inf` gives other draws.
+- **A start whose log density is NaN or `Inf` is refused,** and by the two
+  Hamiltonian samplers a start whose gradient is not finite. A chain never left
+  such a start.
+
+In fits from Python:
+
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: three
+  of the files whose digests a fit's restart identity holds change.
+
+In the environment:
+
+- **The package needs ReactiveKernels 0.2.349 or later,** where it needed
+  0.2.267. A kernel of your own meets what ReactiveKernels changed between
+  the two; four of its changes can reach a text written for this package.
+- **The environment has one more package, ReactiveKernelsCpp.** An
+  environment that names the sources by hand adds it, if the Pkg of
+  Julia 1.12 or older resolves it.
+
+What each of the first five meets is counted on the tree of this version, by
+Julia's parser over the texts under `@kernel` of this package, outside its
+tests where an item does not say otherwise, and for a refusal where the
+definition is read by this version's reading of each text. No method was
+built for a count. No refusal of the first five meets a text of PreWarmupHMC.
+What each of the last eleven of the same list meets is counted in its section.
+
+### A method without `!` owns the names that it assigns
+
+- **Breaking: a name that a method of a state without `!` assigns is the
+  method's own, and no field of the state.** Each call has a set of its own,
+  for the whole body, as in a function of Julia. Up to 0.1.96 such a name was
+  a field of the state: a
+  call left its value there, two methods that assigned one name shared it,
+  and one method called with a vector and with a matrix was refused
+  ("inconsistent sampler layout"). Such a method is built now.
+  - **Such names are no longer outputs or inputs of a transition.** A
+    transition that is a method without `!`
+    (`compile_state_transition(state, :method, inputs; outputs)`) gives what
+    the method returns and what the state has. A name that the method assigns
+    and does not return is refused as an output, in words that name both ways
+    out. Among the sources of a method such a name has the form
+    `#method_<number>_name` and is scratch. A field of the state with that
+    name, which only methods with `!` give, is another value.
+  - **What the refusals below meet.** Each is of a method of a state without
+    `!`, or of a call of one. Outside its tests this package has 57 such
+    methods in its source: 8 in `src/nuts.jl`, and 49 in the five files of the
+    SVI source that the module does not include yet and that no version
+    builds.
+  - **Breaking, and refused where the definition is read:** a method without
+    `!` that reads such a name before it assigns it. `a = a + 1` there read
+    the state's `a` and wrote it up to 0.1.96.
+    - **Met:** no text. This version reads 43 of the 57 methods: the 8 of
+      `src/nuts.jl`, and 35 of the SVI source one at a time. The other 14 use
+      forms that the macro does not take yet, and nothing is said of them.
+  - **Breaking, and refused where the definition is read:** a method without
+    `!` that assigns an input of its state, or a name that one of the state's
+    equations gives, as `best` here:
+
+    ```julia
+    @kernel search(x, best) = begin
+        reset() = begin
+            best = x
+        end
+        step!() = begin
+            x = x + best
+        end
+    end
+    ```
+
+    Up to 0.1.96 the assignment set the state's `best`. Under the rule above
+    the name would be the method's own and the state's `best` would stay,
+    which is what a forgotten `!` looks like. The refusal names the method,
+    the name, the line, and both ways out: name the method with `!`, or give
+    its own value another name.
+    - **Not counted:** an argument of the method, the variable of a `for`, and
+      a name inside an anonymous function or a generator. These are the
+      method's already, whatever the state has under the name.
+    - **Refused too, in words of its own:** `local best = x` in such a
+      method, and `local best` with an assignment below it. In Julia the
+      declaration makes a `best` of the method's own, which hides the state's
+      in this method. The build makes no name of a method's own that the
+      state carries too, and the refusal says that, and not that the state's
+      `best` would stay. Up to 0.1.96 the line set the state's `best`. Give
+      the method's own value another name. A `local` in a function that the
+      method defines is that function's, and is not asked. No text of this
+      package or of PreWarmupHMC has the form.
+    - **Not refused:** a name that only methods with `!` of the state assign.
+      Two methods may use one working name, as `rows` or `d`. Of the 57
+      methods without `!` in this package's source, none assigns an input or
+      a name that an equation gives, and 12 share a working name with a method
+      with `!`. For what to look for there, see "Not refused, and it can give
+      other numbers" below.
+  - **Breaking, and refused where the method is built:** a method without `!`
+    that assigns such a name on some paths only and reads it on another, as in
+
+    ```julia
+    branched(x) = begin
+        if x > 1
+            scale = 2.0
+        end
+        return scale * x
+    end
+    ```
+
+    The same holds for a name that only the body of a loop assigns, where the
+    loop can run no pass. The refusal names the method, the name and the line
+    of the read.
+    - **Up to 0.1.96** the read got what the state held as `scale`. That was
+      the value at entry only until a call took the arm: this call left 2.0
+      in the state, and every later call read 2.0. So the result depended on
+      the calls before, and nothing said so. Where the state had no value of
+      that name, the build refused the read, in words about `valid`.
+    - **What to change:** assign the name on every path before the read. Or
+      give what the method assigns another name, and start it from the
+      state's value: `own = scale` before the branch, and `own` from there on.
+    - A branch that the build decides, as by the length of an array, is no
+      such path. An argument that holds a number or an array has the caller's
+      value on every path, and may be assigned on some.
+    - **Met:** no text. Of the 43 methods that this version reads, the text
+      of one has a read that a path could reach unassigned: `station_point`
+      of the SVI source assigns `frame` in one arm of `if isnothing(plan)`
+      and reads it under `!isnothing(plan)`. The build decides that test.
+  - **Breaking, and refused where the call is built:** a call of such a method
+    that stands alone as a statement and changes nothing, as `reset()` here,
+    where only methods with `!` give the state's `best`:
+
+    ```julia
+    reset() = begin
+        best = x
+    end
+    step!() = begin
+        reset()
+        x = x + best
+    end
+    ```
+
+    Up to 0.1.96 the call set the state's `best`. Now `best` is the method's
+    own, and the call would change nothing without a word. The same for a
+    method of a state that another state holds, called as `reset(inner)`. Name
+    the method with `!`, or use what it returns.
+    - **Refused also:** such a call where the method assigns a name that the
+      state has, as `best` here, whatever else it does. It may draw, or call a
+      function given in `bindings`: the state's `best` would still stay, and
+      up to 0.1.96 the call set it. If the method is to set it, name it with
+      `!`. If not, give the method's own value another name.
+    - **Met:** no text. Of the 170 methods of the 38 states of this package
+      outside its tests, none has a statement that is the call alone of a
+      method without `!`.
+    - **Built:** a call that draws, since it moves the stream; one that opens a
+      point, where an observer may listen; one of `turns`, which a layer may
+      replace; and one of an argument, as `f(x)` in an update that is handed
+      `f`. A draw in a part that a constant turns off, as in
+      `if noise ... end` with `noise=false` in `constants`, still counts: a
+      text that draws for one value of the constant is refused for none. The
+      call of a method in such a part counts too, whatever the method does,
+      since the build does not read a part that it leaves out. Where the part
+      is built, the call is asked like any other. The call of an update among
+      the state's inputs counts too where the state is given none, as with
+      `observe! = nothing`.
+    - **Built too:** a call of a method that calls a function given in
+      `bindings`. It is called each time the line runs, and it may do more than
+      return a value. A kernel is pure, also one given in `bindings`, and a
+      function of the module is taken for pure. If one prints, give the call a
+      name, as in `shown = note(x)`: then it is built.
+  - **Not refused, and it can give other numbers:** `y = both()`, where
+    `both` returns a value and also assigns a name that only methods with `!`
+    of the state give, as in `best = x`. The state's `best` was set by that
+    call up to 0.1.96, and now it stays. **What to look for:** a method
+    without `!` that assigns such a name, where a method with `!` reads the
+    name after the call or a caller asks for it as an output. If the method
+    is to set it, give the method a name with `!`.
+  - **Breaking, and refused where the call is built:** a method without `!`
+    that writes a field of the state, or an entry of a field or of an
+    argument (`v[1] = x`). So is one that writes any of these, or a stream
+    that it is given, through a routine that it calls, as in `restart!(r)`.
+    Up to 0.1.96 the write was made, and one into an array that the method
+    was given changed the call's copy. Such a method may hand a record that
+    it made to a routine with `!`. What a call can write is asked before the
+    body of the method is built, so these words come first, also for a text
+    that another refusal of this version would meet in its body, as a
+    method that ends in the call of an update without a result (see the
+    section on a `begin ... end`).
+    - **Met:** no text that a version builds. None of the 8 methods of
+      `src/nuts.jl` writes or calls a routine with `!`. In the SVI source 14
+      methods write into an entry, 29 times, each into a name that the method
+      itself assigns, which is built. One, `point_term`, calls two routines
+      with `!`: what those can write the build says, and no build reads that
+      source yet.
+  - **As in 0.1.96,** such a method does not assign the name of an argument
+    which holds a stream or another named tuple, and writes no field of it.
+    The two refusals have the words of that version. The name of an argument
+    that holds a number or an array may be assigned, and is the method's
+    own.
+  - **A draw is no such write.** A method without `!` may assign names of its
+    own, and it may draw: `noise(r) = randn(r)`, called as `x += noise(rng)`,
+    is built as before, since `randn(rng)` has no `!` either.
+  - **What to change:** give the method a name with `!` if it is to change
+    the state. That is not enough where it writes into an argument that is a
+    plain value in the call: return the new value, or hand the method the
+    state and write through a dot, as in `s.v[1] = x`. Add a name to its
+    `return` if a caller selects it. Give a name of its own to a value that it
+    computes from the state's value of the same name (`b = a + 1`).
+  - A call of a name that the method assigns calls the function or the kernel
+    of that name, as before: `energy = energy(q)` gives the method an `energy`
+    of its own.
+  - A routine that a layer puts in place of another, `state.routine(...) =
+    ...`, assigns fields of the layer's own state as before, whatever the
+    name of the routine.
+  - In this package `join` of `nuts` (`rho`, `turned`, `joined`) and `turns`
+    of `blackjax_nuts` (`inner`, `v_a`) are the texts with such names. The
+    names of these values change in every printed and emitted NUTS program,
+    and what is computed does not. An extension may now have an input or a
+    field named `rho` or `turned` in a method by DynamicHMC's or Stan's rule,
+    and `inner` or `v_a` in one by BlackJAX's. Such a name was refused as
+    one of the method's.
+- **Fixed: an input or a field may be named `result` or `value`.** The
+  lowering gives these names to values of its own: `result` to what a method
+  returns, `value` to a call inside an expression. The example of an input
+  with such a name was taken for the example of these values too. Where the
+  two had other types or shapes, as an array beside a number, the build was
+  refused ("inconsistent sampler layout"), and an extension with such a name
+  was refused in words of its own. The same held for the names that it gives
+  to parts of an expression, as `record` or `entry`, and for a name that a
+  free update assigns itself: `part = x / 2` in `@kernel bump_half!(t, x)`,
+  called by a state with an input `part`.
+  - Where no equation gives such a value a layout, as the array that a
+    function of `bindings` returns, the example of the input of that name
+    still stands for it. It does not for the fields of a named tuple, which
+    need `hints` (the section "A value has its own fields, and not those of an
+    input that shares its name"). Two such inputs whose examples differ were
+    refused
+    there as an "inconsistent sampler layout", and are refused now in words
+    that name both and say what to write: a name of its own for the value,
+    with its example in `hints`. Where that input is a transposed vector, so
+    is the value, and a product `r * y` of it is refused as that of a name is
+    (the section "The build of a method").
+  - **In C++ an input named `result` has the field `rk_v_result`** in the
+    record of inputs, in `cpp_source` and in every NUTS entry. The record of
+    the results stays `rk_result`. A kernel of the method (`resolved_kernel`,
+    `nuts_transition_kernel`, `nuts_segment_kernel`) has the port `v_result`
+    for it, and so has the browser's binding of a C++ entry. Up to 0.1.96
+    `resolved_kernel` refused such an input. In Julia, as in
+    `inputs=(; result=1)`, and in the arguments of the emitted JAX entry the
+    input keeps its name.
+- **Fixed: a state with an input named `count` or `index` may have a loop.**
+  The lowering gives these names to the number of a loop's rounds and to their
+  counter, and a loop such as `for k in eachindex(x)` was refused in such a
+  state, whether it mentioned the input or not.
+  - **The loop counts with the author's name** in `for k in eachindex(x)`, `for
+    k in axes(X, d)` and `for (k, v) in enumerate(x)`, as it did in `for k in
+    1:n`. The printed program reads `repeat ... times, k = 1, 2, ...`, and has
+    no `copy k = ...` in each round. The results are the same. No program that
+    the package stores changes.
+  - **`_` drops a part of a round,** as in `for (_, v) in enumerate(x)`. That
+    was refused, in words about a line `_ = ...` that the text does not have.
+- **A NUTS transition no longer takes `half_weight` and `half_accept` at
+  entry.** The text that seeds a tree assigns both now, under every rule.
+  `nuts_inputs` of a transition by DynamicHMC's rule with a diagonal metric
+  has 12 names where it had the 14 that the entry of 0.1.95 on NUTS names,
+  and every list of `nuts_inputs` and `nuts_segment_inputs` is two shorter.
+  - Nothing to change where the list is taken from `nuts_inputs` or
+    `nuts_segment_inputs`. A caller who writes the list by hand and still
+    names the two in `valid` has the method built: the two are sources of
+    the method, and the program does not read what the caller gives. Taking
+    them out of the list is right too.
+  - The one-step form and the warm-up carry both from one call to the next
+    as before, since a round can end inside a half.
+
+### One name and a comma on the left of an assignment
+
+- **Breaking, and refused where the definition is read:** `a, = f(x)` and
+  `(a,) = f(x)`, in an update, in a method of a state and in an equation of
+  a state. In Julia `a` is the first entry of what stands on the right. No
+  text of this package or of PreWarmupHMC has the form.
+  - **What it did up to 0.1.96, by reading the source; no build of such a
+    line has run.** One name beside one value was taken as a plain
+    assignment: in an update, and in an equation whose right side is no
+    call, as `low, = both`, `a` took all of the value. Beside a call of an
+    update with several results the build stopped with "returns 2 values,
+    but the call assigns 1".
+  - **A text that was right is refused too: `a, = x` where `x` is one
+    number.** The first entry of a number is the number, so the line gave
+    Julia's value. The same holds for `a, = f(x)` where `f` returns one
+    number, and for `a, = step!(z)` where the update returns one. Write
+    `a = ...` without the comma.
+  - **What to write depends on the right side,** and the refusal names a form
+    for each kind. A test builds each of them.
+    - A call with several results: a name for each other one,
+      `a, b = f(x)`. In an update a `_` drops one, `a, _ = f(x)`.
+    - A tuple or an array under a name: read the entry, `a = r[1]`. Several
+      names do not take a tuple under a name apart: `a, b = r` stops in a
+      free update and is not known to build elsewhere.
+    - An array that the right side computes: keep it under a name first,
+      `r = ...` and `a = r[1]`. `a, _ = v` stops for an array.
+    - Values under names: keep them under a name and read the first by its
+      name, `r = f(x)` and `a = r.low`.
+    - One number: `a = f(x)` without the comma. `a = r[1]` has no shape for
+      a number.
+  - **The same form as a part of a larger left side is refused too:**
+    `a, (b,) = f(x)`, at any depth. In Julia `b` is the first entry of the
+    second value. The build took the names of a left side one after the
+    other, so by reading `b` took the second value whole, also beside a call
+    of an update. The refusal names a form for a part that is an array, a
+    name of its own in the place of `(b,)` and `b = r[1]`, and for one that
+    is a number, `b` in the place of `(b,)`. For a part inside another
+    part, as `(c,)` in `a, (b, (c,)) = f(x)`, it names the form of the next
+    point alone.
+  - **A part that itself holds several values is not taken apart by the
+    build,** and the refusal says so: the right side returns its values side
+    by side, and the left side has a name for each, `a, b, c = f(x)`.
+    `a, r = f(x)` with `b, c = r` in a line of its own is not known to
+    build. What a function of Julia returns together has a shape only where
+    each of its parts is a number.
+  - **An equation of a state with a call on the right** took each name's
+    entry by its index, so `a` was the first. It gives the call's result the
+    shape of the names on the left alone, and one name beside a call with
+    two results is not known to build. It is refused with the others.
+  - `(a,) = (x,)`, the one entry of a tuple that the line writes, and
+    `(; a) = r`, a field by its name, are as they were.
+
+### A line that takes a value apart by names, in a state that another state holds
+
+- **Breaking, and a result differs from 0.1.96: `(; a, b) = pair` in an
+  update of a held state writes the held state's own `a` and `b`.** A name
+  that a text assigns is a field of its state. The names of this line were
+  not among the fields, so the line wrote what the holder has under such a
+  name, without a word:
+
+  ```julia
+  @kernel adds_product(total) = begin
+      add!(pair) = begin
+          (; a, b) = pair
+          total = total + a * b
+      end
+  end
+  @kernel holds_product(a, total) = begin
+      product = adds_product(total)
+      go!() = begin
+          pair = (; a=2 * a, b=1.0)
+          add!(product, pair)
+      end
+  end
+  ```
+
+  From `a = 3` and `total = 0`, `go!` gives `a = 3` and `total = 6`. 0.1.96
+  gives `a = 6`: this text was run there, on the interpreter. By reading, the
+  fault stood since 0.1.91, the first version in which a state can hold
+  another one.
+  - **Two more lines had it:** `a, (b, c) = p, (q, r)` for `b` and `c`, which
+    a run of 0.1.96 shows for `b`, and the variable of `for (; a, b) in pairs`,
+    by reading alone. A loop over a vector of named tuples is refused where
+    the method is built, in 0.1.96 by a run and here by reading.
+  - **Two held states of one text shared such a name,** also where their
+    holder has none, and a run of 0.1.96 shows it. Each has its own now.
+  - **What to look for:** one of the three lines in an update of a state that
+    another one holds, with a name that is no input of the held state. A line
+    for each field, `a = pair.a`, was right, and a state that nothing holds
+    was right too.
+  - **Met:** no text. Of the 207 texts under `@kernel` in the files that the
+    package and its extensions load, one has such a line, `dual_averaging` in
+    three updates, and the names there are its own inputs. PreWarmupHMC has
+    no such line. In the five files of the SVI source that nothing loads yet,
+    7 of 20 texts have one.
+  - A held state has such a value under the name of its slot, as
+    `product_a`. That name is taken in the method, as for any other field.
+- **Breaking, and a result differs from 0.1.96: an update owns the names of a
+  tuple inside a tuple.** A free update owns every name that it assigns. In
+  `a, (b, c) = p, (q, r)` it owned `a` alone and wrote the `b` and the `c` of
+  the method, as a run of 0.1.96 shows for `b`. A method of a state without
+  `!` owns them too, so it is refused where the state carries one of these
+  names.
+  - An argument that such a line assigns and nothing reads is refused, as
+    with one name on the left, and a field that it writes counts as written.
+  - **Met:** no text of this package or of PreWarmupHMC. The five test texts
+    with a tuple inside a tuple on the left are refused for `(b,)`.
+- **An observer, a layer and a step-size rule of the caller's can take a
+  record apart by the names of its fields,** which are then their own. It was
+  refused with "that form is not taken in an extension's text yet". A name
+  that the method has is refused as in any other assignment, `(; energy) = z`
+  for one, and the words say what to write: `own_energy = record.energy`.
+- **Tested,** and not run yet: two calls, the second from the results of the
+  first, against plain Julia, on the interpreter and as compiled Julia, for
+  each of the first two lines, for two held states of one text, for a free
+  update and a method without `!`; the loop by the fields of its state alone;
+  and by a build each for an observer, a
+  state that it holds, a layer and a rule.
+
+### A line that takes a value apart, with a named tuple among the values
+
+- **Breaking, and a result differs from 0.1.96: `r, c = pair` and
+  `a, (r, c) = p, (s, q)` in an update copy a named tuple by the names of its
+  fields.** Where the state holds `r` by its fields, they copied it by the
+  order of the fields, without a word. It does so where an update writes a
+  field of `r`, as here, or gives `r` a named tuple in another line:
+
+  ```julia
+  swap_fields!() = begin
+      r.x = 0.0
+      r.y = 0.0
+      s = (; y=1.0, x=2.0)
+      pair = (; s, last=3.0)
+      r, c = pair
+  end
+  ```
+
+  Julia gives `r.x = 2`. Up to 0.1.96 it was 1, by reading; no build of this
+  update has run. The fault stood since 0.1.85, the first version in which an
+  update can hold a named tuple.
+  - **Where the updates only read the fields of `r`, both lines stopped the
+    build.** A run of 0.1.96 gave a `TypeError` for `r, c = pair` and a
+    `DimensionMismatch` for `a, (r, c) = p, (s, q)`, and neither names the
+    line. Both are built now.
+  - **What was right:** `a, r = p, s`, where each name has its value beside
+    it, and, with `r` held by its fields, every line where the fields stand in
+    the same order on both sides.
+  - **Newly refused:** a line in which a name does not find one value, as
+    `r, c = three` where the name `three` has three numbers. They went into
+    `r.x`, `r.y` and `c` in a row. The words say to write a line for each
+    name. Two numbers there, `r, c = two`, were refused before, for their
+    count; the words show the line now, and that `r` would get one value. For
+    a call on the right, as in `r, c = f(x)`, see below.
+  - **Met:** no text of this package, tests included, and none of
+    PreWarmupHMC. A line of this kind stands in the tests with numbers and
+    arrays alone, which go by their order as in Julia.
+  - A line without a named tuple among its names and values is built as
+    before. `src`, `ext` and `test` had 1373 texts before this change. The
+    front end by itself takes 1302 of them, and three of these have another
+    lowered text now, each with a tuple inside a tuple. It refuses the other
+    71 in the same words as before; none of them is in a file that the
+    package or an extension loads.
+- **Each `_` in a tuple inside a tuple has a name of its own,** as in
+  `a, _ = f(x)`. In `a, (_, c) = p, (s, q)` the value was kept under the name
+  `_`, one for all such lines of an update.
+- **Fixed: a value that a line drops ties no two names.** A state holds an
+  input by its fields where a line between names ties it to a named tuple, and
+  `_` counted as such a name. With `_, b = s, u` and `_, c = p, v` in one
+  state, where `s` is a named tuple, the input `p` was held by its fields too,
+  so a line `p = f(x)` elsewhere in the state met the refusal of the next
+  point. By reading, 0.1.96 held `p` so as well. One text of this package has
+  such lines, in the tests, and `r` is its one input with a named tuple.
+- **A call or an expression for a named tuple is refused,** by the rule that
+  such a name takes no one value (see "A name that holds a named tuple takes
+  no one value"): `r, c = f(x)`, `a, r = p + 1, s`, and `r = f(x)` of a
+  function that does not name its results, where the state holds `r` with the
+  fields `x` and `y`. A kernel with the results `x` and `y` still gives them
+  to `r` by their names. What `r, c = f(x)` did in 0.1.96 is read in its
+  source. `r = f(x)` has a run in that section, and `a, r = p + 1, s` one of
+  25 December 2026.
+  - **In a method that copies a named tuple, or has a loop that can end
+    early, the build stopped,** with a `BoundsError` that names no line. The
+    points below are of the other methods.
+  - **`r, c = f(x)` could give wrong values without a word.** Where `f`, a
+    function of Julia, returns three numbers, `r.x`, `r.y` and `c` took them
+    in a row. In Julia `r` is the first number and `c` the second. So did
+    `r = f(x)` where `f` returns two numbers.
+  - `r = f(x)`, where `f` returns a named tuple, stopped in Julia when the
+    update ran, in any order of the fields. Generated C++ took the fields by
+    their order.
+  - `a, r = p + 1, s` stopped the build, with a `TypeError` that names no
+    line.
+  - What to write: `made = f(x)`, and then `r = (; x=made.x, y=made.y)`, or
+    a line for each field, as `r.x = made.x`.
+  - **Met:** no text outside the tests, and none of the 74 of PreWarmupHMC.
+    In `src`, `ext`, `docs`, `examples` and `benchmark` Julia's parser finds
+    five lines that give a call or an entry to a name which the same text
+    gives a named tuple. By reading, three call a method of the state itself,
+    and two are in a method without `!`, which owns the name. It finds no such
+    line for an input or an argument of which the text reads a field.
+- **Tested,** and not run yet: two calls against plain Julia, on the
+  interpreter and as compiled Julia, for each form, for a swap, for `_`, for
+  a call whose value has a name of its own and for a kernel that names its
+  results; and the refusals.
+
+### An equation that takes a value apart by the names of its fields
+
+- **`(; low, high) = ends` among the equations of a state** gives each name
+  the field of that name, as the line does in an update and in a kernel
+  without methods. The value can be a name, a field, or what a function, a
+  kernel or another state gives, as in `(; hi, width) = span(low, x)`, which
+  is taken once. Up to 0.1.96 the line was refused with "expected a quantity
+  name or tuple" and an expression of the package's own.
+  - It means the same as `low = ends.low` and `high = ends.high`, and is
+    built as these two equations. Each name is a field of the state.
+  - Between the `;` and the `)` stand plain names. An entry, as in
+    `(; low, x[1]) = ends`, and a name with a type are refused, in words that
+    show the line.
+  - Refused as before: a named tuple written on the right, as in
+    `(; a, b) = (; a=x, b=y)`.
+  - `(; b, c)` as a part of a larger left side, as in `a, (; b, c) = p, q`,
+    stays refused, in an equation and in an update. Up to 0.1.96 the words
+    showed an expression of the package's own. Now they show the line and say
+    what to write: `a = p` and `(; b, c) = q` among the equations, and in an
+    update `a, part = p, q` and then `(; b, c) = part`. Where such a part of
+    an equation is given a named tuple as it is written, they say an equation
+    for each name of it, `b = v` and `c = u` for `(; b=v, c=u)`.
+  - Where the value on the right is a held state that lacks an input, the
+    refusal shows the names on the left, as in `(; wide) has no value for its
+    input b`. To carry a value for that input, name the state in the text.
+- **Two held states of one text can have an equation for two names,**
+  `half, rest = divrem(k, 2)`. The build keeps the two results under a name
+  that it makes, and made it once for each text. So the second of two such
+  states in one method was refused with "duplicate recipe" and that name, in
+  0.1.96 by reading. Each has a name of its own now. The same holds for a
+  field of an entry that an equation reads inside a larger expression,
+  `rows[i].moment` in `2 * rows[i].moment`, and for an index computed there.
+- **Tested,** and not run yet: such a state beside the same one with an
+  equation for each name and beside plain Julia, two calls each, on the
+  interpreter and as compiled Julia; the state held once, by a state that has
+  values of its own under two of the names, held twice, and held beside three
+  of the same lines; the equation for two names held twice and beside the
+  same line; an equation that reads two entries held twice; an observer with
+  two such equations; and the refusals.
+
+### Values under names that a line takes by their place
+
+- **The words of a stop.** `left, right = f(x)`, where `f` returns its values
+  under names and a name on the left has no shape, was stopped in 0.1.96 with
+  "take them by name, as in `(; low, high) = f(x)`". In a state that has a
+  field `low`, that line writes the field. The stop now names the way out
+  that writes no field first: keep the values under one name and read each by
+  its name, `r = f(x)` and `r.low`.
+  - It lists the names on the left that have no shape, as the text has them,
+    and `_` for a result that the text drops, in a method with `!` and in one
+    without (see the next section). It listed every name of the left side,
+    also one that has a shape.
+  - It says "has its values under the names", also of a kernel of the module
+    whose one result is a named tuple of arrays, where it said "returns its
+    numbers".
+  - Where several lines of one update take such a result by place, each is
+    asked for the names without a shape. Only the last was asked.
+
+### What a refusal shows for a value of a called method
+
+- **Words: thirteen refusals show a value of a called method as the text
+  has it.** Where the build expands a call of a method, it gives each value
+  of the method a name of its own, `#method_<number>_name`. Nine refusals
+  took the start of that name off for a method with `!` alone, and four for
+  none. A method without `!` owns the names that it assigns in this version,
+  so its author met `#spread_3_left` there, or "a value of this method", and
+  a line that the four showed had no left side. The thirteen now show, for a
+  method with `!` and for one without:
+  - **a name that the author wrote** as it is, `left`, and the line with its
+    left side;
+  - **`_`** for a result that the text drops. A name `dropped` that the
+    author wrote is shown as `dropped`; the stop of values taken by their
+    place showed it as `_`;
+  - **the value of an argument** that the build keeps across the call, or
+    that a default gave where the call leaves the argument out: "the
+    argument `k` of `gap`". It was shown as `arg_k`, or as `k`;
+  - **a value that has no name in the text** by its expression, as Julia
+    prints it: "the value of `a - k * b` in `spread`". A long expression of
+    one line is shown whole. Where no one expression of one line stands
+    for it, as for a result that two `return`s give, for a draw, and for a
+    value with `if`: "a value that `spread` computes". So is the number of
+    rounds of a loop, which this package computes from the range. These
+    were shown by a name that this package made, as `value`, `result` or
+    `argument`.
+- **The thirteen** are the two stops of a name without a shape (values taken by
+  their place; no equation gives a shape), and the refusals of: an entry of
+  a bank that is fixed when the method is built; a copy that the build
+  decides by, in two places; a field that a copy leaves out, and a whole
+  value read after one of its results; a write of a field of a value that is
+  no named tuple; a size that decided a branch; a name read in the
+  assignment that gives it its first value; an equation that reads a name
+  with a transposed vector; and, in two places, an equation that fits the
+  sizes of the example of a NUTS method and no others.
+- **Words: the ways out of the stop of a name without a shape are written
+  with what the author can type.** For a value of a called method they were
+  written with `name`.
+  - For a name that the author wrote in a method which the built method
+    calls: "In the text of `halved`, an earlier line can start the name from
+    a value whose shape is known, as `half = zero(x)` does", and an example
+    under that name, `hints=(; half=value)`, which reaches the method's own
+    value. Where an input has that name, an example under it is the
+    input's, and the first way stands alone.
+  - For a value without a name in the text, no key of `hints` that its
+    author could know reaches it. The words give the first way alone: a
+    name for the value in that method's text, which an earlier line starts.
+  - For a quantity of the state, as before.
+- **Words: the stop of a name without a shape lists no name that the build
+  made and that has no words.** It gave such names beside those of the text,
+  up to 0.1.96 too. One of them had a number that changes from one session
+  to the next.
+  - Of `a, b = f(x)` among the equations of a state it said "cannot infer
+    sampler layout for ##joint#225, a, b", and says "for a, b" now. Of
+    `a = 2 .* f(x)` in an update it said "for #call_9_1, a", and says
+    "for a". So for `a = g(x, f)`, where the kernel `g` is given the
+    function `f` (`#passed12_value`), for a named tuple that a call takes
+    whole (`#record11`), and for the second producer of a field
+    (`#second_energy`).
+  - Where only such a value lacks a shape, as in `v[1] = f(x)`, it says "for
+    a value that has no name in the text".
+  - A result that is read by its name is said with the dot: of the equation
+    `r = f(x)` with an `f` that names its results it said "for #joint7,
+    r_low, r_high, #record11, r", and says "for r.low, r.high, r". So for
+    such a line in an update, where it said "for r_low, r_high".
+  - For a function that names its results the line is shown as the text has
+    it, `r = f(x)`: of an equation it showed `f(x)`, and in an update
+    `r_low, r_high = f(x)`.
+  - Every other equation that it shows is as before, and so are the two ways
+    out for it.
+- **Words: the stop of two shapes that do not agree** names a value as the
+  stop of a name without a shape does. For a function among the equations of
+  a state that names its results, with an example in `hints` that does not
+  fit the shapes which the build finds itself, it names the result that
+  differs: "inconsistent sampler layout for r.high: Vector{Int64} and
+  Vector{Float64} must agree in type and array axes" for `r = f(x)`, where
+  it said "for r_high", and "for the result `high` of `f`" for `(; low,
+  high) = f(x)`. For `(; high) = f(x)` with an `f` that names one result it
+  says the same.
+- **The stop of a name without a shape names ways out that build for a
+  function that names its results.** With `r = f(x)`, an example of each
+  result does it, wherever the line stands: `hints=(; f=(; low=value,
+  high=value))`. In an update an earlier line does it too, as `r = (;
+  low=zero(x), high=zero(x))`. The words named `name = zero(x)` and
+  `hints=(; name=value)` for an equation, and the same with `r_low` for an
+  update. By reading, neither gives the call its results' shapes.
+- **An example in `hints` for a function that names its results builds
+  `r = f(x)` among the equations of a state too,** and `(; low, high) =
+  f(x)`. It gave the shapes of `r.low` and `r.high`, and the value of all
+  results together, which the build computes first, had its shape from the
+  call alone. So by reading such a text could not be built up to 0.1.96
+  where the build has no shape for what `f` returns; no build has shown it.
+  In an update the example gave each result its shape before.
+- **Words: the stop of values taken by their place** no longer says that
+  `(; low, high) = f(x)` writes a field of the state where the names on the
+  left are a called method's own. It says so where one of them is the
+  state's. Where they are a called method's own and the state has a `low`
+  or a `high`, the stop names `r = f(x)` with `r.low` alone: a method
+  without `!` that assigns a name which the state carries is refused where
+  the state is defined.
+- **Shown as before:** a value that the build names from one of these, as a
+  field of a record under a name of the method (`r_low`), except in the stop
+  of a name without a shape where a line reads the field or a function that
+  names its results gives it; and a name that this package made inside the
+  right side of a line that a stop shows.
+- **Words: more refusals say a quantity as the text has it.** They showed
+  the build's name for a value of a called method, as `#gap_3_kept`, and say
+  `kept`, or the words above for a value that has no name. An author's own
+  name is shown as before. These are the refusals of: a write at a vector of
+  indices whose sizes do not fit; an entry of an array where a whole
+  quantity is named; a copy between two values that do not fit, or that
+  writes one twice; a record that is given to a field with one value or to
+  an input; the read of a field that a value does not have; a write to a
+  name that is fixed when the method is built; a bank that is declared
+  twice, or whose entry holds what it cannot; and a second equation for one
+  name.
+  - A bank that is declared twice with a power as its length showed
+    `ReactiveKernelMethods._BankPower(2, :depth)`, and says `2^depth`.
+  - A copy that does not fit listed the quantities of a named tuple, and
+    says its fields.
+  - One place is left as it is: the refusal of an instruction that a caller
+    attaches to a built method and that gives the length of a declared array
+    another value. Such an instruction is written with the names of the
+    method's graph, and the refusal says them.
+- **Words: a name that comes to stand for another value keeps its name.** An
+  argument that was `nothing` when the method was built and is assigned, and
+  a name that takes a named tuple with other fields, were shown as
+  `#mine_15`. They are `mine`, and a field of the second is `mine_low`. A
+  field of a value that has no name in the text is "the field `low` of the
+  value of `f(x)` in `gap`", where it was `value_low`.
+- **Words: a refusal says the author's statement where the build makes a
+  line of a part of it.** Four forms were left:
+  - with a field that `constants` names, `x = f(values[family.scale])` was
+    shown as `x = f($(Expr(:kr_at, :values, :(family.scale))))`;
+  - of an arm that is only a name, as `y` in `x = c ? f(x) : y`, it showed
+    the line `x = y`, and says "the arm `y` of `x = c ? f(x) : y`";
+  - `(; a, b) = f(x)` was shown as `(a, b) = (record.a, record.b)`. So were
+    lines such as `value = y` for the `y` of `y += step!(x)`, and `result =
+    r` for `return r`;
+  - a draw in the refusal of a loop or of a comprehension was shown as
+    `var"randn(rng)"(rng)`, and is `randn(rng)`.
+- **Words: two `return`s of a method that do not fit.** Where one gives a
+  named tuple and an earlier one a single value, or a named tuple with other
+  fields, under a condition of the run, the words were about a name `result`
+  that the text does not have, and advised a line that assigns it. They show
+  the `return`, and say what to write there. So do they where the two differ
+  inside a named tuple, and where one of them gives a value that is `nothing`
+  when the method is built, by itself or in a field.
+- **No name of emitted code changes.** The Julia driver, the JAX module and
+  the text of a program take their names as before, and none asks these
+  words.
+- **Tested** on the functions that make the words, with names made by hand,
+  for each of the four kinds and both stops; and by builds: the whole
+  message of the stop of a name without a shape for eleven texts whose value
+  has a name of the build's own; each way out for the results of a function
+  that names them, with the method's value beside Julia's on the interpreter
+  and in compiled Julia; `left, right = f(x)` and `left, _ = f(x)` in a
+  method without `!`; the stop of a name without a shape for an own name, a
+  kept argument, a value of an expression and a result of two `return`s;
+  both ways out for an own name of a method without `!`, the earlier line
+  and the example in `hints`; the whole message of the stop of two shapes
+  that do not agree, for four texts; and the form that the stop of values
+  taken by their place names in a method without `!` of a state which has
+  those names. For the last three: an own name of a method without `!` that
+  is given a transposed vector, a result of two `return`s that is one, and
+  the function that finds the equation which does not fit other sizes, asked
+  by itself. The refusals that were added to these are tested by themselves,
+  with names made by hand, and one of them by a build; each of the four forms
+  of a statement and the two `return`s by the whole message of a refusal; and
+  what the words advise for the `return`s is built. The two places of a bank
+  that name a field of an entry have no test of their own.
+
+### A function that names one result, and two results that an equation takes by their place
+
+These are functions of `bindings` that name their results, as
+`PureKernel(f; have=(:x,), want=(; value=:value))` does. What 0.1.96 gave is
+read from its source and was not run.
+
+- **Fixed: a wrong value.** Among the equations of a state, and in a kernel
+  that is given the function, `r = f(x)` with an `f` that names one result
+  took the first entry of that result for `r.value` where the result is an
+  array. With `value = 2 .* x` and `x = [1.0, 10.0]`, `x .+ r.value` was
+  `[3.0, 12.0]` on the interpreter, and is `[3.0, 30.0]` now, as in Julia.
+  Nothing stopped the build, since the shape of `r.value` was the array's. A
+  number as the one result was right on the interpreter. So was every
+  function that names two results or more, and one that is given with
+  `want=:value`.
+- **Fixed: a line that could not be built.** In an update, the shape of the
+  one result of `r = f(x)` was a tuple with one entry, while the method gave
+  the result itself. So a line that reads `r.value` was refused, with
+  "inconsistent sampler layout" or "cannot infer sampler layout", unless
+  `hints` had an example of the result. It builds now, and so does a call of
+  a function that is given with `want=(:value,)`: one result has the shape
+  that it has under its name alone.
+- **`a, b = f(x)` among the equations of a state takes the results by their
+  place,** in the order in which `f` names them, as the same line in an
+  update does. It was always refused, with "inconsistent sampler layout for
+  ##joint#225", a name that the text does not have. An example for the
+  function builds it where the build has no shape for the results, by their
+  names as elsewhere: `hints=(; f=(; low=value, high=value))`. With fewer
+  names than results, or with more, it is refused in the words of an update,
+  which name `r = f(x)` and `(; low, high) = f(x)`.
+- **Tested** by builds, with the values beside Julia's: one result, an array
+  and a number, in equations, in updates and in a kernel that is given the
+  function, on the interpreter and in compiled Julia; the array in an
+  equation and in an update, and two results by their place, as one kernel,
+  as C++ text and under JAX too; two results in both orders; the whole
+  message for fewer names than results and for more; and the stop of a name
+  without a shape for `a, b = f(x)` with its way out. No test had a function
+  with one named result in these places.
+
+### A named tuple without a `;`, in two more places
+
+- **The text of a call that ReactiveKernels recorded of a kernel passes the
+  rewrite too.** A kernel that is given a function and calls it,
+  `given((low=a, high=b), s)`, has the call's text from ReactiveKernels'
+  record, and this package lowers it without `@kernel`. So the names of the
+  fields were still looked up as names of the kernel, as everywhere up to
+  0.1.95. Tested on the function that prepares that text. No kernel with
+  such a call is built in the tests.
+- **Words: two refusals show a named tuple as it is written.** They showed
+  `(; low=a, high=b)` where the text has `(low=a, high=b)`: the refusal of a
+  named tuple that the equations of a state give to something other than one
+  name, as in `ends.both = (low=a, high=b)`, and that of a called name that
+  nothing defines. Others still show the `;`: a call that stands alone among
+  the equations, and the stop for want of a shape, which is thrown when the
+  method is built.
+- **Words: the default of a state's input that is a named tuple** was refused
+  as an equation of the state. It is refused still, also where the named
+  tuple is one of names, which an equation of a state now takes (the section
+  "Authoring: an update among a state's inputs, a record of names, and what a
+  holder gets of a state it holds"). The refusal says that it is a default, and
+  what to write: leave the default out and give the input its value where the
+  method is built, or declare the fields as inputs with defaults of their
+  own. No text that was built up to 0.1.95 is refused by it.
+
+### A `begin ... end` among the statements of a body
+
+- **Breaking: a `begin ... end` among the statements of a body is read as
+  its statements**, as in Julia, where a block opens no scope. It holds for
+  the body of a definition under `@kernel`, of a method and of a free update,
+  for an arm of an `if` and for the body of a loop, at any depth. A body that
+  is filled with a quoted block arrives so: for Julia's parser
+  `name(x) = $BLOCK` has the block inside the block of the body. Up to
+  0.1.96 three things were looked for among the statements of a body alone.
+  - **The methods of a state.** In `@eval @kernel name(n, x) = $BLOCK`, with
+    a quoted block of methods, the macro found no method. It took the text
+    for a kernel without methods and handed it to `ReactiveKernels.@kernel`
+    as it was, with no word that a state was meant. The round of 0.1.96 met
+    this in a test, as a syntax error about a header, which named neither
+    the block nor this package. The text is a state now, the same one as
+    with its methods in the body. Whether ReactiveKernels built any text of
+    this form as a kernel is not known; one that it did build is a state
+    now, and is written with `ReactiveKernels.@kernel` to stay a kernel.
+  - **A method beside the methods of the body.** Where one method stood in
+    the body and another in a block, the one in the block was read as an
+    equation, and the definition stopped with "expected a quantity name or
+    tuple, got" and its header. It is a method of the state now. Equations
+    in a block were read as equations before, where the body had a method.
+  - **The value of a method. This is what changes for a text that was
+    built.** A method whose body ended in a block had no result. It now
+    returns the block's last expression where a body without the block
+    returns its last expression. What follows is by reading the source of
+    0.1.96; no such text was run.
+    - **Built before, and read as the method's value now:** the last
+      expression of the block where it is a number, or, in a method without
+      `!`, a name, a read with a dot or the call of an update that returns
+      a value. It was read as a statement, without a word. An example is
+      `moved() = $BLOCK` with a block of `step!(z)` and `z.position`, where
+      `z` is a record that `moved` made: it returns `z.position` now. Where
+      `step!` writes a value of the state, a method without `!` that calls
+      it is refused in this version with any body, in the words of the
+      section above on a method's own names ("the method `moved` writes
+      ..."), and that item's count covers it. A call that read the value of
+      such a method was refused, "returns no value", so no text that was
+      built read one.
+    - **Refused before, and built now:** a block that ends in arithmetic,
+      as `a - k * b` in `gap(k) = $BLOCK`. Its last expression was read as
+      the call of an update, and the build stopped with "is an ordinary
+      Julia function, which cannot write a field".
+    - **Built before, and refused now,** each as the text without the
+      block is:
+      - a method without `!` whose block ends in the call of an update that
+        returns no value. Where that update writes a value of the state,
+        the build says so first, "the method `moved` writes `a`", as it
+        does of the text without the block: see the section above on a
+        method's own names. Where it writes nothing that the method may not
+        write, as an update that only draws, the call is read as the
+        method's value, and the build stops with "returns no value; end it
+        with `return value`". These words name the update that is called,
+        and a `return` at its end builds; a method that is to return
+        nothing ends as below;
+      - a method without `!` whose block ends in an `if` with a value at
+        the end of one arm and none at the end of another, "returns a
+        value on some paths only".
+    - **What to change:** a method that is to return nothing ends in an
+      assignment, or in `return`.
+    - No text of this package or of PreWarmupHMC has a method whose body
+      ends in a block.
+  - A method without `!` whose last `if` has an arm that ends in a block was
+    refused with "returns a value on some paths only" where another arm
+    ends in a value. Where no arm did, the method had no result. It is read
+    as the text without the block.
+  - `if c; return a; end` at the end of a block, with statements after the
+    block, was read with a mark that the `return` sets. It is read as the
+    text without the block is, with those statements as the other arm.
+  - No text of this package or of PreWarmupHMC writes a `begin ... end` as
+    a statement, or behind `&&` or `||`, where it is the arm of an `if` for
+    the build. One test text of this package gets blocks there by
+    interpolation, the free update `by_update!` in `test/random_draws.jl`;
+    the macro gives the same code for it with this reading of a block and
+    without it, and for each of the 1367 texts in `src`, `ext` and `test`
+    that hold no interpolation.
+  - **Not looked for, as before:** a method under an `if`, in a `let`, in a
+    loop or behind a macro. The next entry says what such a text meets.
+
+### A method that does not stand among the statements of the body
+
+- **Breaking: a body of one statement that defines a function which nothing
+  in the statement reads is refused.** Without a method among its
+  statements such a text was handed to `ReactiveKernels.@kernel` without a
+  word, as a kernel whose value is that statement. This is how a method
+  that was meant for a state went by:
+  `@kernel counter(n, flag) = begin if flag; tick!() = ...; end end`. The
+  refusal names the function and the place, and both ways out: the method
+  among the statements of the body, for a method of a state; a call of the
+  function in the statement, for a helper.
+  - A statement that reads the name of its function stays a kernel of
+    ReactiveKernels, as a helper that an arm of an `if` or a `let` defines
+    and calls, also where the helper's name ends in `!`.
+  - **What to change:** nothing in a text that was met. By Julia's parser no
+    statement of a body under `@kernel` holds a method under an `if`, in a
+    `let`, in a loop or behind a macro. No text of this package, of
+    PreWarmupHMC or of ReactiveKernels has the form.
+- **Words: a method under an `if`, in a `let`, in a loop or behind a macro
+  is refused with the method and the place,** in a state and in a body of
+  several statements, and the refusal says to write it among the statements
+  of the body. These texts were refused before, in words that named no
+  method: "expected a quantity name or tuple", "unsupported reactive method
+  statement", "a `for` loop stands among the equations of a state", and, by
+  reading its source, ReactiveKernels' "unsupported @kernel statement". One
+  such text was not refused: a function behind `@node` in the last
+  statement, which is the next point.
+- **Breaking: a function behind `@node` in the last statement of a body of
+  several statements is refused where nothing in that statement reads its
+  name,** as in `@kernel k(n) = begin m = 2n; @node(tick!() = m + 1) end`.
+  Up to 0.1.96 such a text was handed to `ReactiveKernels.@kernel`. By
+  reading its source, ReactiveKernels takes it where the function is
+  written in short form, as here: it lifts what stands behind `@node` out
+  under a name of its own, a function's definition too, and gives that name
+  as the kernel's value. So a method that was meant for a state went by
+  here as well. It is refused in the words for a method, with `@node` as
+  the place. A function in long form, `function tick!() ... end`, behind
+  such a node was refused by ReactiveKernels, and only the words change.
+  - **A helper that the node defines and calls goes to ReactiveKernels as
+    before,** as in `@node(let; f(u) = 2u; f(m); end)`. This is the rule of
+    a body of one statement, so the same node has one answer as the one
+    statement of a body and as the last of several.
+  - **A function behind a `@node(...)` that is another statement of such a
+    body** was refused by ReactiveKernels, by reading its source, and only
+    the words change. A `@node` inside an equation or a call is not asked.
+  - **What to change:** nothing in a text that was met. No text of this
+    package, of PreWarmupHMC or of ReactiveKernels has a statement that is
+    `@node(...)`.
+- **Breaking: a docstring before a method is allowed, and a body whose one
+  statement is a documented method is a state.** A string in the line
+  before a method makes the two one statement for Julia's parser. The
+  method is now read without it, and its text is dropped: a method of a
+  state is no name of a module, and nothing would show the text.
+  - `@doc text method` is the same statement as an author writes it, and is
+    read the same way whatever gives the text: a string, a string macro as
+    `raw"..."`, or a name.
+  - **What changes:** beside another method such a definition was refused,
+    and is built. As the one statement of a body it was handed to
+    `ReactiveKernels.@kernel` without a word, as a kernel whose value is
+    that statement, and is a state now. No text of this package or of
+    PreWarmupHMC has a docstring before a method.
+  - `@doc` with a method and no text is a macro as any other, and the
+    method is refused as one behind `@doc`.
+  - **`@doc` before two definitions in one statement is refused,** as
+    `@doc f() = 1 g() = 2`, in words that name both. Julia reads the first
+    as the text of a docstring for the second, so it would be dropped
+    without a word. The same holds for an assignment where the text stands.
+    No text of this package or of PreWarmupHMC has a `@doc`.
+- **Not looked for, as before:** a function on the right side of an
+  equation, which is that equation's own; one in a cell of ReactiveKernels'
+  `@plate`, `@scan` or `@recipe`, which ReactiveKernels reads itself; one
+  behind `&&` or `||`, in a `try` or declared `local`; and one in a free
+  update, a definition whose name ends in `!`, which is refused in older
+  words.
+
+### A warm-up takes a model's log density, with its data
+
+- **`warmuphmc_method(; logdensity, ad_backend, prototype)` takes the model's
+  log density in place of `value_and_gradient`:** a `KernelSpec` or a
+  `PureKernel` of the position in the model's own coordinates, with one
+  result. The method brings a chain's position into these coordinates where
+  the prototype has centring cells, adds the log Jacobian, and has
+  ReactiveKernels differentiate the whole: with `ad_backend` in Julia, with
+  `jax.value_and_grad` in emitted JAX. Before, a caller wrote the chain's
+  target and its gradient, or composed them from the model and the frame's
+  map. `value_and_gradient` was a required keyword. Now the method asks for
+  one of the two, with an `ArgumentError` for none and for both.
+- **The answers of `warmuphmc_method` on the centring frame show the target
+  that the caller gave:** `logdensity` with its `ad_backend` to a caller who
+  passed a log density, and `value_and_gradient` to the other. The frame is
+  checked before the target, so a call with neither keyword, or with both, is
+  told of that in the same answer.
+- **`warmuphmc_prototype(...; data)` gives a target the model's data,** a named
+  tuple. The model is then `logdensity(position, data)`, and a
+  `value_and_gradient` of either kind is called with
+  `(position, control, data)`. The data are an input of the method, named in
+  its new field `data`, and no part of what a chain carries. One method serves
+  every dataset of the model: a chain's state takes the data of the prototype
+  it is made from, without a copy, and a compiled round takes them as declared
+  data (`prepare_julia(program, prototypes; data=method.data)`).
+- **An emitted module takes the data once.** The module of
+  `jax_source(method, carried)` for a method with data has `DATA` and
+  `prepare_data`, as the module of a resolved program has, and
+  `bind(data=module.prepare_data(data))` returns the module for these data.
+  `prepare_data` computes on the host what depends on the data alone. A
+  function of a module without its data raises. `jax_source(method)` refuses
+  such a method, and so does `rkm_bundle`, which gives a fit's data to the
+  bundle's model.
+- **Data of another kind than the prototype's are refused by the name of
+  their entry,** as in "`data.counts` holds Float64 values, and Int64 values
+  in the data that the method was built with". The names, the types and the
+  numbers of axes stay; lengths are free. In Julia `warmuphmc_state`,
+  `quorum_state` and a compiled round refuse them, and in JAX `prepare_data`
+  does, because NumPy would cast 1.5 to 1 without a word. All of them also
+  refuse integers where the prototype has floating-point numbers, and say what
+  converts them, as `Float64.(values)`.
+  - `prepare_data` takes a number of another width, as `float32` for `float64`,
+    if the module holds it. Without its 64-bit mode JAX has 32 bits for it, and
+    an integer above 2147483647 is refused. A module of `float_type=Float32`
+    has 32 bits for a floating-point number in either mode. What these round
+    is taken: a number that is too small for them becomes zero, and one that
+    is too large is refused. A dictionary's order says nothing there. In Julia
+    the fields of a named tuple have the prototype's order.
+  - Without the 64-bit mode `prepare_data` also refuses what it computed and
+    JAX would hold as another integer or as infinite, such as a running sum of
+    large counts.
+  - `bind` refuses data that `prepare_data` did not return.
+  - `jax_source(method, carried)` refuses data with a struct among its own
+    fields, as a node of a tree is, because their entries have no end.
+  - `prepare_julia(program, prototypes; data)` names the entry for every
+    method, and says what the data of the method hold there. 0.1.96 names the
+    input that holds the entry, as in "`table`: expected a data array with
+    element type Int64 and 1 dimensions, got a value of type Vector{Float64}".
+- **`QuorumMethod(...; data)` names the source quantities that stay the same
+  for a run,** as a tuple or as one name. It refuses one that the method
+  writes, and `quorum_state` refuses chains with different data.
+- **`fixed_dense_method` takes `logdensity` and `ad_backend` in the same way,**
+  and `fixed_dense_prototype` the model's `data`. `fixed_dense_state` gives a
+  chain the data of the prototype, without a copy, and refuses data of another
+  kind. `value_and_gradient` was a required keyword here, too. The method has no
+  centring cells, so a chain moves in the model's own coordinates.
+- The NUTS methods take no `logdensity`.
+- `test/warmuphmc_log_density.jl` holds the chain to that of a black box with
+  a gradient written by hand: on the interpreter, as compiled Julia and, where
+  `RK_JAX_PYTHON` is set, in JAX, for datasets of two lengths, and in a fixed
+  and a changing centring frame. The move into a new frame runs on the
+  interpreter and in JAX.
+
+### The JAX module of a method refuses data that a cast would change
+
+- **Breaking: `prepare_data` of `jax_source(program; data)` refuses a value
+  that would become another number,** with a `ValueError` that names the entry:
+  "`table.counts` holds 1.5, which int64 does not hold". The data are cast to
+  the types that the method reads, and nothing said where that changes them.
+  Up to 0.1.96 a module went on with other data than it was given:
+  - 1.5 in an array of integers became 1, also in an array of Python objects.
+    NaN became the lowest integer. In an array of Booleans 2 and every text
+    became `True`, and `None` became `False`;
+  - 1.5 for an integer scalar became 1 where the scalar sets a size or a
+    branch, and where the transition is handed it. Where `prepare_data`
+    computes with it, and mostly in a record, it was read as 1.5. That is
+    refused too, as in compiled Julia, because this package cannot tell the
+    two apart;
+  - an integer that the type does not hold, such as 2^63 for `Int64`, became
+    another integer;
+  - an integer of more than 32 bits that the transition is handed became
+    another integer in JAX without its 64-bit mode, as a module of
+    `float_type=Float32` usually runs;
+  - 1e300 became infinite in a module of `float_type=Float32`, and in JAX
+    without its 64-bit mode where the transition is handed it;
+  - a Python named tuple with the method's fields in another order had its
+    entries taken for one another.
+- What to change: give an integer for an entry that is declared as one, or
+  declare the entry as a floating-point number, in the kernel or in the inputs
+  that the method is built with. For numbers out of the range of single
+  precision build the module with `float_type=Float64`, or scale the data.
+  Turn JAX's 64-bit mode on for large integers, and give a record as a
+  dictionary.
+- Every other call is taken as before: whole floating-point numbers for
+  integers, integers for floating-point numbers, another width, a dictionary
+  with further entries, a tuple in the order of the fields, and rows that can
+  be read only once, such as a generator. A floating-point number is rounded to
+  the method's type, as in Julia. One that is too small for that type becomes
+  zero, as the tail of a table does in single precision, and one that is too
+  large is refused.
+- The text of every module with declared data has this check. A module without
+  is unchanged.
+- This check covers the methods of this package only. The casts are those of
+  ReactiveKernels, whose own `prepare_data` still makes them: the module of a
+  model reads 1.5 as the count 1.
+
+### A kernel as a warm-up's target: the model's data, a pair under one name, and one value in place of two
+
+- A kernel given as `value_and_gradient` reads the prototype's `data` as a
+  third input, `(position, control, data)` (the entry "A warm-up takes a
+  model's log density, with its data", above). Its names are its own, as in
+  0.1.96: `have=(:q, :control)` and `have=(:control, :q)` both take the
+  position first. Two or more of the chain's own names in another order are
+  refused, as `have=(:control, :position)` is in 0.1.96.
+- A kernel may return the two as one tuple under a name, as in
+  `pair = (a, b)` and `return pair`. 0.1.96 refuses that as one result, and
+  `fixed_dense_method` of 0.1.95 took it. Names and expressions
+  (`return -dot(q, q) / 2, -q`) are taken as in 0.1.96. A list, `[a, b]`,
+  is taken in Julia only. For JAX return a tuple: JAX has no array of a
+  number and a vector.
+- **A kernel that returns one number is refused when the method is built,** in
+  words that say that its gradient is missing and what to return. So is one
+  that returns one array of numbers. The build knows what a kernel returns from
+  its text, which it does not run, or from a type that the text declares. Where
+  neither says it, as for the value of a function, the first evaluation refuses
+  the two. 0.1.96 takes a kernel whose text ends in an expression for one
+  number, and its first evaluation fails. Of one array of numbers it takes the
+  first two entries as the log density and the gradient.
+
+### `bind` of a JAX module refuses a name that the module does not take
+
+- **Breaking: `module.bind(name=...)` raises a `TypeError` for a name that
+  the module does not ask for.** Every module that this package writes for a
+  method or a program has `bind`, and up to 0.1.96 it left such a name out
+  without a word. A target under a misspelt name, as in
+  `bind(value_and_gradent=f)`, gave a module that still lacked its target,
+  and only the first call of the target said so. A module with its target
+  inside, as a warm-up has whose target is a kernel, took any function and
+  sampled its own target. The error names what `bind` got and what the
+  module takes: `bind() got 'value_and_gradent', which this module does not
+  take. It takes 'data', 'value_and_gradient'`. For a module that calls
+  nothing from outside it ends in `It takes nothing: what it calls is inside
+  it`. `bind` asks before it builds anything.
+- **New: `module.BINDINGS`,** a tuple of strings beside `TARGET_BINDING` and
+  `DATA`: the names that the module's `bind` takes, sorted, and `()` for a
+  module that calls nothing from outside. A caller that was refused for a
+  name can ask the module which names it takes.
+- **The names that a module takes** are those of the black boxes that its
+  text calls, also of one that brings a JAX function of its own, which `bind`
+  replaces, and `data` where the method has data. A black box that the method
+  declares and that no program of the module calls is not among them.
+- **What to change:** bind the names that the module calls. A caller that
+  hands one set of functions to several modules gives each module its own,
+  as in `module.bind(**{name: functions[name] for name in module.BINDINGS})`.
+  `rkm_bundle` and `bind_nuts` bind a target under the name that the module
+  says (`TARGET_BINDING`), as before.
+- A module that an earlier version wrote keeps its `bind` until it is
+  exported again, so `rkm_bundle` goes on refusing a `method.py` that does
+  not ask for the bundle's model.
+- Compiled Julia answers the same question since 0.1.96: `transition!`
+  refuses a target where the workspace calls none.
+
+### The warm-up and the states it holds: what a text of 0.1.96 meets
+
+The four entries after this one are the warm-up's. This one names in one
+place what 0.1.96 takes and this version refuses or answers differently,
+each with what to write. No default of a keyword changes.
+
+- **Breaking: a warm-up that adapts its centring names its backend.**
+  `warmuphmc_method` on a prototype built with `centering=:adapt` is refused
+  without `ad_backend`: "the prototype adapts its centring: name the backend
+  that differentiates the frame's maps, as in `ad_backend=AutoEnzyme()`
+  after `using DifferentiationInterface, Enzyme`". Write
+  `warmuphmc_method(; value_and_gradient, prototype, centering=k,
+  ad_backend=AutoEnzyme())`. A prototype with fixed controls builds as
+  before. The two answers of `warmuphmc_method` that advise `centering=k`,
+  for a keyword that the frame replaced and for a missing frame, name
+  `ad_backend` too, and the `using` that it needs: in 0.1.96 they show a call
+  that this version refuses.
+- **The answer for a keyword that the frame replaced shows each prototype the
+  call that builds for it.** In 0.1.96 every prototype is shown
+  `centering=k`, which the method refuses for one with fixed controls. Now a
+  prototype with fixed controls is shown `to_model=k.map`, and one without
+  centring cells a call without a frame. A caller who passed `to_model` for a
+  prototype that adapts is told that the frame takes its place, in this
+  answer and in the one for a missing frame: in 0.1.96 the caller who added
+  `centering=k` met "leave `to_model` out" next. The answer to `centering`
+  for a prototype that does not adapt makes the same difference: one without
+  centring cells is told that the method takes neither `centering` nor
+  `to_model`, where 0.1.96 tells it `to_model=k.map`.
+- **Breaking: `shifted_sums` takes `count`.** 0.1.96 names the state among
+  the package's accumulators, and its manual shows an observer that holds it
+  as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
+  the state is held: "sums has no value for its input count; pass it, or
+  give it a default". The words that follow say where the holder keeps such
+  a value: in a field of its own, which is 0 where it starts the sums, one
+  more with each value it adds, and given as `count=`. In an observer of
+  NUTS:
+
+  ```julia
+  @kernel leaf_sums() = begin
+      sums = shifted_sums(sum_from, sum_total, sum_squares; count=sum_count)
+      observe_initial!(; z) = begin
+          sum_count = 0
+          sum_from = zero(z.position)
+          sum_total = zero(z.position)
+          sum_squares = zero(z.position)
+          start!(sums, z.position)
+      end
+      observe_leaf!(; z) = begin
+          add!(sums, z.position)
+          sum_count += 1
+      end
+  end
+  ```
+
+  A state of a method gives a count that it keeps, as `count=n`. An input
+  `sums_count` that the method carries instead would stay what it was at
+  entry while the sums add values. The sums have two more names of their
+  own, `mean` and `sd`, which their holder has as `sums_mean` and `sums_sd`
+  and reads as `sums.mean` and `sums.sd`.
+- **Breaking: a chain's state has seven fields fewer,** the pending row and
+  the pending draw (`halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot`,
+  `draw_pending_column`). Build a chain's state from this version's
+  prototype or state specification. The values of a chain that 0.1.96 saved
+  are refused with the seven among them: `MethodState` says "unknown input
+  halo_pending", and `initialize` of an emitted module, which also takes the
+  values of a specification, "requires exactly the carried quantities". A
+  prototype of 0.1.96 is taken: `warmuphmc_method` keeps the seven as fields
+  that nothing reads or writes, and `warmuphmc_state` leaves out those that
+  its method does not have.
+- **Breaking: two updates of the warm-up's text are gone,** `store!` of
+  `leaf_recorder` and `store_draw!` of the chain, which stored the pending
+  row and the pending draw after every evaluation. `leaf_recorder` is not
+  exported and no page of the manual shows it. A text that imports and holds
+  it calls no `store!` (the call is refused: "has no update `store!`"),
+  carries no `pending`, `pending_slot`, `pending_q` and `pending_g` for it,
+  and names the arrays that it gives as `rows` in `stored_outside` where its
+  method is built. Without that the rows are still right, and a batch under
+  JAX `vmap` selects the whole ring where the recorder keeps a row.
+- **Breaking: one count of evaluations for a batch.** A quorum of
+  `warmuphmc_method` refuses chains that were built with different
+  `segment_evaluations`: "the chains of a batch must hold the same
+  segment_evaluations". Build the chains of a batch from one prototype.
+- **Breaking: an input of a state whose name ends in `!` is an update.** A
+  state that took a value under such a name is given an update there now
+  (the entry "Authoring: an update among a state's inputs", below). A value
+  given for it is refused ("is an update; give it one by its name"), a state
+  that is compiled alone asks `bindings` for the update, and a default other
+  than `nothing` is refused where the state is defined. Give the value a
+  name without `!`. No state of the package or of its tests has such an
+  input, and none of PreWarmupHMC.
+- **Breaking: an input and an update of a state have two names.** A state
+  with an input `rate` and an update `rate(v)` is refused where it is
+  defined: "`rate` is an input of `...` and one of its updates; give one of
+  the two another name". 0.1.96 took it, with the value where the name was
+  read and the update where it was called. Handed on to another update, the
+  name was the update in a state compiled alone and the value in a state
+  that another holds. And an input whose name ends in `!` is an update now,
+  so a call of such a name would have two answers. Rename the input or the
+  update. No state of the package or of its tests has an input and an update
+  of one name, and none of PreWarmupHMC.
+- **Not refused, and the draws differ: a warm-up that changes its
+  centring.** The retained gradients come into the new frame by
+  differentiation and no longer by an evaluation of the target at every
+  row. They agree within rounding, so the distribution of outcomes is the
+  same, and the draws for a given key are not those of 0.1.96. That holds
+  for a target that is the model's log density through the frame's map with
+  the map's log Jacobian added. A `value_and_gradient` of the caller's own
+  that is another function of the position and the controls gets moved
+  gradients that are not its own, and nothing says so (the entry "a change
+  of centring moves the retained rows by differentiation", below).
+- **Not refused, and the emitted text differs: a JAX module of the
+  warm-up.** It gives a batch one count of evaluations and stores a row and
+  a draw after their branches. Its numbers are the same. A module that
+  0.1.96 exported runs as it did until it is exported again.
+- **Names that the warm-up's text has now,** and that an extension can
+  therefore not keep a field or take an input under: `draw_slot`, and the
+  mean and the spread of each of the sums that the chain and its recorder
+  hold (`halo_q_mean`, `halo_q_sd`, `halo_g_mean`, `halo_g_sd`,
+  `moved_q_mean`, `moved_q_sd`, `moved_g_mean`, `moved_g_sd`). The build
+  names the one it meets. The seven fields above are free.
+
+### The warm-up: a change of centring moves the retained rows by differentiation
+
+- **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
+  adapts its centring, and does not build such a warm-up without it. It is the
+  DifferentiationInterface backend that differentiates the centring frame's two
+  maps, as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface,
+  Enzyme`. To change: add the keyword where `centering=k` is passed. The
+  backend's package must be loaded when the method is built, also where only
+  JAX is emitted. With fixed controls only `logdensity` reads `ad_backend`.
+  What is given for it is a backend wherever it is given: a name or a module,
+  as `ad_backend=:enzyme` or `ad_backend=Enzyme`, is refused by
+  `warmuphmc_method` and by `fixed_dense_method` with what was given.
+- When a chain changes its centring controls, each retained halo row's
+  gradient is taken into the new frame through the derivative of the frame's
+  two maps, as WarmupHMC does, and the target is evaluated once, for the
+  chain's current point. Before, the target was evaluated at every moved row
+  as well: up to 1,000 times per change with the default `recording_target`,
+  and up to 2,000 times per group of walks in the whole-chain comparisons of
+  level walks. Those evaluations were not counted in `evaluations`. The moved
+  gradients agree with the re-evaluated ones within rounding, so a warm-up
+  that changes its centring has the same distribution of outcomes and not the
+  same draws as in 0.1.96. They agree where the target is the model's log
+  density at the first result of `k.map(position, control)` plus the log
+  Jacobian that `k.map` returns second. A target given as `logdensity` is
+  built so, and a `value_and_gradient` of the caller's own has to be that
+  function of the position and the controls: nothing checks it, and 0.1.96,
+  which evaluated the target at every moved row, did not need it. Emitted
+  JAX differentiates the maps with
+  `jax.value_and_grad`; an exported module has the new transport after a new
+  export.
+
+### The warm-up's text: a row and a draw are stored where the rule says, and the diagonal scale rule is written once
+
+- **Breaking:** the state of a chain of `warmuphmc_method` loses seven
+  fields: `halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot` and
+  `draw_pending_column`. `warmuphmc_prototype`, `warmuphmc_carried` and
+  `warmuphmc_state_spec` no longer name them. To change: build a chain's
+  state from this version's prototype or state specification, and do not hand
+  a state that an earlier version built or saved to a method of this version.
+  The warm-up's draws and counts do not change.
+- `compile_state_transition` takes `stored_outside=(:rows,)`. It names arrays
+  that an update writes one entry at a time inside a branch, as in
+  `if picked; rows[slot] = point; end`. Under JAX `vmap` a branch selects
+  each array it writes whole, for every chain. For a named array the branch
+  notes the index and the entry, and one store follows the outermost branch,
+  so the branch selects an index and an entry. The array must hold at least
+  one entry. A branch in which a path writes the array twice, reads it after
+  the write, writes it in a loop or assigns it as a whole is refused, with
+  the write named. So is a write whose index is no `Int`, or whose entry has
+  another type or size than the one it replaces: a store in its branch
+  converts what it is given, and the store after the branch takes the index
+  and the entry as the branch noted them. Without the keyword no method
+  changes.
+- The text of `warmuphmc_method` writes a row of the halo where a leaf is
+  kept and a draw where a transition retains one, and names the ring and the
+  draws in `stored_outside`. Before, it kept a pending row and a pending draw
+  in the seven fields above and stored both by hand after every evaluation.
+- `diagonal_scale(position_sd, gradient_sd, previous)` is the scale rule of a
+  diagonal metric, `sqrt(sd(position) / sd(gradient))` coordinate by
+  coordinate, as a rule that a state holds: `fit = diagonal_scale(q.sd, g.sd,
+  scales)`, with `using ReactiveKernelMethods: diagonal_scale`. `fit.scale` is
+  the new scale and `fit.skipped` says which coordinates the window did not
+  determine: fewer than two points, a spread that is zero or not finite, or an
+  estimate that is not a finite positive number. A skipped coordinate keeps
+  `previous`. The rule gives no zero and no NaN and raises nothing.
+  `position_scale(position_sd, previous)` is the same from positions alone.
+- **Breaking:** `shifted_sums` takes `count`, the number of values its sums
+  hold, and gives `q.sd` and `q.mean`, the corrected standard deviation and
+  the mean of each coordinate. `sd` is NaN below two values. To change: a
+  state that holds the sums says how many values they hold, as in
+  `q = shifted_sums(; count=n)`. Without it the state is refused ("has no
+  value for its input count"). An observer that holds the sums as the
+  manual of 0.1.96 shows them is refused so too; the first entry of the
+  warm-up above ("what a text of 0.1.96 meets") says what it writes.
+- The restart test and the refit of `warmuphmc_method` use the same rule.
+  Their results do not change.
+
+### The warm-up's JAX round: one count of evaluations for a batch, and a benchmark arm for the round a fit runs
+
+- **Breaking:** a quorum of `warmuphmc_method` refuses a batch whose chains
+  were built with different `segment_evaluations`. `quorum_state` and `run!`
+  throw an `ArgumentError`, and `begin_quorum` and `run_quorum` of an emitted
+  JAX module raise "the chains of a batch must hold the same
+  segment_evaluations". Before, each chain ran its own count. To change: build
+  the chains of a batch from one prototype, and run chains with another count
+  as a batch of their own. One chain's `run` and the fit drivers (`run_fits`)
+  are unchanged: the drivers already passed one count.
+- `QuorumMethod` takes `common`: the names of source quantities that every
+  chain of a batch holds with the same value, as a tuple or as one name. `warmuphmc_method` names
+  `segment_evaluations`. A method that names none is built, run and emitted
+  as before, and its emitted text is the same text.
+- No text of a method writes a quantity that the method names in `common`,
+  because the chains are asked once, where a quorum begins, whether they
+  agree. A method whose round, step between rounds or synchronization writes
+  one is refused where it is made, by that text: "the round writes clock, and
+  a common quantity is one that no text of the method writes". A quantity
+  named in `data` is refused the same way, as in "the step between rounds
+  writes rows, and data stays the same for a whole run".
+- `fixed_dense_method` names no common quantity. The emitted rounds of its
+  module keep a count for each chain, as they did, and a batch of its chains
+  that were built with different `segment_evaluations` is not refused.
+- The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
+  common quantity from the first chain and give it to every chain as one
+  value. The warm-up's evaluation loop then has one test for the batch. With
+  a count per chain, `jax.vmap` selected every value that loop carries, about
+  100 of them and the halo among them, at every evaluation, by whether the
+  chain still ran. The results are the same numbers. On a standard normal
+  target with 512 chains a round takes 6.1 to 6.5 s where it took 7.7 to
+  11.5 s (CPU, 100 dimensions, five calls of each in turn on a loaded host),
+  and 0.16 s where it took 0.18 s (RTX 5060 Ti, 20 dimensions). The compile
+  time does not change. An exported module runs a count per chain until it is
+  exported again.
+- `benchmark/nuts`: `emit_jax.jl` also writes `warmup_checkify.py`, the
+  warm-up with `runtime_checks = :checkify`, and `warmup_round_jax.py --arm
+  rkm-lanes` times the round as a fit pays for it: the chain's `run` of that
+  module, mapped and compiled as `python/rkm_lanes.py` does. The arm `rkm`
+  times `round_quorum` of the default-mode module, which no fit driver runs.
+  On the GPU the fit's round compiles in 6.3 s and takes 0.07 s, where
+  `round_quorum` compiles in 15 s and takes 0.19 s, and BlackJAX's window
+  adaptation compiles in 2.3 s (one run of each, 512 chains, 20 dimensions).
+  The difference between the two RKM arms is the runtime checks of a
+  default-mode module in a batch, which is ReactiveKernels' text.
+  ReactiveKernels 0.2.284 changes that text; the times here are of modules
+  emitted by 0.2.267. `warmup_round_variants.py` compares the two texts in
+  either direction (`checkbarrier`, `checkfused`).
+  `warmup_round_jax.py` gave the judge three thresholds where the judge reads
+  six, and its second call of the RKM arm did nothing; both are corrected.
+  Five scripts beside it say where the round's trace and compile time is
+  (`warmup_round_branches.py`, `warmup_round_parts.py`,
+  `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
+
+### A chain whose step size nothing adapts samples with one that passed its search
+
+- **Breaking: with a `stepsize_adaptation_limit` of 0 or 1, `warmuphmc_method`
+  gives other draws.** Neither limit adapts a step size. Up to 0.1.96 such a
+  chain sampled at a step size of 1, with 1 from its second transition on and
+  with 0 from its first restart on, which the entry of 0.1.96 names as a
+  fault. It now samples with a step size that passed the test of its search:
+  the search's result where it halved, and half of it where it doubled, since
+  a doubling search ends at the first step size to fail. This is WarmupHMC's
+  rule from 0.3.61. Nothing is to change in a call.
+- **A limit of 2 or more runs as before.** Every changed line takes its former
+  value there.
+- **Such a chain searches again after each restart,** at the point where it is
+  and under the metric of the restart. The search runs at the start of the
+  chain's next round. Until then the chain evaluates nothing, and its `phase`
+  is 2 (`"initializing"`), which only a new chain had: a caller that read
+  `phase == 2` as a chain without a transition reads `transitions == 0`.
+- **What a result says at these limits.** `initial_step`, the runner's
+  `initial_step_size`, is the step size that the latest search gave. The
+  trials of a search are no evaluations of the chain's count, after a restart
+  as for a new chain. A search that does not cross the threshold within
+  `max_search_iterations` trials ends the chain as `"exhausted"`.
+- **The random numbers at these limits.** Each search draws one momentum under
+  a number of its own, between those of the transitions: a transition or a
+  search takes the number `transitions + restarts`. So a chain draws other
+  numbers than in 0.1.96 from its first restart on. The tapes of
+  `warmuphmc_randomness(:replay)` need a row for every search:
+  `warmuphmc_replay_tapes` takes the number of transitions plus the number of
+  restarts.
+- **The step sizes that the judgment of collapsed step sizes compares** are
+  those of the chain's last two window ends, as before. The step size of a
+  window end with a restart is the one of the search after it, as WarmupHMC
+  publishes it, so at these limits the two move up when that search has run.
+  In the judgment between the round of the restart and the round of the search
+  the chain shows the two of before. A chain that is left out there does not
+  search and stays at `phase` 2.
+- **The point at a chain's start comes once at these limits too.** The warm-up
+  calls `observe_chain_start!` after the chain's first search, and not after
+  the search that follows a restart: there `restarts` is above zero.
+- Differences from WarmupHMC: its restart searches before the window's end is
+  reported, and here the search waits for the next round. WarmupHMC also
+  divides the step size of such a search by two for each halving that its
+  health gates recorded, and this package has no such halvings.
+- `test/warmuphmc_inputs.jl` holds, for both limits and for a search that
+  doubles and one that halves, that the step size after each of three
+  restarts passes the test of one leapfrog step and that twice it fails,
+  what the chain shows of its last two window ends before and after each
+  search, and that an observer at the chain's start is called once, with the
+  position that the chain started from.
+
+### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
+
+- A state can take an update among its inputs. An input whose name ends in
+  `!` is an update that the state's holder gives where it holds the state, as
+  in `path = walk(x; observe! = see!)`. The held state calls it by the
+  input's name, `observe!(leaf)`, and it runs on the holder's fields. A held
+  state that hands itself whole, `observe!(__self__)`, is that state in the
+  update's text: `whole.n` there is the held state's `n`, as a holder that
+  hands itself to a state it holds is the holder there (0.1.96, "A state that
+  another state holds"). The
+  holder gives one of its own updates, an update it was given itself, or a
+  free update. With `observe! = nothing` in the state's inputs a state that is
+  given none calls nothing; without that default the update is required. A
+  holder gives none by leaving the input out: `observe! = nothing` where the
+  state is held is refused, and the refusal says so. A call that takes a value
+  from an update has none to take there, and is refused in words that say
+  where to give one: "the state was given no update `measure!` here, so the
+  call returns no value; bind one where the state is compiled, as in
+  `bindings=(; measure! = ...)`", and for a state that another state holds,
+  "give it one where the state is held".
+  Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
+  comparison, and that spelling is refused with the way to write it. A state
+  that is compiled alone takes the update from `bindings`. The samplers of
+  the package do not call an observer this way: NUTS and the warm-up call
+  the states that a builder adds at their points, `observe_initial!` and
+  `observe_leaf!` (0.1.95, "Another package adds code to a sampler"), and
+  no state of the package takes an update among its inputs.
+- In a state's equations `leaf = (; position = z.position, error)` puts
+  quantities under one name. `leaf.error` reads one of them, and an update
+  that is handed `leaf` reads the fields it needs. Nothing is copied. Each
+  entry is a name; an expression needs a name of its own first. Such a record
+  is a way to read the quantities and no value of the state: a transition
+  returns the quantities, and `outputs` cannot name the record.
+  0.1.96 refuses such an equation where the kernel's definition is read ("a
+  state cannot declare a named tuple as an equation"; its entry "An update
+  can write a named tuple in the argument of a call" names
+  `ends = (; low, high)`). It is built now, with the `;` and without it. An
+  entry that is no name is refused there: "the record `ends` in a state's
+  equations names quantities, as in `(; position = z.position, error)`; give
+  `high + 1.0` a name of its own first".
+  A named tuple that is given to something other than one name is refused
+  as before, in new words: for `ends.both = (; low, high)`, "among a state's
+  equations a named tuple of names is given to one name, as in
+  `ends = (; low, high)`, and not to `ends.both`".
+- A state reads a record that an update of a state it holds has made, and a
+  transition returns a record of a held state. When an update of the held
+  state assigns `right = (; x, v)`, its holder reads `path.right.x` after
+  that update, and `outputs=(:path_right,)` returns the record as one named
+  tuple. 0.1.96 reads a record that the equations of the held state make,
+  and says of one that only an update makes that it "is not reached so" ("A
+  state that another state holds"): there the read named a quantity that did
+  not exist ("cannot infer sampler layout for path_right"), and the output
+  was unknown. A copy of the whole state after such an update, as in
+  `snap = path`, has the record with the rest. Where the state gave itself
+  whole to a state that it holds, the holder of `snap.inner` is `snap`, as it
+  is in 0.1.96 for a state that has made no such record.
+- A held state carries a named tuple that its updates write. Where
+  `stats = moments(; x)` holds a state with the input `a` and `a` is not
+  given, the entry `stats_a=(; n, mu, var)` is that named tuple, the held
+  state's updates assign it, and `outputs=(:stats_a,)` returns it. 0.1.95
+  refused this ("cannot assign a record to the input stats_a here"), while a
+  state compiled alone could carry one. 0.1.96 names as built the whole
+  value for a named tuple that a held state was given, and returns a named
+  tuple that the holder gives, as in `stats = moments(; x, a=summary)`, as
+  the held state left it ("A named tuple or a random stream that a method
+  writes comes back as written"). The carried one is held as a record from
+  where the state is held, as the named tuple of a state that is compiled
+  alone is, and is tested here.
+- A bank of a held state is part of the storage of its holder's transition.
+  Before, a held state that reads an entry of its bank on a path that has not
+  written it was refused ("local ... is read before assignment"), while the
+  same state compiled alone was not.
+- `flags = .!flags` and `done = !done` are negations in an update. Before,
+  `.!flags` was refused with "no update `.!` is defined here", because a call
+  whose name ends in `!` was read as a call of an update.
+
+### A held state that is handed on runs its own update
+
+- **The texts that 0.1.96 refuses for two states of one record are built.**
+  0.1.96 refuses the call of an update on a held state that was handed on
+  where two held states were given the same values under the same input
+  names and keep nothing of their own: "the build cannot tell which of these
+  it is" (0.1.96, "A state that another state holds"). In the text of that
+  entry, with `up = adds(t)`, `twice = doubles(t)` and
+  `run_it!(p) = begin step!(p) end`, the call `run_it!(twice)` runs `step!`
+  of `twice` now, and `run_it!(up)` runs `step!` of `up`. A text that was
+  changed as that entry says is built as it is.
+- **A call hands a state on as itself where its text names the state.** The
+  name is one under which the text's own state holds it, `run_it!(twice)`;
+  an argument that was handed the state, `run_it!(p)` in an update that took
+  `p`; or the names with dots through the states that hold one another,
+  `step!(runner.mine)`, and `step!(m.twice)` in a free update that was
+  handed the state whole. The build keeps the state beside the argument that
+  takes it, and the call of an update on that argument is that state's.
+  Built with it, where the tests of 0.1.96 hold a refusal for two such
+  states:
+  - the state handed to an update of the text that holds it, and to an
+    update of another held state, `run_given!(runner, up)`;
+  - the state named with a dot, `step!(runner.mine)`;
+  - the call where only one of the two states has the update;
+  - the call in the default of an argument,
+    `run_first!(p; y=step_and_tell!(p))`.
+
+  Built too, where 0.1.96 refuses by reading its source, with no run of it
+  on record: the state handed on under a keyword, `run_named!(; p=twice)`,
+  and through two updates.
+
+  A compiled method is as before: the state is known where the method is
+  built, and nothing is added to what runs.
+- **Breaking, for one form: the update of the state that was handed comes
+  first in the text of another held state too.** Where a state is handed on
+  within the text that holds it, a call `step!(p)` runs the state's own
+  `step!` and looks for another `step!` only if the state has none. That was
+  so before. What 0.1.96 does elsewhere is said here by reading its source,
+  and no run of it is on record for these texts. There the call knows the
+  state by its record: it looks among the states that the text's own state
+  holds for one with the record that the argument has. A state that was
+  handed to an update of another held state is none of those, and neither is
+  a state that is named with a dot and handed on, `run_it!(runner.mine)`.
+  Where none of them has the same record, 0.1.96 takes `step!` for an update
+  of the text's own state, for a routine that was passed as an argument or
+  is given in `bindings`, or for a free update, with the values of the state
+  as an argument. Now the state's own `step!` runs there too. A text has
+  another value by this only where both have an update of the name:
+
+  ```julia
+  @kernel steps_its_own(t) = begin
+      step!(p) = begin
+          t += 100p.t
+      end
+      run_given!(p) = begin
+          step!(p)            # `step!` of the state that `p` was handed
+      end
+  end
+  @kernel holder(t) = begin
+      up = adds(t)
+      other = steps_its_own(t)
+      go!() = begin
+          run_given!(other, up)
+      end
+  end
+  ```
+
+  No text of this package or of PreWarmupHMC has the form. Julia's parser
+  finds 29 calls of an update on an argument under a name that is found both
+  ways. Ten of them stand in the tests of a state that is handed on, those
+  of 0.1.96 and of this section. Of the other 19, 9 stand outside the tests.
+  By reading, 18 of the 19 are handed no held state: they are handed the
+  phase point, a number, a generator, a named tuple, the state that a free
+  update is compiled over, or the text's own state. One is handed a held state,
+  `draw!(readers; ...)` in the free update `draw_readers!` of
+  `src/svi_fields.jl`. The second `draw!` that the parser found for it is a
+  free update in a test file, which the text in `src` does not reach, so
+  that call does not have the form either. Where the update of the other
+  state is meant, give it a name that the state which is handed on does not
+  have. A call that 0.1.96 refuses there with "no update `step!` is defined
+  here" is built.
+
+  The same holds in a third place, the text of an extension. A listener at a
+  point, a routine that a layer puts in place of another and a routine that
+  a builder binds in place of one take their arguments as every update does.
+  Where the method passes a state that it holds at a point, as in
+  `after_walk!(; walker=up)`, or calls a routine that it opens with one, a
+  call of an update on that argument runs the update of the state that was
+  handed. By reading its source, 0.1.96 looks for a state with the
+  argument's record among the states that the texts at the top of the method
+  hold, those of the method and of its extensions alike:
+  - a state held there whose record no other state has is found in 0.1.96
+    too, and nothing changes for it;
+  - where a second state that the method holds anywhere has the same
+    record, at the top, as one that an extension holds itself, or inside
+    another state, and one of the two has the update, 0.1.96 refuses the
+    call, "the build cannot tell which of these it is", and now the state
+    that was handed runs its update;
+  - a state that is named with a dot where it is passed,
+    `after_walk!(; walker=keeper.inner)`, is none of those. Where one of
+    them has the same record, 0.1.96 finds that one, and the case before
+    this one holds. Where none has, 0.1.96 takes the update for a routine of
+    the extension's module that has the name, with the values of the state
+    as its argument, and refuses the text where there is none. Now the
+    state's own update runs. This is the breaking form there: a routine of
+    the module with the name of the state's update.
+
+  What an extension may write is as before: at a point its own fields, and
+  in a routine that it replaces also what that routine writes. An update of
+  the method's state that writes a value of the method is refused there as
+  before, "writes `...`, which is not its own". No text has this form
+  either. Outside the tests of this section Julia's parser finds 18 calls
+  under the name of a point or of an open routine, and none of them passes a
+  held state: they pass the phase point, numbers and arrays. It finds 225
+  routines that are read as an extension's, all but 3 of them in the tests,
+  and none of them calls an update of a state on an argument: 186 listeners,
+  which are the routines in a state's text under the name of a point
+  (`observe_initial!`, `observe_leaf!`, `after_pace!`), 27 routines of
+  layers and 12 free routines that call `next`. PreWarmupHMC has no listener
+  and no layer.
+- **Breaking, for one form: two states that one text gave the same field to
+  write are refused wherever the two updates are called.** The text of an
+  extension does not give two states that it holds the same field to write:
+  where an update of each writes it, the call of the second is refused,
+  "gives `...` to two states that it holds", with the names of the two. The
+  same for the text of a state that is held in place of another, and of a
+  state that one of these holds. A state that is handed on writes in the
+  text that took it what it writes where it is held, so the refusal is the
+  same there:
+
+  ```julia
+  @kernel hands_on() = begin
+      add_to!(p, x) = begin
+          add!(p, x)          # `add!` of the state that `p` was handed
+      end
+  end
+  @kernel counts_twice() = begin
+      counts = sign_counts(above, below)
+      again = sign_counts(above, below)
+      third = hands_on()
+      observe_initial!(; z) = begin
+          above = zero(z.position)
+          below = zero(z.position)
+      end
+      observe_leaf!(; z) = begin
+          add!(counts, z.position)
+          add_to!(third, again, z.position)
+      end
+  end
+  ```
+
+  This is refused as `add!(again, z.position)` in the observer's own text
+  is, in the same words, and the refusal names `counts` and `again`: every
+  leaf would be counted twice. What to change is what the refusal says: hold
+  one state and call its update twice, or give each state a value of its own
+  to keep. One state whose update is called by its name and again where the
+  state was handed on is built: it is one state, and its update runs twice.
+
+  The breaking form is the call of an update on a state that is named with a
+  dot, `add!(held.again)`, in a text of the method itself, where `held` is a
+  state that is held in place of another and gave `again` and a second state
+  that it holds the same field, and where an update of that second state
+  which writes the field is called as well. By reading its source, with no
+  run of it on record, 0.1.96 builds the text: it knows the state by its
+  record at the call with the dot, and asks what the record holds and not
+  what a second state was given. Now the text is refused in the words above,
+  at the second of the two calls. With the call with the dot alone it is
+  built as it was. No text has the form. Outside the tests Julia's parser
+  finds one call of an update on a name with a dot, in this package or in
+  PreWarmupHMC: `refresh_momentum!!(state.init; rng)` in
+  `docs/examples/archived_nuts_kernel.jl`, a NUTS text that was written for
+  the archived compiler, which the page on HMC shows a part of and which
+  nothing builds. It is a free update on a phase point that the state was
+  given, and no state that another holds. The tests have no such call on a
+  state that is held so.
+  Through what the package exports, a state comes to be held in place of
+  another by the warm-up's `step_size_rule` alone, in a text of the package:
+  the `bindings` of a compiled transition take no state. `kernel_method`,
+  which is not exported and which no page names, takes one.
+- **Still refused, in the words of 0.1.96: values of a held state that reach
+  a call with no name of a state.** A state that is given another state as an
+  input where it is held, and hands that input on:
+
+  ```julia
+  @kernel hands_its_input(t, other) = begin
+      mine = doubles(t)
+      run_it!(p) = begin
+          step!(p)
+      end
+      hand_on!() = begin
+          run_it!(other)      # `other` is an input here, no name of a state
+      end
+  end
+  @kernel gives_a_state(t) = begin
+      up = adds(t)
+      taker = hands_its_input(t, up)
+      go!() = begin
+          hand_on!(taker)
+      end
+  end
+  ```
+
+  In the text of `hands_its_input` the name `other` stands for the values
+  that the input was given, and by those `up` is the same as `mine`. The
+  build refuses `step!(p)` and names both states, as 0.1.96 does by reading
+  its source. Where one state alone has the values, the call is built as
+  before. What to change is what 0.1.96 says: call the update in the text
+  that holds the state, by its name there, or give one of the two
+  definitions another input name or a field of its own.
+
+### The size of an observer's field in a NUTS state
+
+- **A NUTS state gives a field the size of the array that it is given.** An
+  observer's field that starts as `zero(edges)`, with `edges` an array of
+  `inputs`, has as many entries as the `edges` of the state, on every target.
+  The state refused it before, or took a number of the example for a size of
+  its own. So a NUTS method can hold `welford`, whose matrix has the shape of
+  its input `eye`.
+  - **Breaking:** an axis with one entry in the example stays one entry, since
+    Julia repeats such an axis beside any other, and a state that gives more
+    entries there is refused by the field's name. A name that a helper of the
+    observer has to itself keeps a size as a field does, and is told with the
+    helper's, as "`gap` of `sum_gaps!`". Before, the interpreter ran such a
+    state with right numbers and compiled Julia stopped. Build the method
+    with `axes=(; edges=(:own,))`, or with an example of more entries.
+    By a search of `inputs=` in the tests of 0.1.96, no call of the three
+    builders there gave an array with one entry on an axis for an example,
+    and PreWarmupHMC 0.1.76 gives them no `inputs`.
+- **A fixed number of entries is that number in every state,** as the 10 of
+  `Vector{typeof(x)}(undef, 10)`, which was refused.
+- **Breaking: 5 entries are no longer the dimension, nor 7 the depth.** A
+  method with an extension was built at one example, of 5 coordinates and a
+  depth of 7, and its state read a field of 5 entries as one of the position's
+  size, 128 as the states of the longest trajectory and, on a segment, 3 as
+  the transitions. Its shapes are worked out at two examples now, and each
+  axis is read by both numbers.
+  - A fixed length of 5 stays 5. Where the field was meant to follow the
+    position, start it from the position, as `zero(z.position)`.
+  - A field from an added array of 5 has the size of the array that the state
+    is given. Give the state an array of the size that the field should have.
+  - A text that fits the first example alone is refused when the method is
+    built. That is every text which compares an axis of an added array of 5
+    with the position: entry by entry, as `weights .* z.position`, in a sum of
+    arrays, in a matrix times the position, in `dot` and in a solve. The same
+    holds for 7 and the depth. Say what the axis follows, as
+    `axes=(; weights=(:dimension,))`; the refusal shows the equation and this
+    way out.
+  - By Julia's parser, two Julia files of this repository call
+    `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method`
+    with `inputs=`, `test/extensions.jl` and `test/resolver_methods.jl`.
+    PreWarmupHMC 0.1.76 calls them at 3 places, none with a text of an
+    extension.
+- **Two added arrays with one number of entries in the example count as one
+  size.** Where a field has that size and the values given later do not agree,
+  the state and the entries refuse them by name, and show the `axes` that gives
+  each array a size of its own.
+- **A text that ties sizes other than by one number keeps the sizes of the
+  examples,** as `vec(table) .+ offsets` does for a table of 2 by 3 and 6
+  offsets. The method is built at the caller's sizes for every added array
+  that `axes` does not name, also for one that this text does not read. A
+  number that the text makes of them is right for every size that fits. A
+  field keeps the size of the examples, and a state that gives another is
+  refused by the field's name. The way out is examples of the sizes that the
+  states have. For an array that no text combines with another,
+  `axes=(; edges=(:own,))` gives its fields the array's size, unless a text
+  ties an axis of that word (below).
+- **New: `axes` says what an axis of an added array follows.** The three
+  builders take it beside `inputs`, by name and with one word for each axis,
+  as in `axes=(; table=(:own, :dimension))`. An array that it does not name
+  is read by the numbers of its example, as above.
+  - `:dimension` and `:max_depth`: the axis has the length of the position or
+    the depth limit in every state, whatever its example has there. A value
+    with another number is refused by name, by the state and by the entries.
+  - `:own`: the axis has the size of the value that a state is given, also
+    where its example has one entry, unless a text ties an axis of that word
+    (next point).
+  - A text that combines an `:own` axis with another ties the two, as
+    `observed .- table * z.position` does for `table` given as
+    `(:own, :dimension)`: they have to agree in the examples and in every
+    state. Such a method is built by the numbers of the examples on every
+    `:own` axis, so two of them with one number there are one size, also
+    where no text combines them, and one with one entry there is one entry
+    in every state. Where a field has that size and a state gives them
+    different sizes, the refusal names the arrays and says the way out: an
+    example in which the axis has another number of entries.
+  - A word that `axes` does not know, a name that `inputs` does not have and
+    a tuple of another length than the array has axes are refused where the
+    method is built.
+- The build of a method with an extension takes a little longer, since it
+  works out every shape a second time. A method without one does not.
+
+### A chain carries every field of an observer, also one that is only noted
+
+- **`warmuphmc_carried` lists every field of the caller's texts** that is a
+  real number or an array of them: the fields of an observer and of a layer,
+  those of a state that one of them holds, and those of a step-size rule given
+  in place of the standard one, as `da_<name>`. Up to 0.1.96 it listed a field
+  only if a round reads the value that the round before left, as a count does.
+  By reading, the module of `jax_source(method, warmuphmc_carried(method))`
+  therefore had no value for a field that is only noted, as in
+  `last_error = energy_error`. A chain's state in Julia kept it, and the manual
+  said of both that a field keeps its value from one round to the next.
+  - **Breaking for a method that has such a field: the list is longer.** The
+    names that were there keep their order, and a new one stands among them.
+    So a name after it has another place.
+    - In the emitted module `QUANTITIES`, `READERS`, `WRITERS` and the tuple
+      of a chain's values are longer by the same names. `initialize` refuses
+      values that lack one of them. `warmuphmc_state_spec` has an entry for
+      each, and it is zero in a new state.
+    - **What to change:** nothing where the module and the list of
+      `warmuphmc_state_spec` are written by one version, and a value is found
+      by its name, as in `QUANTITIES.index("position")`. A place written as a
+      number is to be looked up again. A state or a list that 0.1.96 made for
+      such a method does not fit a module of this version. An export stored
+      whole keeps its own module and list.
+    - **Met:** no text. In this package and in PreWarmupHMC no text writes a
+      length of this list, or the place of a name in it, as a number. 16 files
+      of this package use its order: 2 of the source, 1 page, 3 benchmarks and
+      10 tests. Each writes the list, compares it with the list of a second
+      method, or pairs it with values that it makes from that same list.
+  - A method without an observer, a layer and a rule of the caller's has the
+    list that it had, in its order.
+  - A field of another kind, such as a named tuple that a function returns as
+    one value, is listed as before, where a round reads what the round before
+    left. The values of a named tuple that the text writes with `(; ...)` are
+    fields of their own, as `last_pair_position`.
+
+### The build of a method
+
+- **Breaking: `transpose(x) * y` of two vectors is a number, as in Julia.**
+  The same holds for `adjoint(x) * y`, and for a row that the same equation
+  scales, adds to another or multiplies by a matrix first. The build counted
+  the product as a vector of one entry. So `transpose(x) * y + c` and
+  `transpose(x) * y > c` were refused. Where the product had a name, compiled
+  Julia stopped at the first run with a `MethodError`, and C++ was refused
+  for a name that an update assigns. A branch `if e isa Number` on such a
+  value took the other arm, on every target and without a word.
+  - What is refused now, with `inconsistent sampler layout for`: a name of
+    such a product that starts as an array of one entry, as in
+    `e = zeros(1)`, or has one for its example in `hints`. Give it a number
+    there, as `zero(c)` is.
+  - A kernel that is given to a warm-up as its target can write its log
+    density so, as in `-transpose(q) * q / 2`. The build refused it beside
+    the number that a chain has for its log density.
+- **Breaking: `r * y` is refused where the name `r` was given a transposed
+  vector**, as `r = transpose(x)` gives it one, and so is every other equation
+  for which Julia's transposed vector and a matrix of one row differ in
+  shape, as `transpose(r)`. The targets of one text did not agree there. For
+  `r * y` the interpreter gave a number. Compiled Julia and JAX gave a vector
+  of one entry, since they keep `r` as a matrix. C++ was refused where an
+  update assigns `r`, and gave the number where an equation of the state
+  does. A branch `if e isa Number` on the product took the other arm in the
+  interpreter.
+  - Write `dot(x, y)`, or the product in one equation, `transpose(x) * y`.
+  - The same holds where `r` has an example already: from an earlier line, as
+    `r = zero(M)` for an input `M` of one row, or from `hints`, also for a
+    function that returns a transposed vector. And it holds for an input whose
+    example is one.
+  - What has one shape for both is built as before: `r .* c`, `r * A`,
+    `sum(r)`.
+  - An equation that reads `r` is refused too where the build knows no shape
+    for it and its result has an example, since nothing tells whether the
+    targets agree there. After `total = zero(c)`, the interpreter, compiled
+    Julia and JAX gave one number for `total = sum(abs2, r; init=0.0)`. For
+    the condition `if r * y isa Number` the interpreter took one arm, and
+    compiled Julia and JAX the other. C++ was refused for both where an
+    update assigns `r`. Write `transpose(x)` in the equation itself.
+  - The same for a function of `bindings` that is given `r`, also with an
+    example of its result in `hints`. It is built where the function's own
+    equations, or the type that Julia knows for its result, give one shape
+    for both, as for a function that returns a number. Otherwise give the
+    function `x`, and transpose it there.
+  - An example in `hints` for a function of Julia that returns a transposed
+    vector can be one, or a matrix of one row: both are read as the
+    transposed vector that the function returns. The same where the function
+    returns it beside other values, in a tuple or under a name, and where it
+    is the transpose of a view or of a range. Where Julia does not know
+    the type of the result before the call, the example has to be right: a
+    transposed vector for a matrix stops the first call, in the interpreter
+    and in compiled Julia, with the name of the function.
+- **Breaking: an input that is a transposed vector is a matrix of one row on
+  every target**, with its entries, as a name in the text is. The interpreter
+  kept the transposed vector, and the method had it in `inputs`; both have
+  the matrix now. JAX gave the input a third axis, so `r .* 2` had the size
+  `(1, 1, n)`, and C++ was refused.
+- **Breaking: an instruction that is attached to a built method writes the
+  length of an array only as the text writes it.** For
+  `rows = Vector{typeof(x)}(undef, n)` the build follows `n` through the
+  instructions of the methods that it is given, to an integer or to an
+  input that no instruction writes, and the array has that many entries in
+  every run. `MethodSpec(graph, body)` over the graph of such a method now
+  refuses a `body` that writes `n`, or a name that `n` gets its value from,
+  in another way than the build saw: `MethodSpec(graph, SetValue(:n, 2))`
+  was taken, and the array kept the entries of the example while `n`
+  counted another number, without a word. The refusal names the
+  instruction, the name and the array's declaration, and says to write the
+  step as a method of the same text, built together with the method. The
+  method's own body and a write that the text has are taken, and so is
+  every instruction over a graph that is made by hand, which declares no
+  array. `QuorumMethod` holds its `between` and its `synchronize` to the
+  same rule.
+  **`QuorumMethod` also checks a `between` that is given as an
+  instruction, when the method is made, as `MethodSpec` checks its body.**
+  It refuses an unknown name; a `Transition` without an output or with one
+  output twice; and a `Publish` without an output, with one output twice,
+  or with another number of sources than of outputs. A method with one of
+  these could be made before, and one with an unknown name stopped only
+  when the step ran.
+- **Breaking: `QuorumMethod` refuses a `between` that is a method of another
+  graph than the round's.** It was taken without a word and run on the
+  round's state. The step between rounds is a method of the same text as
+  the round, built in the same call; the refusal says how the two graphs
+  differ, or that they are two builds of one text.
+- **No text was met that the two refuse.** Searched, for a file outside
+  this package that makes a `QuorumMethod` or a `MethodSpec`, or that names
+  `between_when` or `synchronize_when`: the default branch of the 146 other
+  repositories of which the maintainers' server keeps a mirror, and every
+  branch, 1607 in all, of the 6 among them whose default branch names this
+  package in a `Project.toml`. Two packages have a type `MethodSpec` of
+  their own, made with keywords alone, in files that name nothing of this
+  package; no other line was found. The other branches of the other 140
+  repositories, work that is not pushed, and a repository that has no
+  mirror there are not covered. The package's own step between rounds is a
+  method of the round's text, and the synchronization of the fixed-metric
+  chain writes no name that a length comes from: both are taken, and tests
+  hold them.
+- **New: `x'` and a product of more than two factors have a shape**, as in
+  `x' * A * y` and `2 * x * transpose(x)`. A name of one was refused with
+  `cannot infer sampler layout for`, unless another equation or an example in
+  `hints` gave its shape. The build asks for them only where a value would be
+  left without one, as for the three forms of 0.1.96. `map` over several
+  transposed vectors of one kind is a transposed vector, as in Julia.
+- **Fixed: a choice that the build knows is decided wherever it stands
+  behind one that the run decides.** In `y = (up ? x : -x) + (a ? 1.0 :
+  f(x)) + (b ? 2.0 : g(x)) + (c ? 4.0 : h(x))`, with `up` an input and `a`,
+  `b` and `c` in `constants`, the last choice was built with both its arms,
+  so the text was refused where nothing defines `h`. With `up ? x : -x`
+  written last, the same sum was built. Behind three choices of a statement
+  that the run decides, a further one is still built with both its arms.
+- **Held by tests: a kernel of the module takes an expression for an
+  argument,** as in `y = mine(2 .* x)`, alone and inside an expression.
+  0.1.96 builds this, and no test held it. The pinned ReactiveKernels gives
+  every argument that is no name a recipe of its own before it puts the
+  kernel's equations in the place of the call. Nothing of the source
+  changed.
+  - **What a run has shown,** at the stack of 0.1.96 and on the interpreter
+    alone: both forms are built and give the value of plain Julia, and
+    where the kernel reads its argument twice, a function in the argument
+    that counts its calls is called once in the run and not in the build.
+  - **What the tests ask:** the same on the interpreter and as compiled
+    Julia, for an update and for a layer on `nuts.turns`, which can assign
+    no name and so had no line for the argument. No test asks a written
+    target (JAX, C++, C) for such a call.
+  - The kernel's equations give the shape for the argument as it is written.
+    For `mine(transpose(x), y)` they are asked with a transposed vector, as
+    an equation that has `transpose(x)` in it is, and where they have no
+    shape for it the call is refused with `cannot infer sampler layout for`.
+- **New words: a keyword or a splat among the arguments of a kernel's
+  call,** as in `y = mine(v=x)` and `y = mine(both...)`. Such a call was
+  refused where the text is defined, in the words of ReactiveKernels:
+  `nested KernelSpec call arguments must be declared graph ports; assign an
+  expression to a port before passing it to the nested kernel`. The refusal
+  now names the statement, the kernel, the argument and its kind, and says
+  what to write: the value by position for a keyword, the arguments written
+  out for a splat. Where the text says which value each input takes, it
+  gives the call, as in `mine(x)`, with a call of a kernel inside it by
+  position too; where it does not, it gives the kernel's inputs in their
+  order. Where no call is known to build, it says what the argument or the
+  kernel is and advises nothing: a keyword that names no input, as `have`
+  and `want` do, and a kernel that is defined with a keyword of its own.
+  The same texts are refused as before, so nothing that was built is
+  refused now.
+  - **The refusal reaches** a call in an arm of `c ? a : b` where the build
+    may know the condition: a name, `isnothing(x)`, `x isa T`, a size or a
+    length, a comparison of two of these or of one with an integer, `!` of
+    one, and `&&` or `||` with one of them on a side. Each arm is built
+    there as an assignment of its own when the text is read, whichever arm
+    a method takes. In an update it also reaches a call in a choice, an
+    `&&` or an `||` that holds a step, as a call of an update or a draw,
+    whatever the condition: `y = sum(x) > 0 ? mine(v=x) : step!()`.
+  - **It does not reach** a call in an arm of any other `c ? a : b` on a
+    computed condition, as `sum(x) > 0`, on the right of any other `&&` or
+    `||`, in a loop or in a function of the statement, nor a kernel that is
+    defined below the text. A kernel without methods is a text of
+    ReactiveKernels and keeps its words.
+- **Corrected words: a refusal names the statement that the author wrote,
+  where the build made an assignment of its own from a part of it.** For
+  `y = fast ? nowhere(x) : x` with `fast` in `constants`, the refusal of the
+  undefined `nowhere` named `y = nowhere(x)`, an assignment that the text
+  does not have. It now names the arm `nowhere(x)` of
+  `y = fast ? nowhere(x) : x`, and so does the refusal of a keyword or a
+  splat in an arm. A choice in a statement is said `c ? a : b`; it was
+  printed as an `if`, its lines joined into one.
+  - **For every choice of an update and of the equations of a state,**
+    whatever its condition, also for one that holds a step and for one
+    inside a larger right side. The last two were said under a name that the
+    build gave the choice: `value = nowhere(x)` and `choice = nowhere(x)`.
+    Where an arm has several statements, its value stands on a line of its
+    own and is said by itself.
+  - **For a statement that a step is taken out of.** For
+    `y = nowhere(x) + step!()` the words had `y = nowhere(x) + value`, for
+    `step!(nowhere(x))` they had `argument = nowhere(x)`, and in a condition
+    they had such a name too. They have the statement, or the condition, as
+    it is written, and what they say of an argument has it too, as the
+    keyword `v = step!()` of `mine(v=step!())`.
+  - **For what a method returns,** which was said as `result = nowhere(x)`,
+    for `y += nowhere(x)`, which was said as `y = y + nowhere(x)`, and for
+    `y .= nowhere.(x)`, which was said with `=`.
+  - **The words have a statement as Julia prints it,** which is not
+    always as it is written: `2 * x` is printed `2x`.
+  - Only words change: no text is refused that was built, and none is built
+    that was refused.
+- **New words: the name of a type that an equation reads, as `Float64` in
+  `zero(Float64)`.** An equation reads every name in it as a value of the
+  run, beside those of the functions that it calls, and nothing gives a
+  value to the name of a type. So
+  `total = sum(v[k] * k for k in eachindex(v); init=zero(Float64))` is
+  refused when the method is built, as in 0.1.96. That version took the type
+  for a name without a shape and advised the line `Float64 = zero(x)`. The
+  words now call it the name of a type, show the equation, and say what to
+  write: the number itself, as `0.0`, `zero(x)` for a number `x`, or a
+  function of your own that names the type, as `whole(x) = round(Int, x)`.
+  - **Another refusal advised that very form.** A sum over a generator that
+    starts from an `init` of another type than its own is refused, and was
+    told `init=zero(Float64)`. The words now name two forms that are built:
+    "give `init` that type, as `init=0.0` does, and `init=zero(x)` for a
+    number `x` of that type". For a type other than `Float64`, `Float32` and
+    `Int64` they name the second alone.
+  - **It does not reach** a type that a line hands on, as `T = Float64`
+    does, which is refused in the words of 0.1.96, nor a name that a text of
+    the state assigns, as a field `T` beside a type `T`, nor a text of an
+    extension, which is refused before this for a name that it does not
+    take.
+  - The same texts are refused as before.
+
+### An assignment to the name of someone else's named tuple is refused where that value would stay as it was
+
+The section "A named tuple or a random stream that a method writes comes
+back as written" of 0.1.96 names four kinds of text in which a line such as
+`r = (; mu=0.0)` leaves the value of a caller, or of a state that holds this
+one, as it was without a word, and says of three that a later version
+refuses them. This version refuses all four when the method is built, in
+the same words however the build holds the value.
+
+Julia's parser finds 1452 texts under `@kernel` in this repository, with
+2127 methods of states and 254 free updates. Outside the tests these are
+288 texts with 170 methods and 53 free updates, and none of them is
+refused. Counted is each definition under `@kernel` in a `.jl` file and in
+a Julia block of a `.md` file, also one that a test quotes or that names
+the package first, as `RKM.@kernel` in a test, and none under
+`ReactiveKernels.@kernel` or in this changelog, whose blocks show the texts
+that it speaks of. A method of a state is a definition in the body of such
+a text, and a free update is a text without one whose name ends in `!`,
+also where the code around the text makes that name.
+Of the texts outside the tests:
+
+- No method of a state there assigns the name of one of its arguments.
+- One assigns a named tuple to an input of its state, `_field_sweep` of the
+  SVI source, and it gives all the fields of the section that its test
+  gives it.
+- Five free updates assign the name of an argument, all in the MCLMC
+  source. What they assign is `step_size` and `decoherence_length`, which
+  are numbers. A number is handed over in a copy, as before.
+
+The points, each with the point of 0.1.96 that it answers:
+
+- **Breaking: an update that gives the name of an argument a named tuple
+  with other fields is refused where the build holds the caller's as a
+  record.** 0.1.96 refused it where the build holds the caller's as one
+  value ("Breaking: such an assignment has to have the fields of the named
+  tuple that was told") and called the rest "a fault of 0.1.96". The build
+  holds an input and its copies as records where a method of the state
+  hands the input to an update by its name, writes a field of it or assigns
+  it a named tuple, and where `constants` fixes a field of it. With
+  `clear!(r)` and `r = (; mu=0.0)` in it, told a named tuple with `mu` and
+  `n`: "`r = ...` in `clear!` gives a named tuple with the fields (:mu,) to
+  `r`, an argument that was told a named tuple with the fields (:mu, :n).
+  The caller's value would stay as it is." The same for a field more, as in
+  `r = (; r..., extra=1.0)`.
+  - What 0.1.96 gave. With fewer fields it wrote the fields that the new
+    value has into the caller's and left the others: after `clear!(stats)`,
+    `stats` was `(mu = 0.0, n = 3)`. With a field more it stopped where the
+    text read that field, in the words "no reactive field extra declared by
+    the state kernel", and where nothing read the field the text was built
+    and the field was left out.
+  - What to change: assign the fields that change, as in `r.mu = 0.0`, or
+    give the new value a name of its own. A named tuple with the fields that
+    were told is taken as before, as in `r = (; r..., mu=r.mu + 1.0)`.
+- **Breaking: such an update gives no other value to a field that is fixed
+  when the method is built.** This is the first of the "two more such
+  texts" of 0.1.96. Told a named tuple whose `n` is fixed by `constants`,
+  `r = (; mu=0.0, n=4)` is refused, and so is a value of the run in `n`:
+  "`r = ...` in `fix_again!` gives `r` a named tuple that differs in `n` in
+  what is fixed when the method is built. `r` is an argument that was told
+  a named tuple with the fields (:mu, :n), and the caller's value would
+  stay as it is."
+  - What 0.1.96 gave: `r` was a named tuple of the update's own from the
+    assignment on, and the caller's stayed as it was.
+  - What to change: keep the field that is fixed, as in
+    `r = (; r..., mu=0.0)`, or give the new value a name of its own.
+- **Breaking: a state that another state holds gives no other fields to the
+  name of an input that it was given.** This is the second of the "two more
+  such texts" of 0.1.96. With `m = shrinks_mean(stats)` and `a = (; mu=0.0)`
+  in an update of `shrinks_mean(a)`: "`a = ...` in `shrink!` gives a named
+  tuple with the fields (:mu,) to `a`, an input that the state was given as
+  a named tuple with the fields (:mu, :n). The value that it was given
+  would stay as it is." The words are the same where the holder's is one
+  value and where it is a record.
+  - What 0.1.96 gave. Where the holder's is an input of the method that the
+    build holds as one value, the text was refused in the words "cannot
+    assign a record to the input stats here". Where the holder's is a
+    record, the fields that the new value has were written and the others
+    left; this is by reading the source, and no run of 0.1.96 is recorded
+    for it.
+  - The same fields with another value in one that is fixed when the method
+    is built are refused in the words of the point above, with "an input
+    that the state was given as" in them. By reading the source, 0.1.96
+    refused this text too, in the words "holds a record with fields fixed
+    when the method is built".
+  - **Where an equation of the holder makes the named tuple and `hints`
+    does not say its fields, the assignment is refused whatever fields the
+    new value has:** "The build does not know that the value there is a
+    named tuple with these fields", and the words name the holder's
+    quantity to give `hints` for. 0.1.96 built such a text, and the name
+    was a named tuple of the held state's own from the assignment on: the
+    holder's stayed as it was, also with the same fields. With `hints` for
+    the holder's name, as in `hints=(; stats=(; mu=0.0, n=0.0))`, the same
+    fields are written into the holder's, as in 0.1.96, and other fields
+    are refused.
+  - What to change: assign the fields that change, as in `a.mu = 0.0`, or
+    give the new value a name of its own.
+- **Breaking: a free update that assigns the name of an argument which
+  holds a named tuple or a stream is refused.** 0.1.96 says under
+  "Breaking: an update of a state, with `!`, that assigns the name of its
+  argument changes the named tuple that it was told" that a free update is
+  not hit, and under "Breaking: a default that names a named tuple is that
+  named tuple" that a free update which assigns the name has it to itself.
+  A free update has every name that it assigns to itself, so the same line
+  that writes the caller's in an update of a state left it as it was. With
+  `name_another!(state, to, from)` and `to = from` in it: "`to = ...` in
+  `name_another!` gives another value to `to`, an argument that was told a
+  named tuple or a stream. A free update has every name that it assigns to
+  itself, so the caller's value would stay as it is." The same where the
+  call leaves the argument out and its default names a named tuple or a
+  stream, as in `start_anew!(z; r=z.rng)` with `r = (; r..., counter=0)`.
+  - What 0.1.95 and 0.1.96 gave, told a record in the call: the refusal,
+    in other words, "`to = ...` in name_another! would name another record
+    and leave the caller's as it is; write `copy!(to, ...)` to overwrite
+    its fields". The source of 0.1.95 has that line. A state that another
+    state holds is such a record; the words call it a state now.
+  - What they gave, told a named tuple that the build holds as one value:
+    the name was the update's own, with a copy of the caller's to start
+    from, and the caller's stayed as it was. The source of both versions
+    has it so; no test of either held such a text that reads the name
+    after the assignment. A text that does not read the name after it, as
+    `name_another!` itself, was refused in 0.1.96 by the rule for an
+    argument that is assigned and not read after that; this is by reading
+    the source.
+  - What 0.1.96 gave where the default names the stream: the text was
+    built, the draw after the assignment took its number from the new
+    stream, and the state's stream stayed where it was.
+  - What to change: write `copy!(to, from)` where the caller's is to take
+    the fields of another value, assign the fields that change, as in
+    `r.counter = 0`, or give the new value a name of its own, as in
+    `mine = (; r..., counter=0)`. A free update that assigns the name of an
+    argument which holds a number, a `Bool` or an array is as it was.
+  - Not decided: whether a free update should write the caller's with such
+    a line, as an update of a state does. No text needs it, and the refusal
+    can be widened to that without breaking a text.
+- What stays as it was. A named tuple that a function returned in the call
+  itself, as in `widen!(moments(x))`, is held by nobody else, and an update
+  of a state may give its name other fields. The section on the name of an
+  argument below says the same of every named tuple that the call itself
+  made, for both kinds of update. An argument of such an update
+  that the call leaves out is the update's own, unless its default names a
+  named tuple. The copy `t = (; t..., r=spare)` after which a result of a
+  kernel is still the old one is built as in 0.1.96.
+
+### A field of a held state that is read above the line which makes the state is refused
+
+A state that holds two states can give the second a value of the first with
+a dot, as in `lent = shrinks_mean(kept.a)` below `kept = shrinks_mean()`.
+The dot reads the quantity that the name `kept_a` names, so the text means
+what `lent = shrinks_mean(kept_a)` means, and an update of `lent` that gives
+`a` other fields is refused in the same words for both.
+
+- **Breaking: with the dot above the line that makes `kept` a state, the
+  text is refused.** By the name, the order of the two lines does not
+  matter. With the dot it did: above its line `kept` is no state yet, and
+  the dot read a field of another value under the name `kept`. The words:
+  "`kept.a` is read above the line `kept = ...` that makes `kept` a state
+  held here. There `kept` is no state yet, so the dot would read a field of
+  another value under the name `kept`, and not the state's. Write
+  `kept = ...` above the first line that reads a field of it, or name the
+  state's value itself, as in `kept_a`". The same for a field that an
+  equation of the holder reads above that line. The words give the name
+  of the value only for an input of the state that the line does not
+  give. Where the line gives the state its `a`, as in
+  `kept = shrinks_mean(stats)`, and for a value that is no input of the
+  state, they end with the order of the lines.
+  - What 0.1.96 gave, by reading its source; no run of it is recorded for
+    such a text. `lent` was given a field of a value `kept` of the method,
+    and not the first state's value. Where the call that builds the method
+    gave no value under the name `kept`, a build from example inputs knew
+    no shape for it and stopped for that, in words that name `kept` and a
+    quantity of the build's own as values without a shape. Where the call
+    gave a named tuple under that name, the text was built, and `lent` had
+    the field of that named tuple.
+  - What to change: write the line that makes the state above the lines
+    that read its fields, or name the state's value itself.
+- **Breaking: the same for a phase point.** With `level = init.logdensity`
+  above `init = point(q, p, target)`: "`init.logdensity` is read above the
+  line `init = ...` that makes `init` a phase point here. There `init` is
+  no phase point yet, so the dot would read a field of another value under
+  the name `init`, and not the phase point's. Write `init = ...` above the
+  first line that reads a field of it".
+  - What 0.1.96 gave, by reading its source: the dot read a field of a
+    value `init` of the method, and the phase point's own field of that
+    name took another name in the build. What the build made of such a
+    text after that is not traced, and no run of it is recorded.
+  - What to change: write the line that makes the phase point above the
+    lines that read its fields.
+- **Two texts have words of their own.** A field that is read in the line
+  itself, as in `kept = shrinks_mean(kept.a)`: "`kept.a` is read in the
+  line `kept = ...` that makes `kept` a state held here. In that line
+  `kept` is no state yet, so the dot would read a field of another value
+  under the name `kept`, and not the state's. Give that value or the state
+  another name". And a text for which the call that builds the method
+  gives a value under the state's name, as it does for an input `kept` of
+  the text itself: "`kept` names two things here: a value that the method
+  is given, of which `kept.a` is read above the line `kept = ...`, and the
+  state that this line makes. Give one of the two another name". By
+  reading its source, 0.1.96 built the second where it held the value as
+  one value. Where the text carries no value under the name `kept_a`, the
+  state's own `a` was the field of the given value there, one value under
+  both spellings. Where it carries one, as an input `kept_a`, the dot
+  above the line read the given value's field and the dot below it the
+  state's own.
+- Julia's parser finds no text under `@kernel` in this repository that
+  reads a field of a name above the equation which gives that name a call,
+  or in that equation, beside the six of the tests that ask for these
+  words. A call there is a state, a phase point or any function.
+
+### A named tuple that a line makes for a field with a dot, or for a value of the state, has the fields of that value
+
+A state that holds another one can give the value which that state was given
+a named tuple with a dot, as in `m.a = (; mu=0.0)` below
+`m = shrinks_mean(stats)`. 0.1.96 gave such a line two meanings where `stats`
+has the fields `mu` and `n`. Where the build held `stats` as a record, a run
+of it wrote `mu` and left `n` as it was, without a word. Where it held
+`stats` as one value, by reading its source, it refused the text in the words
+"cannot store a record in the field stats, which holds one value". How the build
+holds a value follows from the other methods of the state, and no text says
+it. This version gives the line one meaning in both forms.
+
+- **Breaking: a named tuple that is given with a dot has the fields of the
+  value there, and no others.** The same fields are written, as before.
+  Fewer fields, more fields and fields that overlap in part are refused
+  when the method is built: "`m.a = ...` in `fewer!` gives a named tuple
+  with the fields (:mu,) to `m.a`, which holds a named tuple with the fields
+  (:mu, :n). The value would be written in part: `n` would stay as it is.
+  Give `m.a` the fields that it has and no others, or assign the fields
+  that change, as in `m.a.field = value`". For a field more the words say
+  "`extra` would be left out". The same in a free update, and in an update
+  of another held state, that was handed the state and writes `p.a = ...`.
+  - What to change: give every field, as in
+    `m.a = (; mu=0.0, n=stats.n)`, or assign the field that changes, as in
+    `m.a.mu = 0.0`.
+- **Where an equation of the holder makes the value, as in
+  `stats = moments_of(x)`, the build asks the equation for the fields.** The
+  same fields are written, and other fields are refused in the words above.
+  By reading its source, 0.1.96 refused the same fields too without `hints`
+  for `stats`, in the words "cannot store a record in the field".
+  - The build does not ask a function of `bindings`, as in
+    `stats = opaque(x)`. There it cannot write the fields one by one, also
+    where they are the same, and the words say so: "`m.a = ...` in `dotted!`
+    gives a named tuple with the fields (:mu, :n) to `m.a`. The build does
+    not know that the value there is a named tuple with these fields, so it
+    cannot write them there. Say which fields `stats` has with `hints`, as in
+    `hints=(; stats=(; field=0.0))`". With `hints` it writes them.
+- **Breaking: the same for a value of the state itself, assigned by its
+  name in an update of the state.** That is an input of the state, as `a`
+  in `a = (; mu=0.0)` of a state `shrinks_mean(a)` that is built by itself,
+  and a value that a held state has to itself, as the `a` of
+  `kept = shrinks_mean()`, which the holder reads as `kept.a`. Where the
+  name holds a named tuple with other fields, the text is refused in the
+  words of the first point, with `a` for `m.a`. What runs of 0.1.96 gave:
+  - For an input of a state that is built by itself it wrote the fields in
+    common. `stats = (; mu=0.0)` left `n` as it was, and the field `extra`
+    of `stats = (; stats..., extra=1.0)` was left out.
+  - For a value that a held state has to itself and that the method is given
+    as an input, as `kept_a`, it refused the text: "cannot assign a record to
+    the input kept_a here; assign its fields, or a named tuple `(; ...)`".
+  - Where an equation of the held state makes the value, the name came to
+    stand for another named tuple in the state's update, and the holder read
+    the old one.
+- **Breaking: a value that a held state has to itself takes the same fields,
+  and no named tuple whose fields the build cannot write there.** An equation
+  of the held state makes such a value, as in `a = moments_of(x)`. In a state
+  held as `m`, an update that writes `a = (; mu=0.0, n=a.n)` came to hold
+  another named tuple under the name `a`, and the holder read the old one by
+  `m.a`, without a word. A run of 0.1.96 did that for `a = (; mu=0.0)`, and by
+  reading its source it does so for the same fields. Now the same fields are
+  written, and the holder reads them.
+  - The build asks the equation for the fields, or the update of the held
+    state that gave the value, as in `t = moments_of(x)`. The line can give
+    the named tuple by a name too, as in `a = part`.
+  - Other fields are refused, in the words of the first point or, for
+    `a = part`, in those of the section on copies below.
+  - Where nothing says the fields, as for a function of `bindings`, the line
+    is refused in the words of the point above, with `m_a` in `hints`.
+  - Two more values were left as they were in the same way, and are refused
+    in words of their own. One is a named tuple with the same fields of
+    which one is fixed when the method is built, as `table.rounds` of a
+    table of `constants` in `a = (; mu=0.0, n=table.rounds)`: "gives `a` a
+    named tuple in which `n` is fixed when the method is built". The other
+    is a value that is no named tuple, as a number: "to `twice`, which holds
+    no named tuple".
+  - **One form that was right is refused too:** a line that is refused here
+    after which the holder does not read the value. By reading its source,
+    0.1.96 builds that text as it is meant. The build does not know at the
+    line what comes after it.
+  - What to change: give every field that the value has, or say the fields
+    with `hints`, as the words do. Where only the update reads the new value,
+    give it a name of its own.
+  - Not refused: a first value, as in `fresh = (; mu=x + 2.0)` for a name
+    that has none yet, unless an equation of the state reads the name, as
+    `double = 2 * fresh.mu` does. That equation has the name's value from
+    the start, and the build knows no fields of it. A method without `!` owns
+    the names that it assigns, and none of them is met. For a state that no
+    other holds, the section after this one has the rule.
+  - No text has the form. Outside the tests Julia's parser finds four names
+    that a method with `!` gives a named tuple written as `(; ...)`, also as
+    an arm of a condition, and that another line or arm of the state gives
+    something else. By reading, that is a named tuple as well for two of
+    them, `nothing` for the third, and the other arm of a condition that the
+    build decides for the fourth. Three more names are of methods without
+    `!`: `joined` in `nuts`, and `coupling` and `slope` in the state
+    `_stations` of the SVI source. In the tests of 0.1.96 it finds six names
+    of methods with `!`, and none of them is in a state that another state
+    holds.
+- **Breaking: a named tuple inside the one that is given has the fields of
+  the one inside the value there.** With `box.inner` of the fields `x` and
+  `y`, the line `box = (; inner=(; x=0.0), n=box.n)` is refused, and the
+  words name the place: "gives a named tuple with the fields (:x,) to
+  `box.inner`, which holds a named tuple with the fields (:x, :y)". This
+  is asked of the two kinds of line above, and of the names that the
+  section on someone else's named tuple speaks of: an argument that was
+  told a named tuple, and an input that the state was given. A run of
+  0.1.96 copied the fields in common for the line above: `box.inner.y` stayed
+  as it was.
+- **Breaking: the section of a field sweep has a `plan` with the fields of
+  the plan that the sweep is handed.** This is the one text of the package
+  that the point above asks. `prepare!` of `_field_sweep` in the SVI source
+  gives its section a named tuple with the `plan` that it is handed inside,
+  and the section is an input that the sweep was given. A build whose
+  example of the section has a `plan` with other fields than the plan that
+  is handed in is refused, with `section.plan` as the place. By reading its
+  source, 0.1.96 copied the fields in common there.
+  - Counted by reading: no function of this package builds a method that
+    reaches `prepare!`. Its one caller is `prepare_field_sweeps!`, which
+    `iteration!` of the state `_svi_fit` calls, and nothing builds that
+    state yet. One test builds `prepare!`, through a state of its own, and
+    makes the example of the section from the plan that it hands in. So no
+    text of this repository gives a section whose `plan` has other fields.
+  - What to change: make the example of the section from the plan that the
+    update is handed, with every field that `prepare!` assigns.
+- What stays as it was.
+  - A name of the update's own takes any named tuple.
+  - In a state that no other holds, a name that only methods give and read
+    comes to stand for the new named tuple, where it holds none yet or the
+    build knows no fields of it.
+  - A line whose right side is a name, as in `m.a = other`, is a copy
+    between two named tuples, and the section on copies below says what it
+    takes. Where the build holds the value as one value and cannot write the
+    fields there, it is refused in the words "cannot store a record in the
+    field", as in 0.1.96.
+  - A named tuple with the same fields that is given with a dot and in which
+    a field is fixed when the method is built, as in
+    `m.a = (; mu=0.0, n=table.rounds)`, is answered as in 0.1.96.
+  - A named tuple that gives another value to a field which is fixed
+    there when the method is built keeps the refusal of that field, also
+    where it has other fields. For a table of `constants` with
+    `rounds=3`, the line `bucket = (; rounds=n)` is refused as "`bucket`
+    holds a record with fields fixed when the method is built", and with
+    a dot, as in `t.bucket = (; rounds=t.n)`, as "a record with 3, fixed
+    when the method is built, cannot take a value of the run in the same
+    field". To assign the field alone would be refused as well, so the
+    words of a value written in part, which advise that, are not said
+    here.
+- Julia's parser finds 98 assignments with a dotted target in the texts
+  under `@kernel` outside the tests, three of them to a tuple of targets,
+  and none of them has a named tuple written in the line on its right
+  side. The one text there that assigns such a named tuple to an input of
+  its state is `_field_sweep` of the SVI source, which has its own point
+  above. No state outside the tests gives one name two named tuples with
+  different fields, but for `slope` in a method without `!` of the SVI
+  source, which has one of two by a condition that the build decides. In the
+  tests, the twelve dotted lines of this
+  section's tests are the only ones with a named tuple on the right. By
+  reading, no other text that the tests build gives a name which holds a
+  named tuple one with other fields.
+
+### A name of a state that an equation makes or reads has one place
+
+- **Breaking: a line that gives such a name a named tuple writes the fields of
+  the value that is there. Where that value has other fields, or the build
+  finds none for it, the line is refused when the method is built.** With the
+  equations `a = moments_of(x)` and `b = mean_of(a)`, the line
+  `a = (; mu=0.0, n=a.n)` of an update writes `a`, and `b` follows, as it does
+  after `a.mu = 0.0`. It is the rule that a value of a held state has in the
+  section above, so one text has one answer in both places.
+- **Fixed: nobody reads the old value after the line.** Up to 0.1.96 the name
+  stood for a named tuple of the method's own from the line on, and whoever
+  reads the state's `a` went on with the value before, without a word. By
+  reading its source, 0.1.96 gives 2.0 for `b` after the line above, with
+  `x = 1.0`, where the text means 0.0, with `hints` for `a` and without. The
+  same held for
+  - a caller that asks for `b`, and a read of `b` or of `a.mu` in the next
+    round of a loop;
+  - `a.mu` after `x += 1.0`, which was the 0.0 of the line where the equation
+    has made `a` again;
+  - an update that writes `a.mu` in another arm of a condition than the one
+    with the line;
+  - another method that `kernel_method` builds with this one, and the same
+    method in its next call on one `MethodState`;
+  - a state that this one holds and was given the value, as in
+    `m = sees_mean(kept)`, where an update has the line for `kept`.
+- The build asks the equations for the fields, so no `hints` are needed for a
+  function that it can ask. The line can give the named tuple by a name, as in
+  `a = new`, as the result of a method, as an entry of a bank, in
+  `a = rows[1]`, and with another named tuple inside. It can stand under a
+  condition and in a loop that the run decides, where a value of which the
+  build knew no fields was refused.
+- **Five forms that were right are refused,** where nothing reads the old value
+  after the line. The build does not know at the line what comes after it.
+  - Other fields than the value has: `a = (; mu=0.0)`, and then `out = a.mu`.
+    Write `made = (; mu=0.0)` and `out = made.mu`. The words are those of the
+    first point of the section above.
+  - A named tuple in the place of a number or an array: `tripled = (; mu=0.0)`,
+    with the equation `tripled = 3 * x`. Write `made = (; mu=0.0)`. The words:
+    "to `tripled`, which holds no named tuple. An equation of the state makes
+    or reads `tripled`, or a state that it holds reads it, so `tripled` cannot
+    come to stand for one. Give the named tuple a name of its own".
+    The same holds for a field of the named tuple, in both directions:
+    `a = (; mu=(; lo=1.0), n=a.n)`, and `nest = (; part=1.0, n=1.0)` where
+    `nest.part` has fields. The words name the field: "gives one value to
+    `nest.part`, which holds a named tuple with the fields (:mu, :n)". A name
+    that has its fields from an earlier line, or from the caller, was refused
+    there before, in the build's own names ("incompatible reactive copy
+    fields"), and has these words now. In `nest = (; part=opaque(x), n=1.0)`,
+    where `opaque` is a function of `bindings`, they ask for a name and its
+    `hints`: write `drawn = opaque(x)` and `nest = (; part=drawn, n=1.0)`, with
+    `hints=(; drawn=(; mu=0.0, n=0.0))`.
+  - A field that is fixed when the method is built, as `table.rounds` of a
+    table of `constants` in `a = (; mu=0.0, n=table.rounds)`. Write
+    `made = (; mu=0.0, n=table.rounds)`. The words: "gives `a` a named tuple in
+    which `n` is fixed when the method is built".
+  - A value of which nothing says the fields, without `hints`:
+    `a = (; mu=0.0, n=x)` with the equation `a = opaque(x)`, where `opaque` is a
+    function of `bindings`; and the first value of a name that an equation or a
+    held state only reads, as `fresh = (; mu=x + 1.0, n=x)` with the equation
+    `double = 2 * fresh.mu`. Give `hints=(; a=(; mu=0.0, n=0.0))`, as the words
+    say: "Say which fields `a` has with `hints`, as in
+    `hints=(; a=(; field=0.0))`".
+  - A tuple with a named tuple inside: `pair = p` in `take!(p)`, which the
+    method calls as `take!((left, right))`, with the equation
+    `pair = two_of(x)`. Write `made = p`. The words: "`pair = p` in `take!`
+    gives `pair` a tuple with a named tuple inside".
+- **Such a line takes a number of another type.** `a = (; mu=0, n=a.n)` gives
+  `b` the value 0. An array of another length, as `a = (; mu=three_of(x),
+  n=a.n)` where `a.mu` has two entries before, is built too, and `run!` gives
+  Julia's value. Compiled Julia keeps an array of the length of before for
+  `a.mu`, and stops at the first run with "Julia transition result axes".
+- What stays as it was: a name of a method without `!`, and a name that only
+  methods with `!` give and read. Such a name comes to stand for the new named
+  tuple in the method that has the line. **Not repaired:** another method that
+  is built with it by `kernel_method` reads the value before, where the first
+  one had such a name hold one value.
+- Julia's parser finds 739 states in this repository. Outside the tests no line
+  gives a named tuple to a name that an equation of the state makes or reads:
+  the names that a method with `!` assigns there hold numbers and arrays. The
+  archived NUTS text in `docs/examples`, which no method is built from, has two
+  lines that give such a name an entry of an array.
+
+### An entry of a bank goes into a name as any other named tuple does
+
+`rows = Vector{typeof(part)}(undef, n)` holds a named tuple in each entry,
+and `r = rows[i]` gives one to a name. It means what `r = (; ...)` with the
+same fields means. By reading its source, 0.1.96 did not ask that line what
+it asks every other one that gives a name a named tuple: a name that held one
+value stood for the entry alone from the line on.
+
+- **Fixed: `r = rows[1]` in `take!(r)` writes the caller's value,** as
+  `r = (; mu=0.0, n=r.n)` does there. The caller's `stats` stayed as it was,
+  without a word, also where `hints` says its fields.
+- **Fixed: in a loop the name takes the entry of each round.** With
+  `out += r.mu` and then `r = rows[i]` in `for i in 1:n`, every round read
+  the value of before the loop, without a word.
+- **Fixed: every field of an entry comes from one place, also where the line
+  changes the index.** With the equation `place = node.next + 1` and
+  `node = (; next=1, mu=0.0)`, the line `node = rows[place]` means the second
+  entry. By reading its source, 0.1.96 read the index again for each field: the
+  first field that it wrote was `next`, and `mu` came from the entry that
+  `place` meant after that, without a word. The entry is read whole now before
+  the name takes it. The same where the index is a field of the name itself, as
+  in `node = rows[next]` with the equation `node = (; next, mu)`.
+- **An input of the state takes an entry with its fields,** as in
+  `stats = rows[1]`. It was refused where the build holds the input as one
+  value ("cannot assign an entry of rows to the input stats").
+- **The entry is taken by the names of its fields.** A name that holds a named
+  tuple took one with the same fields in the same order only, and was
+  refused in other words ("every entry of the bank rows must have the fields
+  it was declared with"). A name that the update owns takes an entry with any
+  fields now, outside the conditions and loops of the run.
+- **Breaking: the line is refused where `r = (; ...)` is.** The words are
+  those of the sections that say it, with `rows[...]` for the entry where they
+  show the right side.
+  - For the name of an argument: an entry with other fields than the caller's
+    value has, and any entry where the build does not know the fields of that
+    value. Say them with `hints`, or give the entry a name of its own.
+  - For a name that holds one value, under a condition or in a loop that the
+    run decides. With `kept = moments_of(x)` before the loop, write
+    `kept_made = moments_of(x)` and
+    `kept = (; mu=kept_made.mu, n=kept_made.n)` in its place. One form that
+    was right is refused with it: the name is read under the condition alone.
+    The one value can be an entry too, a number: `kept = ones[1]`, and then
+    `kept = (; mu=2 * u)` in an `if`.
+- No text of the package has the form. Outside the tests there are 14 lines
+  that read an entry of a bank into a name, and one of these entries is a
+  number. By reading, none of the names is an argument or an input, and each
+  line gives the name its first value or a named tuple with the fields that
+  it has there. They are built as before.
+
+### An assignment to the name of an argument is refused where the build does not know the fields of the caller's value
+
+An update of a state that gives the name of its argument a named tuple
+writes the caller's value, as `reset!(stats)` does with the line
+`r = (; mu=0.0, n=r.n)` in `reset!(r)`. For that the build has to know the
+fields of the caller's value. It knows them of an input from its example,
+and of any other value from `hints`. It knows none of a named tuple that an
+equation of the state gets from a function, as in `stats = moments_of(x)`.
+A run of 0.1.96 built the line there too, with another meaning: the name of
+the argument stood for a named tuple of the update's own from the assignment
+on, and `stats` stayed as it was, without a word.
+With `hints=(; stats=(; mu=0.0, n=0.0))` the same text wrote `stats`. So one
+text had two results, by whether `hints` named the caller's quantity.
+
+- **Breaking: the assignment is refused when the method is built, where
+  the update reads the name after it.** The words name the caller's
+  quantity: "`r = ...` in `reset!` gives a named tuple with the fields
+  (:mu, :n) to `r`, an argument that was told `stats`. The build does not
+  know that the value there is a named tuple with these fields, so `r`
+  would stand for a named tuple of the update's own, and the caller's
+  value would stay as it is. Say which fields `stats` has with `hints`, as
+  in `hints=(; stats=(; field=0.0))`, or give the new value a name of its
+  own".
+  - With `hints` for the caller's quantity the text is built and writes
+    the caller's value, as before.
+  - The example of an input that has only the name in common with the value
+    is not taken for it, also where it is a named tuple with these fields:
+    the caller's value may have one more, which would be gone without a word.
+    An example is a state with an input `result`, and the value that a method
+    returns, which the build calls `result` too.
+  - **The same where the call leaves the argument out and its default names
+    the value,** as `reset!()` does for `reset!(; r=stats)`. With `hints` for
+    `stats` the line writes it. Without them, by reading its source, 0.1.96
+    gave the argument a copy, and `stats` stayed as it was without a word. No
+    text has the form: beside the tests of this point Julia's parser finds
+    three arguments that an update assigns and whose default is a name, all in
+    the tests, and each of them is a stream, which the build knows. An update
+    that gives such an argument a number has a copy of its own, as before.
+  - The default can name another argument that the call leaves out as well,
+    as in `reset!(; q=stats, r=q)`. Then `r` was told `stats` too, and the
+    line is refused in the same words.
+  - What to change: give `hints` for the quantity that the words name, or
+    give the new value a name of its own, as in `mine = (; mu=0.0, n=r.n)`.
+- **Fixed: a line that writes one field of an argument which the call
+  leaves out writes the value that the default names.** With
+
+  ```julia
+  reset!(r=made) = begin
+      r.mu = 0.0
+      out = r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `reset!()` sets `made.mu` to 0.0, as
+  `reset!(made)` does and as in plain Julia. By reading its source, 0.1.96
+  gave the argument a copy where the build knows no fields of `made`: the
+  line wrote the copy, and `made` stayed as it was without a word. With
+  `hints` for `made` the same text wrote `made`.
+  - The same where the update hands the argument to another one, which
+    writes the field.
+  - A line that writes the whole of the argument is no such line. A named
+    tuple is refused there as above, also after a line that writes a field,
+    and `r = 2 * r` for a number changes the copy, as before.
+  - The same with the argument written out, where the update also changes
+    what the value is made of. With `x += 1.0` and `q.mu = 0.0` in `move!(q)`,
+    and `kept = moments_of(x)` among the equations, `move!(kept)` sets
+    `kept.mu` to 0.0. By reading its source, 0.1.96 held the argument in a
+    copy there where the build knows no fields of `kept`, and the line wrote
+    the copy.
+  - **Breaking: a method without `!` that calls such an update is refused,**
+    as it is with `hints`: "the method `peeks` writes `made`".
+  - **What to make again:** results of a method that leaves out such an
+    argument, where `hints` does not name the value.
+  - No text has the form. Outside the tests Julia's parser finds no update
+    with an argument whose default is a name. In the tests it finds six
+    beside the 42 of this section, and two of them write a field: one of a
+    stream and one of a phase point, both of which the build knows.
+- **Fixed: an update keeps what it was told where it writes the value by
+  another name.** With `made.mu = 0.0` and `out = a.mu` in `keeps!(a)`, and
+  `made = moments_of(x)`, the call `keeps!(made)` gives `out` the `mu` that
+  `made` had at the call, as it does with `hints` for `made`. By reading its
+  source, 0.1.96 gave 0.0 where the build knows no fields of `made`.
+  - The other name can be that of a second argument, as in `both!(a, r)` with
+    `r.mu = 0.0` and the call `both!(made, made)`, or the argument of an
+    update that is called there, as in `clear!(made)` and `clear!(made.part)`.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without. A line that writes a field of it under
+    the argument's own name writes the caller's, as before.
+  - **Breaking: a method without `!` that hands a part of such a value to an
+    update which writes it is refused,** as it is with `hints`: "the method
+    `clears_part` writes `nest`".
+  - **What to make again:** results of an update that is told a value and
+    writes a field of it by another name, where `hints` does not name the
+    value.
+  - No text has the form. Outside the tests Julia's parser finds 7 updates
+    with an argument that write a field of a name which is none of their
+    arguments. By reading, none of them is told the value that it writes.
+- **Fixed: a draw from an argument moves the caller's stream, and no copy of
+  it, where the build does not know the fields at the call.** With
+  `x += randn(r)` in `kick!(r)` and `made = stream_at(n)`, `kick!(made)` moves
+  `made`, and so does `kick!()` where the default of `r` names `made`. The
+  build asks the equation of `made` at the call, as for `copy!` below.
+  - An update that is told `made` and draws from it by another name keeps the
+    stream that it was told: `a.counter` is the counter before the draw. By
+    reading its source, 0.1.96 gave the counter after it, once a line of the
+    update had found that `made` is a stream, as `copy!(kept, a)` does.
+  - The build cannot ask a function of `bindings`. Then the update has a copy.
+    Where a line of the update says after the call that this is a stream, as
+    `noted = r` does for a stream `noted`, the draw is refused: "`randn` in
+    `kick!` draws from an argument that holds a copy of `made`. The build did
+    not know the fields of `made` where the update was called, so the caller's
+    stream would stay where it is. Say which fields `made` has with `hints`".
+    With `hints` for `made` it is built.
+  - The same for a field of a named tuple that a default names. With
+    `x += randn(p.rng)` in `kick!(; p=pair)` and `pair = (; rng=made, n)` the
+    draw moves `pair.rng` where the equation of `made` says its fields. Where
+    only a later line of the text says them, the draw is refused, with
+    `pair_rng` for the field, the name by which `hints` takes it. By reading
+    its source, 0.1.96 refused the first text as it stands ("this step was
+    given none"). With a line as `noted = p.rng` before the draw, in both, it
+    moved a copy, and `pair.rng` stayed where it was without a word.
+  - A default can name another argument, as in `kick!(q; r=q)`. `r` and `q` are
+    two names of one value then, also where the call made the value, as in
+    `kick!(copy(made))`. So a draw from a copy is refused there too, and
+    `copy!(r, other)` as in the next entry.
+  - The call can leave out that other argument as well, as `kick!()` does for
+    `kick!(; q=made, r=q)` and for `kick!(; p=pair, r=p.rng)`. Then `r` is
+    told `made` or `pair.rng` too, and a draw from a copy is refused.
+  - A default that stands before another one can say what a value is, as that
+    of `u` in `kick!(; u=learn(made), p=pair)` does. The copy of `p` is one all
+    the same, and a draw from it is refused.
+  - **Breaking: a method without `!` that draws from an argument and assigns
+    its name is refused,** as it is with `hints`: "`r = ...` in `noise` gives
+    another value to the name of an argument that holds a named tuple or a
+    stream". Such a method has the name to itself and starts it with a copy.
+    By reading its source, 0.1.96 moved that copy where a line before the draw
+    had found that `made` is a stream. A draw after a line as `r = other` is
+    from the method's own stream, and is built. What to change: give the new
+    value a name of its own, as in `mine = (; r..., field=value)`. No text has
+    the form: outside the tests Julia's parser finds no method of a state that
+    assigns the name of an argument.
+  - An arm that the build leaves out can draw from an argument that holds a
+    number. The update has a copy of the number, as before.
+  - No text has the form. Outside the tests Julia's parser finds 11 draws from
+    a stream, and each is from an input or from an argument that the caller of
+    the method gives.
+- **Breaking: `copy!(r, other)` writes the named tuple that the update was
+  told, also where the build does not know its fields at the call.** With
+
+  ```julia
+  onto!(r, other) = begin
+      copy!(r, other)
+      out = r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `onto!(made, spare)` gives `made` the fields of
+  `spare`. With `hints` for `made` it did so before. Without them, by reading
+  its source, 0.1.96 held the argument in a copy: the line wrote the copy, and
+  `made` stayed as it was without a word. The same where the call leaves the
+  argument out and its default names `made`.
+  - The build asks the equation of `made` for its fields at the call. It
+    cannot ask a function of `bindings`. Then the update has a copy, and the
+    text is refused at the end of the build if the value is a named tuple:
+    "`onto!` copies another value onto its argument `r`, which was told
+    `made`. The build finds only at its end that this is a named tuple, with
+    the fields (:mu, :n), so `r` would be a copy, and the caller's value
+    would stay as it is. Say which fields `made` has with `hints`, as in
+    `hints=(; made=(; field=0.0))`". With these `hints` it is built.
+  - An array or a number that an update is told is a copy of its own, as
+    before, with `hints` and without. No text is refused for one.
+  - `copy!` between a value of unknown fields and a named tuple of which the
+    build holds each field, as `copy!(r, (; mu=5.0, n=6.0))`, was refused with
+    names of the build ("incompatible reactive copy fields"). It is built
+    where the equation says the fields. Where it does not, the words name the
+    line and the way out, which is `hints` for the value.
+  - An update that is told `made` keeps what it was told where a line of it
+    finds the fields, as `copy!(stats, a)` does, and a later line calls an
+    update that writes `made` by the default of an argument. Without `hints`
+    it has a copy of `made` then.
+  - **After such a line `a = (; mu=0.0, n=1.0)` is refused** for an argument
+    `a`, since it would write the copy. The words are "an argument that holds
+    a copy of `made`. The build did not know the fields of `made` where the
+    update was called", with `hints` as the way out. With `hints` for `made`
+    the line writes `made`.
+  - **A method without `!` that writes a field of an argument which the call
+    leaves out is refused,** as it is with `hints`: "the method `peeks` writes
+    `made`, which its argument `r` names by default". Without `hints` it wrote
+    a copy. So a text that is right is refused now, where the method means a
+    value of its own. What to change: give that value a name, as in
+    `mine = (; mu=0.0, n=r.n)`.
+  - **What to make again:** results of an update that copies onto a named
+    tuple which it is told, where `hints` does not name the caller's value.
+  - No text outside the tests has one of these forms. Julia's parser finds 16
+    methods that call `copy!` on the whole of an argument, beside those of this
+    point, four of them in `src`. By reading, the package tells these four a
+    point whose fields the build knows. It finds no method without `!` that
+    writes a field of an argument with a default, and no text outside the tests
+    of this point with the line that is refused after a copy.
+- **Breaking: a method without `!` that writes a field of an argument and
+  assigns its name later is refused, also where the build does not know the
+  fields at the call.** With
+
+  ```julia
+  halved(r) = begin
+      r.mu = 0.0
+      low = r.mu
+      r = (; mu=1.0, n=1.0)
+      return low + r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `halved(made)` is refused as it is with `hints`
+  for `made`: "`r = ...` in `halved` gives another value to the name of an
+  argument that holds a named tuple or a stream". Such a method has the name to
+  itself and starts it with a copy. By reading its source, 0.1.96 wrote the
+  copy, and `made.mu` stayed as it was without a word.
+  - The same for `copy!(r, other)` and `r .= other`, for an update that writes
+    a field of what it is told and that the method hands `r` to, and where the
+    call leaves `r` out and its default names `made`. Whether the whole of `r`
+    is a named tuple can come out at the end of the build alone, and then the
+    text is refused there.
+  - The same for an update that gives its argument another value, as
+    `a = (; mu=0.0, n=a.n)` in `empty_it!(a)` does. After a line by which the
+    build knows the fields of `r`, as `copy!(kept, r)`, the method hands its
+    copy itself to `empty_it!(r)`.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without: `r.factors = 2 * r.factors` and then
+    `r = cholesky(B)`. The build knows what the value is there, and says "gives
+    another value to the name of an argument of which the method writes a
+    field". By reading its source, 0.1.96 left the caller's factor as it was
+    without a word. What to change: give the new value a name of its own, and
+    name the method with `!` if it is to change what it is given.
+  - A write after a line that gives the name another value is to the method's
+    own, and is built as before: `r = moments_of(r.n)` and then `r.mu = 0.0`.
+    After an `if` that the run decides both arms have to give it one, and after
+    a loop the name counts as the copy again.
+  - An array that such a method is told is a copy of its own, as before:
+    `r[1] = 0.0` writes the copy, and so does `copy!(r, other)`.
+  - What to change: give the new value a name of its own, as in
+    `mine = (; r..., mu=0.0)`. No text has the form, as in the point above on
+    the draw.
+- **Breaking: `r = step(r)` is refused where the build did not know at the
+  call that the argument `r` is a named tuple.** With
+
+  ```julia
+  moved!(r) = begin
+      r = moments_of(r.mu)
+      out = r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `moved!(made)` writes `made` where `hints` says
+  its fields. Without `hints`, by reading its source, 0.1.96 held the argument
+  in a copy: the line wrote the copy, and `made` stayed as it was without a
+  word. The build cannot tell at the call whether `made` is a number, for
+  which the copy is right. It knows at its end, and refuses the text then:
+  "`moved!` gives another value to its argument `r`, which was told `made`.
+  That is a named tuple with the fields (:mu, :n), and the build did not know
+  them where the update was called, so `r` would be a copy, and the caller's
+  value would stay as it is. Say which fields `made` has with `hints`, as in
+  `hints=(; made=(; field=0.0))`, or give the new value a name of its own".
+  - The same for each line that gives the name another value and writes no
+    named tuple itself: `r = other`, a line under a condition, and one behind
+    a line that has found the fields, as in `copy!(stats, a)` and `a = b`. The
+    same where the call leaves the argument out and its default names the
+    value.
+  - In a free update such a line is refused with `hints` too, since the update
+    has the name to itself. Without `hints` it was built. Now it is refused in
+    both, and the words name `copy!(r, ...)` and `r.field = value` besides.
+  - `r = 2 * r` for a number or an array changes a copy, as before, with
+    `hints` and without. A line in an arm that the build leaves out is not
+    asked. Nor is a method without `!`, which changes nothing that it is given.
+  - No text has the form. The assignments to the name of an argument outside
+    the tests are the 14 that are counted at the end of this section, and all
+    assign numbers.
+- **Breaking: a free update that writes a field of an argument, or draws from
+  it, and assigns its name as well is refused, also where the build does not
+  know the fields at the call.** With
+
+  ```julia
+  @kernel moves_free!(t, a) = begin
+      a.mu = 0.0
+      low = a.mu
+      a = moments_of(5.0)
+      t.out = low + a.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `moves_free!(__self__, made)` is refused as it is
+  with `hints` for `made`: "`a = ...` in `moves_free!` gives another value to
+  `a`, an argument that was told a named tuple or a stream. A free update has
+  every name that it assigns to itself, so the caller's value would stay as it
+  is". By reading its source, 0.1.96 wrote the update's copy, and `made.mu`
+  stayed as it was without a word.
+  - The same for `a = t.stats` after the write, for another update that writes a
+    field of what it is told and that is handed `a`, for a draw from `a` before
+    the line or after it, and where the call leaves `a` out and its default
+    names the value.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without: `r.factors = 2 * r.factors` and then
+    `r = cholesky(B)`. The words are "an argument of which the update writes a
+    field" there. By reading its source, 0.1.96 left the caller's factor as it
+    was without a word.
+  - What to change: give the new value a name of its own, as `mine`, or write
+    `copy!(a, ...)`.
+  - No text has the form. Outside the tests Julia's parser finds five updates
+    that assign the name of an argument and also write a field of it, draw from
+    it or hand it to a call that ends in `!`, all in `src/mclmc.jl`. Each hands
+    it on and does neither of the other two. What it hands on is a number, a
+    step size or a length, and no update there writes a field of it.
+- **Breaking: `r = (; mu=0.0, n=r.n)` in a free update is refused too.** A free
+  update has every name that it assigns to itself, so there the caller's
+  value stays as it is in any case, and the section on someone else's
+  named tuple refuses the line for one whose fields the build knows. Where it knows none, the
+  words are those above up to "these fields", and go on: "A free update
+  has every name that it assigns to itself, so the caller's value would
+  stay as it is. Say which fields `stats` has with `hints`, as in
+  `hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the
+  fields that change, as in `r.field = value`; or give the new value a
+  name of its own". The same where a line of the free update has found the
+  fields before, as `copy!(t.stats, r)` does, and where the call leaves the
+  argument out and its default names the value. Without the refusal both
+  were built, where `hints` for the value had the line refused.
+- **A named tuple that the call itself made takes any fields, whether or
+  not the build knows them.** The call makes the value where its argument
+  is no name: a named tuple that is written in the call, a copy, or what a
+  function returns, as in `widen!((; mu=5.0, n=3.0))`, `widen!(copy(stats))`
+  and `widen!(moved_mean(stats))`. Nobody else holds such a value, so no
+  caller's value stays as it was. By reading its source, 0.1.96 built an
+  update that gives the name of its argument other fields where the build
+  knew no fields of the value, as for what a function returns. Where the
+  build knew them, 0.1.96 did not build the text. For one value, as the
+  copy of a named tuple that stands as one value, it refused in the words
+  of an argument that was told a named tuple. For a record, as the literal,
+  it stopped where the text read the new field ("no reactive field extra
+  declared by the state kernel"). The section on someone else's named tuple
+  asks the same of a record as of one value, and would refuse both. Now all
+  three calls are built. The name of the argument stands for a named tuple
+  of the update's own from the assignment on, as in plain Julia: with
+  `r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)` and `out = r.mu + r.extra` in
+  `widen!(r)`, the first call above gives 7.0.
+  - The same in a free update. The section on someone else's named tuple
+    refuses a free update that assigns the name of an argument which holds
+    a named tuple, since the caller's value would stay as it is, and 0.1.96 refused it for a
+    record in other words. A named tuple that the call made has no caller,
+    and the free update is built.
+  - The build is told which arguments a call made itself, so it knows
+    such a value for what it is, and not by having no fields for it. A
+    named tuple with a value of the run in it is the caller's under a name
+    of the text: after `named = (; mu=5.0, n=3.0)` the call
+    `widen!(named)` is refused as before.
+  - The build knows this for one call. An update that hands the value on
+    by the name of its argument holds it, and the update that it calls is
+    asked as for any caller's value. So is the routine under a layer that
+    hands its argument on to `next`.
+  - **Breaking:** which named tuple the name stands for is decided when
+    the method is built. Under a condition or in a loop that the run
+    decides, a line that gives the name other fields is refused where the
+    build knows the fields of the value: "`r = ...` in `widen_if!` gives
+    `r` a named tuple with other fields under a condition or in a loop
+    that the run decides, and which fields `r` has is decided when the
+    method is built; assign it before the condition or the loop, or give
+    the new value a name of its own". By reading its source, 0.1.96
+    refused that text for one value, as the copy, in the words of an
+    argument that was told a named tuple. For a record, as the literal in
+    `widen_if!((; mu=5.0, n=3.0))`, it built the text where the update
+    reads no new field after the line, as `out = r.mu` in `widen_if!`: it
+    wrote the fields that both have where the run took the line, which is
+    the `out` of plain Julia there. So that one is a text which 0.1.96
+    built and this version refuses. Under a condition the update is
+    refused whoever calls it: handed a name, the same text would leave the
+    named tuple that the caller holds as it was, and handed a value that
+    the call made, the name would stand for another named tuple from the
+    line on, whichever way the run goes. The next point is of a value
+    whose fields the build does not know.
+  - With the same fields the line is no other named tuple for the name,
+    and it is not refused under a condition: the fields of the value that
+    the call made are written where the run takes the line. The same in an
+    update of a state and in a free update, for the literal and for the
+    copy.
+  - Where nothing in the update reads the name after the line, the older
+    refusal speaks for the literal and the copy as it does for what a
+    function returns: "`clear!` assigns `r`, the name of one of its
+    arguments", "and nothing else in it reads `r` after that". The same
+    where the new named tuple differs from the one that the call made in
+    what is fixed when the method is built, as `on=false` for the
+    `on=table.on` of a table of `constants`. With the fields that the value
+    has, the line writes the value that the call made, as before.
+  - No text has the form. Outside the tests Julia's parser finds no call
+    of an update with a named tuple written in the call or a copy made in
+    it, and no update there gives the name of an argument a named tuple.
+    In the tests it finds none beside the 14 calls of this point's own
+    tests, eight with a literal and six with a copy.
+- **Breaking: under a condition or in a loop that the run decides, the
+  name of an argument that the call itself made takes no named tuple
+  where the build knows no fields of the value.** With
+
+  ```julia
+  reset_if!(r) = begin
+      if x > 0
+          r = (; mu=0.0, n=r.n)
+      end
+      out = r.mu
+  end
+  ```
+
+  and the call `reset_if!(moved_mean(stats))`, the name `r` comes to stand
+  for a named tuple of the update's own when the method is built,
+  whichever way the run goes. After the `if`, `r.mu` is a field of that
+  named tuple, which has no value where the run did not make the
+  assignment. Plain Julia gives the `mu` of what `moved_mean` returned
+  there. By reading its source, 0.1.96 refuses the text too, in the words
+  that a run of it gave for a text of this form in the next section and that
+  name no line. It builds the line
+  in a loop, and under a condition where nothing outside reads the name;
+  the next section says what these two give, and that the second is right
+  and refused as a stopgap. No run of 0.1.96 is on record
+  for this section's texts. Now the line is refused in all of
+  them when the method is built, in an update of a state and in a free
+  update: "`r = ...` in `reset_if!` gives `r` a named tuple under
+  a condition or in a loop that the run decides. The build knows no fields
+  of the value that `r` has there, so `r` stands for a named tuple of the
+  update's own from that line on, and which fields `r` has is decided when
+  the method is built; assign it before the condition or the loop, or give
+  the new value a name of its own".
+  - What to change: assign the name before the condition or the loop, or
+    give the new value a name of its own and read that.
+  - No text has the form. Outside the tests no update gives the name of an
+    argument a named tuple, and Julia's parser finds six lines there that
+    give any name a named tuple under a condition or in a loop, with two in
+    an arm of `c ? a : b`, none of them the name of an argument. In the tests it finds no such line for
+    an argument that a call made, beside the tests of this point and of
+    the one before.
+- What stays as it was.
+  - A line after which nothing in the update reads the name keeps the
+    refusal that it had: "assigns `r`, the name of one of its arguments",
+    "and nothing else in it reads `r` after that".
+  - A method of a state without `!` changes nothing that it is given, and
+    is not asked.
+  - A caller's value that the build knows to be no named tuple, as a
+    number with an example, is handed over in a copy as before.
+- Julia's parser finds 14 assignments to the name of an argument in the
+  methods of states and the free updates outside the tests. All are in
+  five free updates of `src/mclmc.jl`, and all assign numbers, so no text
+  outside the tests is refused. In the tests it finds 133 beside six of the
+  form `r += 1.0`, of which 64 give the name a named tuple that is written
+  in the line. By reading, those among them that are told a caller's value
+  whose fields the build does not know are the tests of this section.
+
+### An argument that a layer's routine adds, assigns and does not read is refused
+
+A layer puts a routine of its own in place of one that the method leaves
+open, as `nuts.turns(u, v, rho) = ...` does. Its signature may add an
+argument with a default, which the method's call leaves out. An update,
+whose name ends in `!`, is refused where it assigns the name of an argument
+and reads it nowhere after that. The name `turns` has no `!`, so by reading
+its source 0.1.96 did not ask this text and built it, and the assignment
+was lost without a word:
+
+```julia
+@kernel stricter() = begin
+    nuts.turns(u, v, rho, factor=1.0) = begin
+        factor = 2.0
+        return next(u, v, rho)
+    end
+end
+```
+
+- **Breaking: such a routine is refused when the method is built.** The
+  words are those for an update up to "and not the caller's value", and go
+  on: "The method takes the result of a routine that stands in place of
+  another, and no argument back. Read `factor` after that line, in the call
+  of `next` or in what the routine returns, or leave the assignment out".
+  - The same for `x[i] = v` and `copy!(x, v)` where `x` is such an argument.
+  - What to change: read the name in the call of `next`, as in
+    `next(u, v, factor .* rho)`, or in the result, or leave the assignment
+    out. A right side that is a call of `next` or of an update stays as a
+    call of its own, and the words show it. Where more would go with the
+    assignment, as in `half, factor = rho / 2, 2.0`, they do not say to
+    leave it out.
+- **An argument that the method's call gives was refused before.** With
+  `rho = 2 .* rho` the layer "writes `...` in `turns`, which is not its own
+  and which the routine it replaces does not write", also where the routine
+  reads `rho` afterwards. A changed value goes to `next` as an expression in
+  its call, as in `next(u, v, 2 .* rho)`.
+- **New words for a routine that `bindings` puts in place of another,** as
+  one for `generalized_leapfrog!` of `riemannian_hmc`. Its name ends in `!`,
+  so it was refused before, with the advice to return the value and let the
+  caller take it. Its caller is the method's own text, so the words are now
+  those above.
+  - A line that computes the value with `next`, as
+    `step_size = next(z; step_size, max_iterations, tolerance)`, is now the
+    line that the words name. They named an assignment above it, which
+    `next` reads.
+  - The same line in a loop is no longer refused there: the next round hands
+    `next` the value, and the routine that is replaced may keep it. In every
+    other text `next` is a function as any other, and a sum that a loop
+    makes with `total = next(total, xs[i])` and nothing reads is refused as
+    before.
+- Julia's parser finds no text that is newly refused, in this repository
+  outside the tests of this section and in PreWarmupHMC. Of the 20 routines
+  of layers and the 5 free routines that call `next` which stood here
+  before, none adds an argument with a default, and none assigns the name
+  of an argument.
+
+### A copy between two named tuples of values takes the same fields, and a name that holds one takes another as in Julia or not at all
+
+`copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` copy a named
+tuple field by field, and so does `to = from` where `to` holds a named tuple
+already. By reading its source, 0.1.96 copied the fields that both have
+wherever one of the two has every field of the other. With fewer fields in
+`from`, a field of `to` kept its value without a word, as a run of it did for
+`copy!(stats, part)` below, and with more, a field of `from` was left out.
+The samplers of this package copy so between
+a phase point and a named tuple of some of its fields, as in
+`copy!(z, left)`, and there the rest follows by the equations of the phase
+point. Between two named tuples of values nothing follows, and a value was
+written in part. This version tells the two apart. Where a line gives a
+name another named tuple, the name stands for the new one where the update
+owns the name, and the line is refused where it does not.
+
+- **Breaking: between two named tuples of which neither is a state, a copy
+  takes the same fields, in both directions.** The same for `copy!`,
+  `copy!!` and `copyto!`, and whether the build holds a named tuple as one
+  value or field by field. With `part = (; mu=0.0)` and `stats` with the
+  fields `mu` and `n`, the copy is refused when the method is built:
+  "`copy!(stats, part)` in `fewer!` copies between two named tuples that do
+  not have the same fields: `stats` has the fields (:mu, :n) and `part` has
+  (:mu,). The copy would leave (:n,) of `stats` as it is. Assign the fields
+  that are meant one by one, as in `stats.mu = part.mu`". For
+  `copy!(part, stats)` the words say "The copy would not take (:n,) of
+  `stats`". A named tuple inside one is asked in the same way, as far down
+  as the build knows the fields.
+  - What to change: assign the fields that are meant, as in
+    `stats.mu = part.mu`.
+  - No text has the form. Outside the tests Julia's parser finds 34 copies
+    by one of the three names in the texts of states and free updates. By
+    reading, 13 are between two values with the same fields, and each of
+    the other 21 has a phase point, or a group that names its results, on
+    one side. In the tests it finds 62 beside the 18 in the three texts of
+    this section's tests and 30 in the tests of the section on an argument
+    of which the build knows no fields. Five of the 62 are between two with
+    other fields, and each of the five copies into a state that another
+    state holds.
+- **Where one of the two is a state, a copy takes the fields that both
+  have, as before.** What an equation of `to` gives follows the copy. The
+  other inputs of `to` stay as they are. A field that `to` lacks is not
+  copied. A test holds each of the three in a small text of its own.
+  - A state is here one of four: a state that the text holds, as in
+    `gate = switched(...)`; a phase point, for which the method is given a
+    kernel; a group that names results of such a kernel; and a named tuple
+    of which the equations of the state give a field.
+  - Every other named tuple is one of values: an input or an argument that
+    is given as a named tuple of numbers and arrays, one value that holds a
+    named tuple, and a named tuple that an update makes with `(; ...)`.
+    The last is one of values also where its fields are read from a state,
+    as in `left = (; z.position, z.momentum)`, and so is a copy of it under
+    another name, as in `right = copy(left)`.
+  - A copy of which neither side has every field of the other stays
+    refused, in the words "incompatible reactive fields".
+- **Breaking: a named tuple that an update writes with `(; ...)` takes no
+  equation with it.** With
+
+  ```julia
+  full = (; d.x, d.scale, d.twice)
+  full.x = 5.0
+  out = full.twice
+  ```
+
+  where the state `d` has the equation `twice = 2 * scale * x`, `full`
+  holds everything that the equation reads. By reading its source, 0.1.96
+  gave `full` that equation over the fields of `full`, so `full.twice`
+  followed the write. Whether a field followed turned on whether the named
+  tuple held every input of its equation: with `(; d.x, d.twice)` it did
+  not. No run of 0.1.96 is on record for the text. Now such a named tuple
+  is of values in every field, and `full.twice` is what `d.twice` was where
+  the line stands.
+  - A copy of a state keeps every equation, as before. After `y = copy(d)`
+    and `y.x = 5.0`, `y.twice` is what the equation gives for the inputs of
+    `y`, and `d` stays as it is. `metropolis!` reads the log density at its
+    proposal so. A test holds it in a small text, which no test did.
+  - No text has the form beside two tests of this version. Julia's parser
+    finds 78 named tuples that are written in a method of a state or in a
+    free update outside the tests. 25 of them take a field of another value,
+    with a dot or with `...`. By reading, seven of the 25 take fields of a
+    phase point, and none of the seven holds `control` or `inverse_mass`,
+    which the equations of those fields read. The other 18 take fields of an
+    argument or of what a call returned. In the tests of 0.1.96 it finds 75,
+    and 38 of them take such a field. By reading, none of these holds every
+    input of an equation. The two tests of this version that do are the one
+    of this point, and the one whose copy the point above refuses.
+- **Breaking: an assignment between a state and a value with other fields
+  is refused.** In Julia `to = from` makes the name stand for the other
+  value, whole. By reading its source, 0.1.96 built the line as the copy of
+  the fields that both have. A run of it did so for a phase point that is
+  given a named tuple of four of its fields: the point's `energy`, which the
+  named tuple lacks, was read after the line, where Julia stops. It is
+  refused when the method is built:
+  "`gate = ruled` in `fewer!` is between a state and a value with other
+  fields: `gate` has the fields (:a, :enabled) and `ruled` has (:a, :cfg,
+  :enabled). An assignment gives a name the whole of the other value. To
+  copy the fields that both have, write `copy!(gate, ruled)`".
+  - What to change: write the copy, as in `copy!(gate, ruled)`.
+  - No text has the form. Outside the tests Julia's parser finds 62
+    assignments of one plain name to another where the left name has a
+    value from another line too, or is an argument or an input. The same
+    two names count once in each text. By reading,
+    one of them is between two named tuples, `tree = waiting` in
+    `src/nuts.jl`, and the two have the same fields. In the tests it finds
+    94 beside those of this section and 13 in the tests of the section on
+    an argument of which the build knows no fields, with the one in the tests
+    of the next section, and none of them is between a state and a
+    value with other fields.
+- **Breaking: a name that holds a named tuple takes another one as in Julia
+  where the update owns the name, and with the same fields only everywhere
+  else.** After `kept = (; a=1.0, b=2.0)` the line `kept = (; a=x)` makes
+  the name stand for the new named tuple in Julia, which has no `b`. A run
+  of 0.1.96 wrote `a` and left `b` as it was, so `kept.b` read 2.0 after the
+  line.
+  - A free update has every name that it assigns to itself. There the name
+    stands for the new named tuple from the line on, as in Julia. The same
+    for a named tuple with more fields, and for `wide = other` between two
+    such names. A read of a field that the name no longer has is refused
+    when the method is built: "`kept.b` is read after `kept = ...` in
+    `dropped_own!`, which gave `kept` a named tuple with the fields (:a,).
+    `kept` has no field `b` from that line on. Give the new named tuple a
+    name of its own to keep both".
+  - The same in a method of a state without `!`, which owns the names that it
+    assigns as a free update does.
+  - Under a condition or in a loop that the run decides, such a name takes
+    the same fields only: "`kept = ...` in `under_own!` gives `kept` a
+    named tuple with the fields (:a,) under a condition or in a loop that
+    the run decides, and `kept` holds a named tuple with the fields
+    (:a, :b). Which fields `kept` has is decided when the method is built,
+    so it takes the same fields there. Give the new named tuple a name of
+    its own".
+  - A name that a method of a state with `!` assigns is the state's, and
+    there the line is refused. This is a text that Julia accepts and this package
+    refuses: "`kept = ...` in `fewer_again!` gives `kept` a named tuple
+    with the fields (:a,), and `kept` holds a named tuple with the fields
+    (:a, :b). Other methods of the state may read `kept` with those fields,
+    so it takes a named tuple with the same fields only. Give the new named
+    tuple a name of its own". The same for a named tuple with more fields,
+    for `wide = other` between two such names, and for a field that is
+    given a named tuple by a name, as in `m.a = other`.
+  - What to change where the line is refused: give the new named tuple a
+    name of its own, as in `fresh = (; a=x)`, and read that.
+  - No text has the form. With Julia's parser, one name outside the tests
+    is given two named tuples with different fields in the texts of one
+    state or in one free update: `slope` in the method `station_term` of the
+    SVI source, in the two arms of `isnothing(mapped) ? a : b`, of which the
+    build takes one. In the tests six names are, beside those
+    of this section and the names of arguments. Two are inputs of a state,
+    and their lines are refused before this in the words that they had. Each
+    of the other four gets the two in different methods of a state, of which
+    a test builds one. One of the four is in the tests of the next section.
+- **Breaking: under a condition or in a loop that the run decides, a name
+  that holds one value takes no named tuple.** With
+
+  ```julia
+  again_if!() = begin
+      t = moments_of(x)
+      if x > 0
+          t = (; mu=0.0, n=t.n)
+      end
+      out = t.mu
+  end
+  ```
+
+  the name `t` holds what `moments_of` returned as one value, and comes to
+  stand for a named tuple of the update's own when the method is built,
+  whichever way the run goes. After the `if`, `t.mu` is a field of that
+  named tuple, which has no value where the run did not take the line. Plain
+  Julia gives the `mu` of what `moments_of` returned there. Now the line is
+  refused when the method is built: "`t = ...` in `again_if!` gives `t` a
+  named tuple under a condition or in a loop that the run decides, where `t`
+  holds one value. `t` would stand for the named tuple from that line on,
+  whichever way the run goes: which of the two a name stands for is decided
+  when the method is built. Let `t` hold named tuples alone: give the one
+  value another name, as `t_made`, and write `t = (; mu=t_made.mu,
+  n=t_made.n)`. Or give the new value a name of its own". The same where the
+  other arm of the condition gave the name its one value: what counts is
+  that the name has a value before the line in the text. The section above
+  refuses this for the name of an argument that the call itself made, in
+  words of its own.
+  - **One form that was right is refused too:** the name is read under the
+    condition alone, as with `out = t.mu` moved into the `if` above. By
+    reading its source, 0.1.96 builds that text as Julia means it. The
+    build does not know at the line what comes after it. So this refusal
+    is a stopgap: it goes when the build can carry the name as Julia does,
+    with the value of before where the run does not take the line.
+  - The same for a tuple with a named tuple inside, as `made = p` in
+    `take!(p)`, which the method calls as `take!((left, right))`. Give the
+    new value a name of its own.
+  - What runs of 0.1.96 gave for the other two:
+    - Where the name is read after the condition, as here, it refuses the
+      text too, in words that name no line of it: "source t_mu is read
+      before it is assigned: it has no entry value, and a path to this read
+      does not assign it".
+    - In a loop it builds the text with another value than Julia's. With
+      `t = (; mu=0.0, n=t.n + 1.0)` and `out = t.n` in `for _ in 1:3`, the
+      right side reads the `t` of before the loop in every round, so `out`
+      is one more than at the start and not three: 2.0 for Julia's 4.0.
+  - What to change: write `t_made = moments_of(x)` and
+    `t = (; mu=t_made.mu, n=t_made.n)` in the place of
+    `t = moments_of(x)`, or give the new value a name of its own and read
+    that. Where the build knows that the value has other fields, the words
+    advise the second alone.
+  - A first value under a condition is not refused. Neither is a name
+    that holds a named tuple already: its fields are written where the
+    run takes the line.
+  - No text has the form. Outside the tests Julia's parser finds four
+    lines that give a plain name a named tuple written as `(; ...)` under
+    a condition or in a loop. By reading, three give the name its only
+    value, and the fourth is the first value in each arm of a condition
+    that the build decides. Two more lines have one in an arm of
+    `c ? a : b`, both in methods without `!` of `src/svi_station_terms.jl`:
+    the method owns the name, the line gives it its first value, and the
+    build decides the condition. None of the other assignments there gives a
+    named tuple by a name, a copy or a call to a name that holds one
+    value. In the tests of 0.1.96 the parser finds five such lines for a
+    name with a value from another line. Four give a named tuple
+    with the same fields to a name that holds one, and the fifth stands
+    under a condition that the build decides.
+- What stays as it was.
+  - A name takes its first named tuple with any fields, and a named tuple
+    with the same fields after that, as in `both = (; a=x, b=both.b)`.
+  - The name of an argument for which the call itself made the value takes
+    any named tuple, as the section above says.
+  - A named tuple that someone else holds is refused in the words of the
+    sections above, which come first.
+  - A copy between two values that are no named tuples, as two arrays, is
+    not asked.
+
+### A name that holds a named tuple takes no one value
+
+Where a name holds a named tuple whose fields the build knows, it holds each
+field as a value of its own. A line that gives the name one value then gave
+that value to the fields, by position:
+
+```julia
+t = (; mu=0.0)
+t = one_mean(x)      # a function of the module, which returns (; mu=...)
+out = t.mu
+```
+
+In a run of 0.1.96 `out` is the whole named tuple `(mu = 2.0,)`, without a
+word, where Julia gives 2.0. With two fields the same run stops while the
+method is built, with a `BoundsError` that names no line of the text.
+
+- **Breaking: the line is refused when the method is built.** "`t =
+  one_mean(x)` in `one_field!` gives one value to `t`, which holds a named
+  tuple with the fields (:mu,). The build does not know the fields of that
+  value, so it cannot write them there. Give the value a name of its own, as
+  `t_made`, and where it is a named tuple with these fields, write
+  `t = (; mu=t_made.mu)`".
+  - One value is what a function of the module returned, an expression, a
+    number, an entry of an array, what a function of `bindings` returned that
+    names no results, or a name of whose value the build knows no fields.
+  - The same for a target with a dot, as `pair.low = one_mean(x)`, for one of
+    several targets, for an input that is held by its fields, and for a state
+    that another state holds.
+  - The same where one `return` of a method gives a named tuple and another
+    one gives such a value. The words then show the value, since the text has
+    no name for what the method returns.
+  - **A text that Julia runs is refused with it.** `t = one_mean(x)` is right
+    in Julia, and so is an update that begins with that line, gives `t` a
+    named tuple after it, and is called twice in one method: `t` keeps the
+    named tuple between the two calls. What to change is in the words: one
+    more name, and the fields written out.
+  - **So are two updates of one state that use one name,** one for a named
+    tuple and the other for one value, as `frame = (; shift=a)` in the first
+    and `frame = x[1]` in the second. The name is the state's, so a method that
+    calls both in this order is refused, where Julia runs it. Each alone is
+    built, and so is a state whose methods never meet in one method. What to
+    change: give the value of one of the two another name.
+  - What to change where the value is no named tuple, as a number: give it
+    another name. Julia stops at the next read of `t.mu`, and by reading its
+    source 0.1.96 gave the number to the field.
+- What stays as it was.
+  - A value of which the build knows that it is a named tuple with these
+    fields is written, as what an update returned, or a name with `hints`.
+  - `r = f(x)`, where `f` is a function of `bindings` that names its results,
+    writes these results.
+  - A name that holds one value takes another one.
+- No method that a text of this repository builds has the form. Julia's
+  parser finds no line outside the tests that gives one value to a name which
+  the same text gives a named tuple, or which an equation of the state makes a
+  state. In the tests of 0.1.96 one state, `parts`, has such a pair of
+  updates: `names!` gives `frame` a named tuple, and `late!` and `changed!`
+  give it an entry of a vector. No method there calls one after the other.
+  Four more lines read an entry of a bank into such a name, and one calls a
+  function that names its results, and both are as before.
+
+### A value has its own fields, and not those of an input that shares its name
+
+The build calls what a method of a state returns `result`, and a free update
+can give a value of its own the name of an input of the state that calls it.
+Where such an input is a named tuple, its example was taken for the fields of
+that value too. With an input `result = (; mu=2.0, n=3.0)` and a method
+`summed` that returns a named tuple with `mu`, `n` and `var`:
+
+```julia
+made = summed(x)
+made.mu = 0.0
+out = sum_of_spread(made)      # a function of the module, which reads `var`
+```
+
+By reading its source, 0.1.96 makes `made` whole again from `mu` and `n` after
+the write, and `var` is gone without a word. The same for a spread, as in
+`full = (; made..., extra=1.0)`, with no write before it.
+
+- **Fixed: the equations and `hints` say which fields a value has, and no
+  input that shares its name.** The text above is built with the three
+  fields. So is `out = result.var` in a free update that has a `result` of its
+  own, which was refused in the words "has no field var".
+  - An example that `hints` give for a name says the fields of each value of
+    that name, as before. That holds for one that a free update or a method
+    without `!` has to itself, also where the state assigns the name too. Two
+    values of one name can have different fields. The hint is right for one
+    of them then, and a field that it lacks is gone from the other after a
+    write, without a word, as in 0.1.96 by reading its source: give the two
+    different names. A value that a method returned under the name of an input,
+    as `result`, has that example too. Where the two differ the text is
+    refused, with the advice to give the value a name that no input has.
+  - A draw does not give a stream that a function of `bindings` returned the
+    fields of an input that shares its name. By reading its source, 0.1.96
+    did, and a field that the stream had beside `key` and `counter` was gone
+    after the draw. A draw writes `counter`, so the next point holds for a
+    read of the whole stream after it.
+- **Breaking: where no line of the text says the fields, such a value is not
+  read whole after a write of one of them.** That is what a function of
+  `bindings` returned, and what a function of the module returned that takes
+  or gives an array. "the method writes a field of `made`, and `made` is read
+  whole after that or returned. The build does not know which fields `made`
+  has: no line of the text says them, and the example of the input `result` is
+  that of another value with the same name. Say which fields `made` has with
+  `hints`, as in `hints=(; made=(; field=0.0))`".
+- **Breaking: nor is it spread.** "`made` is not a named tuple whose fields
+  are known here. Say which fields `made` has with `hints`, as in ...". This is
+  said of every value whose fields the build does not know at that line, as it
+  was where no input has the name. A function of the module that returns a
+  named tuple, as in `made = summed(x)` above, is among them: the build asks
+  it for the fields after that line. For a value that a free update or a method
+  without `!` has to itself, the advice is: "Give the value a name that no
+  input has, as in `drawn = f(x)`, also where a method returns it, and give
+  its example by that name, `hints=(; drawn=...)`".
+  - **A text that is right is refused with these two:** where the value has
+    the same fields as the input, 0.1.96 builds both, by reading its source.
+    The build cannot know that they are the same. For such a value it builds
+    two more, where `t` holds a named tuple. `t = made` is refused now, as it
+    is where no input has the name. `copy!(t, made)` is refused where the
+    build cannot ask the equation of `made` for its fields.
+  - What to change: give `hints` for the value. Where the value has the name
+    of the input itself, give it a name that no input has first.
+- **Breaking: no condition is decided by the example of such an input.**
+  `isnothing(x)`, `x isa T` and a comparison of `size(x, i)` or `length(x)`
+  are asked when the method is built, of a name and of a field, and the other
+  arm is left out. With an input `result = (; mu=1.0, extra=nothing)`, a
+  function `opaque` of `bindings` that returns `(; mu=u, extra=5.0)`, and a
+  method `opened` that returns what `opaque` gives:
+
+  ```julia
+  made = opened(x)
+  if isnothing(made.extra)
+      out = -1.0
+  else
+      out = made.extra
+  end
+  ```
+
+  By reading its source, 0.1.96 gives -1.0 without a word, where the text means
+  5.0. Now the condition is refused when the method is built: "A condition asks
+  whether `made.extra` is `nothing`, and the build decides that. It does not
+  know what `made` is: no line of the text says it, and the example of the
+  input `result` is that of another value with the same name. Say which fields
+  `made` has with `hints`, as in `hints=(; made=(; field=0.0))`".
+  - **A text that is right is refused with it:** where the value is of the kind
+    that the input's example is, 0.1.96 takes the right arm. The build cannot
+    know that.
+  - What to change: give `hints` for the value, as the words say. Where the
+    value has the name of the input itself, give it a name that no input has
+    first.
+  - Built as before: a condition, or a part of one, that is decided without
+    the question, as `fast && isnothing(made.extra)` with `fast=false` in
+    `constants`; one for which an equation says what the value is; and one that
+    compares values of the run, as `made.mu > 1.0`.
+  - No text has the form. Outside the tests Julia's parser finds twelve
+    conditions that ask this of a name which the text itself assigns, two of
+    them in the archived NUTS text. By reading, no such name is that of an
+    input of a state that runs the text. One more compares such a size with a
+    count that the run changes, so the run decides it.
+- What stays as it was: a read of single fields after the write, as
+  `made.mu + made.n`, and the example of an input for a number or an array that
+  no equation gives a shape.
+- No text has the form. Julia's parser finds two states outside the tests with
+  an input of a name that the build gives too, `count` of `shifted_sums` and
+  `index` of `stan_windows`, and both are numbers. No free update outside the
+  tests assigns a name that is an input of a state which calls it. In the tests
+  of 0.1.96 nine states have such an input, and none of them is a named tuple.
+
+### The manual page on code added to a sampler: what four texts of an observer meet
+
+The round of 0.1.96 ran texts of which no page said what they meet. The
+package builds and refuses what it did; the page now says it, and tests hold
+it.
+
+- **A field that the text only updates,** as `visited += 1` with no
+  `visited = 0`, is refused by `reactive_nuts_method`, `nuts_segment_method`
+  and `nuts_advance_method`, with `cannot infer sampler layout for visited`.
+- **`held = copy(z)` at a leaf gives the observer a phase point of its own.**
+  Its fields are named `held_position` and so on, and an entry can be asked
+  for one by its name.
+- **A copy of the `inverse_mass` of a low-rank metric is refused.** It is one
+  value with the metric's three parts, for which the build knows no shape.
+- **A function of Julia with two results, in a JAX module:** `divrem` is
+  written. For `sincos`, `jax_source` stops with ReactiveKernels 0.2.267, at
+  a call in the function's own code that has no translation. The error shows
+  the call of `sincos`. No test holds the second.
+
+### NUTS refuses a depth limit of 0
+
+- **Breaking: `max_depth = 0` is refused** by `reactive_nuts_state`,
+  `reactive_nuts_prototypes`, `nuts_segment_prototypes`, the entries of a
+  transition and of a segment as a kernel (`nuts_transition_kernel`,
+  `nuts_segment_kernel`) and in C++ (status 1), `pack_inputs` of an emitted
+  JAX module and `bind_nuts` of `rkm_nuts`. All of these took it up to 0.1.96.
+  The transition then took no step: it stayed where it was and returned `NaN`
+  as its acceptance rate, which a segment that adapts gave on to its step size.
+  The warm-ups and the entry of one leaf refused it already, and DynamicHMC
+  does.
+  - The refusal names the range, `max_depth must be in 1:62`, also for a limit
+    that is too large. `bind_nuts` had no upper limit of its own.
+  - The examples from which a kernel or a C++ source is built only fix types,
+    and a limit of 0 among them is refused too. This is the one class of texts
+    that ran right and is refused.
+  - **Each call asks the limit too,** of a method of `reactive_nuts_method`,
+    `nuts_segment_method` or `nuts_advance_method`: `run!` on a state, also
+    after `assign!(state, :max_depth, 0)`, `run_resolved`, `transition!` of a
+    prepared program, the emitted JAX module and `resolved_kernel`. They refuse
+    it with the same words before the first step. `program_text` prints
+    `holds at entry: max_depth in 1:62`. A resolve of such a method needs an
+    entry value of `max_depth`, also for outputs that do not depend on it.
+  - JAX asks a limit that it knows while it traces, also a `jnp` array that the
+    traced function holds. The transition took such an array before, and
+    `pack_inputs`, which stopped with a `TracerBoolConversionError`, takes it
+    now too. A limit among the arguments of `jax.jit(module.transition)` is not
+    asked, and 0 gives `NaN` there as before. `pack_inputs` takes no such
+    limit, as before: the sizes of its arrays follow it.
+  - Not asked: a `max_depth` that `assign!` puts into the state of one of the
+    two warm-ups. Their constructors ask it.
+  - **Met at a call:** one text, a test of this package that ran a transition
+    with a limit of 0. No text of its examples or benchmarks gives such a limit,
+    and PreWarmupHMC gives none.
+  - What to change: a depth limit of at least 1. A chain that is not to move
+    needs no transition.
+  - `nuts_variates(seed, 0, 1, d, 0)` is as before: it draws the momentum of a
+    step-size search, which has no tree. Its refusal says so: "max_depth must be
+    in 0:62, and 0 draws the momentum of a step-size search alone".
+  - Tests: `test/nuts_reference.jl`, "a depth limit of 0 is refused, and 1 is
+    not" and "a depth limit out of range is refused at a call",
+    `test/reactive_nuts.jl`, and `test/resolve_method.jl`, "a number out of the
+    range that its method has is refused at entry".
+
+### Low-rank directions have to be orthonormal
+
+- **Breaking: `metric_directions` that are not orthonormal are refused** by
+  `nuts_segment_prototypes`, `nuts_advance_prototypes` and
+  `nuts_step_size_search_prototypes`, and so by everything that builds with
+  them. The documentation asked for orthonormal columns and nothing checked
+  it. With other columns the momentum has not the covariance that the kinetic
+  energy has, so the chain has another distribution than the target, without
+  an error: one column `(1, 1)` is enough.
+  - A column that is not used is zero, as before.
+  - Rounding is allowed for: the variance of the momentum may be 1 % from the
+    metric's along any of the columns. How much an error of the columns matters
+    depends on `metric_variances`, about that error times the larger of `S`
+    and `1 / S`. With the `Q` of a QR in single precision and variances
+    between 1e-4 and 1e4 the variance is up to about 0.2 % off, for 3000 ×
+    100, by a calculation in plain Julia.
+  - The C++ entries of a segment and of a search ask the same of each call and
+    return status 1. The kernels that another method binds
+    (`nuts_segment_kernel`, `nuts_step_size_search_kernel`,
+    `nuts_advance_kernel`) check the shapes alone, as before. So does a call
+    of a prepared segment, which can be given new directions each time.
+  - The examples from which a kernel or a C++ source is built only fix types,
+    and random directions among them are refused too, unless every variance is
+    1: the metric is then the diagonal one. This is the one class of texts that
+    ran right and is refused.
+  - What to change: give `Matrix(qr(U).Q)[:, 1:k]`, with the variances along
+    these directions. In an example that only fixes types, columns of zeros
+    will do.
+
+### Three docstrings lose figures that no test holds
+
+- The docstrings of `mclmc_tuning_method`, of `nuts_segment_method`
+  (`keep_velocities`) and of `warmuphmc_prototype`
+  (`stepsize_adaptation_limit`) gave counts and factors that no test and no
+  receipt of this repository holds. The first now names the test and the bound
+  that it holds, the second says on which target the form is faster, and the
+  third names the commit of WarmupHMC that changed what WarmupHMC does there.
+  This entry is about words alone.
+
+### A point at the start of a chain
+
+- **New: an observer on a chain can listen at `observe_chain_start!(; position)`.**
+  `warmuphmc_method` and `fixed_dense_method` call it once in a chain, in its
+  first round and before its first transition, with the position that the chain
+  starts from. A statistic over a whole run starts there. Before, an observer
+  had `observe_initial!` and `observe_leaf!` alone, which both come again in
+  every transition, so such a start stood behind a flag of the observer's own.
+  An observer that is written so keeps working.
+  - **It is not called** for a chain that goes on from the values another one
+    carries, nor when the warm-up restarts. An observer that begins again
+    there names `restarts` in its header, which the warm-up offers.
+  - **A builder that takes examples,** as `reactive_nuts_method`, refuses an
+    observer that defines the point: there the loop over transitions is the
+    caller's.
+  - A chain without a listener there calls nothing at the point. On the
+    warm-up the comparison that finds the first search, `restarts == 0`, stays
+    in the program.
+- **The manual page on code added to a sampler** lists `epoch_transitions` and
+  `restarts` among the names that a header may take on the warm-up. They were
+  offered since observers came, and only the part on step-size rules said so.
+
+### The names that an extension may give its own fields
+
+- **A field of an observer or a layer under the name of a phase point of the
+  method is refused where the method is built,** also where no state of the
+  method takes that phase point in its header. The entry of 0.1.95 named this
+  as open. No method of the package's builders changes: each gives its method
+  one phase point, `z`, which its texts take in their headers, so a field `z`
+  was refused before, as belonging to one of them.
+
+### The manual page on code added to a sampler: two sentences corrected
+
+- **What the warm-up tells a step-size rule.** The page said that
+  `epoch_transitions` counts the transitions of the current window, and
+  `restarts` the windows closed. Both count from restart to restart, and a
+  window that closes without one changes neither. The first `fit!` after a
+  restart is told 1, and `restart!` itself is still told the count before
+  it. The package computes what it computed.
+- **A field of the C record that is left unset.** The page said that it is 0.
+  That is so for a field that an initialiser of the record leaves out, or in a
+  zeroed record, as the comment in the emitted header has it. A record that is
+  declared without an initialiser holds whatever its memory held.
+
+### A state after a call that throws, the arrays of a bound function, and a recipe marked `effectful`
+
+- **Fixed: a recipe marked `effectful = true` is no second producer of a
+  method.** ReactiveKernels' planner never chooses a recipe that carries the
+  mark, and its documentation says that such an operation cannot enter a
+  prepared kernel. A method built by `compile_state_transition` ran one all
+  the same, as the second producer of a field: where an update read one of
+  two fields that a joint producer makes and then wrote what both read, the
+  marked recipe computed the field that was read alone. The value was
+  right, and the function ran although its mark asks that no plan runs it.
+  A method leaves the marked recipe out now, under `run!` and under
+  `transition!`, and the joint producer computes the field. A second
+  producer without the mark runs as before.
+- **Fixed: a call that throws leaves a held state as it was.**
+  `run!(state, method)` on a `MethodState` and `advance!` on a `QuorumState`
+  stopped where a target threw and kept what the call had written by then:
+  a NUTS state part of the way through its tree, a warm-up round in which
+  some chains had moved and others had not. A later call went on from there
+  without a word, with draws that an undisturbed chain does not make. Both
+  put the state back now before the error leaves them. Every name holds
+  what it held before the call, `advance!` returns its carry and every
+  chain to the last complete round, and the same call again gives what a
+  state that met no error gives. One thing is not put back: a Julia random
+  generator among the values of a state has still drawn what the failed
+  call drew. A state is put back by a copy of its table of values, of one
+  reference for each name, made at the start of every `run!` and of every
+  round of `advance!`. `quorum_state`, which judges the chains once, leaves
+  them as they were given if that judging throws. `advance_streaming!`
+  returns the draws it streamed only at its end, so a call of it that
+  throws puts the carry and every chain back to where the call began, the
+  rounds it completed with the round that threw: nothing has moved past a
+  draw that the caller did not get, and the same call again streams every
+  draw again. Before, the chains ahead of the one that threw kept their
+  step of the broken round, and a second call either refused the trace or,
+  before the first draw of an epoch, went on with the chains out of step.
+  `run!` on a sampler and `transition!` kept the previous result before,
+  and do so now.
+- **Fixed: a target that fills and returns the same array at every call
+  gives the right result under `run!` and `run_resolved`.** `run!` kept
+  the array that a bound function returned, and no copy of it. A function
+  that reuses its result
+  array, as a kernel made by `prepare_nonallocating` does, changed with its
+  next call what a state had kept from an earlier one.
+  `hamiltonian_monte_carlo` returned, after a rejected step, the position
+  of the start with the gradient of a later trial point, and the result of
+  one `run!` changed with the next `run!`. `transition!` was right. `run!`
+  keeps its own copy now of each array that such a function returns, as
+  `transition!` does, at the cost of that copy for every call of the
+  function. The copy is made of a result that is an array, of the arrays in
+  a tuple or a named tuple, and of the factors of a `Cholesky`. An array
+  inside another struct or inside an array is kept as the function returned
+  it. An array that the function was given and hands back is one the state
+  holds already, and is kept without a copy: the refresh of a dense
+  warm-up's factor, which hands the factor back while the metric has not
+  changed, copies nothing. `run_resolved`, the interpreter of a scheduled
+  program, kept the function's array as `run!` did, returned the same
+  wrong gradient after a rejected step, and keeps its own copy now as
+  well. One more call kept the function's array under both interpreters:
+  `y = f(x, g)` in an update, where `f` and `g` are functions of
+  `bindings`. The package makes that call a kernel of ReactiveKernels
+  around `f`, and such a kernel hands back what `f` returns. Both
+  interpreters keep their own copy of that kernel's arrays now.
+  `transition!` was right in each of these cases. That a bound function
+  may reuse its result arrays, and that it writes none of its arguments,
+  stood nowhere a user of `hamiltonian_monte_carlo` reads; its docstring
+  and the one of `BlackBoxKernel` say it now.
+- **Fixed: a known gradient that is the target's own array.** A step built
+  with `cached` takes the target's value and gradient at a new position
+  from the call, as in `lp, g = target(q, ())` and then
+  `run!(step; position=q, logdensity=lp, gradient=g)`. `run!` kept the
+  array `g`, and no copy of it. Where the target fills and returns one
+  array at every call, its next call inside the step changed the gradient
+  that the step had saved for a rejection: a rejected step returned the
+  position of the start with the gradient of a later trial point, and
+  raised no error. `reactive_nuts_state(method; ..., logdensity, gradient)`
+  kept the array in the same way, as the gradient of the start, and the
+  target's next call changed it, the first leaf of the tree at the latest.
+  Both keep their own copy of the given gradient now. The cost is that
+  copy, for a call of `run!` that gives a gradient and for each
+  `reactive_nuts_state` that is given one: 8 bytes for each entry of a
+  `Float64` position, 4 for `Float32`, and the header of one array. A call
+  that gives no gradient costs what it did. `transition!` and `cached=`
+  are not touched, and were right: a compiled step writes its results into
+  storage of its own, and a constructor copies what it is given. Under
+  `run!` the copy goes by the name of the input, so a transition of one's
+  own that has an input `gradient` gets it too. Every other value that a
+  caller gives is held as it is given, as before:
+  `MethodState(graph; x=value)`, `assign!`,
+  `run_resolved(program, inputs...)` and the other inputs of a transition
+  take an array as it is, and the prototypes of a NUTS method
+  (`reactive_nuts_prototypes`, `nuts_segment_prototypes`,
+  `nuts_step_size_search_prototypes`) hand a known gradient on as it was
+  given. So a caller who interprets a NUTS segment with `run_resolved` and
+  knows the gradient of the start gives a copy of it. The docstring of
+  `BlackBoxKernel` says that now, and that an array which a bound function
+  returned to the caller is given to them as a copy.
+- **Changed text of a refusal: the statement of an ordinary function in an
+  update.** A statement such as `sort!(s.x)` is refused, since `sort!` is
+  no update of a state. The refusal ended "assign the value it returns",
+  which leads to `s.x = sort!(s.x)`. With ReactiveKernels 0.2.298 that
+  form sorts the array that the caller gave; ReactiveKernels 0.2.307
+  refuses it where the update is defined. The text names two forms that
+  leave the caller's array as it is: a function of one's own that calls
+  the function on a copy, as in `g(x) = sort!(copy(x))` with `x = g(x)`,
+  and a function of Julia that does the same work on a copy, as `sort`
+  does for `sort!`. It says that the name without `!` is not always that
+  function: `fill(x)` and `rand(x)` do other work than `fill!` and
+  `rand!`. A function of one's own that writes its argument and has no `!`
+  in its name is still taken as it is written, and writes the caller's
+  array: nothing in a method can tell it from a function that does not.
+
+### A quantity with the name of a function, or one that only an anonymous function reads, is read before a later step
+
+**Fixed: two forms for which 0.1.96 computes the operands of an expression
+in another order than Julia.** A step is a call that writes, as `move!()`,
+or a draw.
+
+- **A quantity that has the name of a function or of a type.** With
+  `position = [1.0, 2.0]` and a `move!()` that adds one to it and returns 1,
+  `x = sum(position) + move!()` is 4 in Julia. 0.1.96 puts the step before
+  the sum, which makes it 6. Base has a function `position`, and the build
+  took the name for that function. The same holds for `position[1]` and for
+  `2count`, and for every name that the module or a package it uses has as a
+  function: `count`, `first`, `last`, `step`, `values`, `mean`.
+  - An input of a state, an argument of an update, and a name that an
+    equation or a method with `!` gives a value are quantities now, whatever
+    the module has under that name. A name that a method without `!` assigns
+    is one in that method, and in no other.
+  - 0.1.95 had these in Julia's order. The name alone, as in
+    `total_with(position, move!())`, was read after the step in 0.1.95 too.
+- **A quantity that only an anonymous function reads,** as `n` in
+  `x = sum(y -> y * n, 1:3) + tick!()`. 0.1.96 takes the sum after the step.
+  0.1.95 took it before the step.
+- **The sum of a function over a range has a shape,** as the sum of a
+  generator over it had. So have `prod`, `maximum` and `minimum`, over
+  `a:b`, `eachindex(x)` and `axes(X, d)`. `map` over a range has none.
+- **Breaking: a call whose function is computed in the call, and which reads
+  a quantity there, stops the build where a step follows it,** as in
+  `(y -> y * n)(2.0) + tick!()` or `steps[n](2.0) + tick!()`. The build knows
+  no shape for such a call, and names it. No text of the package has the
+  form. What to change: write the function's text in its place, as
+  `x = 2.0 * n + tick!()`, or call a function of the module that takes `n` as
+  an argument, as `x = scaled_by(2.0, n) + tick!()` with
+  `scaled_by(y, n) = y * n`.
+- **Breaking: a quantity of another state that the module of the text also
+  defines is refused where the build would read it after a step that changes
+  it.** It is so where a method is built from several states, and a text
+  hands such a quantity on by its name alone, as in
+  `total_with(position, move!())`, and itself neither declares nor assigns
+  it. What to change: `before = position` in a statement before it, and then
+  `total_with(before, move!())`. No text of the package has the form. In an
+  expression, as `sum(position) + move!()`, the quantity is read before the
+  step.
+
+How this is known: the part of 0.1.95 and of 0.1.96 that orders the
+statements was run alone, on these texts. No method of either version was
+built for this entry. The same part, before and after the change, gives the
+same statements for the 2,345 methods and free updates that the package, its
+tests, its examples and its pages had before it.
+
+### One rule for the acceptance of a proposal
+
+- **Breaking: `metropolis_hastings`, `hamiltonian_monte_carlo`,
+  `riemannian_hmc` and `replica_exchange_pair` take a proposal by one rule.** A
+  proposal whose log density is NaN or `Inf` is refused. Every other one is
+  taken with probability min(1, exp(log ratio)). Up to 0.1.96 there were three
+  rules, one of them for both Hamiltonian samplers. Only a run that met such a
+  point gives other draws: where every log density of a run and the kinetic
+  energy at each start are finite, the new rule gives the same
+  `log_acceptance` and the same decision. What the sources of 0.1.96 asked, as
+  read and not run:
+  - `metropolis_hastings` asked only whether the log ratio is NaN. A proposal
+    at `Inf` has the ratio `Inf` and was taken, and from there no ratio is
+    above `-Inf`.
+  - `replica_exchange_pair` asked nothing but the ratio. A left chain at
+    temperature 0 samples the prior and can stand at a log likelihood of
+    `Inf`. The ratio is `Inf` there, so the right chain was given the
+    position.
+  - `hamiltonian_monte_carlo` and `riemannian_hmc` asked for a finite change of
+    the energy, which no proposal has from a start at `-Inf`.
+    `hamiltonian_monte_carlo` leaves such a start now with the first trajectory
+    that ends at a finite log density, as `metropolis_hastings` does. The
+    `energy_error` of that step is `-Inf`, so the runner of
+    `ReplicaExchangeBundle` counts it as a divergence, as it counted every step
+    from such a start.
+  - `riemannian_hmc` leaves a start at `-Inf` with the first trajectory whose
+    solves all converge and whose positions all have a finite log density. The
+    reversal check is not asked there: the way back stops where it meets `-Inf`
+    again, and leaves `reverse_converged` and `reversible` at `false`.
+- **Breaking: a start whose log density is NaN or `Inf` is refused.** By its
+  source, 0.1.96 took such a start in all four and said nothing, and the first
+  three could take no proposal from it. A start at `-Inf` is taken.
+  - A given log density is refused where the sampler is built and at a call,
+    under the name of the argument and with its value: "`cached_logdensity` is
+    NaN, and a chain never leaves a start whose log density is NaN or Inf; give
+    another `position`". A `cached` pair and the `logdensity` of a call are
+    asked in the same way.
+  - A build never evaluates the target, so without a given value the start is
+    refused where the method runs, before its first step: "the log density at
+    `position` is NaN or Inf, and a chain never leaves such a start; give
+    another `position`". It is an `ArgumentError` in Julia, and the JAX module
+    raises it as its runtime checks do. The C++ function of
+    `metropolis_hastings`, `hamiltonian_monte_carlo` or `replica_exchange_pair`
+    returns the status 1 and no message. In a batch of chains in JAX one such
+    start ends the call for every chain.
+  - `metropolis_hastings` reads the log density of its start for a proposal
+    inside the support alone, and refuses the start at the first such proposal.
+  - `replica_exchange_pair` names `left` or `right`. It does not ask `left` at
+    `beta_left = 0`.
+  - **Met:** no text of this package, of its examples or of its benchmarks
+    starts one of the four at such a point, and PreWarmupHMC uses none of the
+    four.
+  - What to change: give a start at which the target is finite or `-Inf`.
+- **Breaking: `hamiltonian_monte_carlo` and `riemannian_hmc` refuse a start
+  whose gradient is not finite,** also where its log density is. One entry at
+  NaN or infinite makes the momentum so with the first half kick, and it is
+  never finite again. By its source, 0.1.96 refused every proposal from such a
+  start and said nothing. Only a run that met such a start is touched. A
+  trajectory that ends at such a point is refused, as before, so a chain that
+  one of the two moves alone does not get there.
+  - A given gradient is refused where the sampler is built and at a call, under
+    its name and with the entry: "`gradient` is not finite: its entry 2 is NaN,
+    and a chain never leaves such a start; give another `position`". Without
+    one the start is refused where the method runs: "the gradient at `position`
+    is not finite, ...". In C++ that is the status 1, as above.
+  - An exchange can put a chain at such a point: it asks the log likelihood and
+    not its gradient, and the chain at temperature 0 goes where the prior does.
+    `ReplicaExchangeBundle` goes on there: the chain sits out its local step,
+    which counts as a divergence, as it did, until an exchange takes the point
+    away. No draw of a run whose gradients are all finite is touched. An
+    exchange that refused such a point would keep the colder chains out of a
+    region that has probability. With `replica_exchange_pair` in a loop of your
+    own, do the same.
+  - The quorum's limit on divergences is as before: a cold chain with
+    divergences at more than a tenth of its draws is not admitted, and a fit
+    with too few admitted chains is `quorum_failed`, while the other fits of
+    the batch go on. A step that would take the chain to such a point counts
+    too, so their share is larger than the share of the posterior there. If
+    your posterior has such a region, raise the limit;
+    `thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+  - **Met:** by reading, no start that this package, its examples or its
+    benchmarks give, and PreWarmupHMC uses neither of the two.
+  - What to change: give a start at which the gradient is finite too.
+- **`ReplicaExchangeBundle` reads a log likelihood of NaN or `Inf` as `-Inf` in
+  an exchange.** An exchange gives no chain such a point, but a centring map
+  can round the point that it gave across the edge of the likelihood's support.
+  The refusal of `replica_exchange_pair` would then end the batch. Now the
+  chain hands the point on towards temperature 0 with the next exchange.
+- Tests: `test/standard_mh_hmc.jl`, "one rule for the acceptance of a proposal"
+  and "a proposal at NaN or Inf is refused, and a start at -Inf is left", the
+  same table on JAX in `test/standard_mh_hmc.py`, "a start with a gradient that
+  is not finite is refused", `test/standard_rmhmc.jl`, `check_unusable_points`
+  in `test/replica_exchange.py`, "the example's step and
+  the package's treat a start alike, also one that a chain cannot leave" in
+  `test/random_draws.jl`, whose example has the shared rule now, and
+  `test/replica_exchange.jl`, "an exchange gives no chain a log likelihood of
+  NaN or Inf".
+
+### Equal inputs passed once: what one timing on a card showed
+
+- **Passing prepared data that is equal in every fit once has shown no gain
+  in time.** `benchmark/shared_inputs/round_seconds.py` ran once, with 0.1.96
+  as it landed: 8 fits of a four-term panel on 4 lanes of a card, 56
+  coordinates, 256 evaluations a round, 4 runs of 60 rounds. The fits shared
+  one prepared array of 8,640 bytes beside 25,952 bytes a fit. The least round
+  took 0.65 s with the array passed once and 0.65 s with a row for each fit.
+  The medians were 0.85 s and 0.73 s, on a host under load; the two runs with
+  the array passed once differ by more than that, 0.93 s and 0.79 s. A model
+  whose shared arrays are large is not measured.
+  `benchmark/shared_inputs/receipts` has the script's lines and the
+  conditions. The rule of 0.1.96 stays as it is.
+- **Two sentences say so now.** The README said of an array that is stacked
+  after all that "only the saving is lost"; it says now that the array has a
+  row for each fit on the device, and what the timing showed. The docstring
+  of `shared_leaves` in `python/rkm_lanes.py` said that what the rule saves
+  in a round was not measured yet.
+- **Breaking: a fit that an earlier version began is not resumed.**
+  `python/rkm_bundle.py`, `python/rkm_lanes.py` and `python/rkm_warmuphmc.py`
+  change in this version, the second also by this docstring, and a fit's
+  restart identity holds a digest of each of them (`_environment()` in
+  `python/rkm_fits.py`): `run_fits(..., resume=True)` on an output that an
+  earlier version began is refused with "restart identity mismatch (sources,
+  data, starts, settings, environment or batching)", as 0.1.96 refuses an
+  output of 0.1.95. Finish a running fit before the pin moves, or start it
+  anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
+  too.
+
+### ReactiveKernels 0.2.349
+
+- **Breaking: the package needs ReactiveKernels 0.2.349 or later.** It needed
+  0.2.267. The pin is commit `3c80b3ac`, and the recipe in the README names
+  it. A package that depends on this one and has a `[compat]` bound of its
+  own for ReactiveKernels raises that bound if it excludes 0.2.349. A kernel
+  of your own meets what ReactiveKernels changed between the two; its
+  changelog marks each such change **Breaking** and says what to write.
+  Four of them can reach a text written for this package:
+  - **A call of a function whose name ends in `!` counts as a write into its
+    first argument** (ReactiveKernels 0.2.305), and a write into an input, or
+    into an array that another statement made, is refused where the text is
+    defined. After `return`, such a call is still the Julia function's value
+    and no update, but `return doubled!(scale)` with an input `scale` is
+    refused now. Write the argument as a value that the statement makes
+    itself, `return doubled!(1 * scale)`, or give the function a name
+    without `!`.
+  - **In a function that a kernel defines, `g(p = 2a; q = 5.0) = ...` has an
+    optional argument `p`,** as in Julia (0.2.330). A call `g(p = b)` that
+    meant the keyword is now written `g(b)`.
+  - **`merge` and `compose` of two kernels refuse two different computations
+    of one name** (0.2.276), where one of the two was kept without a
+    message; `replace = (:y,)` takes the second kernel's `y`.
+  - **A JAX module is refused for a function or a kernel that stores into
+    an array and then reads that array under another name** (0.2.281,
+    0.2.316), where the store cannot be followed to that name. Store into
+    a `copy`, or read the name that was written.
+- **Breaking: the environment has one more package, ReactiveKernelsCpp.**
+  ReactiveKernels 0.2.346 moved its C++ back end into that package, which
+  lives in the same repository. This package depends on it and loads it, so
+  the C++ of a method needs nothing new in your text. Whoever names the
+  sources of the unregistered dependencies by hand, as the recipe in the
+  README does, and resolves with the Pkg of Julia 1.12 or older, adds
+  it: the repository of ReactiveKernels at the pinned commit, with
+  `subdir = "packages/ReactiveKernelsCpp"`. The same holds for the
+  environment of a package that depends on this one. A tool that reads
+  this package's own `[sources]` finds it there, as the Pkg of Julia
+  1.13 and later does for a package added by its URL. The dependency is
+  a stopgap: a later version will load the C++ of a method only together
+  with ReactiveKernelsCpp, so that a caller writes
+  `using ReactiveKernelsCpp`, and that change will stand under
+  **Breaking**.
+- **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
+  version does not load beside ReactiveKernels 0.2.346 or later, by
+  ReactiveKernels' changelog. The tests run with 0.2.153.
+- **ReactiveKernels warns about a name that nothing defines** (0.2.348).
+  Where the code of a kernel uses a name that its module does not define,
+  such as a misspelled function, `prepare` prints a warning once in a
+  process for each name and place. Until then nothing was said before the
+  first call threw `UndefVarError`. What a kernel computes does not change.
+- **A value can change in its last digits, and a wrong value can become a
+  right one.** ReactiveKernels' repairs of wrong results stand under
+  **Fixed** in its changelog. A sum can be added in another order, so it
+  can end in other last digits: in a C++ text since ReactiveKernels 0.2.303
+  (`sum` of 16 or more numbers, and matrix products), and in compiled Julia
+  since 0.2.343 (neighbouring elementwise steps and the sums over them run
+  as one loop).
+- A call of a Julia function with a keyword before the `;` and one after it,
+  as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
+  with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that
+  call with two parts after a `;`.
+- **`only_saves_work` is ReactiveKernels' name alone.** Up to 0.1.96 this
+  package defined it where ReactiveKernels had none, with a docstring of its
+  own. `?only_saves_work` now shows ReactiveKernels' docstring, which speaks
+  of the text of a kernel. What the mark means in a method of a state is in
+  the docstring of `check_only_saves_work` and in the README: which targets
+  run the guarded statements always, the exception around a call of the
+  model, and the fixed form. Nothing changes in what a method does.
+- **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
+  It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
+  later commit. The tests' environment now names the pinned commit, so every
+  host builds with what the recipe installs.
+- The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
+  ReactiveKernelsPPL 0.2.153 (`d5119c56`).
+- `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
+  the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
+  0.2.289 gives `zero(x)` of an array a step of its own there, which the
+  compiled Julia form does not write out.
+
+### The manual is built on GitHub and is online
+
+- **New: the manual of `master` is online at
+  <https://nsiccha.github.io/ReactiveKernelMethods.jl/>.**
+  `.github/workflows/Docs.yml` builds it at every push to `master` and puts it
+  online, and "Run workflow" does so on demand. Nothing runs on a pull
+  request, on a tag or on a push to another branch: the site has one version,
+  under `dev/`, and its root leads there.
+- **New: `docs/environment.jl <directory>` builds the manual's environment.**
+  Julia 1.10 reads no `[sources]` table. The script hands Pkg this checkout by
+  path and every pinned package at the commit that the nearest table names, by
+  the rule of `test/environment.jl` with `docs/Project.toml` in the place of
+  `test/Project.toml`; `julia --project=<directory> docs/make.jl` then builds
+  the manual. `docs/environment.jl --pins` prints each pin and the table it
+  comes from and builds nothing. The recipe in the README stands as it was.
+- **New: `docs/deploy.jl` writes the built pages to the branch `gh-pages`.**
+  The workflow runs it in a step of its own, the one step with the token that
+  can write the repository. The build before it, which installs the site's
+  npm packages and runs them, has no token in its environment. In a local
+  build `docs/deploy.jl` says that it found nothing to deploy and writes
+  nothing. `docs/make.jl` builds the pages and writes to no branch; on
+  GitHub's runner, for `master`, it builds them for the address under `dev/`.
+- `test/environment.jl` reads the tables for both: `collect_pins` takes the
+  nearest tables as an argument, and the file's command line is read only
+  where the file is the script that Julia was started with. For the tests,
+  `--pins` prints what it printed, and the build is unchanged.
+- **What to make of a red run of `Docs`,** by the step that failed. "Build the
+  manual's environment": a table names a commit that cannot be fetched, Pkg
+  refuses the pins together, or a package does not compile, this one
+  included: that step compiles every package, so a push to `master` that does
+  not compile fails there. For the first two, `docs/environment.jl --pins`
+  shows the pins and any conflict. "Build the manual": a page's program is
+  stale or a page gives a warning, which a local build shows too, or the
+  download of the site's npm packages failed. "Write the pages to gh-pages":
+  the write was refused. A later step: GitHub did not take the site; the
+  pages are on `gh-pages`, and a second run puts them online.
+
 ### NUTS draws its random numbers from a chain's stream: `nuts_randomness(:stream)`
 
 - `nuts_randomness(:stream)` gives a NUTS method its random draws as kernels
@@ -1489,6 +5558,35 @@ this file. An entry that breaks something a dependant relies on says
   update was given.
 - Tested in `test/update_syntax.jl`.
 
+### Several names take what one call of a function of Julia returns, in every method
+
+- **Fixed: `half, rest = divrem(k, 2)` in an update stopped the build** with a
+  `BoundsError` that named no line of the text, where the same method also
+  copies a named tuple or a state, as in `r = (; half, rest)`, or has a loop
+  that can end early, as one with a `break`. There the build follows the paths
+  through the method, and it asked the call for a second result, where the
+  call has one that both names share.
+  - Met is a function that is no kernel, as `divrem`, `sincos` or one of the
+    author's own that returns a tuple, and a function of `bindings` with one
+    result that is a tuple, as `PureKernel(spec; have=(:k,), want=(:value,))`.
+    A kernel with a result for each name is not met.
+  - It was an error in the build and never a wrong value.
+- **Fixed: `check_program` refused a right program,** in which one call gives
+  several names the parts of its result, or one name all its results as a
+  tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
+  kernel of 1 arguments and 1 results", in any method. The two numbers may
+  differ now where one of them is 1. Still refused are two results for three
+  names, and several names for a named tuple of results or for a slice.
+  - The scheduler asks the same check whether a field that it computes a
+    second time is needed there. Beside such a call it had no answer, so a
+    computation that no path needs could stay, and `program_notes` gave an
+    empty list. The values were right.
+- 0.1.96 has both, read in its source; no build and no check of such a line
+  has run.
+- **Tested,** and not run yet: both forms of the line, two calls against plain
+  Julia, on the interpreter and as compiled Julia; a scheduled call with one
+  result for two quantities and with two for one; and the checker on each.
+
 ### The arguments of a call are computed in Julia's order
 
 - **Breaking: a call with a draw or a step in one argument computes the
@@ -2105,7 +6203,8 @@ this file. An entry that breaks something a dependant relies on says
   `gap_of((; low=low, high=high), scale)`, which is the same in Julia,
   wherever it stands in a definition. Up to 0.1.95 the front end took `low`
   and `high` for names that the text assigns. A state counted them among its
-  fields.
+  fields. An equation read them as quantities of the method too, so such a
+  text was built only where the method has quantities of these names.
 
 ### More than eight results of a kernel under one name
 

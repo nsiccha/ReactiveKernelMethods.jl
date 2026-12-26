@@ -25,8 +25,10 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
     fails as its other runtime checks do.
     """
     max_depth = operator.index(max_depth)
-    if max_depth < 0 or divergence_threshold < 0:
-        raise ValueError("max_depth and divergence_threshold must be nonnegative")
+    if not 1 <= max_depth <= 62:
+        raise ValueError("max_depth must be in 1:62")
+    if divergence_threshold < 0:
+        raise ValueError("divergence_threshold must be nonnegative")
     if logdensity is not None:
         if value_and_gradient is not None:
             raise ValueError("supply one target binding")

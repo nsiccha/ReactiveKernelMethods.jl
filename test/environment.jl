@@ -4,6 +4,7 @@
 #
 #   julia --startup-file=no test/environment.jl <directory>   build the environment
 #   julia --startup-file=no test/environment.jl --pins        print the pins and where each comes from
+#   julia --startup-file=no test/environment.jl --read <address>   read one Project.toml as a pin's is read
 #
 # Julia 1.10 reads no [sources] table, so this script hands the pins to Pkg
 # itself, all in one call: Pkg refuses a package whose unregistered dependency
@@ -26,6 +27,12 @@
 # test/Project.toml is what settles it. An unregistered package that no table
 # pins stops the build with Pkg's "expected package ... to be registered".
 #
+# A table of a pinned package is asked for up to three times: GitHub's file
+# server answers 5xx now and then, and one such answer ended a hosted job
+# before its build. `--read` asks for one address in the same way and prints
+# the name and the version it finds, for a check of that against a server of
+# one's own.
+#
 # Enzyme and EnzymeCore come from one checkout of their pinned commit, cloned
 # into the environment and developed by path. Before anything loads Enzyme,
 # that checkout's deps/dogfood-libenzyme/install.jl provides the native
@@ -37,10 +44,20 @@
 # runner). A later build then keeps every registered package at the version the
 # manifest already holds, and the Enzyme checkout keeps the times of its files,
 # so Julia compiles again only what changed.
+#
+# docs/environment.jl builds the manual's environment by the same rule, with
+# docs/Project.toml in the place of test/Project.toml. It includes this file
+# for the reading of the tables, so `collect_pins` takes the tables that are
+# nearest, and the command line at the end is read only where this file is
+# the script that Julia was started with.
 using Downloads, Pkg, TOML
 
 const ROOT = dirname(@__DIR__)
+# The tables that decide first, nearest first. The first one is the project
+# whose environment is built: its [deps] are the direct dependencies.
 const NEAR = ("test/Project.toml" => joinpath(@__DIR__, "Project.toml"), "Project.toml" => joinpath(ROOT, "Project.toml"))
+# This package comes by path: a build develops this checkout.
+const SELF = "ReactiveKernelMethods"
 const GITHUB = r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$"
 
 is_commit(rev) = occursin(r"^[0-9a-f]{40}$", rev)
@@ -53,22 +70,38 @@ function pin(source, from)
     (url = String(source["url"]), rev = String(source["rev"]), subdir = String(get(source, "subdir", "")), from = from)
 end
 
+# How often a table is asked for, and the seconds between two tries.
+const ATTEMPTS, PAUSE = 3, 5
+
+# The Project.toml at `url`. An answer that says the fault is the server's
+# (5xx), or no answer, is tried again after a pause. Every other answer is
+# final: a 404 is the private or missing commit that the hint is about.
+function read_table(url, what)
+    answer = ""
+    for attempt in 1:ATTEMPTS
+        io = IOBuffer()
+        try
+            Downloads.download(url, io)
+            return TOML.parse(String(take!(io)))
+        catch err
+            err isa Downloads.RequestError || rethrow()
+            answer = sprint(showerror, err)
+            0 < err.response.status < 500 && error("cannot read $url ($what): is that commit public? ", answer)
+            attempt < ATTEMPTS && sleep(PAUSE)
+        end
+    end
+    error("cannot read $url ($what) in $ATTEMPTS attempts; the last answer: ", answer)
+end
+
 # The Project.toml of a pinned package at its pinned commit.
 function table_at(name, p)
     m = match(GITHUB, p.url)
     m === nothing && error("$name is pinned at $(p.url): this script reads a dependency's tables from github.com only")
     file = isempty(p.subdir) ? "Project.toml" : p.subdir * "/Project.toml"
-    url = "https://raw.githubusercontent.com/$(m[1])/$(m[2])/$(p.rev)/$file"
-    io = IOBuffer()
-    try
-        Downloads.download(url, io)
-    catch err
-        error("cannot read $url (the pin of $name, from $(p.from)): is that commit public? ", sprint(showerror, err))
-    end
-    TOML.parse(String(take!(io)))
+    read_table("https://raw.githubusercontent.com/$(m[1])/$(m[2])/$(p.rev)/$file", "the pin of $name, from $(p.from)")
 end
 
-function collect_pins()
+function collect_pins(near = NEAR)
     pins = Dict{String,Any}()
     tables = Dict{String,Any}()
     notes = String[]
@@ -82,14 +115,16 @@ function collect_pins()
             push!(notes, "$by names $name at $(short(p.rev)); the pin of $(used.from) at $(short(used.rev)) is used")
         false
     end
-    for (label, path) in NEAR
+    for (label, path) in near
         for (name, source) in sort!(collect(get(TOML.parsefile(path), "sources", Dict{String,Any}())); by = first)
+            name == SELF && haskey(source, "path") && continue
             p = pin(source, label)
             p === nothing && error("$label gives $name a source without `url` and `rev`; this script takes those two")
             offer(name, p, label)
         end
     end
-    direct = TOML.parsefile(last(first(NEAR)))["deps"]
+    nearest, others = first(first(near)), join(first.(Base.tail(near)), " or ")
+    direct = TOML.parsefile(last(first(near)))["deps"]
     frontier = sort!(collect(keys(pins)))
     while !isempty(frontier)
         found = String[]
@@ -106,18 +141,18 @@ function collect_pins()
         frontier = sort!(found)
     end
     for name in sort!(collect(keys(direct)))
-        haskey(pins, name) && !(pins[name].from in first.(NEAR)) &&
-            push!(notes, "$name is a dependency of test/Project.toml without a pin there or in Project.toml; $(pins[name].from) decides ($(short(pins[name].rev)))")
+        haskey(pins, name) && !(pins[name].from in first.(near)) &&
+            push!(notes, "$name is a dependency of $nearest without a pin there or in $others; $(pins[name].from) decides ($(short(pins[name].rev)))")
     end
-    unpinned = [name for name in sort!(collect(keys(direct))) if !haskey(pins, name) && name != "ReactiveKernelMethods" && !isdir(joinpath(Sys.STDLIB, name))]
-    isempty(unpinned) || push!(notes, "from the registry, as test/Project.toml's [compat] allows: " * join(unpinned, ", "))
-    pins, notes, conflicts(tables)
+    unpinned = [name for name in sort!(collect(keys(direct))) if !haskey(pins, name) && name != SELF && !isdir(joinpath(Sys.STDLIB, name))]
+    isempty(unpinned) || push!(notes, "from the registry, as $nearest's [compat] allows: " * join(unpinned, ", "))
+    pins, notes, conflicts(tables, near)
 end
 
 # Pinned packages at a version that a [compat] table in force does not allow.
-function conflicts(tables)
+function conflicts(tables, near = NEAR)
     found = String[]
-    owners = Any[label => TOML.parsefile(path) for (label, path) in NEAR]
+    owners = Any[label => TOML.parsefile(path) for (label, path) in near]
     append!(owners, ["$name's Project.toml" => tables[name] for name in sort!(collect(keys(tables)))])
     for (label, project) in owners
         needs = merge(get(project, "deps", Dict{String,Any}()), get(project, "weakdeps", Dict{String,Any}()))
@@ -205,10 +240,15 @@ function build(env)
         " cpu=", replace(Sys.cpu_info()[1].model, r"\s+" => " "), " threads=", Sys.CPU_THREADS, " project=", env)
 end
 
-if ARGS == ["--pins"]
-    show_pins(collect_pins()...) || exit(1)
-elseif length(ARGS) == 1 && !startswith(ARGS[1], "-")
-    build(abspath(ARGS[1]))
-else
-    error("usage: julia --startup-file=no test/environment.jl <directory>, or --pins")
+if abspath(PROGRAM_FILE) == @__FILE__
+    if ARGS == ["--pins"]
+        show_pins(collect_pins()...) || exit(1)
+    elseif length(ARGS) == 2 && ARGS[1] == "--read"
+        table = read_table(ARGS[2], "asked for with --read")
+        println("=== READ ", get(table, "name", "no name"), " ", get(table, "version", "no version"))
+    elseif length(ARGS) == 1 && !startswith(ARGS[1], "-")
+        build(abspath(ARGS[1]))
+    else
+        error("usage: julia --startup-file=no test/environment.jl <directory>, or --pins, or --read <address>")
+    end
 end

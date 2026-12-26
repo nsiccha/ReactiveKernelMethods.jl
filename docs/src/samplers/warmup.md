@@ -54,9 +54,96 @@ code("src/adaptation.jl"; from=r"^@kernel shifted_sums", to=r"^end$", limit=24)
 code("src/warmuphmc.jl"; from=r"^\s*da = dual_averaging\(; target=target_acceptance\)", to=r"online=online_halo\)")
 ```
 
+## A diagonal scale from a window
+
+The sums give each coordinate's spread, `sd`, once their holder tells them how many values they hold. The scale rule of a diagonal metric is held on two spreads, those of the positions and of the gradients of a window: `sqrt(sd(position) / sd(gradient))`, coordinate by coordinate.
+
+```@eval kernels
+code("src/adaptation.jl"; from=r"^@kernel diagonal_scale", to=r"^end$", limit=8)
+```
+
+A window does not always determine a scale: it may hold fewer than two points, a coordinate may not have moved, or its gradients may all be equal. Such a coordinate is skipped. It keeps its previous scale, and `skipped` says so, so the rule gives no zero and no NaN and raises nothing. An author holds the rule like any other:
+
+```julia
+using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale
+
+@kernel scale_window(n, scales, position, gradient) = begin
+    q = shifted_sums(; count=n)
+    g = shifted_sums(; count=n)
+    fit = diagonal_scale(q.sd, g.sd, scales)
+
+    see!() = begin                       # one point of the window
+        if n == 0
+            start!(q, position)
+            start!(g, gradient)
+        end
+        add!(q, position)
+        add!(g, gradient)
+        n += 1
+    end
+    refit!() = begin                     # the end of the window
+        skipped = fit.skipped
+        scales = fit.scale
+        empty!(q)
+        empty!(g)
+        n = 0
+        return skipped
+    end
+end
+```
+
+The spreads are in the frame in which the values were added, so a window of `L \ position` and `L' * gradient` gives the scales in that frame. `position_scale(q.sd, scales)` is the same rule from positions alone, with `sd(position)` as the scale. `warmuphmc_method` uses the rule in its restart test and in its refit, where WarmupHMC's own cases for a constant gradient, a one-sided window and positions at rest come on top of it.
+
 ```@eval kernels
 files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorder and WarmupHMC chain" => "src/warmuphmc.jl")
 ```
+
+## A rule that calls its holder
+
+A rule can leave one step to the state that holds it. An input whose name ends in `!` is an update, and the holder gives it where it holds the rule. A walk that offers every point it reaches to an observer:
+
+```julia
+@kernel walk(x, n; step, observe! = nothing) = begin
+    point = (; position = x, index = n)
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(point)
+    end
+end
+```
+
+The record `point` puts the walk's quantities under one name. Nothing is copied. A holder gives the walk one of its own updates, which reads the fields it needs and writes the holder's own fields:
+
+```julia
+@kernel watched(x, n, total; step, limit) = begin
+    path = walk(x, n; step, observe! = see!)
+    see!(point) = begin
+        if point.position > limit
+            total += point.position
+        end
+    end
+    run!() = begin
+        advance!(path)
+    end
+end
+```
+
+A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. A holder gives none by leaving the input out: `observe! = nothing` belongs to the walk's own inputs, and where the walk is held it is refused with these words. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
+
+This is for a state that an author's own state holds. NUTS and the warm-ups of the package call an observer another way: a builder adds states to the method, and they listen at its points, `observe_initial!`, `observe_leaf!` and, on a chain, `observe_chain_start!` ([Adding code to a sampler](../extending.md)).
+
+The holder also reads what the rule keeps. A field is `path.n`. A record that an update of the rule has made, as in `right = (; x, v)`, is `path.right.x` in the holder after that update, and a transition returns it as the named tuple `path_right`. A record of names such as `point` is only a way to read: a transition returns the quantities it names.
+
+## Moving the halo to a new centring
+
+When a chain of `warmuphmc_method` changes its centring controls, the halo rows it has kept go into the new frame. A row's position goes through the frame's two maps. Its gradient is the gradient of one number, formed from the stored gradient and the same two maps:
+
+```@eval kernels
+code("src/centering.jl"; from=r"^function _centering_transport", to=r"^end$", limit=20)
+```
+
+ReactiveKernels differentiates that number: natively with the backend named as `ad_backend`, such as `AutoEnzyme()` after `using DifferentiationInterface, Enzyme`, and with `jax.value_and_grad` in the emitted JAX. The target is evaluated once for a change, at the chain's current point.
 
 ## Running a round
 
@@ -71,9 +158,64 @@ value_and_gradient = PureKernel(target; have=(:position, :control), want=(:logde
 method = warmuphmc_method(; value_and_gradient, prototype)
 ```
 
-Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it has no target to bind. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them. What `@kernel` defines can be given without a `PureKernel`: it has the inputs of its text, and the results of its `return` by their place, names or expressions.
+Every form then has the target inside: `prepare_julia` takes no `gradient`, `resolved_kernel` no `bindings`, and an emitted JAX module says `TARGET_BINDING = None`, because it has no target to bind. Its `bind` raises a `TypeError` for `value_and_gradient=`, as the `bind` of every module does for a name that the module does not take. A module says the names that its `bind` takes in `BINDINGS`, a sorted tuple of strings; here `"value_and_gradient"` is not among them. The kernel's inputs are vectors of the prototype's element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as `want=(; logdensity=:lp, gradient=:slope)`, gives them in the order it names them. What `@kernel` defines can be given without a `PureKernel`: it has the inputs of its text, and the results of its `return` by their place: names, expressions, or one tuple of the two. A kernel that returns one number is refused where the build knows it, because its gradient is missing.
 
-The second input holds the chain's centring controls, so a kernel has no input for a model's data. Data written into its text are compiled with it, and another dataset needs another method. A black box has no such limit: an exported bundle binds the model with the data of each fit. So `rkm_bundle` refuses a method whose target is a kernel, also one that an earlier version exported.
+Data written into a kernel's text are compiled with it, and another dataset needs another method. The next section gives a target its data apart from the method.
+
+`rkm_bundle` refuses a method whose target is a kernel, also one that an earlier version exported: a bundle binds its own model, with the data of each fit.
+
+## A model's log density and its data
+
+Either warm-up also takes the model as it is, a log density in the model's own coordinates, and nobody writes a gradient:
+
+```julia
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+
+@kernel regression(parameters, observed) = begin
+    centre = sum(observed.y) / length(observed.y)
+    residual = observed.y .- centre .- observed.x * parameters
+    log_posterior = -(sum(abs2, residual) + sum(abs2, parameters)) / 2
+    return log_posterior
+end
+
+prototype = warmuphmc_prototype(Float64, 3; data=(; x, y))
+method = warmuphmc_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
+```
+
+`logdensity` is a kernel of the position, or of the position and the data, with one result. Its names are its own. With centring cells the method adds the frame: the chain's density is the model's at the mapped position plus the log Jacobian of the map. ReactiveKernels differentiates the whole, with `ad_backend` in Julia and with `jax.value_and_grad` in emitted JAX, and every form of the method has the target inside.
+
+The prototype's `data` are an example. They are an input of the method and no part of what a chain carries, so one method serves every dataset of the model, also of another length:
+
+- A chain's state holds the data of the prototype that it is made from, as they are: `warmuphmc_state(method, merge(prototype, (; data)); key, position, inverse_mass)`. The chains of a quorum have one dataset.
+- A compiled round takes them as declared data, behind what the chain carries. One preparation runs datasets of any length. `state` is a chain's state, whose values are the examples of what the round carries:
+
+```julia
+carried = warmuphmc_carried(method)
+program = resolve_method(method.method; valid=(carried..., method.data...), outputs=carried)
+examples = NamedTuple{carried}(map(name -> read!(state, name), carried))
+workspace = prepare_julia(program, merge(method.prototypes, examples); data=method.data)
+```
+
+- Another dataset has the names, the types and the numbers of axes of the example. Data of another kind are refused by the name of their entry, as in "`data.counts` holds Float64 values, and Int64 values in the data that the method was built with": in Julia where a chain's state is made and where a compiled round is called, in Python by `prepare_data`. Integers where the example has floating-point numbers are data of another kind, too, and the refusal says what converts them. Python takes a dictionary in any order, and numbers of another width that the module holds: 32 bits for each number unless JAX's 64-bit mode is on, and for a floating-point number in a module of `float_type=Float32`.
+- The module of `jax_source(method, carried)` takes them once. `prepare_data` computes on the host what depends on the data alone, such as `centre` above, and `bind` returns the module for them:
+
+```python
+fit = module.bind(data=module.prepare_data({"x": x, "y": y}))
+states = fit.run_quorum(states, min_completed, thresholds)
+```
+
+A function of a module that was not given its data raises. To have one compiled function for many datasets of a size, bind inside of it and pass the prepared data as its argument.
+
+Where the prototype has `data`, a `value_and_gradient` is called with them too, as `value_and_gradient(position, control, data)`, whether it is a black box or a kernel.
+
+`fixed_dense_method` takes `logdensity`, `ad_backend` and a prototype with `data` in the same way, and `fixed_dense_state` gives a chain the data of its prototype. It has no centring cells, so a chain moves in the model's own coordinates:
+
+```julia
+prototype = fixed_dense_prototype(Float64, 3; data=(; x, y))
+method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
+```
 
 ## The random draws
 
@@ -123,10 +265,10 @@ In the default mode the keys are JAX keys, and transition `t` draws under `jax.r
 
 The builder leaves the step size at the prototype's. Write another one into the state with the module's writer of `step_size`.
 
-The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.15 times the default mode's at dimension 20 and 3.9 times at dimension 100. One chain alone took about the default mode's time.
+The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. So with four chains on a CPU an evaluation of the batch took longer than the default mode's, and at dimension 100 far more so than at 20. One chain alone took about the default mode's time.
 
-In compiled Julia a round of either warm-up takes the default mode's time: 0.87 to 1.06 times it at dimensions 3 and 100, measured on a busy machine.
+In compiled Julia a round of either warm-up takes about the default mode's time.
 
-Neither round has a C++ source in this mode with ReactiveKernels 0.2.267, and each stops at one call that has no C++ translation there. `warmuphmc_method` takes the lowest and the highest draw of each block of a chain with a minimum and a maximum over one dimension of a matrix. `fixed_dense_method` builds an identity matrix for its factor, which ReactiveKernels translates from 0.2.268. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+Neither round has a C++ source in this mode with ReactiveKernels 0.2.267, and each stops at one call that has no C++ translation there. `warmuphmc_method` takes the lowest and the highest draw of each block of a chain with a minimum and a maximum over one dimension of a matrix. `fixed_dense_method` builds an identity matrix for its factor, which ReactiveKernels translates from 0.2.268; that was not tried here. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
 
 The default, `:native`, draws with Julia functions of the package and their Python counterparts, and `:replay` reads supplied variates. Their numbers are unchanged, and they are not the numbers of `:stream`.

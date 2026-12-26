@@ -251,7 +251,7 @@ _segment_entry(graph::MethodGraph) = ((_nuts_from_stream(graph) ? (:chain_key, :
 """
     nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
                         randomness=nothing, step_size_rule=dual_averaging_rule(float_type),
-                        keep_velocities=false, pieces=nothing, observers=(), inputs=(;))
+                        keep_velocities=false, pieces=nothing, observers=(), inputs=(;), axes=(;))
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`, which
@@ -296,12 +296,11 @@ integer has used the numbers of its own transitions: go on from its
 `:stan`. A run of the tree that waits to be joined then keeps the velocities
 at its two ends beside the momenta, and a join makes no product with the
 metric, where it makes up to four. Set it for a segment that runs as compiled
-Julia, one chain a call: on a target that costs almost nothing a transition
-took 0.65 to 0.68 times as long at 20 dimensions and 0.63 to 0.64 times at
-100 (rank 2 and 8). Leave it off for a segment that runs for many chains in
-one call: for 512 chains under `jax.vmap` a call took 1.00 and 1.12 times as
-long on a CPU and 1.5 to 1.7 times as long on a GPU. The entry, the outputs and the state to continue from
-are the same in both forms, and so are the results, to rounding. The tree of
+Julia, one chain a call: a transition is faster with it where the target costs
+little. Leave it off for a segment that runs for many chains in one call under
+`jax.vmap`: there a call is slower with it on a GPU and no faster on a CPU.
+The entry, the outputs and the state to continue from are the same in both
+forms, and so are the results, to rounding. The tree of
 a segment lives inside one call, so the form changes nothing a caller keeps:
 only the method's workspace has eight arrays more, the velocities at the two
 ends of the runs `path`, `pending`, `half` and `waiting`, which
@@ -312,13 +311,14 @@ ends of the runs `path`, `pending`, `half` and `waiting`, which
 name on [`warmuphmc_method`](@ref) takes another thing, a state with the updates `restart!` and `fit!`,
 which a segment refuses.
 
-`pieces`, `observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
+`pieces`, `observers`, `inputs` and `axes` are those of [`reactive_nuts_method`](@ref).
 Leave `rule` out beside pieces of `:stan`: `rule=:dynamichmc` written out is
 refused there.
 """
 function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
         randomness=nothing, step_size_rule=dual_averaging_rule(float_type),
-        keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+        keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;),
+        axes=(;)) where {T<:AbstractFloat}
     # The rule of a segment is a pure kernel. The warm-up's keyword of this name takes a state, so a state
     # is what a caller may bring here: it is refused in words, and not by the type on the keyword, which
     # would print the type of the state.
@@ -330,18 +330,21 @@ function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagona
             "dual averaging" : "a `$(typeof(step_size_rule))`")))
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
     rule = _nuts_asked(rule, pieces)
-    d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
-    trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
-        acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
+    function entries(example)
+        d, n = example.dimension, example.transitions
+        (; adaptation=nothing, n_transitions=n, positions=zeros(T, d, n), gradients=zeros(T, d, n),
+            logdensities=zeros(T, n), acceptance_rates=zeros(T, n), depths=zeros(Int, n),
+            gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
+    end
     stream = _replay_from_stream(randomness)
     driver, entry, chain = stream ? ((_nuts_segment, _nuts_chain_segment), :chain_segment!,
         (; chain_key=zero(Int64), first_transition=1)) : ((_nuts_segment, _tape_draws), :segment!, (;))
     _replay_method(T, rule, metric, value_and_gradient, driver, entry,
-        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
+        entries, (; adaptation=step_size_rule.types.adaptation);
         randomness, chain,
         # An example for an input of an extension takes `float_type` (`_examples`).
         keep_velocities=_segment_keeps_velocities(rule, metric, keep_velocities), pieces, layers, observers,
-        added=_examples(T, inputs), adapt_step_size=step_size_rule)
+        added=_examples(T, inputs), axes, adapt_step_size=step_size_rule)
 end
 
 # The form of a waiting run in a segment. Its tree lives inside one call, so
@@ -375,15 +378,17 @@ end
 # Whole segments and single leaves have the same phase point, sampler and
 # variate indexing. Only the driver owns the trace and adaptation policy.
 # `driver` are the states of the builder's own: the driver, and what names its
-# draws. `inputs` are the driver's entry values at the example, and `types` the
-# types of those that only bound functions read. With a stream, `chain` are the
-# entry values that name its draws. `pieces`, `layers` and `observers` are
-# those of `_nuts_method_pieces`.
+# draws. `entries` gives the driver's entry values at an example, and `types`
+# are the types of those that only bound functions read. With a stream, `chain`
+# are the entry values that name its draws. `pieces`, `layers` and `observers`
+# are those of `_nuts_method_pieces`.
 # `added` are the examples of the inputs that the builder's caller adds for an
-# extension, apart from the driver's own inputs (`_add_inputs!`).
-function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver::Tuple, entry, inputs, types=(;);
+# extension, apart from the driver's own inputs (`_add_inputs!`), and `axes` says
+# what the axes of the arrays among them follow (`_declared_axes`).
+function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver::Tuple, entry, entries, types=(;);
         randomness=nothing, chain=(;), keep_velocities::Bool=_nuts_keeps_velocities(metric), pieces=nothing,
-        layers=(), observers=(), kept=(), added=(;), extra_bindings...) where {T}
+        layers=(), observers=(), kept=(), added=(;), axes=(;), extra_bindings...) where {T}
+    declared = _declared_axes(added, axes)
     family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     tapes = isnothing(randomness)
@@ -401,15 +406,19 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver::Tup
     # code from the image.
     bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)::NamedTuple..., extra_bindings...)
     supplied = tapes ? (; variates=nothing) : (;)
-    source = _nuts_source(T, metric, false; chain, inputs=(; supplied..., inputs...), added)
-    for (name, type) in pairs(tapes ? (; variates=Any, types...) : types)
-        source.types[name] = type
+    function source(example, added)
+        made = _nuts_source(T, metric, false; example, chain, inputs=(; supplied..., entries(example)...), added)
+        for (name, type) in pairs(tapes ? (; variates=Any, types...) : types)
+            made.types[name] = type
+        end
+        made
     end
+    extended = _nuts_extended(rule, pieces, layers, observers, added)
     pieces = _nuts_method_pieces(rule, metric, driver; pieces, layers, observers, added=keys(added))
-    kernel_method(source, pieces, entry; bindings,
-        constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities,
+    _nuts_from(_NUTSBuild(source, pieces, entry, bindings,
+        _nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities,
             zero_turns=_zero_turns(pieces, family)),
-        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT, _metric_groups(metric)...), kept)
+        (; point=_POINT, _metric_groups(metric)...), kept), added, extended, declared)
 end
 
 """
@@ -422,9 +431,8 @@ reads at entry, in the order of the method's sources, then the start's
 `step_size`, the metric, `adaptation`, `control`, `n_transitions`,
 `max_depth`, `divergence_threshold`), the arrays of its trace, which it fills
 one transition at a time, and the values of the tree that the schedule cannot
-show to be written first (`pending_...`, `half_weight`, `half_accept`). Take
-the names from this list and their values from
-[`nuts_segment_prototypes`](@ref).
+show to be written first (`pending_...`). Take the names from this list and
+their values from [`nuts_segment_prototypes`](@ref).
 
 Every other source of the method is workspace that the segment writes before
 it reads it. It needs no entry value and no call lists it:
@@ -466,9 +474,14 @@ nuts_segment_outputs(method::MethodSpec) = (_SEGMENT_TRACE..., _SEGMENT_STATE...
     nuts_segment_prototypes(method; chain_key, first_transition=1, position, ...)
 
 Values for every source of a segment, constructed without evaluating the
-target. Shapes are checked as the emitted entry checks them. A `:lowrank`
+target. Shapes are checked as the emitted entry checks them, and `max_depth`
+is at least 1. A `:lowrank`
 segment takes `metric_directions` (d × k) and `metric_variances` (length k,
-positive); another takes neither. `inputs` gives a value for every input that
+positive); another takes neither. The columns of `metric_directions` must be
+orthonormal, or zero where a direction is not used. Columns with which the
+variance of the momentum is more than 1 % from the metric's along one of them
+are refused. A variance far from 1 makes an error of its column count for
+more. `inputs` gives a value for every input that
 an extension added to the method, by name, as in `inputs=(; limit=0.5)`. A
 segment with a stream takes `chain_key`, an integer, and `first_transition`,
 an integer from 1, in place of `variates`.
@@ -480,7 +493,7 @@ function nuts_segment_prototypes(method::MethodSpec; variates=_NotGiven(), chain
     draws = _nuts_draws_given(method.graph, :variates => variates, chain_key, :first_transition => first_transition)
     values = _replay_prototypes(method; draws, position, control, step_size, inverse_mass,
         n_transitions, max_depth, divergence_threshold, logdensity, gradient, metric_directions,
-        metric_variances)
+        metric_variances, inputs)
     T, d, n = eltype(values[:position]), length(position), Int(n_transitions)
     merge!(values, pairs((; adaptation, n_transitions=n, positions=zeros(T, d, n),
         gradients=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
@@ -492,13 +505,13 @@ end
 # `draws` names the draws as `_nuts_draws_given` returns it: the variates, or a chain and the number of a transition.
 function _replay_prototypes(method; draws, position, control, step_size, inverse_mass,
         n_transitions, max_depth, divergence_threshold, logdensity, gradient, metric_directions,
-        metric_variances)
+        metric_variances, inputs)
     graph = method.graph
     T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.p)
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
-    d, D, n = length(position), Int(max_depth), Int(n_transitions)
+    d, n = length(position), Int(n_transitions)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    0 <= D < 8sizeof(Int) - 1 || throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    D = _nuts_depth(max_depth)
     n >= 0 || throw(ArgumentError("n_transitions must be nonnegative"))
     size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
     lowrank = _lowrank_prototypes(graph, T, d, metric_directions, metric_variances)
@@ -512,7 +525,7 @@ function _replay_prototypes(method; draws, position, control, step_size, inverse
     vec = zeros(T, d)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
-    values = _nuts_workspace(graph, d, D, _NUTS_EXAMPLE.transitions => n, _lowrank_size(lowrank)...)
+    values = _nuts_workspace(graph, d, D; more=(; transitions=n, _lowrank_size(lowrank)...), inputs)
     # The keys are written before they are read, so each only has its form here.
     key = stream ? draws.chain_key : (draws.variates, 0)
     sub, choice = stream ? (key, key) : ((draws.variates[3], 0, 0), zero(T))
@@ -524,8 +537,7 @@ function _replay_prototypes(method; draws, position, control, step_size, inverse
     _lowrank_values!(values, lowrank)
 end
 # The number of directions of a low-rank metric, as a size of the workspace.
-_lowrank_size(lowrank::NamedTuple) = isempty(lowrank) ? () :
-    (_NUTS_EXAMPLE.directions => size(lowrank.metric_directions, 2),)
+_lowrank_size(lowrank::NamedTuple) = isempty(lowrank) ? (;) : (; directions=size(lowrank.metric_directions, 2))
 
 # The low-rank metric's entry values and the derived metric the tree reads.
 function _lowrank_values!(values, lowrank::NamedTuple)
@@ -549,7 +561,7 @@ end
 # as for one transition (`_nuts_cpp_spec`). Both are public on the three
 # entries below, and their docstrings say so.
 function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
-        outputs=nuts_segment_outputs(method), prototypes...)
+        outputs=nuts_segment_outputs(method), directions::Bool=true, prototypes...)
     graph = method.graph
     inputs = _nuts_entry(method, outputs, cached)   # for these outputs, as in `_nuts_cpp_spec`
     program = resolve_method(method; valid=inputs, outputs)
@@ -558,39 +570,42 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     T = eltype(values.position)
     entry = _cached_entry(_segment_entry(graph), cached)
     n = :n_transitions
-    made(d) = merge!(_replay_defaults(graph, T, d), Dict(
+    added = _added_inputs(graph, inputs, (entry..., _REPLAY_KEYS..., _SEGMENT_TRACE...))
+    # The entry's own name for the dimension is none that an added input has (`_entry_own`).
+    d = _entry_own(:dimension, added)
+    defaults = merge!(_replay_defaults(graph, T, d, inputs, added), Dict(
         :positions => :(zeros($T, $d, $n)), :gradients => :(zeros($T, $d, $n)),
         :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
-    d = :dimension
-    defaults = made(d)
-    added = _added_inputs(graph, inputs, (entry..., keys(defaults)...))
-    # The entry's own name for the dimension is none that an added input has (`_entry_own`).
-    d in added && (d = _entry_own(d, added); defaults = made(d))
-    checks = _replay_checks(graph, d, n, cached)
+    checks = _replay_checks(graph, d, n, cached, _entry_agree(graph, inputs, added, d); directions)
     _portable_entry(:nuts_segment, segment, (entry..., added...), values, defaults, inputs, checks)
 end
 
+# The names that this entry gives a start itself, beside the values that the
+# method keeps and the arrays of the trace (`_SEGMENT_TRACE`): what the
+# randomness makes of the key, and the counter of the transitions.
+const _REPLAY_KEYS = (:key, :tree_key, :subtree_key, :choice_key, :transition)
+
 # The workspace as the expressions of an emitted entry, where `d` names the
-# dimension and `max_depth` is an argument.
-function _replay_defaults(graph, T, d)
-    axis(n) = n == _NUTS_EXAMPLE.dimension ? d : n == _NUTS_EXAMPLE.max_depth ? :max_depth :
-        n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
+# dimension and `max_depth` is an argument: those of the program's `inputs`
+# that the method keeps. `added` are the added inputs that the entry has as
+# arguments.
+function _replay_defaults(graph, T, d, inputs, added=())
     function start(@nospecialize(x))
         x isa Number && return zero(x)
-        x isa _ArrayLayout && return :(zeros($(first(typeof(x).parameters)), $(map(axis, x.dims)...)))
+        x isa _AxesLayout && return :(zeros($(first(typeof(x).parameters)),
+            $(map(a -> _entry_axis(_entry_follows(a, added), d), x.axes)...)))
         nothing
     end
-    sources = Set(q.name for q in graph.quantities if q.kernel === nothing)
-    defaults = Dict{Symbol,Any}(n => start(x) for (n, x) in _nuts_kept(graph) if n in sources)
+    defaults = Dict{Symbol,Any}(n => start(x) for (n, x) in _nuts_kept(graph) if n in inputs)
     merge!(defaults, _nuts_from_stream(graph) ?
         Dict(:key => :chain_key, :tree_key => :chain_key, :subtree_key => :chain_key, :choice_key => :chain_key) :
         Dict(:key => :((variates, 0)), :tree_key => :((variates, 0)), :subtree_key => :((variates[3], 0, 0)),
             :choice_key => zero(T)), Dict(:transition => 0))
 end
 
-function _replay_checks(graph, d, n, cached)
+function _replay_checks(graph, d, n, cached, agree=(); directions::Bool)
     _nuts_entry_checks(d, cached, quote
         $(_tree_depth_check())
         if $n < 0
@@ -599,8 +614,9 @@ function _replay_checks(graph, d, n, cached)
         if length(inverse_mass) != $d
             throw(DimensionMismatch("inverse mass must be a vector of the position's length"))
         end
-        $(_lowrank_checks(graph, d))
+        $(_lowrank_checks(graph, d; directions))
         $(_variate_checks(graph, d, n).args...)
+        $(agree...)
     end)
 end
 # The shapes of the supplied variates. A stream has none.
@@ -628,6 +644,8 @@ in its order: `variates`, or with a stream `chain_key` and
 `result`, is a named tuple of `outputs` in that order.
 Every workspace and the trace's buffers are created inside the call, sized by
 the arguments. Shape errors throw natively and are status 1 when emitted.
+The kernel does not check that the columns of `metric_directions` are
+orthonormal: the method that binds it has to give such columns.
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords; they fix types
 only. The segment resolved with `valid=nuts_segment_inputs(method)` is not
 this kernel: its inputs include the arrays of the trace and of the tree,
@@ -648,7 +666,7 @@ with `exemplar` a result of this kernel (`invoke_kernel(kernel, args...)`).
 `resolved_kernel` and [`cpp_source`](@ref) then emit the segment inside that
 method's entry, for any dimension, depth limit and count.
 """
-nuts_segment_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_segment_cpp_spec(method; kwargs...))
+nuts_segment_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_segment_cpp_spec(method; kwargs..., directions=false))
 
 """
     nuts_segment_cpp_source(method; cached=true, name=:nuts_segment, bindings=(;),
@@ -662,7 +680,9 @@ with a stream `chain_key` and `first_transition`, `position`, then
 :lowrank`), `adaptation`, `control`, `n_transitions`, `max_depth` and
 `divergence_threshold`. The result record `rk_result` carries
 `outputs` by name. Every workspace is created inside the
-call; shape errors, and a `first_transition` below 1, return status 1.
+call; shape errors, and a `first_transition` below 1, return status 1, and so
+do columns of `metric_directions` that [`nuts_segment_prototypes`](@ref) would
+refuse.
 
 `outputs` names what the result carries: [`nuts_segment_outputs`](@ref), or
 those and fields of the method's observers. An input that an extension added
@@ -993,7 +1013,7 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals=_NotGiven(
     vec = zeros(T, d)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
-    values = _nuts_workspace(graph, d, 0, _lowrank_size(lowrank)...)
+    values = _nuts_workspace(graph, d, 0; more=_lowrank_size(lowrank))
     merge!(values, graph.implicit, pairs((;
         draws..., settings, initial_step_size=T(initial_step_size),
         rule_values..., left_position=vec, left_momentum=vec, left_logdensity=zero(T), left_gradient=vec,
@@ -1033,7 +1053,7 @@ end
 
 # The portable search entry: its inputs are the entry's arguments.
 function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
-        prototypes...)
+        directions::Bool=true, prototypes...)
     inputs = nuts_step_size_search_inputs(method; cached)
     outputs = nuts_step_size_search_outputs(method)
     values = nuts_step_size_search_prototypes(method; prototypes...)
@@ -1050,7 +1070,7 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
     end
     checks = _nuts_entry_checks(d, cached, quote
         $(lengths.args...)
-        $(_lowrank_checks(method.graph, d))
+        $(_lowrank_checks(method.graph, d; directions))
         if max_iterations < 0
             throw(ArgumentError("max_iterations must be nonnegative"))
         end
@@ -1071,14 +1091,16 @@ The portable entry [`nuts_step_size_search_cpp_source`](@ref) emits, as a
 one result, `result`, is a named tuple of
 [`nuts_step_size_search_outputs`](@ref) in that order. The transition's
 workspace is created inside the call. Shape and argument errors throw natively
-and are status 1 when emitted. `prototypes` are
+and are status 1 when emitted. The kernel does not check that the columns of
+`metric_directions` are orthonormal: the method that binds it has to give such
+columns. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only. See
 [`nuts_segment_kernel`](@ref) for binding one. The kernel emits the target, so
 the target must be closed (an RK graph); a native target runs through the
 resolve in [`nuts_step_size_search_method`](@ref).
 """
 nuts_step_size_search_kernel(method::MethodSpec; kwargs...) =
-    _portable_kernel(_nuts_step_size_search_cpp_spec(method; kwargs...))
+    _portable_kernel(_nuts_step_size_search_cpp_spec(method; kwargs..., directions=false))
 
 """
     nuts_step_size_search_cpp_source(method; cached=true, name=:nuts_step_size_search,
@@ -1096,7 +1118,8 @@ negative `max_iterations`, a nonpositive or nonfinite initial step size and a
 setting outside its rule's range (`:dynamichmc`: a nonnegative
 `log_threshold`; `:prewarmuphmc`: an `acceptance_threshold` outside (0, 1),
 bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
-`step_size_floor`) return status 1. `prototypes` are
+`step_size_floor`) return status 1, and so do columns of `metric_directions`
+that [`nuts_segment_prototypes`](@ref) would refuse. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only.
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
@@ -1160,7 +1183,7 @@ end
             throw(ArgumentError("dimension must be at least 1"))
         end
         if max_depth < 0 || max_depth > 62
-            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+            throw(ArgumentError("max_depth must be in 0:62, and 0 draws the momentum of a step-size search alone"))
         end
         _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
     end
@@ -1180,7 +1203,8 @@ n_transitions - 1` of one chain, drawn from the `Int64` `seed` with
 ReactiveKernels' counter-based draws (Threefry2x32-20): the segment's
 `variates`, the tuple `(normals, directions, leaf_uniforms, doubling_uniforms)`
 of [`nuts_segment_method`](@ref), with one column per transition and
-`dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. Each transition's columns depend only
+`dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. `max_depth` is
+in `0:62`, and 0 gives the `normals` alone. Each transition's columns depend only
 on the seed and the transition's number, so a run is the same whatever calls
 it is split into. Transition 0 is reserved for the initial step-size search:
 `nuts_variates(seed, 0, 1, d, 0)[1][:, 1]` are its `normals` (see

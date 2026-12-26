@@ -59,7 +59,7 @@ end
             finite = isfinite(logdensity) & all(isfinite.(gradient))
             evaluations = 1
         end
-        scale = zero(position) .+ 1
+        scale = zero.(position) .+ 1
         if scalar_path
             gauge = one(logdensity)
         end
@@ -148,7 +148,7 @@ end
                 scale = 1 ./ (a ./ (curve .* scale) .+ drop .* drop ./ curve .-
                     a .* shift .* shift ./ (curve .* c .* scale .* scale))
             else
-                scale = zero(scale) .+ curve / bend
+                scale = zero.(scale) .+ curve / bend
             end
             if scalar_path
                 gauge = curve / bend

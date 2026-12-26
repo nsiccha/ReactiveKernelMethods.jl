@@ -11,6 +11,9 @@ using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals
 import ReactiveKernelMethods as RKM
 import JSON
+# The backend that a warm-up which adapts its centring names (`ad_backend`).
+import DifferentiationInterface as DI
+import Enzyme
 
 include("warmuphmc_targets.jl")
 
@@ -52,7 +55,7 @@ function centring(::Type{T}=Float64; key=17) where {T}
     prototype = warmuphmc_prototype(T, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=24, segment_length=8, key=0, n_cells=1, control=T[0.0], centering=:adapt, indices=[1])
     method = warmuphmc_method(; value_and_gradient=one_cell_target(OneCellFunnel(1.5, 0.05)), prototype,
-        centering=one_cell_kernels(T), randomness=warmuphmc_randomness(:stream))
+        centering=one_cell_kernels(T), ad_backend=DI.AutoEnzyme(), randomness=warmuphmc_randomness(:stream))
     fresh() = warmuphmc_state(method, prototype; key, position=T[0.3, -0.4, 0.2], inverse_mass=T[0.5, 1.0, 1.5])
     (; method, prototype, fresh)
 end

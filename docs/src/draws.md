@@ -41,6 +41,8 @@ code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentu
 
 `hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written, as in Julia: the momentum takes the first numbers of the stream and the uniform the next one.
 
+The method keeps the stream that it was built with as the default of `rng`. A call that gives neither a stream nor a generator starts from that stream again, so every such call draws the same numbers. Give each step of a chain its own stream, `transition!(prepared; rng = random_stream(seed, t, 0))`.
+
 `transition!(prepared, generator)` with a Julia generator takes one key from it for the step. An error in the other inputs is found first and leaves the generator as it was.
 
 ## Draws in the body, in a loop and in a branch
@@ -48,8 +50,10 @@ code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentu
 A draw can stand anywhere in the body. This is the HMC step with each draw where it is used; a caller can repeat it with the same stream, and cannot supply the momentum itself.
 
 ```@eval kernels
-code("examples/random_draws.jl"; from=r"^@kernel hmc_in_body!", to=r"^end$", limit=12)
+code("examples/random_draws.jl"; from=r"^@kernel hmc_in_body!", to=r"^end$", limit=13)
 ```
+
+`_from_usable_point` and `_proposal_log_acceptance` are the package's own: the refusal of a start that no chain leaves, and the rule by which every sampler here takes a proposal ([Hamiltonian Monte Carlo](samplers/hmc.md) shows it).
 
 Two draws in one call come in Julia's order: the arguments from left to right, and those after a `;` last. In `f(randn(rng); scale=randn(rng))` the first number is the positional argument's.
 
@@ -88,7 +92,7 @@ code("examples/random_draws.jl"; from=r"^@kernel tree_draws!", to=r"^end$")
 Each draw is one equation of the method, over ReactiveKernels' counter-based draws (Threefry2x32 with 20 rounds). Compiled Julia, JAX and C++ are generated from that one equation.
 
 - Uniform numbers, coins and indices have the same bits on every target.
-- Normal and exponential numbers can differ in the last places, where a target rounds `log`, `sqrt` or a fused multiply-add differently. Between compiled Julia and JAX on the same processor the largest difference measured is 4 units in the last place.
+- Normal and exponential numbers can differ in the last places, where a target rounds `log`, `sqrt` or a fused multiply-add differently. `test/random_draws.py` holds compiled Julia and JAX on the same processor to 8 units in the last place.
 - The draws are not the numbers that Julia's own generators give for a seed.
 
 ## A `Float32` method
@@ -116,7 +120,6 @@ typed = jax.random.wrap_key_data(jnp.asarray(np.array([bits >> 32, bits & 0xFFFF
 
 ## Limits
 
-- With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
 - With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. A step with a stream allocates nothing in compiled Julia, for a diagonal inverse mass and for a matrix.
 - A single draw is a 64-bit number whatever the method computes in. Convert a normal or an exponential number where a `Float32` value is needed: `oftype(x, randn(rng))`. Do not convert a uniform number this way. `oftype(x, rand(rng))` rounds to the nearest `Float32`, and every number from `1 - 2^-25` rounds to 1, so once in 2^25 draws the number is 1 and no longer inside (0, 1). Compare the 64-bit number as it is, as the samplers do, or take the number from a vector, `rand(rng, length(x))`, whose numbers are rounded toward zero and stay below 1.
 

@@ -75,9 +75,8 @@ _nuts_metric_type(::Type{T}, ::Val{M}) where {T,M} = throw(ArgumentError("unknow
 #
 # The dense metric keeps them: its velocity is a product with a full matrix.
 # The low-rank metric does not, though its velocity is a product too. Kept
-# velocities made its native transition faster (0.63 to 0.68 of the time) and
-# a call for 512 chains on a GPU slower (1.5 to 1.7 times in the segment, and
-# 1.4 to 1.6 times in the one-step form at 100 dimensions). The tree of the
+# velocities made its native transition faster, and a call for many chains on
+# a GPU slower, in the segment and in the one-step form. The tree of the
 # one-step form is a state that its callers keep and save, so its fields must
 # not depend on where it runs. The tree of a segment lives inside one call,
 # so there a caller can ask for the other form (`nuts_segment_method`,

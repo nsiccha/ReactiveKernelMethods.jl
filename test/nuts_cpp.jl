@@ -57,6 +57,11 @@ end
         e = entry(map(n -> args[n], ENTRY)...)
         @test all(n -> isequal(e[n], expected[n]), keys(expected))
     end
+    # At rest Stan's rule stops at the first join and DynamicHMC's fills the tree.
+    if model === GAUSSIAN && rule !== :blackjax
+        still = native(graph, all_cases[1])
+        @test (still.n_states, still.depth, still.turning) == (rule === :stan ? (1, 1, true) : (7, 3, false))
+    end
     last_case = all_cases[end]
     for f in vcat(failures(last_case, native(graph, last_case), metric),
                   model.failures(last_case, native(graph, last_case)))
