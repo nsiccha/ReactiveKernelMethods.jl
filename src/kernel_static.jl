@@ -1577,11 +1577,14 @@ computes another anew from what the step writes outside the record, and a state 
 With `held === :result` the call does not get the name's value but `result`, which holds what `call` returned for it, as
 `keep(m)` does. That can be the value itself. A number is one of its own, and so are several numbers in a tuple. Anything
 else is refused.
+
+With `held === :late` or `:moved` the pass took the step for a call that changes nothing (`_late_beside`).
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
         @nospecialize(result=nothing), call::String="")
     value = getfield(values, 1)
+    held in (:late, :moved) && return _late_beside(s, writes, name, value, held, step)
     # An update or a function that is handed on is no quantity, and no step changes what the build fixed. One that
     # assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
     value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
@@ -1632,6 +1635,25 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     isempty(asked) && throw(ArgumentError(words * or_copied))
     # Whether one of them is a number is known with the layouts.
     _layout_rule!(_BesideRule(words, or_copied), s.source, (), asked)
+end
+# The call `step` has the name of a method of this state that changes nothing, and it can run one of a state that this one
+# holds (`_can_run_held`). What stands before it in the expression is read after it: `name`, which stands for `value`
+# (`:late`). Or Julia would not run it once in front of the line (`:moved`). Where the method that runs writes nothing,
+# or nothing that `value` is computed from, that is all the same.
+Base.@nospecializeinfer function _late_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(value), held::Symbol,
+        step::String)
+    isempty(writes) && return nothing
+    words = "`$step` runs a method of a state that this one holds, which draws or writes. "
+    held === :moved && throw(ArgumentError(words * "It stands in a loop, a function or a chained comparison of an " *
+        "expression, where Julia can run it more than once or not at all; write the call in a statement of its own"))
+    value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
+    value isa Symbol && value !== :self && _constant_value(s, value) !== _not_built && return nothing
+    slots, whole = Set{Symbol}(), _wholes(s.source)
+    _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
+    changes(slot) = any(in(writes), _slot_and_holders(whole, slot)) || _kernel_affected(s.source, slot, writes, whole)
+    any(changes, slots) || return nothing
+    throw(ArgumentError(words * "`$name` is read before it in the same expression and would have the value from after it; " *
+        "compute what reads `$name` in a statement before this one"))
 end
 # The quantity `slot`, and the named tuples that it is a field of, one in the other.
 function _slot_and_holders(whole::Dict{Symbol,Symbol}, slot::Symbol)

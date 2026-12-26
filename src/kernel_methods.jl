@@ -2422,20 +2422,25 @@ end
 # its place has is Julia's (`_kernel_beside`). The names stand before the step in one expression, and the syntax pass
 # could not say it from the texts (`_asked_beside`). What the step can write is collected as for the update that makes it.
 function _kr_beside(step, asked, said, made, env, caller)
-    writes = gensym(:writes)
+    writes, called = gensym(:writes), gensym(:called)
+    # What the call itself writes, without the names that take its results, for the questions on one that is taken for a
+    # call that changes nothing (`_late_beside`).
+    is_late(a) = a.held in (:late,:moved)
+    call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
+    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
     questions = Any[]
     named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
         # The value of the name, and those of what holds it. One that a call can return is a name of that method's text,
-        # and can be one that this build does not have.
-        value(x) = isnothing(a.result) ? _kr_member(x,env) : named(x)
+        # and can be one that this build does not have. So can a name that an operand reads (`:late`).
+        value(x) = isnothing(a.result) && !is_late(a) ? _kr_member(x,env) : named(x)
         values, x = Any[value(a.name)], a.name
         while x isa Expr
             x = first(x.args)
             push!(values,value(x))
         end
-        question = _kr_call(:_kernel_beside,env,writes,QuoteNode(a.name),Expr(:tuple,values...),QuoteNode(a.held),
-            a.unread,a.as_own,a.through,a.assigned,
+        question = _kr_call(:_kernel_beside,env,is_late(a) ? called : writes,QuoteNode(a.name),Expr(:tuple,values...),
+            QuoteNode(a.held),a.unread,a.as_own,a.through,a.assigned,
             Expr(:tuple,(named(o) for o in a.others)...),said,
             (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
         # No question is left where a call returns a new value, and where the build does not take the arm.
@@ -2460,6 +2465,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     end
     :(let $writes = $(_kr_call(:_no_writes))
         $(_kr_effects(step,env,writes,caller))
+        $apart
         $(questions...)
         $made
     end)

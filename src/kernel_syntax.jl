@@ -168,6 +168,23 @@ _holds_assigning_choice(x) = x isa Expr && !_binds_names(x) && x.head ∉ _KEEPS
 _writes_state(s, x) = _calls_writer(s, x) || !isnothing(_assignment_in(x))
 _calls_writer(s, x) = x isa Expr && x.head !== :-> &&
     ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _calls_writer(s, a), x.args))
+# Can the call `x` run a method that draws, though it has the name of one of this state's that changes nothing? On a
+# state that this one holds, `peek(gate)` runs that state's `peek` (`_kernel_callee`). So can a method whose text has
+# such a call. The statements keep the order that they have for the state's own method, and the build, which knows the
+# method, refuses the text where that order gives another value than Julia's (`_note_late!`, `_late_beside`).
+_can_run_held(s, x, formals=s.formals) = first(x.args) in s.pure &&
+    (first(x.args) in s.state.on_held || _can_be_on_held(x, formals, s.state.held))
+_holds_held_call(s, x) = x isa Expr && x.head !== :-> &&
+    (_is_method_call(s, x) && _can_run_held(s, x) || any(a -> _holds_held_call(s, a), x.args))
+# Can the first argument of the call `x` be a state that this one holds? So it is with a name that an equation gives a
+# state (`held`), with an argument of the method, and with a field, as in `peek(m.inner)`. An input of the state is none
+# by its own name, and neither is a value that the method computes.
+function _can_be_on_held(x, formals, held)
+    at = findfirst(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
+    isnothing(at) && return false
+    a = x.args[1 + at]
+    a isa Symbol ? a in formals || a in held : _is_dotted_name(a)
+end
 
 # ---- Expressions ---------------------------------------------------------
 
@@ -311,6 +328,22 @@ function _bound_step(s, x, own, bound::Bool)
     (moved && _reads_any(x, own) || bound && _is_method_call(s, x) && first(x.args) ∉ s.pure) && return x
     inside = bound || _is_function(x) || x.head in (:for, :while)
     _first_found(((part, names),) -> _bound_step(s, part, names, inside || !isempty(names)), _parts_with_names(x, own))
+end
+# A call in `x` that can run the method of a held state is moved in front of `x` with the others. Out of a loop or a
+# function that is right only where the method changes nothing. Behind a name that is bound, what stands before the call in
+# `x` is read after it.
+function _note_behind_names!(s, x)
+    function find(y, own, bound, repeated)
+        y isa Expr && y.head !== :-> || return :none
+        bound && _is_method_call(s, y) && _can_run_held(s, y) && return repeated ? :repeated : :bound
+        again = repeated || _is_function(y) || y.head in (:for, :while)
+        found = Symbol[find(part, names, bound || again || !isempty(names), again)
+            for (part, names) in _parts_with_names(y, own)]
+        :repeated in found ? :repeated : :bound in found ? :bound : :none
+    end
+    found = find(x, Symbol[], false, false)
+    found === :repeated ? _note_moved!(s) : found === :bound && _note_late!(s, x, Any[x])
+    nothing
 end
 # `x` binds names, and `_check_lifted` has let it pass: an update in it stands before all of them, in the first value of a
 # `let` or in a line before a function. So nothing that Julia reads after the names are bound has to be held. An assignment
@@ -513,8 +546,10 @@ struct _StateTexts
     # `row = vec(w)` => the parts of that name. `:some` where the name is one of several, where it is one only if the
     # caller leaves an input out, as in `state(w; v=w)`, and where a method gives the name a value of its own.
     shared::Dict{Symbol,Any}
+    held::Set{Symbol}      # the names that an equation can give a state of its own, as `gate = averaging(rng)`
+    on_held::Set{Symbol}   # the methods with a call that can run a method of such a state (`_can_run_held`)
 end
-_StateTexts() = _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}())
+_StateTexts() = _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}())
 function _state_texts(caller, defs, layered=(), equations=(), defaults=())
     texts = _StateTexts()
     for d in defs
@@ -542,6 +577,7 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=())
     for x in equations
         Meta.isexpr(x, :(=), 2) || continue
         lhs, rhs = x.args
+        lhs isa Symbol && _can_make_state(caller, rhs) && push!(texts.held, lhs)
         if Meta.isexpr(lhs, :tuple) && Meta.isexpr(rhs, :tuple) && length(lhs.args) == length(rhs.args)
             foreach((n, v) -> share!(n, v, true), lhs.args, rhs.args)
         else
@@ -559,8 +595,18 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=())
         foreach(a -> part!(a, own), x.args)
     end
     foreach(m -> part!(m.body, [m.positional; m.keywords]), values(texts.methods))
-    texts
+    calls_held(x, own) = x isa Expr && x.head !== :-> && (Meta.isexpr(x, :call) && haskey(texts.methods, first(x.args)) &&
+        (first(x.args) in texts.on_held || _can_be_on_held(x, own, texts.held)) || any(a -> calls_held(a, own), x.args))
+    while true
+        found = [f for (f, m) in texts.methods if f ∉ texts.on_held &&
+            any(x -> calls_held(x, [m.positional; m.keywords]), Any[m.body; collect(values(m.defaults))])]
+        isempty(found) && return texts
+        union!(texts.on_held, found)
+    end
 end
+# Is `x` the call of a state, `averaging(rng)`? A name that the module does not have yet can be that of one.
+_can_make_state(caller, x) = Meta.isexpr(x, :call) && first(x.args) isa Symbol &&
+    (!isdefined(caller, first(x.args)) || getglobal(caller, first(x.args)) isa _KernelState)
 
 # The parts of an expression that Julia hands on without a copy. The value of `c ? a : b` is that of `a` or of `b`, a
 # tuple and a named tuple hold what stands in them, and `vec(a)`, `a'` and `@view a[1:2]` are other views of `a`.
@@ -1172,8 +1218,9 @@ struct _AskedName
     others::Vector{Vector{Symbol}}   # the other names that the steps write or hand to an update: one of them can stand
                                      # for the same value, which the build knows (`_kernel_beside`)
     result::Bool                     # what a call returns that can be the name's value (`_ways`)
+    on_held::Bool      # a call that can run the method of a held state counts, whatever this state's own of the name does
 end
-_AskedName(name, reading, record, others) = _AskedName(name, reading, record, others, false)
+_AskedName(name, reading, record, others, result=false) = _AskedName(name, reading, record, others, result, false)
 # The text that is being read: what each of its arguments was given, in the names of the method that is being lowered.
 struct _Reading
     given::Dict{Symbol,Any}
@@ -1361,9 +1408,9 @@ function _called(s, q::_AskedName, x, r::_Reading, statement::Bool)
         end
         done = _then(done, _does(s, q, _method_body(s, f, text), inner, true))
         pop!(q.reading)
-        # On a state that this one holds the call runs that state's update, whatever this one calls so. One without `!`
-        # changes nothing. Of a name itself the build is asked all the same.
-        on = isempty(text.positional) || (q.result && f in s.pure) ? nothing : given[first(text.positional)]
+        # On a state that this one holds the call runs that state's update, whatever this one calls so.
+        on = isempty(text.positional) || (q.result && f in s.pure && !(q.on_held && _can_run_held(s, x, formals))) ? nothing :
+            given[first(text.positional)]
         return _Done(done.falls | done.leaves, 0x00, done.unread, done.as_own | (on isa Vector{Symbol} && !_apart!(q, on)))
     end
     is_update ? _handed_over(s, q, x, r) : _NOTHING_DONE
@@ -1539,7 +1586,7 @@ function _held_beside!(s, a::Symbol, later, x)
             end
         end
         _converted_beside!(s, arm, later, x)
-        foreach(w -> _note_lent!(s, w, a, v), _reached(s, _lent(s, arm), later))
+        foreach(w -> _note_lent!(s, w, a, v), _reached(s, _lent(s, arm), later, true))
     end
     a
 end
@@ -1564,15 +1611,49 @@ _note_beside!(s, a, found, held::Symbol, assigned::Bool) = (found.asks || assign
 # what the name of the way stands for (`_kernel_beside`).
 _note_lent!(s, w::_Way, result::Symbol, call) = push!(s.beside, (; w.name, held=:result, assigned=false, result,
     call=_text_said(_with_texts(s.written, call)), w.calls, within=copy(s.within)))
+# What the operand `a` reads is read when the statement runs, after a call among `later` that can run the method of a held
+# state (`_can_run_held`). The build is asked whether that method changes it.
+function _note_late!(s, a, later)
+    any(b -> _holds_held_call(s, b), later) || return nothing
+    note!(n) = push!(s.beside, (; name=n, held=:late, assigned=false, result=nothing, call="", calls=Any[],
+        within=copy(s.within)))
+    names(x) = foreach(n -> first(_name_parts(n)) in s.fresh || !_reads_quantity(s, n) || note!(n), _paths_read!(Any[], s, x))
+    function visit(x)
+        x = _strip_block(x)
+        Meta.isexpr(x, (:if, :elseif), 3) || return names(x)
+        names(x.args[1])
+        _arm_by_arm(s, Ref(Any[]))(x.args[1], () -> visit(x.args[2]), () -> visit(x.args[3]))
+        nothing
+    end
+    visit(_value_of(a))
+end
+# The value `v` of an argument or a field, which `result` holds from before such a call.
+_note_saved!(s, result::Symbol, v, later) = any(b -> _holds_held_call(s, b), later) &&
+    foreach(w -> _note_lent!(s, w, result, v), _reached(s, _ways(s, v), later, true))
+# What the build is asked where such a call is moved out of a loop, a function or a chained comparison: Julia can run it
+# more than once, or not at all, so its method must not change anything.
+_note_moved!(s) = push!(s.beside, (; name=:__self__, held=:moved, assigned=false, result=nothing, call="", calls=Any[],
+    within=copy(s.within)))
+# The names that `x` reads, each with the fields that follow it. A name that `x` itself binds can be among them. A call of
+# a method in `x` stands in front of the line, and so do its arguments.
+function _paths_read!(found, s, x)
+    _is_dotted_name(x) && return x in found ? found : push!(found, x)
+    x isa Expr && !_is_method_call(s, x) || return found
+    parts = x.head in (:kw, :(=)) ? x.args[2:end] : x.head === :call && _is_dotted_name(first(x.args)) ? x.args[2:end] : x.args
+    foreach(a -> _paths_read!(found, s, a), parts)
+    found
+end
 # Those of `ways` into whose value one of the steps `later` can write, as far as the pass can say.
-_reached(s, ways, later) = _Way[w for w in ways
-    if _reaches(s, w.name, later) && (isempty(w.before) || _reaches(s, w.name, Any[w.before; later]))]
-function _reaches(s, n, later)
+# `on_held` counts the calls that can run the method of a held state too: no statement changes for them, and the build is
+# only asked (`_can_run_held`).
+_reached(s, ways, later, on_held=false) = _Way[w for w in ways if _reaches(s, w.name, later, on_held) &&
+    (isempty(w.before) || _reaches(s, w.name, Any[w.before; later], on_held))]
+function _reaches(s, n, later, on_held=false)
     n === :__self__ || _reads_quantity(s, n) || return false
     r, others = _own_reading(s), Vector{Symbol}[]
     name = first(_outer_parts(s, n, r))
     any((false, true)) do record
-        q = _AskedName(name, Symbol[], record, others, true)
+        q = _AskedName(name, Symbol[], record, others, true, on_held)
         done = foldl((d, b) -> _then(d, _does(s, q, b, r)), later; init=_NOTHING_DONE)
         _writes_into(done) || done.unread || done.as_own || !isempty(others)
     end
@@ -1637,7 +1718,9 @@ function _operand_beside!(s, out, a, later, x)
     noted = length(s.beside)
     apart = _value_beside!(s, out, v, later, x, tip)
     isnothing(apart) || return _on_value(_ -> apart, a)
-    tip || any(b -> b.assigned, s.beside[noted+1:end]) ? _hold!(s, out, a, later) : a
+    (tip || any(b -> b.assigned, s.beside[noted+1:end])) && return _hold!(s, out, a, later)
+    _note_late!(s, a, later)
+    a
 end
 # Can the update that `x` calls write into the argument that it names `formal`?
 function _writes_argument(s, x, formal)
@@ -1657,7 +1740,8 @@ function _writes_argument(s, x, formal)
 end
 # What the build is asked of the names that stand before the step `x` in a larger expression, for `_kernel_beside`:
 # - `held`: how the pass holds the name, `:no`, `:copy` or `:name` (`_hold_name!`), or `:result` where `result` holds what
-#   `call` makes of it (`_hold_lent!`);
+#   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
+#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
@@ -1672,9 +1756,16 @@ function _asked_beside(s, x)
     isempty(s.beside) && return found
     r = _own_reading(s)
     for e in s.beside
+        if e.held in (:late, :moved)
+            question = (; e.name, e.held, unread=true, as_own=false, through=false, assigned=false, others=(), e.result, e.call,
+                e.within)
+            Meta.isexpr(x, :call) && _can_run_held(s, x) && all(o -> first(o) != question, found) &&
+                push!(found, question => Any[])
+            continue
+        end
         name, others = first(_outer_parts(s, e.name, r)), Vector{Symbol}[]
         done = map((false, true)) do record
-            q = _AskedName(name, Symbol[], record, others, e.held === :result)
+            q = _AskedName(name, Symbol[], record, others, e.held === :result, true)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
@@ -1691,6 +1782,7 @@ function _asked_beside(s, x)
     # A value can be that of a name by several ways, and one that holds is enough to ask about it. The question stands in
     # the arms `within`.
     map(found) do (question, ways)
+        isempty(ways) && return (; question..., table=Any[], calls=Any[])
         table, calls = _way_table([ways], call -> call in question.within ? true : nothing)
         _comes_back(table, 1, _ -> false) && empty!(calls)
         (; question..., table, calls)
@@ -1730,7 +1822,13 @@ function _lift!(s, out, x)
     _holds_step(s, x) || return x
     if x.head === :while || _binds_names(x) && x.head !== :generator
         _check_lifted(s, x)
-        any(!isempty ∘ last, _parts_with_names(x, Symbol[])) && return _lift_bound!(s, out, x)
+        if any(!isempty ∘ last, _parts_with_names(x, Symbol[]))
+            pending = length(s.beside)
+            _note_behind_names!(s, x)
+            lifted = _lift_bound!(s, out, x)
+            resize!(s.beside, pending)
+            return lifted
+        end
     end
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds, x)
@@ -1783,6 +1881,7 @@ function _lift!(s, out, x)
             x.head in (:kw, :(=)) ? (2:2) :
             x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
     gathered, pending = Int[], length(s.beside)
+    x.head === :comparison && _holds_held_call(s, x) && _note_moved!(s)
     for (n, i) in enumerate(operands)
         # Julia gathers the keywords here. One written with a comma that names a quantity is read now, after the steps
         # before the `;`, which stand in `out`, and before those after it.
@@ -1823,7 +1922,11 @@ function _record_literal(s, out, x)
             push!(after, _fresh!(s, stem) => apart)
             return first(last(after))
         end
-        _is_record(v) || return _save!(s, out, v, stem)
+        if !_is_record(v)
+            saved = _save!(s, out, v, stem)
+            _note_saved!(s, saved, v, later)
+            return saved
+        end
         name = _fresh!(s, stem)
         push!(out, Expr(:(=), name, _record_literal(s, out, v)))
         name
@@ -1867,7 +1970,9 @@ function _method_call!(s, out, x)
             _lower_assignment!(s, out, Expr(:(=), name, a))
             return name
         end
-        _save!(s, out, a, stem)
+        saved = _save!(s, out, a, stem)
+        _note_saved!(s, saved, a, later)
+        saved
     end
     positional, keywords, gathered = Any[], Any[], Int[]
     text = first(x.args) isa Symbol && first(x.args) ∉ s.formals ? get(s.state.methods, first(x.args), nothing) : nothing
@@ -2362,7 +2467,9 @@ function _lower_return!(s, out, x)
         if _is_dotted_name(v)
             v = _name_beside!(s, out, v, values[i+1:end], x, steps, true)
         else
-            v = something(_value_beside!(s, out, v, values[i+1:end], x, steps, true), steps ? _hold!(s, out, v) : v)
+            apart = _value_beside!(s, out, v, values[i+1:end], x, steps, true)
+            isnothing(apart) && !steps && _note_late!(s, v, values[i+1:end])
+            v = something(apart, steps ? _hold!(s, out, v) : v)
         end
         push!(lifted, v)
     end

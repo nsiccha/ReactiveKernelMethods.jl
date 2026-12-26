@@ -338,6 +338,28 @@ this file. An entry that breaks something a dependant relies on says
   by Julia's parser. A test asks it of every text of the package when its
   texts are read.
 
+### A held state's method that draws, called under the name of a method of this state
+
+- A state can hold another one, and both can have a method `peek`. On a state
+  `gate` that this one holds, `peek(gate)` runs that state's. Where this
+  state's own `peek` changes nothing, up to 0.1.96 the call counted as one that
+  changes nothing, also if the held state's `peek` draws. In
+  `x = total(counter_of(rng), peek(gate))` the count was then read after the
+  draw, and Julia reads it before. Read in the source of 0.1.96, and not run.
+- **Breaking: such a line is refused where the method is built**, if the method
+  that the call runs draws or writes, and changes what the same expression reads
+  before the call. The words name the call and what is read. Compute what reads
+  it in a statement before the line. The same for a call of a method of this
+  state whose text has such a call.
+- What a method hands on before the call, as `same(rng)` in
+  `counted(same(rng), peek(gate))`, is refused as it is before any other step.
+- In a function that an expression defines, in a loop of an expression and in a
+  chained comparison, such a call would be made once, before the line. It is
+  refused there wherever the method that it runs draws or writes.
+- The order of the statements is as before, and so is every line in which the
+  call changes nothing that the line has read. Of the texts of the package, its
+  examples and documentation and PreWarmupHMC none is refused.
+
 ### An assignment inside an expression of an update or of an equation is refused
 
 - **Breaking: an update or an equation of a state is refused where it is
