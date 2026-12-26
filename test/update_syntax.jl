@@ -5443,6 +5443,17 @@ end
         q.factors .= 2 .* A
         out = t + sum(diag(F.factors))
     end
+    # Built: a field of a state is read where the default runs, so `q` is the new factor.
+    writes_field_of_state!(s; t=anew!(), q=s.F) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Refused: the body gives the state another factor after that.
+    renews_field_of_state!(s; t=anew!(), q=s.F) = begin
+        q.factors .= 2 .* A
+        s.F = cholesky(Symmetric(3 * A))
+        out = t + sum(diag(q.factors))
+    end
     # `F` follows from `A`, and `r` is the factor of the call.
     follows!(r) = begin
         r.factors .= 2 .* A
@@ -5513,6 +5524,12 @@ end
     end
     both_after!() = begin
         writes_both_after!()
+    end
+    of_state!() = begin
+        writes_field_of_state!(__self__)
+    end
+    of_state_renewed!() = begin
+        renews_field_of_state!(__self__)
     end
     followed!() = begin
         follows!(F)
@@ -11047,6 +11064,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:followed_after!, 2 * sum(diag(spd)) + logdet(Symmetric(3 * spd))),
                 (:defaulted_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:both_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:of_state!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:read_and_moved_on!, logdet(Symmetric(spd)) + logdet(Symmetric(2 * spd))),
                 (:moved_on_and_read!, once + logdet(Symmetric(2 * spd))),
                 (:plain_apart!, 3 * once)),
@@ -11084,7 +11102,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # Where the update leaves `r` out too, both arguments stand for `F`, and the words name the first one.
     @testset "the default of the argument names another one: $update, with `hints` for $(keys(kw))" for
             (update, at, argument) in ((:second_named!, "writes_second_name!", "q"),
-                (:second_defaulted!, "writes_second_default!", "r"), (:both_given!, "writes_both_after!", "q")),
+                (:second_defaulted!, "writes_second_default!", "r"), (:both_given!, "writes_both_after!", "q"),
+                (:of_state_renewed!, "renews_field_of_state!", "q")),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         @test_throws moved_on(at, argument) writes_field(update; kw...)
     end
