@@ -178,7 +178,7 @@ In fits from Python:
 
 In the environment:
 
-- **The package needs ReactiveKernels 0.2.366 or later,** where it needed
+- **The package needs ReactiveKernels 0.2.373 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
   the two; six of its changes can reach a text written for this package.
 - **The environment has one more package, ReactiveKernelsCpp.** An
@@ -4527,12 +4527,16 @@ tests, its examples and its pages had before it.
   anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
   too.
 
-### ReactiveKernels 0.2.371
+### ReactiveKernels 0.2.373
 
-- **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
-  0.2.267. The pin is 0.2.371, commit `d6fdf3ca`, and the recipe in the README
-  names it. A package that depends on this one and has a `[compat]` bound of
-  its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
+- **Breaking: the package needs ReactiveKernels 0.2.373 or later.** It needed
+  0.2.267. The pin is 0.2.373, commit `acfa9ef5`, and the recipe in the README
+  names it. At 0.2.371 `jax_source` ended in a `StackOverflowError` on the
+  metric of a warm-up window, and so did the package's own installation. The
+  lines that 0.2.373 repairs are the same from 0.2.316 to 0.2.372, so none of
+  these is accepted. A package that depends on this one and has a
+  `[compat]` bound of its own for ReactiveKernels raises that bound if it
+  excludes 0.2.373. A kernel
   of your own meets what ReactiveKernels changed between the two; its
   changelog marks each such change **Breaking** and says what to write.
   Six of them can reach a text written for this package:

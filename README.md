@@ -18,8 +18,8 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="b70db297bdd908680c412c0ae1158d95ae9a4c61"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91", subdir="packages/ReactiveKernelsCpp"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="896d8144deb6fa19bb86515d4937eee11d04ca8f"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -79,7 +79,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.366 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.373 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -382,7 +382,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.366 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.373 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
