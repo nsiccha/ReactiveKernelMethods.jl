@@ -809,9 +809,11 @@ kernel throws.
 A target or another black box has to be answered inside the kernel:
 `gradient = :eval => kernel` inlines a `PureKernel`, and
 `bindings = (; eval = f)` calls a function that returns the value and the
-gradient. `prepare_device` refuses a method with a black box that nothing
-answers. One call is one launch, and the host waits for it, so resolve the
-method to a whole transition, a segment or a round and not to one leapfrog step.
+gradient. A gradient that ReactiveKernels derives, by
+`ad_value_and_gradient_kernel` with `AutoEnzyme()`, is taken inside the kernel as
+well. `prepare_device` refuses a method with a black box that nothing answers.
+One call is one launch, and the host waits for it, so resolve the method to a
+whole transition, a segment or a round and not to one leapfrog step.
 
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end.

@@ -4639,6 +4639,10 @@ tests, its examples and its pages had before it.
   - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
     inside the kernel, by a `PureKernel` that is inlined or by a function. A
     black box without an answer is refused where the method is prepared.
+  - A gradient that ReactiveKernels derives, by `ad_value_and_gradient_kernel`
+    with `AutoEnzyme()`, is taken inside the kernel too, in the storage of the
+    chain. It can answer a black box or stand in a kernel of the method, as in
+    a warm-up that is built with `logdensity`.
   - `backend`, `to` and `storage` choose where the kernel runs and how much
     storage a chain gets. The package depends on no back end: load
     KernelAbstractions for one.

@@ -84,6 +84,15 @@ host waits for the device at every step.
   without an answer is refused: this entry never stops the chains to wait for the
   host. An array that a function captures stays where it is, so give data as a
   `shared` input.
+  A gradient that ReactiveKernels derives is taken inside the kernel as well, in
+  the chain's own storage: `ad_value_and_gradient_kernel(density, AutoEnzyme(); ...)`
+  as an answer in `bindings`, or called by a `PureKernel`, also by one that the
+  method has itself, as in `warmuphmc_method` with `logdensity` and
+  `ad_backend=AutoEnzyme()`. Load Enzyme for it. The other derivative kernels, and
+  this one with another backend, run as ordinary Julia, which a graphics card
+  refuses. `CPU()` of KernelAbstractions 0.10 cannot compile the derivative of
+  every density that a card can, of one with `exp` for example: ReactiveKernels'
+  guide on devices names the limits.
 - `storage` is the number of entries of each element type that a chain gets, such
   as `[Float64 => 200, Int => 20, Bool => 10]`. Without it ReactiveKernels works
   it out from the method's steps, for every branch of the method and any number
@@ -184,10 +193,10 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
         inputs = map(n -> n in shared ? _device_shared(examples[n]) : examples[n], program.inputs)
         storage = _device_storage(procedure, inputs, kept_examples, functions)
     end
-    # Without storage for the derivatives every chain would fail, and none would say why.
-    derivatives = any(f -> f isa ProceduresDevice.DeviceGradient, Tuple(functions))
     storage = Dict{Type,Int}(storage)
-    method = prepare_device(procedure, chains; storage, keep=kept_examples, externals=functions, derivatives, to)
+    # Whether the method takes a derivative, and so needs storage for it, ReactiveKernels finds in all that the
+    # method calls. `derivatives` given here would overrule it.
+    method = prepare_device(procedure, chains; storage, keep=kept_examples, externals=functions, to)
 
     port(name, shared) = name in keep ? _KeptPort(method.kept[names[name]]) :
         name in shared ? _SharedPort(_julia_layout(examples[name])) : _device_layout(examples[name], Int(chains))

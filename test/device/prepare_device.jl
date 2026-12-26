@@ -8,21 +8,26 @@ module PrepareDeviceEntry
 #
 #   julia --startup-file=no --project=test/device test/device/prepare_device.jl
 #
-# It needs ReactiveKernels 0.2.322 or later. `keep!`, `kept`, `storage_bound`
+# It needs ReactiveKernels 0.2.354 or later. `keep!`, `kept`, `storage_bound`
 # and a `launch!` that takes a backend are there from 0.2.289 on. From 0.2.322
 # on, an error that a chain throws on a back end ends that chain alone, with
 # the number -9, and a function that is only for a `Vector` runs on ordinary
-# arrays. It needs KernelAbstractions as well, whose `CPU()` is PoCL from 0.10
-# on: the kernel is then compiled as for a graphics card and runs on the host.
+# arrays. From 0.2.354 on, a gradient of `ad_value_and_gradient_kernel` is taken
+# inside the kernel, and ReactiveKernels sets its storage aside by itself. It
+# needs Enzyme for that gradient, and KernelAbstractions, whose `CPU()` is PoCL
+# from 0.10 on: the kernel is then compiled as for a graphics card and runs on
+# the host.
 #
 # The references are the interpreter `run_resolved` for a small method, and for
 # the one-step NUTS compiled Julia and the route by hand of `nuts_advance.jl`.
 
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
-using ReactiveKernels: ReactiveKernels, @kernel
+using ReactiveKernels: ReactiveKernels, @kernel, ad_value_and_gradient_kernel
 using ReactiveKernels.ProceduresDevice: Shared, storage_needed, launch!, keep!, kept
 using KernelAbstractions: CPU
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
 
 include("chains.jl")
 
@@ -107,6 +112,46 @@ const LAUNCHES = (("a plain loop", nothing), ("the CPU backend", CPU()))
     end
     expected = map(c -> foldl((c, _) -> merge(c, interpreted(program, c)), 1:3; init=c), CLIMBERS)
     @test [(s, n) for s in 1:CHAINS for n in POINT if !same(part(kept(staying, n), s), expected[s][n])] == []
+end
+
+# The target with a gradient that nobody writes: ReactiveKernels derives it from
+# the log density. The kernel around it takes the pair apart as the one does that
+# a warm-up makes of a model's `logdensity` (`_density_target`). The density has
+# products of entries alone, because `CPU()` of KernelAbstractions 0.10 cannot
+# compile the derivative of `exp`, of a matrix product, or of a branch over data
+# that is bound to the kernel.
+@kernel gaussian_density(position::Vector{Float64}, control::Vector{Float64}) = begin
+    logdensity = -sum(control .* position .* position) / 2
+end
+const SLOPE = ad_value_and_gradient_kernel(gaussian_density, AutoEnzyme(); active=:position, want=:logdensity)
+@kernel derived_gaussian(position, control) = begin
+    pair = SLOPE(position, control)
+    logdensity = pair[1]
+    gradient = pair[2]
+end
+const DERIVED = PureKernel(derived_gaussian; have=(:position, :control), want=(:logdensity, :gradient))
+
+# The three places where a method can have it, each with the target that the
+# method is built on and what `prepare_device` is given. In the last one no black
+# box is left, so nothing that the caller gives tells of a derivative.
+const DERIVED_AT = (("in the kernel that answers the target", target(), (; gradient=:eval => DERIVED)),
+    ("as the target's answer itself", target(), (; bindings=(; eval=SLOPE))),
+    ("in a kernel of the method", DERIVED, (;)))
+
+# Without storage for its derivative every chain would end with the number -1.
+@testset "$launch gives a derived gradient what the written one gives, $place" for
+        (launch, backend) in LAUNCHES, (place, value_and_gradient, answered) in DERIVED_AT
+    written = climb(TARGET)
+    expected = [interpreted(written, c) for c in CLIMBERS]
+    device = prepare_device(climb(value_and_gradient), first(CLIMBERS);
+        chains=CHAINS, shared=:control, backend, answered...)
+    results = arrays(first(CLIMBERS), POINT, CHAINS)
+    # The second call finds the storage as the first one left it.
+    for _ in 1:2
+        foreach(x -> fill!(x, NaN), results)
+        @test transition!(device, results, climbing()) == zeros(Int, CHAINS)
+        @test [(s, n) for s in 1:CHAINS for n in differing(part(results, s), expected[s])] == []
+    end
 end
 
 @testset "a kept input that the method leaves alone keeps its value" begin
