@@ -2322,6 +2322,165 @@ end
         low = ends.high
     end
 end
+# Such a name is for reading. A line that gives it another value, or one of its fields, would write the quantities, which
+# Julia leaves as they are. A write into an array that it names is one into the quantity's in Julia too.
+@kernel lifts_high!(r) = begin
+    r.high = 2.0
+end
+@kernel reads_ends(low, high, v, other, up, out) = begin
+    ends = (; low, high)
+    parts = (; v, high)
+    again = ends
+    whole!() = begin
+        ends = (; low=2.0, high=20.0)
+        out = ends.high
+    end
+    from_other!() = begin
+        ends = other
+    end
+    copied!() = begin
+        copy!(ends, other)
+    end
+    of_function!() = begin
+        ends = merge(ends, (; high=2.0))
+    end
+    beside!() = begin
+        ends, out = other, 2.0
+    end
+    if_up!() = begin
+        if up
+            ends = (; low=2.0, high=20.0)
+        end
+    end
+    spread!() = begin
+        ends = (; ends..., high=2.0)
+    end
+    one_field!() = begin
+        ends.high = 2.0
+    end
+    adds!() = begin
+        ends.high += 2.0
+    end
+    of_several!() = begin
+        out, ends.low = 2.0, 3.0
+    end
+    array_anew!() = begin
+        parts.v = 2 .* v
+    end
+    by_second_name!() = begin
+        again = (; low=2.0, high=20.0)
+    end
+    takes_anew!(r) = begin
+        r = (; low=2.0, high=20.0)
+        out = r.high
+    end
+    told_whole!() = begin
+        takes_anew!(ends)
+    end
+    told_field!() = begin
+        lifts_high!(ends)
+    end
+    # These are built.
+    reads!() = begin
+        out = ends.low + 10 * ends.high
+    end
+    after_write!() = begin
+        high = 2.0
+        out = again.high
+    end
+    own_name!() = begin
+        mine = ends
+        mine.high = 2.0
+        out = ends.high + 10 * mine.high
+    end
+    own_copy!() = begin
+        mine = copy(ends)
+        mine.high = 2.0
+        out = ends.high + 10 * mine.high
+    end
+    own_tuple!() = begin
+        mine = (; low, high)
+        mine.high = 2.0
+        out = ends.high + 10 * mine.high
+    end
+    entry!() = begin
+        parts.v[1] = 9.0
+        out = v[1]
+    end
+    elements!() = begin
+        parts.v .= 2 .* v
+        out = v[2]
+    end
+    adds_elements!() = begin
+        parts.v .+= v
+        out = v[2]
+    end
+    copied_into!() = begin
+        copy!(parts.v, 2 .* v)
+        out = v[2]
+    end
+    doubles!(r) = begin
+        r.v .= 2 .* r.v
+    end
+    told_array!() = begin
+        doubles!(parts)
+        out = v[2]
+    end
+end
+@kernel ends_in_state(low, high, v, other, up, out) = begin
+    inner = reads_ends(low, high, v, other, up, out)
+    held_whole!() = begin
+        whole!(inner)
+    end
+    held_field!() = begin
+        inner.ends.high = 2.0
+    end
+    held_reads!() = begin
+        reads!(inner)
+    end
+end
+@kernel ends_two_deep(low, high, v, other, up, out) = begin
+    mid = ends_in_state(low, high, v, other, up, out)
+    far_field!() = begin
+        mid.inner.ends.high = 2.0
+    end
+    far_whole!() = begin
+        held_whole!(mid)
+    end
+    far_reads!() = begin
+        out = mid.inner.ends.low + 10 * mid.inner.ends.high
+    end
+end
+# An equation can name every field of an input, in its order. The input takes other values all the same.
+@kernel sees_each_field(r, seen) = begin
+    view = (; low=r.low, high=r.high)
+    see!() = begin
+        seen = view.low + 10 * view.high
+    end
+end
+@kernel names_each_field(r, other, out) = begin
+    again = (; low=r.low, high=r.high)
+    inner = sees_each_field(r, out)
+    input_field!() = begin
+        r.high = 2.0
+        out = again.high
+    end
+    input_told!() = begin
+        lifts_high!(r)
+        out = again.high
+    end
+    input_copied!() = begin
+        copy!(r, other)
+        out = again.high
+    end
+    seen_inside!() = begin
+        r.high = 2.0
+        see!(inner)
+    end
+    name_field!() = begin
+        again.high = 2.0
+    end
+end
 
 # The arguments of a call are computed in Julia's order: from left to right, and
 # those after a `;` last. A value that one of them has computed stays when a later
@@ -11310,7 +11469,7 @@ end
         end
     end
 end
-# The index is a field of the name itself.
+# An equation makes `node` a name for reading `next` and `mu`, and the update gives it an entry (`reads_ends`).
 @kernel walks_by_field(next, mu, out) = begin
     node = (; next, mu)
     by_field!() = begin
@@ -17791,8 +17950,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out);
                 hints=(; whole=1)) == two_plain_calls(go, (; next=1, mu=0.0), 0.0)
         end
-        @test two_calls(S.walks_by_field, :by_field!, (; next=2, mu=0.0, out=0.0), (:next, :mu, :out)) ==
-            ((1, 7.0, 7.0), (2, 5.0, 5.0))
+        # Where `node` is a name for reading `next` and `mu`, Julia leaves the two as they are, and the line is refused.
+        function by_names(next, mu)
+            node = (; next, mu)
+            node = [(; next=2, mu=5.0), (; next=1, mu=7.0)][next]
+            next, mu, node.mu
+        end
+        @test by_names(2, 0.0) === (2, 0.0, 7.0)
+        @test_throws "`by_field!` gives `node` another value. An equation of the state makes `node` a name for reading " *
+            "`next` and `mu`, and the line would write `next` and `mu`, which Julia leaves alone." owned(
+            S.walks_by_field, :by_field!, (; next=2, mu=0.0, out=0.0), (:next, :mu, :out))
     end
     # A name that holds a named tuple takes no one value: with one field, that field would take the value whole, and with
     # more the run would stop in words that name no line of the text.
@@ -21565,6 +21732,62 @@ end
         s = compile_state_transition(state, :go!, (; low=1.0, high=3.5); outputs=(:low,))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 3.5
     end
+    # Such a name is for reading (`reads_ends`). In Julia a line that gives it, or a field of it, another value leaves
+    # `low`, `high` and `v` as they are.
+    ends_given = (; low=1.0, high=3.0, v=[1.0, 2.0], other=(; low=7.0, high=8.0), up=true, out=0.0)
+    ends_built(state, update) = compile_state_transition(state, update, ends_given; outputs=(:high, :v, :out))
+    ends_said(by, given, name, of, written, new) = "`$by` gives $given another value. An equation of the state makes " *
+        "`$name` a name for reading $of, and the line would write $written, which Julia leaves alone. To change what the " *
+        "state holds, assign $written; or give the new value a name of its own, as in `mine = (; $new)`"
+    @testset "a name for reading takes no other value: $update" for (state, update, by) in (
+            (UpdateSyntax.reads_ends, :whole!, :whole!), (UpdateSyntax.reads_ends, :from_other!, :from_other!),
+            (UpdateSyntax.reads_ends, :copied!, :copied!), (UpdateSyntax.reads_ends, :of_function!, :of_function!),
+            (UpdateSyntax.reads_ends, :beside!, :beside!), (UpdateSyntax.reads_ends, :if_up!, :if_up!),
+            (UpdateSyntax.reads_ends, :spread!, :spread!), (UpdateSyntax.reads_ends, :by_second_name!, :by_second_name!),
+            (UpdateSyntax.reads_ends, :told_whole!, :takes_anew!), (UpdateSyntax.ends_in_state, :held_whole!, :whole!),
+            (UpdateSyntax.ends_two_deep, :far_whole!, :whole!))
+        @test_throws ends_said(by, "`ends`", :ends, "`low` and `high`", "`low` and `high`", "low=..., high=...") ends_built(
+            state, update)
+    end
+    @testset "nor does a field of it: $update" for (state, update, by, field) in (
+            (UpdateSyntax.reads_ends, :one_field!, :one_field!, :high), (UpdateSyntax.reads_ends, :adds!, :adds!, :high),
+            (UpdateSyntax.reads_ends, :of_several!, :of_several!, :low),
+            (UpdateSyntax.reads_ends, :told_field!, :lifts_high!, :high),
+            (UpdateSyntax.ends_in_state, :held_field!, :held_field!, :high),
+            (UpdateSyntax.ends_two_deep, :far_field!, :far_field!, :high))
+        @test_throws ends_said(by, "the field `$field` of `ends`", :ends, "`low` and `high`", "`$field`",
+            "ends..., $field=...") ends_built(state, update)
+    end
+    @test_throws ends_said(:array_anew!, "the field `v` of `parts`", :parts, "`v` and `high`", "`v`",
+        "parts..., v=...") ends_built(UpdateSyntax.reads_ends, :array_anew!)
+    # Every read is built, and so is a write to a name of the update's own that starts as this one. `(; high, v, out)`:
+    @testset "what stays built beside it: $update" for (state, update, expected) in (
+            (UpdateSyntax.reads_ends, :reads!, (3.0, [1.0, 2.0], 31.0)),
+            (UpdateSyntax.reads_ends, :after_write!, (2.0, [1.0, 2.0], 2.0)),
+            (UpdateSyntax.reads_ends, :own_name!, (3.0, [1.0, 2.0], 23.0)),
+            (UpdateSyntax.reads_ends, :own_copy!, (3.0, [1.0, 2.0], 23.0)),
+            (UpdateSyntax.reads_ends, :own_tuple!, (3.0, [1.0, 2.0], 23.0)),
+            (UpdateSyntax.reads_ends, :entry!, (3.0, [9.0, 2.0], 9.0)),
+            (UpdateSyntax.reads_ends, :elements!, (3.0, [2.0, 4.0], 4.0)),
+            (UpdateSyntax.reads_ends, :adds_elements!, (3.0, [2.0, 4.0], 4.0)),
+            (UpdateSyntax.reads_ends, :copied_into!, (3.0, [2.0, 4.0], 4.0)),
+            (UpdateSyntax.reads_ends, :told_array!, (3.0, [2.0, 4.0], 4.0)),
+            (UpdateSyntax.ends_in_state, :held_reads!, (3.0, [1.0, 2.0], 31.0)),
+            (UpdateSyntax.ends_two_deep, :far_reads!, (3.0, [1.0, 2.0], 31.0)))
+        s = ends_built(state, update)
+        @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    # The name is told from an input whose fields it has: `r` is written, and the name is not. `(; r, out)`:
+    of_input(update) = compile_state_transition(UpdateSyntax.names_each_field, update,
+        (; r=(; low=1.0, high=3.0), other=(; low=7.0, high=8.0), out=0.0); outputs=(:r, :out))
+    @testset "an input whose fields have a name for reading: $update" for (update, expected) in (
+            (:input_field!, ((; low=1.0, high=2.0), 2.0)), (:input_told!, ((; low=1.0, high=2.0), 2.0)),
+            (:input_copied!, ((; low=7.0, high=8.0), 8.0)), (:seen_inside!, ((; low=1.0, high=2.0), 21.0)))
+        s = of_input(update)
+        @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    @test_throws ends_said(:name_field!, "the field `high` of `again`", :again, "`r.low` and `r.high`", "`r.high`",
+        "again..., high=...") of_input(:name_field!)
     # An entry with a dot is a name too, as the refusal below shows it: `leaf.doubled` is the phase point's `value`,
     # twice 1.5, and `leaf.x` is `x`.
     let s = compile_state_transition(UpdateSyntax.measured_leaf, :look!, (; x=1.5); outputs=(:seen,))

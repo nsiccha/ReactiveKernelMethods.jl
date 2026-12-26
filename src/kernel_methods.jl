@@ -348,12 +348,14 @@ mutable struct _BuildFacts
     own_banks::Vector{Any}           # the banks under names of a call's own, of each call (`_kernel_storage`)
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
     asked::Vector{Any}               # the questions that wait for the types of the method's names (`_ask!`)
+    # Each name that an equation gives to quantities, their record, and their names in the text (`_check_only_read`).
+    only_read::Vector{Any}
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[],
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
-    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[])
+    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -1433,6 +1435,7 @@ _own_fields_said(method::Symbol, name::Symbol) = "`$name = ...` in `$method` giv
 # tuple it is a write of its fields. Where the build does not know which of the two it is, its end does (`_check_copied_onto`).
 Base.@nospecializeinfer function _kernel_onto!(s, @nospecialize(dest))
     ctx = s.source
+    _check_only_read(s, dest)
     dest isa Symbol && !isnothing(ctx.layouts) || return dest
     own = get(ctx.layouts.owned, dest, nothing)
     if isnothing(own) || !isnothing(_whole_type(ctx, dest))
@@ -3924,6 +3927,12 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
 end
 _kr_place(::Nothing) = ""
 _kr_place(line::LineNumberNode) = isnothing(line.file) ? "" : "$(line.file):$(line.line)"
+# `code` gives the places of `lhs` new values. Where a place is a field, its record is asked first (`_check_only_read`).
+function _kr_only_read(lhs,env,code)
+    asked = [_kr_call(:_check_only_read,env,_kr_member(first(p.args),env),last(p.args))
+        for p in _left_places(lhs) if p isa Expr && _is_dotted_name(p)]
+    isempty(asked) ? code : Expr(:block,asked...,code)
+end
 _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,env) for t in targets)...)
 
 # An assignment between names moves whole records where they stand for one.
@@ -3943,7 +3952,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
                 "give `$v` a name of its own first"))
             Expr(:kw,k,_kr_member(v,env))
         end
-        return _kr_call(:_kernel_names!,env,QuoteNode(lhs),Expr(:tuple,Expr(:parameters,fields...)))
+        return _kr_call(:_kernel_names!,env,QuoteNode(lhs),Expr(:tuple,Expr(:parameters,fields...)),
+            Expr(:tuple,(string(last(_entry_pair(e))) for e in entries)...))
     end
     if Meta.isexpr(rhs,:kr_record)
         entries = (_kr_call(:Pair,isnothing(k) ? nothing : QuoteNode(k),_kr_member(v,env)) for (k,v) in rhs.args)
@@ -4401,7 +4411,8 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         end
         # `r .= other` writes into what the name holds, as `copy!` does.
         onto = !derived && x.head === :.= && first(x.args) isa Symbol
-        return onto ? Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code) : code
+        onto && return Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code)
+        return derived || x.head === :.= ? code : _kr_only_read(first(x.args),env,code)
     elseif x.head === :kr_static
         # A literal `true` or `false` that the syntax pass named for a call (`_kr_mark_known`).
         name, assignment = x.args
@@ -4450,7 +4461,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         end)
     elseif x.head === :kr_call
         targets, call = x.args
-        return _kr_invoke(call,env,caller; targets)
+        return _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets))
     elseif x.head === :kr_beside
         statement, asked, said = x.args
         return _kr_beside(statement,asked,said,_kr_block(statement,env,line,caller,derived),env,caller)
@@ -4465,7 +4476,8 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             refused = _kr_picks_field(x,env,line,caller)
             isnothing(refused) || return refused
             lhs, rhs = x.args
-            _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived,_kr_said(x,of))
+            code = _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived,_kr_said(x,of))
+            startswith(String(x.head),'.') ? code : _kr_only_read(lhs,env,code)
         end
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return _kr_block(macroexpand(caller,x),env,line,caller,derived)

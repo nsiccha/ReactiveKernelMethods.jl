@@ -1174,7 +1174,9 @@ Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tupl
     for i in 1:nfields(targets)
         target = getfield(targets, i)
         held = target isa _Name ? _kernel_ref(s, target.name) : target
-        held isa NamedTuple && throw(ArgumentError(_one_value_said(s, held, line[1], line[2], line[3][i])))
+        held isa NamedTuple || continue
+        _check_only_read(s, held)
+        throw(ArgumentError(_one_value_said(s, held, line[1], line[2], line[3][i])))
     end
 end
 Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTuple), said::String, value::String,
@@ -1232,6 +1234,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             continue
         end
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        _check_only_read(s, dest)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
         dest isa Symbol && (target isa _Name ? _own_assigned!(s, target.name, dest) : _check_owned_write(s.source, dest))
@@ -1799,11 +1802,34 @@ end
 # `leaf = (; position = z.position, error)` in a state's equations: `leaf`
 # stands for those quantities, and `leaf.error` reads one of them. An update
 # that is handed `leaf` reads the fields it needs.
-Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple))
+Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple), texts::Tuple)
     _kernel_ref(s, name) isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the record another name"))
+    # The type `Any` of its fields tells the record from another of the same quantities, `(; a=r.a, b=r.b)` from `r`.
+    fields = NamedTuple{fieldnames(typeof(fields)),NTuple{nfields(fields),Any}}(Tuple(fields))
     s.records[name] = _NamedQuantities(fields)
+    push!(s.source.build.only_read, (name, fields, String[texts...]))
     Sequence()
+end
+# Such a name is for reading. An update that gives it another value, or one of its fields (`field`), would write the
+# quantities. In Julia they stay as they are, and the name has a new named tuple from there on. So the line is refused, by
+# whatever name the update has the record `x`. A write into an array that it names is one into the quantity's in Julia too.
+Base.@nospecializeinfer function _check_only_read(s, @nospecialize(x), field::Union{Nothing,Symbol}=nothing)
+    x isa NamedTuple || return
+    names = fieldnames(typeof(x))
+    isnothing(field) || field in names || return
+    for (name, record, texts) in s.source.build.only_read
+        record === x || continue
+        update = _kernel_update(s)
+        said(them) = join(("`$n`" for n in them), ", ", " and ")
+        written = isnothing(field) ? texts : [texts[findfirst(==(field), names)::Int]]
+        new = isnothing(field) ? join(("$n=..." for n in names), ", ") : "$name..., $field=..."
+        throw(ArgumentError("$(isnothing(update) ? "a line" : "`$(update.name)`") gives " *
+            "$(isnothing(field) ? "`$name`" : "the field `$field` of `$name`") another value. An equation of the state " *
+            "makes `$name` a name for reading $(said(texts)), and the line would write $(said(written)), which Julia " *
+            "leaves alone. To change what the state holds, assign $(said(written)); or give the new value a name of its " *
+            "own, as in `mine = (; $new)`"))
+    end
 end
 
 # In a state's equations, `b = a` names the same phase point again, while
