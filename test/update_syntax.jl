@@ -6132,6 +6132,7 @@ end
             (:(y = foldl((u, v) -> (u .+= v; u), (x, 2 .* x)[:])), "`x`", "x"),
             (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, y)[[2, 1]])), "`y`", "y"),
             (:(y = map(sort!, (2 .* x, y)[1:length((x, y))][:])[1]), "`y`", "y"),
+            (:(t = sum(map(v -> maximum(sort!(v[2:2][1])), ((2 .* x, y), (3 .* x, 4 .* x))))), "`y`", "y"),
             (:(y = foldl((u, v) -> (u .+= v; u), map(vec, (x, 2 .* x))[1:2])), "`x`", "x"),
             (:(y = foldl((u, v) -> (u .+= v; u), collect((x, 2 .* x))[1:2])), "`x`", "x"),
             # These write into the argument after the function, and into the one argument that there is.
@@ -6141,7 +6142,8 @@ end
             startswith(said, "@kernel: `") && occursin("` writes into `$named`, an input of the kernel.", said)
     end
     @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
-            :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!([x, y][1:2][1][1:3])))
+            :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!([x, y][1:2][1][1:3])),
+            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
         @test refused_alone(line) == "a method was built"
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)

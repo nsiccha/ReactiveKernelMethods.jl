@@ -952,8 +952,12 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             whole ? ask!(body, r.name, its) : isempty(places) || ask!(body, r.name, _any_of(entries[places]))
             continue
         end
+        # For ReactiveKernels `parts[1:2]` is an array of its own, also where `parts` is a tuple of arrays.
+        of_several = Meta.isexpr(call, :ref) && Meta.isexpr(first(call.args), :ref) &&
+            !all(i -> _is_one_index(i, counting), first(call.args).args[2:end])
         # The value of a function that the text writes out is what it returns, and no call.
-        asked_of = Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
+        asked_of = of_several ? !isempty(_held_names(its, caller)) :
+            Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
             (call.head in (:call, :do) || (_is_dotted_call(call) && !_is_dotted_call(its))) && !isempty(_held_names(its, caller))
         asked_of || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
         # What is written can be one entry of the value, as in `sort!(pair(x)[1])`.
