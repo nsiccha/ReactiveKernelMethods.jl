@@ -471,7 +471,7 @@ an `ArgumentError` naming it. A random-effect location reads BRM 0.2.387's
 weighted `terms` and the walk cells in `walks`.
 
 The scale of an `:hsgp` cell is BayesianRegressionModels'
-`adaptive_centering_log_scale` of the cell's `scale` record (BRM 0.3.160 or
+`adaptive_centering_log_scale` of the cell's `scale` record (BRM 0.3.166 or
 later), so rows with such a cell need that package loaded: without it the call
 raises an `ArgumentError` naming it. BRM refuses a spectrum or a hyperparameter
 kind it has no formula for.

@@ -91,6 +91,15 @@ In what is made of a built method:
 - **`prepare_data` of a JAX module refuses a value that the cast would
   change,** and `bind` refuses a name that the module does not take.
 
+In centring kernels:
+
+- **The optional integration needs BayesianRegressionModels 0.3.166 or
+  later,** where it took 0.3.151.
+- **`centering_kernels(rows)` on rows with an HSGP cell needs
+  BayesianRegressionModels loaded,** also for rows written by hand.
+- **A `:car` or `:cdar` cell whose hyperparameter has `kind=:log_predictor`
+  is refused.** Only rows written by hand have one.
+
 In the warm-up:
 
 - **`warmuphmc_method` takes `ad_backend`** when the prototype adapts its
@@ -4093,9 +4102,9 @@ tests, its examples and its pages had before it.
     `log(sd(hsgp(x))) ~ 1 + z + (1 | g)` with `hsgp_levels=true`: the frame
     left out the covariate's slope.
 
-  The rows of BayesianRegressionModels up to 0.3.157 did not say either, and
+  The rows of BayesianRegressionModels up to 0.3.165 did not say either, and
   this package had formulas of its own for the squared-exponential and the
-  periodic spectrum only. From BayesianRegressionModels 0.3.160 the rows name
+  periodic spectrum only. From BayesianRegressionModels 0.3.166 the rows name
   both (`spectrum = :space_periodic`, `kind = :log_linear_predictor`), and the
   scale of every HSGP cell is that package's function of the cell's scale
   record, `adaptive_centering_log_scale`, which a frame calls. This package
@@ -4107,9 +4116,10 @@ tests, its examples and its pages had before it.
   record the function has no formula for is refused there, with an
   `ArgumentError` that names it.
 - **Breaking: the optional integration requires BayesianRegressionModels
-  0.3.160 or later.** Versions 0.3.151 to 0.3.159 are no longer accepted:
-  0.3.160 is the first with `adaptive_centering_scale_table` and
-  `adaptive_centering_log_scale`. The test and held-out panel projects pin it.
+  0.3.166 or later.** Versions 0.3.151 to 0.3.165 are no longer accepted:
+  0.3.166 is the first with `adaptive_centering_scale_table` and
+  `adaptive_centering_log_scale`. The test and held-out panel projects name a
+  commit of 0.3.167.
 - **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
   BayesianRegressionModels loaded.** Up to 0.1.96 rows written by hand built a
   frame with the package alone. Without BayesianRegressionModels the call now

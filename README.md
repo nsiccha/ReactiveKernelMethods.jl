@@ -1212,10 +1212,10 @@ they also include every other cell family an RKBRMI's rows describe:
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
-- From 0.1.97 (BRM 0.3.160 or newer) the scale of an HSGP cell is BRM's own
+- From 0.1.97 (BRM 0.3.166 or newer) the scale of an HSGP cell is BRM's own
   function of the cell's scale record, `adaptive_centering_log_scale`, and
   this package has no formulas for the spectra. A frame therefore covers every
-  spectrum and hyperparameter kind that function has. In BRM 0.3.160 these
+  spectrum and hyperparameter kind that function has. In BRM 0.3.166 these
   are the squared-exponential, Matérn and periodic spectra and space by
   period (`hsgp(east, north, month; periodic=:month)`), and a level's
   predicted SD or length scale with covariates
@@ -1234,9 +1234,9 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.160 or later in the 0.3 series,
+The optional integration requires BRM 0.3.166 or later in the 0.3 series,
 the first version with `adaptive_centering_log_scale`.
-BRM 0.3.160 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+BRM 0.3.166 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
 
 Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
 takes rows written by hand: without it the call raises an `ArgumentError` that

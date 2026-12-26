@@ -45,3 +45,8 @@ call; the one call itself was not run.
 
 The two Float32 failures that this section recorded at ReactiveKernels
 0.1.490, one in centering and one in NUTS, did not occur at this source.
+
+These numbers are of the suite as it was up to RKM 0.1.96, with an HSGP cell
+among its synthetic cells. Since 0.1.97 the suite has no HSGP cell, so its
+centering part has fewer rows and a run counts fewer tests and fewer emitted
+centering comparisons than above. The NUTS part is as it was.
