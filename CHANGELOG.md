@@ -112,6 +112,26 @@ this file. An entry that breaks something a dependant relies on says
   the line is refused all the same. So it is with `convert` and `oftype` to
   another type, and with `permutedims` of a matrix. 0.1.96 has no such
   refusal. A `@kernel` without a state is checked by ReactiveKernels alone.
+- **Breaking: a call of a function of your own is refused there if its value
+  can hold an array that it was given,** as in `y = sort!(mine(x))`. Write
+  into a copy, `y = sort!(copy(mine(x)))`. The build answers this when it
+  knows the types:
+  - A method of a state, an update and a kernel are read by their text. The
+    line is built where the text returns a new array, as `2 .* v`.
+  - Any other function, of the module or of `bindings`, is asked for the type
+    of its value alone. The line is built where that holds no array: a number
+    or a tuple of numbers, as in `scale!(total(x), copy(y))`. **So a line is
+    refused that is right in Julia, where the function returns a new array.**
+  - A line in which the function is given no array of the text is built, as
+    `y = sort!(mine(copy(x)))`.
+
+  An assignment is no such line: `y = mine(x)` gives `y` a value of its own.
+- **Repaired: a function of the module let `sort!` write into `x` itself.** By
+  its source, 0.1.96 hands `y = sort!(mine(x))` to the run as one equation.
+  Where `mine` returns its argument, the quantity `x` is sorted without a
+  word, and in the prepared Julia run the caller's own array, if no write has
+  reached the input `x` before. With `mine` in `bindings` the value was
+  copied, and `x` stayed as it was where Julia sorts it.
 - **Breaking: an update that writes a field of a named tuple, or draws from a
   stream, has to be told it by its name.** Where `put_field!` writes a field
   of its argument, `put_field!(isnothing(part) ? m : q, 2.0)`,
@@ -120,19 +140,27 @@ this file. An entry that breaks something a dependant relies on says
   own there. By its source, 0.1.96 builds the first, the second for two named
   tuples of one shape and the third for one of numbers, writes into that
   named tuple, and leaves `m` as it was, without a word. Call the update with
-  `m`, or in an `if` with a call for each. Built as before are an update that
-  only reads its argument, one that is told a number or an array, as in
-  `move!(ifelse(forward, h, -h))`, and one that writes into a named tuple
-  which a function computes.
+  `m`, or in an `if` with a call for each; or with `copy(m)`, if `m` is to
+  stay as it is. Refused in the same way are
+  - an entry, as in `put_field!(rows[i], 2.0)`. Write `row = rows[i]`,
+    `put_field!(row, 2.0)` and `rows[i] = row`; and
+  - what a call returns, as in `put_field!(mine(m), 2.0)`, if it can hold an
+    array of `m`, by the rule for `sort!(mine(x))`. Give it a name first,
+    `kept = mine(m)`, if the write is to stay there.
+
+  Built as before are an update that only reads its argument, one that is told
+  a number or an array, as in `move!(ifelse(forward, h, -h))`, and one that
+  writes into a named tuple of numbers which a function computes.
+- **Repaired: a named tuple that is a part of a larger value,** as in
+  `(flag ? p : q).shift`, `f((p, q))`, `f(p...)` and `r = flag ? p : q`. By
+  its source, 0.1.96 stops there with a `TypeError` if a method of the state
+  writes a field of `p`. The last form needs an example of `r` in `hints`,
+  like every choice that the run makes.
 - **Repaired: a write into `values[family.scale]`, if `constants` fixes
   `family.scale` as the name of a field.** The entry is then the field of
   `values` itself, and the line is refused where the method is built. By its
   source, 0.1.96 takes it: `y = sort!(values[family.scale])` sorts the field
   too, and with a draw in the line the write goes into a copy.
-- **The value of a function of `bindings`, of a method and of a kernel is a
-  value of its own.** `y = sort!(same(x))` sorts `y` and leaves `x` as it
-  was, also where the function `same` returns its argument. In Julia the line
-  sorts `x` too. The build cannot see what such a function returns.
 
 ## 0.1.96
 

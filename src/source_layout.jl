@@ -132,6 +132,8 @@ function _resolve_layouts!(s)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
+    # A statement that is refused by the type of a value says more than that its result has no layout.
+    _answer_asked!(s)
     isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
     empty!(layouts.rules)
     nothing

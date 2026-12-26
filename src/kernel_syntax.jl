@@ -10,8 +10,10 @@
 #   Expr(:kr_map, cell, arguments, ranks, results, numbers)
 #                                       a kernel at every slice of a last axis
 #   Expr(:kr_picks, index, part, said)  before the statement `said`, which writes into `part`, a `values[index]`
-#   Expr(:kr_told, call, name, part, ways)  before `call` of an update, which is told `part` under `name`, a value of
-#                                       its own that can be what a place of the text holds (`_value_ways`)
+#   Expr(:kr_told, call, name, part, ways, value)  before `call` of an update, which is told `part` under `name`, a value
+#                                       of its own that can be what a place of the text holds (`_value_ways`), or what a
+#                                       call hands on (`value`, `_asked_value`)
+#   Expr(:kr_given, value, part, said)  before the statement `said`, which writes into `part`, the value of a call (`_ask_given`)
 
 struct _SyntaxScope
     caller::Module
@@ -76,6 +78,15 @@ const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)
 # The names are the forms as they are written, and a refusal lists them. The
 # page on draws has the same list, which a test compares.
 const _DRAW_FORMS = join(("`$form`" for form in values(_DRAW_METHODS)), ", ", " or ")
+
+# `x` with each draw as the author writes it.
+function _as_drawn(x)
+    x isa Expr && x.head ∉ (:quote, :inert) || return x
+    args = Any[_as_drawn(a) for a in x.args]
+    x.head === :call && first(args) in values(_DRAW_METHODS) || return Expr(x.head, args...)
+    put(a) = a === :rng ? args[2] : a in (:x, :n) ? args[3] : a isa Expr ? Expr(a.head, map(put, a.args)...) : a
+    put(Meta.parse(String(first(args))))
+end
 
 # The first argument of a draw names its generator: an argument or a local of
 # the update. `rand(Float64)` and `rand(values)` of a global draw from Julia's
@@ -244,7 +255,7 @@ function _own_arguments(body, fresh, counting, known, caller)
     look(body)
     isempty(fresh) && return body
     said = _values_said!(Dict{Symbol,Any}(), body, fresh)
-    told(n) = haskey(said, n) ? (said[n], _value_ways(said[n], counting, known, caller)) : nothing
+    told(n) = haskey(said, n) ? (said[n], _value_ways(said[n], counting, known, caller), _asked_value(said[n], caller)) : nothing
     _own_statements(body, setdiff(fresh, named), chosen, told)
 end
 # The value of each name in `fresh`, in the author's words. Where the lowering put `argument = p` and `argument = q` into the
@@ -253,6 +264,12 @@ function _values_said!(said, x, fresh)
     x isa Expr || return said
     if x.head === :(=) && first(x.args) in fresh
         said[first(x.args)] = _put_back(last(x.args), said)
+    elseif x.head === :kr_call
+        targets, call = x.args
+        call = _as_drawn(_put_back(call, said))
+        for (i, n) in enumerate(targets)
+            n in fresh && (said[n] = length(targets) == 1 ? call : Expr(:ref, call, i))
+        end
     elseif x.head === :if && length(x.args) == 3
         yes, no = _values_said!(copy(said), x.args[2], fresh), _values_said!(copy(said), x.args[3], fresh)
         for n in union(keys(yes), keys(no))
@@ -272,12 +289,14 @@ function _put_back(x, said)
     Expr(:tuple, Expr(:parameters, map(entry, x.args)...))
 end
 # The places of the text that `x` can be, for each way that its choices can go: `p` where `c` holds and `q` where it does
-# not, for `c ? p : q`. `known` are the names of quantities. An entry written as `bank[i]` is a copy wherever it is read.
+# not, for `c ? p : q`. `known` are the names of quantities. An entry stays as it is written, `bank[i]`: it is a copy
+# wherever it is read, and the build looks at what `bank` holds.
 function _value_ways(x, counting, known, caller, conditions=())
     choice = _first_choice(x)
     if isnothing(choice)
         spelled = _spelled_out(x, caller, true)
-        Meta.isexpr(x, :ref) && Meta.isexpr(spelled, :ref) && return Any[]
+        Meta.isexpr(x, :ref) && Meta.isexpr(spelled, :ref) &&
+            return _is_dotted_name(first(spelled.args)) && _kr_root(spelled) in known ? Any[(conditions, Any[x])] : Any[]
         places = filter!(place -> _kr_root(place) in known, unique(_ValueNames(spelled, counting).places))
         return isempty(places) ? Any[] : Any[(conditions, places)]
     end
@@ -300,16 +319,20 @@ end
 # `chosen` has, for a name, each `values[p.q]` that its value can be: the entry of the author's `values` where the build
 # knows `p.q` as the name of a field (`_kr_chosen`), and an array of its own where `p.q` holds indices. So a statement
 # that writes into such a name follows one that asks the build (`_kernel_picks_no_field`). `told` gives, for a name,
-# its value as the author wrote it and the places of the text that it can be. The call of an update that is told such a
-# name follows a question too: the build knows whether the update writes there (`_kernel_tells_no_part`).
+# its value as the author wrote it, the places of the text that it can be, and the text of a call that it can come from.
+# The call of an update that is told such a name follows a question too: the build knows whether the update writes there
+# (`_kernel_tells_no_part`).
 function _own_statements(x, made, chosen, told)
     x isa Expr || return x
     if x.head in (:call, :kr_call)
         call = x.head === :call ? x : last(x.args)
+        # A method without `!` writes nothing that it is given (`_check_given_argument`). A draw does, and `next` can.
+        called = first(call.args)
+        called isa Symbol && !endswith(String(called), "!") && called !== :next && called ∉ values(_DRAW_METHODS) && return x
         asked = Any[]
         for n in sort!(collect(_syntax_names!(Set{Symbol}(), Expr(:tuple, call.args[2:end]...))))
-            part, ways = something(told(n), (nothing, ()))
-            isempty(ways) || push!(asked, Expr(:kr_told, QuoteNode.((call, n, part, ways))...))
+            part, ways, value = something(told(n), (nothing, (), nothing))
+            isempty(ways) && isnothing(value) || push!(asked, Expr(:kr_told, QuoteNode.((call, n, part, ways, value))...))
         end
         return isempty(asked) ? x : Expr(:block, asked..., x)
     end
@@ -530,25 +553,36 @@ function _handing_on!(parts, x, caller)
 end
 _with_copies(x, parts) = any(p -> p === x, parts) ? Expr(:call, GlobalRef(Base, :copy), x) :
     x isa Expr ? Expr(x.head, Any[_with_copies(a, parts) for a in x.args]...) : x
-# `is` says whether `part` is what the text names, or can be it.
-@noinline function _refuse_write(update, places, said, part, line; is="can be")
+# `is` says whether `part` is what the text names, can be or hold it, or can share memory with it, and `copied` which
+# function copies it.
+@noinline function _refuse_write(update, places, said, part, line; is="can be", copied=:copy)
     shown = join(("`$n`" for n in places), ", ", " or ")
     itself = isnothing(part) ? "" : ", where `$(_statement_said(part))` $is " *
-        (length(places) == 1 ? "$shown itself" : "one of them itself")
+        (length(places) == 1 ? shown : "one of them") * (endswith(is, "with") ? "" : " itself")
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$update`", " writes into $shown in `",
         _statement_said(said), "`$itself. A value is computed once and shared, so what reads `$(first(places))` could find ",
-        "it as it was before the write or after it. Write into a copy, `copy($(_statement_said(something(part, first(places)))))`, ",
+        "it as it was before the write or after it. Write into a copy, `$copied($(_statement_said(something(part, first(places)))))`, ",
         "and assign `$(first(places))` its new value where it has to change.", _place_said(line))))
 end
 
-# `called` is an update that writes a field of `part`, which holds what `places` name.
-@noinline function _refuse_told(update, called, part, places, line)
-    said, one = _statement_said(part), length(places) == 1
+# `called` is an update that writes a field of `part`, which holds what `places` name; or which is the value of a call and
+# can hold it, with `returned`.
+@noinline function _refuse_told(update, called, part, places, line; returned=false)
+    said, one, place = _statement_said(part), length(places) == 1, first(places)
+    all_of_them(last) = join(("`$n`" for n in places), ", ", last)
+    way = if returned
+        "Call `$called` with the name of what it is to write, as `$place`; or give the value a name of its own first, as in " *
+            "`kept = $said`, and call `$called` with that"
+    elseif Meta.isexpr(place, :ref)
+        "Give the entry a name, as in `row = $place`, call `$called` with that name, and then write `$place = row`"
+    else
+        "Call `$called` with the name of what it is to write, as `$place`" *
+            (one ? "" : ", in an `if` with a call for each of them") * "; or with `copy($place)` where `$place` is to stay as it is"
+    end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$update`", " calls `$called` with `$said`, and `$called` ",
-        "writes a field of what it is told there. That is a named tuple of its own, so ",
-        join(("`$n`" for n in places), ", ", " and "), one ? " would stay as it is" : " would stay as they are",
-        ". Call `$called` with the name of what it is to write, as `$(first(places))`",
-        one ? "" : ", in an `if` with a call for each of them", ".", _place_said(line))))
+        "writes a field of what it is told there. ", returned ? "It can hold what $(all_of_them(" and ")) $(one ? "holds" : "hold"), and it is " :
+        "That is ", "a named tuple of its own, so ", all_of_them(" and "), one ? " would stay as it is" : " would stay as they are",
+        ". ", way, ".", _place_said(line))))
 end
 
 # ---- Expressions ---------------------------------------------------------
@@ -1110,7 +1144,7 @@ end
 
 function _lower_statement!(s, out, x, loop)
     (x isa Union{Nothing,Bool,Number} || x === :nothing) && return _FALLS
-    x isa Expr || (push!(out, x); return _FALLS)
+    x isa Expr && x.head !== :kr_given || (push!(out, x); return _FALLS)
     x = _statement_form(s, x)
     if x.head === :block
         return _lower_statements!(s, out, x.args, loop)
@@ -1497,11 +1531,14 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, the
-private names it added, and those of them that `_hold!` made. `reserved` holds
-names the pass must not add again: those of the same update's other parts,
-such as the defaults of its arguments.
+private names it added, those of them that `_hold!` made, and the text of each
+returned value in the names around the body (`_returned_values`). `reserved`
+holds names the pass must not add again: those of the same update's other
+parts, such as the defaults of its arguments. With `changes` a name that the
+body assigns can be a field of the state.
 """
-function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=())
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=(),
+        changes=false)
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
@@ -1510,8 +1547,9 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     assigned, loops = _assignments!(Dict{Symbol,Int}(), body), _loop_names!(Dict{Symbol,Int}(), body)
     counting = Set{Symbol}(n for (n, count) in loops if assigned[n] == count)
     known = union!(Set{Symbol}(formals), fields, keys(assigned))
-    _check_writes(f -> _is_method(s, f), caller, name, known, body)
-    body = _mark_draws(s, body)
+    updates(f) = _is_method(s, f)
+    _check_writes(updates, caller, name, known, body)
+    body = _mark_draws(s, _ask_given(updates, caller, counting, body))
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)
     found = _collect_returns!(Vector{Any}[], _block(statements))
@@ -1539,5 +1577,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early)
+    own(n) = !changes || n in s.fresh || n in s.formals
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early),
+        isempty(s.results) ? Any[] : _returned_values(caller, formals, own, _as_drawn(_block(statements)), length(s.results))
 end
