@@ -4398,12 +4398,16 @@ a = x + (let n = 2x; n + 1 end)
     is refused where the update is defined, and so is `w .= f(x)` with such a
     form in the text of the method `f`. Give the result of the call a name in a
     statement before the line, as in `before = step!()`.
-- **Known fault of `w .= y`, as in 0.1.96:** the name gets what stands on the
-  right, without a word, for a number that the build cannot tell and that has
-  none of these forms, as in `w .= something(nothing, x)`, `w .= f(v)[1]` with
-  an `f` of your own, `w .= flag ? 1.0 : v`, `w .= (step!(); x)` and
-  `w .= step!() + let x = x; x end` with a `let` of names that the text has,
-  and for an array of one entry, `w .= [x]`.
+- **Known fault of `w .= y`, as in 0.1.96: ordinary lines still give the name
+  the number,** without a word, as `w .= last(v)`, `w .= first(v)`,
+  `w .= sum(sort(v))` and `w .= sort(v)[1]`, also by a name, as
+  `u = sum(sort(v))` before `w .= u`. Write `w = fill(last(v), size(w))`.
+  - It is every number that the build cannot tell and that has none of the
+    forms above. So it is also `w .= something(nothing, x)`,
+    `w .= flag ? 1.0 : v`, `w .= (step!(); x)`, `w .= f(v)` with an `f` of your
+    own that gives a number, and an array of one entry, `w .= [x]`.
+  - `w .= sum(v)`, `w .= maximum(v)`, `w .= length(v)` and `w .= v[1]` are
+    refused, as in 0.1.96.
 - **Tested,** and not run yet, for `w .= y`: each form against plain Julia, in
   the line and by a name, with the way out; the same forms with an array; the
   lines with a call; and a `let` of names that the text has in an update that
