@@ -7103,6 +7103,115 @@ end
         spread_result!(__self__, x)
     end
 end
+# A condition that the build decides asks what a value is. `opened` returns its value as `result`, which is the name of an
+# input too, and `decide_own!` has a value of its own under that name.
+@kernel decide_own!(t, v) = begin
+    result = opaque(v)
+    if isnothing(result.extra)
+        t.out = -1.0
+    else
+        t.out = result.extra
+    end
+end
+@kernel decides_by_name(result, x, out) = begin
+    summed(u) = begin
+        return spread_of(u)
+    end
+    opened(u) = begin
+        return opaque(u)
+    end
+    of_field!() = begin
+        made = opened(x)
+        if isnothing(made.extra)
+            out = -1.0
+        else
+            out = made.extra
+        end
+    end
+    of_choice!() = begin
+        made = opened(x)
+        out = isnothing(made.extra) ? -1.0 : made.extra
+    end
+    of_size!() = begin
+        made = opened(x)
+        if size(made.extra, 1) > 1
+            out = sum(made.extra)
+        else
+            out = -1.0
+        end
+    end
+    of_whole!() = begin
+        made = opened(x)
+        if isnothing(made)
+            out = -1.0
+        else
+            out = 2 * made
+        end
+    end
+    of_type!() = begin
+        made = opened(x)
+        if made isa AbstractArray
+            out = sum(made)
+        else
+            out = -1.0
+        end
+    end
+    ask!(r) = begin
+        if isnothing(r.extra)
+            out = -1.0
+        else
+            out = r.extra
+        end
+    end
+    of_told!() = begin
+        made = opened(x)
+        ask!(made)
+    end
+    of_switched_off!() = begin
+        made = opened(x)
+        if fast && isnothing(made.extra)
+            out = -1.0
+        else
+            out = made.mu
+        end
+    end
+    # The run decides the first part, and `fast` or `slow` the second.
+    of_decided_part!() = begin
+        made = opened(x)
+        if x > 0.0 && (slow || isnothing(made.extra))
+            out = made.mu
+        else
+            out = -1.0
+        end
+    end
+    of_asked_part!() = begin
+        made = opened(x)
+        if x > 0.0 && (fast || isnothing(made.extra))
+            out = made.mu
+        else
+            out = -1.0
+        end
+    end
+    of_answered!() = begin
+        made = summed(x)
+        if isnothing(made.var)
+            out = -1.0
+        else
+            out = made.var
+        end
+    end
+    of_number!() = begin
+        made = opened(x)
+        if made.mu > 1.0
+            out = made.mu
+        else
+            out = -1.0
+        end
+    end
+    of_own!() = begin
+        decide_own!(__self__, x)
+    end
+end
 @kernel hands_on_stats(stats, x, out) = begin
     free!() = begin
         hand_on!(__self__, x)
@@ -10367,6 +10476,52 @@ end))
     @test_throws "`result` is not a named tuple whose fields are known here. Give the value a name that no input has, as in " *
         "`drawn = f(x)`, also where a method returns it, and give its example by that name, `hints=(; drawn=...)`" shared(
             :spreads_named!; bindings)
+    # A condition that the build decides is not decided by that example either. By reading its source, 0.1.96 takes the arm
+    # that is right for the input: `out` was -1.0 in the first of these. With `hints` it is the value's own 5.0.
+    decided(update, result; x=3.0, kw...) = compile_state_transition(S.decides_by_name, update, (; result, x, out=0.0);
+        outputs=(:out,), kw...)
+    has_extra, no_extra = (; opaque=u -> (; mu=2 * u, extra=5.0)), (; mu=1.0, extra=nothing)
+    fields_of_made = "Say which fields `made` has with `hints`, as in `hints=(; made=(; field=0.0))`"
+    @testset "a condition is not decided by the example of an input `result`: $update" for
+            (update, result, x, opaque, made, expected, asked, advice) in (
+            (:of_field!, no_extra, 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            (:of_choice!, no_extra, 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            (:of_told!, no_extra, 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            # The input has no field `extra` at all.
+            (:of_field!, (; mu=1.0), 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            (:of_size!, (; mu=1.0, extra=[1.0]), [1.0, 2.0, 3.0], u -> (; mu=1.0, extra=2 .* u), (; mu=0.0, extra=zeros(3)),
+                12.0, "for a size of `made.extra`", fields_of_made),
+            (:of_whole!, nothing, 3.0, u -> 2 * u, 0.0, 12.0, "whether `made` is `nothing`",
+                "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"),
+            (:of_type!, 2.0, 3.0, u -> [u, 2 * u], zeros(2), 9.0, "whether `made` is of the type `AbstractArray`",
+                "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"))
+        @test_throws "A condition asks $asked, and the build decides that. It does not know what `made` is: no line of the " *
+            "text says it, and the example of the input `result` is that of another value with the same name. " *
+            "$advice" decided(update, result; x, bindings=(; opaque))
+        s = decided(update, result; x, bindings=(; opaque), hints=(; made))
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    @test_throws "A condition asks whether `result.extra` is `nothing`, and the build decides that. It does not know what " *
+        "`result` is: no line of the text says it, and the example of the input `result` is that of another value with the " *
+        "same name. Give the value a name that no input has" decided(:of_own!, no_extra; bindings=has_extra)
+    # Beside a part that the run decides, too.
+    @test_throws "A condition asks whether `made.extra` is `nothing`, and the build decides that" decided(:of_asked_part!,
+        no_extra; bindings=has_extra, constants=(; fast=false, slow=true))
+    # Built as before: a condition that the build decides by another part of it, also as one part of a condition of the
+    # run; one for which an equation says what the value is; and one that the run decides. In all but the third the value
+    # has the fields of the input.
+    @testset "a condition that does not ask it is built: $update" for (update, result, expected) in (
+            (:of_switched_off!, (; mu=1.0, extra=1.0), 6.0), (:of_decided_part!, (; mu=1.0, extra=1.0), 6.0),
+            (:of_answered!, (; mu=1.0, n=1.0, var=nothing), 9.0), (:of_number!, (; mu=1.0, extra=1.0), 6.0))
+        s = decided(update, result; bindings=has_extra, constants=(; fast=false, slow=true))
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
     # A draw asks whether its argument is a stream, and does not give it the fields of the input. By reading its source,
     # 0.1.96 did, and `depth` was gone from `rng` after the draw.
     forking(update; kw...) = compile_state_transition(S.forks_a_stream, update,
