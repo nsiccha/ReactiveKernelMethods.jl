@@ -119,18 +119,13 @@ class ExportBundle(_ExportedModel):
     """
     def __init__(self, directory, *, kind=None, chains=4, draws=1000, warmup=1000,
                  target_acceptance=0.8, max_tree_depth=10, segment_evaluations=None,
-                 rhat_threshold=1.02, **legacy):
+                 rhat_threshold=1.02):
         if kind == "centering":
             raise ValueError("fixed-window centering was retired. Re-export kind=:warmuphmc "
                              "with centering=:adapt and run a WarmupHMCBundle")
         if kind != "fixed_dense":
             raise ValueError(("choose" if kind is None else f"unknown exported method kind {kind!r}. Please choose")
                              + ' kind="fixed_dense" or export kind=:warmuphmc and run a WarmupHMCBundle')
-        # These options never affected dense tuning or its all-chain policy.
-        unknown = set(legacy) - {"window_length", "max_windows", "min_completed", "initial_control",
-                                 "variance_cond_target", "thresholds"}
-        if unknown:
-            raise TypeError(f"unknown dense fit settings: {sorted(unknown)}")
         counts = (chains, draws, warmup, max_tree_depth, 1 if segment_evaluations is None else segment_evaluations)
         if any(isinstance(v, bool) or not isinstance(v, (int, np.integer)) for v in counts):
             raise ValueError("fit counts must be integers")

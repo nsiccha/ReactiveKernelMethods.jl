@@ -233,6 +233,11 @@ class BundleContract(unittest.TestCase):
                 ExportBundle(tmp, kind="warmuphmc")
             with self.assertRaisesRegex(ValueError, "retired.*kind=:warmuphmc.*centering=:adapt.*WarmupHMCBundle"):
                 ExportBundle(tmp, kind="centering")
+            # A setting of the retired centring is refused, not taken and left unused: a dense fit
+            # keeps every chain, so `min_completed=1` would otherwise ask for what the fit does not do.
+            for setting in ("min_completed", "window_length"):
+                with self.assertRaisesRegex(TypeError, setting):
+                    ExportBundle(tmp, kind="fixed_dense", **{setting: 1})
 
 
 if __name__ == "__main__":
