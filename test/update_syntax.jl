@@ -3371,6 +3371,7 @@ mutable struct BesideFields
     w::Vector{Float64}
     v::Vector{Float64}
 end
+Base.copy(m::BesideFields) = BesideFields(m.n, copy(m.w), copy(m.v))
 beside_fields(made) = quote
     poke_w_renew_v!() = begin
         m.w[1] = 5.0
@@ -3424,6 +3425,7 @@ beside_fields(made) = quote
     anew_if!() = read_fields!(m, renew_m_if!())
     in_place_and_put!() = put_field!(m, write_n!())
     anew_and_put!() = put_field!(m, renew_m!())
+    anew_and_put_copy!() = put_field!(copy(m), renew_m!())
 end
 @eval @kernel beside_field(m, x, flag) = begin
     $(beside_fields((n, w, v) -> :((; n=$n, w=$w, v=$v))).args...)
@@ -3431,7 +3433,7 @@ end
 @eval function julia_beside_fields(update, m, x, flag)
     $(beside_fields((n, w, v) -> :(BesideFields($n, $w, $v))).args...)
     (; field_in_place!, field_anew!, other_field!, above_anew!, field_assigned!, in_place!, anew!, anew_if!,
-        in_place_and_put!, anew_and_put!)[update]()
+        in_place_and_put!, anew_and_put!, anew_and_put_copy!)[update]()
     (x, m.n, m.w)
 end
 # A step whose text the state does not have: an update that is defined outside it. The build knows what the update can
@@ -3715,6 +3717,16 @@ const BESIDE_COPY = quote
     end
     read_after!(v) = read_total!(v, poke!())
     given_array!() = read_after!(w)
+    read_with_step_first!(v) = begin
+        c = poke!()
+        read_total!(v, c)
+    end
+    given_array_step_first!() = read_with_step_first!(w)
+    read_named_first!(v) = begin
+        before = v
+        read_total!(before, poke!())
+    end
+    given_array_named_first!() = read_named_first!(w)
 end
 @eval @kernel beside_copy(w, x) = begin
     $(BESIDE_COPY.args...)
@@ -5071,9 +5083,6 @@ const HEAD_TEXTS = quote
     beside_a_field!() = begin
         x = head_times(head_slope)(v) + p.head_slope
     end
-    with_a_write!() = begin
-        x = head_times(sum(sort!(w)))(v) + sum(w)
-    end
     given_to_a_function!() = begin
         x = head_times_and_more(head_slope, v)
     end
@@ -5092,7 +5101,7 @@ end
 end
 @eval function julia_names_in_heads(update, head_slope, k, v, w, x, z, p)
     $(HEAD_TEXTS.args...)
-    (; in_function!, in_call!, in_index!, beside_a_field!, with_a_write!, given_to_a_function!, picked_by_a_function!,
+    (; in_function!, in_call!, in_index!, beside_a_field!, given_to_a_function!, picked_by_a_function!,
         unread_in_sum!, unread_in_map!)[update]()
     (; x, z)
 end
@@ -15527,18 +15536,22 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test both_values(compile_state_transition(S.names_in_heads, update, heads; outputs=(:x,))) == (value, value)
     end
     # A computed function is refused also where the line reads the quantity outside of it. In `beside_a_field!` the field
-    # that is read there has the quantity's name. In `with_a_write!` the write is in what computes the function, where no
-    # check of a write looks: without the refusal it would go into the state's own `w`.
+    # that is read there has the quantity's name.
     @testset "names_$(chop(string(update)))_refused" for (update, out, value, call, name) in (
             (:in_function!, :z, [20.0, 36.0], "(y -> y * head_slope).(w)", "head_slope"),
             (:in_call!, :x, 16.0, "head_times(head_slope)(v)", "head_slope"),
             (:in_index!, :x, 6.0, "head_table[k](v, k)", "k"),
-            (:beside_a_field!, :x, 62.0, "head_times(head_slope)(v)", "head_slope"),
-            (:with_a_write!, :x, 48.0, "head_times(sum(sort!(w)))(v)", "w"))
+            (:beside_a_field!, :x, 62.0, "head_times(head_slope)(v)", "head_slope"))
         @test S.julia_names_in_heads(update, values(deepcopy(heads))...)[out] == value
         @test_throws "the function that `$(ReactiveKernelMethods._statement_said(Meta.parse(call)))` calls is computed from " *
             "`$name`, a value of the method here." compile_state_transition(S.names_in_heads, update, heads; outputs=(out,))
     end
+    # A write in what computes the function is refused where the text is defined. It would go into the state's own `w`.
+    @test_throws "writes into `w`, an input of the kernel" Core.eval(S, :(@kernel head_with_a_write(v, w, x) = begin
+        go!() = begin
+            x = head_times(sum(sort!(w)))(v) + sum(w)
+        end
+    end))
     @testset "$name" for (name, equations) in pairs(S.LATE_EQUATIONS)
         in_julia = Core.eval(S, :((u, w, x) -> ($(equations.args...); same ? 1.0 : 2.0)))
         @test Base.invokelatest(in_julia, 4.0, [1.0, 2.0], 0.0) == 1.0
@@ -16089,7 +16102,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "beside_field_$(chop(string(update)))_$flag" for (update, x, n, w) in ((:field_in_place!, 8.0, 1.0, poked),
             (:field_anew!, 4.0, 1.0, zeroed), (:other_field!, 4.0, 1.0, old), (:above_anew!, 4.0, 5.0, zeroed),
             (:field_assigned!, 2.0, 1.0, zeroed), (:in_place!, 9.0, 5.0, old), (:anew!, 5.0, 5.0, zeroed),
-            (:anew_if!, 5.0, nothing, nothing), (:in_place_and_put!, 6.0, 20.0, old), (:anew_and_put!, 2.0, 5.0, zeroed)),
+            (:anew_if!, 5.0, nothing, nothing), (:in_place_and_put!, 6.0, 20.0, old), (:anew_and_put_copy!, 2.0, 5.0, zeroed)),
             flag in (isnothing(n) ? (true, false) : (true,))
         expected = (x, something(n, flag ? 5.0 : 1.0), something(w, flag ? zeroed : old))
         @test S.julia_beside_fields(update, new_fields(), 0.0, flag) == expected
@@ -16098,6 +16111,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             @test (out.x, out.m.n, out.m.w) == expected
         end
     end
+    # `put_field!` writes into the `m` of before `renew_m!`, which no name holds after it. In Julia `x` is 2.0 and `m.n` 5.0.
+    @test S.julia_beside_fields(:anew_and_put!, new_fields(), 0.0, true) == (2.0, 5.0, zeroed)
+    @test_throws "`anew_and_put!` calls `put_field!` with `m`, and `put_field!` writes a field of what it is told there" owned(
+        S.beside_field, :anew_and_put!, (; m=fields, x=0.0, flag=true), (:x, :m))
     @testset "beside_given_$(chop(string(update)))" for (update, expected) in ((:array!, (4.0, 2.0, 1.0)),
             (:number!, (2.0, 2.0, 1.0)), (:record!, (5.0, 1.0, 2.0)), (:same_record!, (6.0, 2.0, 1.0)),
             (:both_given!, (0.0, 8.0, 1.0)), (:computed!, (7.0, 1.0, 1.0)))
@@ -16135,6 +16152,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # The build holds the value of before the step and knows no shape for these six expressions with an array.
         if ending === :anew && name in (:chosen, :viewed, :itself, :first_given, :slice, :without_axis)
             @test_throws "the build knows no shape for" owned(getfield(S, kernel), :go!,
+                (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,))
+            continue
+        end
+        # A name keeps a transposed vector as a matrix of one row, and the build does not know what `total_with` makes of it.
+        if ending === :anew && name === :turned
+            @test_throws "the value of `adjoint(w)` in `go!` is given a transposed vector" owned(getfield(S, kernel), :go!,
                 (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,))
             continue
         end
@@ -16179,7 +16202,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
     @testset "a step writes into the caller's array, and an update that was given it has a copy" begin
         @test S.julia_beside_copy(copy(old), 0.0) == 8.0
-        both_give((4.0, poked), owned(S.beside_copy, :given_array!, (; w=old, x=0.0), (:x, :w)))
+        @test_throws "`v` is read before the later step `poke!(...)` of the same statement, which can write into it" owned(
+            S.beside_copy, :given_array!, (; w=old, x=0.0), (:x, :w))
+        for update in (:given_array_step_first!, :given_array_named_first!)
+            both_give((4.0, poked), owned(S.beside_copy, update, (; w=old, x=0.0), (:x, :w)))
+        end
     end
     @testset "a held state before its own step is itself: $update" for (update, w) in ((:look_first!, [4.0, 5.0]),
             (:poke_first!, [6.0, 3.0]))
@@ -16279,7 +16306,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test lent_julia(name) == x
     end
     @test_throws can_be("handed_back(gate)", "gate", "move!") owned(S.lent_state, :go!, (; n=1.0, x=0.0), (:x,))
-    @test_throws can_be_without_copy("by_an_update!(gate)", "gate", "poke_gate!") owned(S.lent_by_name, :go!, (; w=old, x=0.0), (:x,))
+    @test_throws can_be("by_an_update!(gate)", "gate", "poke_gate!") owned(S.lent_by_name, :go!, (; w=old, x=0.0), (:x,))
     @test_throws "`first(collect(pair))` is computed before the later step `poke!(...)` of the same statement" owned(S.lent_in_a_tuple,
         :go!, (; w=old, v=[3.0, 4.0], x=0.0), (:x,))
     @testset "two_draws_$(chop(string(update)))" for update in (:summed!, :handed!, :beside_a_call!)
@@ -16877,19 +16904,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (update, expected) in ((:seeded_unread!, 2.0), (:seeded_unread_named!, 2.0), (:seeded_rounds_unread!, 7.0),
                 (:seeded_again!, 40.0), (:from_unseeded!, 4.0), (:seeded_both!, 8.0)),
             hints in ((;), pair_hints)
-        given = Any[0.0, 0.0, 2.0, 3, 0.0]
         step = seeded(update; hints)
-        @test only(run!(step, given...)) == expected
-        @test only(run!(prepare_julia(step), given...)) == expected
+        @test only(run!(step)) == expected
+        @test only(transition!(prepare_julia(step))) == expected
     end
     # A copy takes the named tuple where both have it. By reading its source, 0.1.96 left one that an update makes with
     # `(; ...)` out of these copies when no `hints` gave its fields, and `out` was 40.0, from the value to be replaced.
     @testset "an update reads the named tuple that a copy gave: $update, $(keys(hints))" for
             update in (:taken_back_for_update!, :copied_for_update!), hints in ((;), pair_hints)
-        given = Any[0.0, 0.0, 2.0, 3, 0.0]
         step = seeded(update; hints)
-        @test only(run!(step, given...)) == 4.0
-        @test only(run!(prepare_julia(step), given...)) == 4.0
+        @test only(run!(step)) == 4.0
+        @test only(transition!(prepare_julia(step))) == 4.0
     end
     # The value goes on through a third state, or back from it. No line reads the field there, so it has no quantity, and
     # the next copy leaves it out as well. By reading its source, 0.1.96 built these with a value of another round or from above
@@ -16935,18 +16960,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:low_between_into_one!, 1.0, c_hints), (:low_between_into_one!, 1.0, three_hints),
             (:pair_through_b_first!, 40.0, (;)), (:pair_through_b_first!, 40.0, three_hints),
             (:both_fields_again!, 8.0, three_hints), (:pair_again!, 60.0, (;)), (:pair_again!, 60.0, three_hints))
-        given = Any[0.0, 0.0, 0.0, 2.0, 3, 0.0]
         step = passed(update; hints)
-        @test only(run!(step, given...)) == expected
-        @test only(run!(prepare_julia(step), given...)) == expected
+        @test only(run!(step)) == expected
+        @test only(transition!(prepare_julia(step))) == expected
     end
     nested(update; hints=(;)) = compile_state_transition(S.holds_nested_pairs, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, out=0.0); outputs=(:out,), hints)
     nested_hints = (; a_pair=(; low=0.0, inner=(; high=0.0)), b_pair=(; low=0.0, inner=(; high=0.0)))
     @testset "a named tuple inside the one that a copy leaves out: $(keys(hints))" for hints in ((;), nested_hints)
         step = nested(:nested_again!; hints)
-        @test only(run!(step, 0.0, 0.0, 2.0, 0.0)) == 80.0
-        @test only(run!(prepare_julia(step), 0.0, 0.0, 2.0, 0.0)) == 80.0
+        @test only(run!(step)) == 80.0
+        @test only(transition!(prepare_julia(step))) == 80.0
     end
     @test_throws "a copy leaves out the field `b_pair`, which is read or returned after it" nested(:nested_in_part!;
         hints=nested_hints)
@@ -16958,10 +16982,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a named tuple that a state inside a held state has made: $update, $(keys(hints))" for (update, expected) in (
             (:read_deep!, 4.0), (:written_deep!, 9.0), (:copied_deep!, 4.0), (:renamed_deep!, 4.0), (:told_deep!, 20.0)),
             hints in ((;), deep_hints)
-        given = Any[0.0, 0.0, 2.0, 0.0]
         step = seeded_deep(update; hints)
-        @test only(run!(step, given...)) == expected
-        @test only(run!(prepare_julia(step), given...)) == expected
+        @test only(run!(step)) == expected
+        @test only(transition!(prepare_julia(step))) == expected
     end
     @testset "a copy leaves out the named tuple of a state inside: $(keys(hints))" for hints in ((;), deep_hints)
         @test_throws "a copy leaves out the field `b_inner_pair`, which is read or returned after it" seeded_deep(
@@ -18287,12 +18310,15 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (S.follows_twice, :by_field!, 0.0, (;)), (S.follows_twice, :chain!, 0.0, (;)),
             (S.follows_twice, :chain_turned!, 1.0, (;)), (S.follows_twice, :chain_and_field!, 10.0, (;)),
             (S.follows_nest, :deep!, 1.0, known_nest), (S.follows_nest, :deep_moved!, 221.0, known_nest_and_mean),
-            (S.follows_nest, :literal!, 0.0, known_nest), (S.follows_two_means, :longer_own!, 6.0, known_lengths),
-            (S.follows_mean_alone, :integer!, 0.0, (;)))
+            (S.follows_nest, :literal!, 0.0, known_nest), (S.follows_two_means, :longer_own!, 6.0, known_lengths))
         s = following(update; state, kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
+    # Compiled Julia keeps the 0 an integer, and the prepared `mean_of` takes the `Float64` that `a.mu` was built with.
+    s = following(:integer!; state=S.follows_mean_alone)
+    @test values(run!(s)) == (0.0,)
+    @test_throws ArgumentError transition!(prepare_julia(s))
     # The caller gets both, the name and what an equation makes of it.
     @testset "the caller asks for `a` and `b`" for kw in (known_mean, known_both)
         s = following(:clear_a!; outputs=(:a, :b), kw...)

@@ -2150,6 +2150,12 @@ each with what to write. No default of a keyword changes.
     `r = zero(M)` for an input `M` of one row, or from `hints`, also for a
     function that returns a transposed vector. And it holds for an input whose
     example is one.
+  - And it holds for a value that the build keeps in a name of its own, where
+    a later step of the line gives the vector another value. With a
+    `renew!` that assigns `w`, `x = total_with(adjoint(w), renew!())` is
+    refused: the build does not know what `total_with` makes of a matrix.
+    By reading its source, 0.1.96 built it. Write `before = copy(w)`,
+    `c = renew!()` and `x = total_with(adjoint(before), c)`.
   - What has one shape for both is built as before: `r .* c`, `r * A`,
     `sum(r)`.
   - An equation that reads `r` is refused too where the build knows no shape
@@ -2819,8 +2825,11 @@ it. This version gives the line one meaning in both forms.
     method calls as `take!((left, right))`, with the equation
     `pair = two_of(x)`. Write `made = p`. The words: "`pair = p` in `take!`
     gives `pair` a tuple with a named tuple inside".
-- **Such a line takes a number of another type.** `a = (; mu=0, n=a.n)` gives
-  `b` the value 0. An array of another length, as `a = (; mu=three_of(x),
+- **Such a line takes a number of another type,** with `run!`:
+  `a = (; mu=0, n=a.n)` gives `b` the value 0. Compiled Julia keeps the 0 an
+  integer, and stops at the first run where a kernel or a function that was
+  prepared for a `Float64` reads it ("is typed for exactly those"). Write
+  `mu=0.0`. An array of another length, as `a = (; mu=three_of(x),
   n=a.n)` where `a.mu` has two entries before, is built too, and `run!` gives
   Julia's value. Compiled Julia keeps an array of the length of before for
   `a.mu`, and stops at the first run with "Julia transition result axes".
@@ -5764,8 +5773,9 @@ tests, its examples and its pages had before it.
     handed on as itself. In `rescale!(F, step!())` the update writes into the
     field of `F`, as in `rescale!(F, 2.0)`.
   - An array that an update is given is still a copy of its own, unlike in
-    Julia. With `go!(v) = read!(v, poke!())`, the call `go!(w)` reads the
-    `w` of before `poke!`.
+    Julia. With `c = poke!()` and then `read!(v, c)` in `go!(v)`, the call
+    `go!(w)` reads the `w` of before `poke!`. In one line,
+    `go!(v) = read!(v, poke!())`, it is refused, see below.
 - **Breaking: where no value of the name is Julia's, the text is refused.**
   Give the value a name in a statement before the call, as in `before = w`,
   or write the step in a statement before it.
@@ -5840,9 +5850,20 @@ tests, its examples and its pages had before it.
     sees the write. Read in its source, and not run. The ways out are the two
     above, `c = poke!()` on the line before or `copy(mine(w))`.
   - Where the method is built, if an update that writes into a record is
-    given its name before a step that gives the name another value under a
-    condition: `put!(m, renew_if!())`. The write is the caller's on one path
+    given its name before a step that gives the name another value:
+    `put!(m, renew!())`. Julia's call writes into the record of before the
+    step, which no name of the state holds after it. By reading its source,
+    0.1.96 wrote into the new one. Write `put!(copy(m), renew!())`, which has
+    Julia's value. The same where the step gives another value under a
+    condition, `put!(m, renew_if!())`: the write is the caller's on one path
     and on the other it is not.
+  - Where the method is built, if an update names an array that it was given
+    before a step that writes into the caller's: `go!(v) = read!(v, poke!())`
+    called as `go!(w)`, where `poke!` writes `w[1]`. Julia's call sees the
+    write, and the update has a copy. By reading its source, 0.1.96 read the
+    array of before the step, without a word. For that value write
+    `before = v` and then `read!(before, poke!())`. For Julia's, give the call
+    the array by its name in the state, `read!(w, poke!())`.
   - Where the method is built, if an equation computes the record or the
     factor from what the step writes: `read!(stats, move!())`, where
     `stats = moments(x)` and `move!` gives `x` another value. Julia's call has
