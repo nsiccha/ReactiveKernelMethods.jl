@@ -296,3 +296,43 @@ end
 @kernel _update_window(moments, position, gradient) = begin
     updated = _window_moments(moments, position, gradient)
 end
+
+# The transport of a stored gradient into a new centring frame. For the old
+# controls `c0`, the new controls `c1`, `to_model(x, c) -> (model, lj)` and
+# `from_model(model, c) -> x`, the map
+#
+#     S(x) = from_model(to_model(x, c1).model, c0)
+#
+# takes a point of the new frame to the old one, and the log density of the
+# new frame at `x` is that of the old frame at `S(x)` plus `lj1(x) - lj0(S(x))`.
+# Its gradient at `x` is therefore the gradient in `x` of the one number
+#
+#     lj1(x) - lj0(S(x)) + dot(g_old, S(x)),
+#
+# where `g_old`, the gradient stored at `S(x)` in the old frame, is held fixed.
+# The model is not evaluated, and only first derivatives of the two maps
+# enter. This is WarmupHMC's `_jointly_transport_halo!`
+# (`src/Reparametrizations.jl`).
+#
+# `_centering_transport` forms the number from a frame's two kernels and
+# returns the kernel of its gradient, with the new position, the stored
+# gradient and the two controls as inputs. ReactiveKernels differentiates it:
+# `backend` natively, `jax.value_and_grad` in emitted JAX. No derivative is
+# written here.
+function _centering_transport(to_model::PureKernel, from_model::PureKernel, backend)
+    forward, inverse = to_model.prepared, from_model.prepared
+    objective = @kernel centering_transport_objective(position, old_gradient, old_control, new_control) = begin
+        mapped = forward(position, new_control)
+        model_position = mapped[1]
+        new_jacobian = mapped[2]
+        old_position = inverse(model_position, old_control)
+        old_mapped = forward(old_position, old_control)
+        old_jacobian = old_mapped[2]
+        transported = new_jacobian - old_jacobian + sum(old_gradient .* old_position)
+    end
+    gradient = ReactiveKernels.ad_value_and_gradient_kernel(objective, backend; active=:position, want=:transported)
+    @kernel centering_transport(position, old_gradient, old_control, new_control) = begin
+        differentiated = gradient(position, old_gradient, old_control, new_control)
+        moved_gradient = differentiated[2]
+    end
+end

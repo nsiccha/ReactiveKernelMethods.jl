@@ -64,6 +64,7 @@ function failures(a, out, metric)
     shapes = (
         (; position=Float64[]) => DimensionMismatch,
         (; max_depth=-1) => ArgumentError,
+        (; max_depth=0) => ArgumentError,
         (; max_depth=63) => ArgumentError,
         (; inverse_mass=mass) => DimensionMismatch,
         (; key=(k[1][1:end-1], k[2], k[3], k[4])) => DimensionMismatch,
@@ -99,15 +100,34 @@ function host_source(name, cases, expected; failures=())
     host_program(decl, String(take!(body)), calls)
 end
 
+# A chain at rest on a flat target, which is the Gaussian with a precision of zero. It stays at rest, so every
+# dot product of a turn test is exactly zero. Stan's rule counts that as a turn and DynamicHMC's does not.
+function at_rest(metric; d=2, max_depth=3)
+    position, control = ones(d), zeros(d)
+    logdensity, gradient = gaussian(position, control)
+    key = (zeros(d), fill(true, max_depth), fill(0.5, (1 << max_depth) - 1), fill(0.5, max_depth))
+    (; key, position, logdensity, gradient, step_size=0.4,
+       inverse_mass=metric === :diagonal ? ones(d) : Matrix(Diagonal(ones(d))), control,
+       max_depth, divergence_threshold=1000.0)
+end
+
+# An entry refuses a depth limit of 0 (`failures`). One generator draws all cases in turn, so those with that
+# limit are drawn and left out, and the others keep their numbers. The first case of the Gaussian is the one at rest.
 const CASES = (d=(1, 3, 5), max_depth=(0, 1, 4, 7))
-cases(metric; model=GAUSSIAN) = (rng = Xoshiro(20261204);
-    [case(rng, d, depth, metric; model) for d in CASES.d for depth in CASES.max_depth])
+function cases(metric; model=GAUSSIAN)
+    rng = Xoshiro(20261204)
+    drawn = [case(rng, d, depth, metric; model) for d in CASES.d for depth in CASES.max_depth]
+    allowed = filter(a -> a.max_depth > 0, drawn)
+    model === GAUSSIAN ? [at_rest(metric); allowed] : allowed
+end
 
 const MODELS = (gaussian=GAUSSIAN, student=STUDENT)
-# The AD target in one diagonal and one dense variant: its gradient binding is
-# the same code in every rule and metric.
+# Stan's rule in one variant: its text is DynamicHMC's but for the test of a
+# turn, which is the same code in every metric. The AD target in one diagonal
+# and one dense variant: its gradient binding is the same code in every rule
+# and metric.
 const MODEL_VARIANTS = vcat([(:gaussian, rule, metric) for rule in (:dynamichmc, :blackjax) for metric in (:diagonal, :dense)],
-    [(:student, :dynamichmc, :diagonal), (:student, :blackjax, :dense)])
+    [(:gaussian, :stan, :diagonal), (:student, :dynamichmc, :diagonal), (:student, :blackjax, :dense)])
 # The variants whose source calls static Enzyme, which only a clang with the
 # plugin compiles (`portable_c_host.jl`).
 enzyme_variant((name, rule, metric)) = MODELS[name] === STUDENT

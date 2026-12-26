@@ -1,5 +1,6 @@
 module ReactiveKernelMethods
 
+import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
@@ -85,6 +86,7 @@ include("kernel_extension_bodies.jl")
 include("source_layout.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("stored_outside.jl")
 include("resolved_program.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
@@ -100,6 +102,7 @@ include("resolved_procedure.jl")
 include("resolved_kernel.jl")
 include("quorum.jl")
 include("jax.jl")
+include("jax_data.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
@@ -108,6 +111,7 @@ include("streaming.jl")
 include("reader.jl")
 include("adaptation.jl")
 include("window_adaptation.jl")
+include("warmup_target.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")
@@ -127,6 +131,7 @@ include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("diagnostics_method.jl")
 include("random_draws.jl")
+include("acceptance.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("splitting.jl")

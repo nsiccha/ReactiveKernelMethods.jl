@@ -234,6 +234,82 @@ end
         @test calls[] == 2
     end
 
+    # At what log densities a chain goes on: NaN at 1, Inf at 2, -Inf at 3 and -q^2 / 2 elsewhere, with a gradient of
+    # zero and the metric 1. The one step then leads from `a` to `b` without rounding, and back.
+    told(x) = (v = only(x); T = typeof(v); v == 1 ? T(NaN) : v == 2 ? T(Inf) : v == 3 ? T(-Inf) : -v^2 / 2)
+    flat(x,c) = (told(x), zero(x))
+    unit(x,c) = (ones(eltype(x),1,1), zeros(eltype(x),1,1,1))
+    for T in (Float32,Float64), cached in (false,true)
+        ends = riemannian_hmc(flat,unit; position=T[0],noise=T[0],uniform=T(0),step_size=1,n_steps=1,
+            cached=cached ? flat(T[0],()) : nothing)
+        prepared = prepare_julia(ends)
+        given(a) = cached ? (; logdensity=told(T[a]), gradient=T[0]) : (;)
+        for f in ((;kw...)->run!(ends;kw...), (;kw...)->transition!(prepared;kw...))
+            move(a,b;kw...) = f(;position=T[a],noise=T[b-a],given(a)...,kw...)
+            for (a,b,expected) in ((0,.5,-.125),(.5,0,0),(3,.5,0))
+                out = move(a,b)
+                @test out.accepted && out.forward_converged
+                # The way back stops at a start at -Inf, so the check is not asked there.
+                @test out.reverse_converged == out.reversible == (a != 3)
+                @test out.position == T[b] && out.logdensity === told(T[b]) && out.log_acceptance === T(expected)
+            end
+            # The trajectory stops at the first position whose log density is not finite.
+            for (a,b) in ((0,1),(0,2),(0,3),(3,1),(3,2),(3,3))
+                out = move(a,b)
+                @test !out.accepted && !out.forward_converged && out.log_acceptance === T(-Inf)
+                @test out.position == T[a] && out.logdensity === told(T[a])
+            end
+            # With no step the proposal is the start, at -Inf again.
+            @test !move(3,3;n_steps=0).accepted
+            for a in (1,2)
+                @test_throws ArgumentError move(a,.5)
+                @test_throws "a chain never leaves" move(a,.5)
+                @test_throws (cached ? "`logdensity` is $(told(T[a]))" : "the log density at `position`") move(a,.5)
+            end
+        end
+    end
+    for bad in (NaN,Inf)
+        @test_throws "the log density of `cached` is $bad" riemannian_hmc(flat,unit; position=[0.],step_size=1.,
+            n_steps=1,cached=(bad,[0.]))
+    end
+    # A start with a gradient that is not finite, under a constant metric and under another.
+    bad = Ref(NaN)
+    broken(x,c) = (-only(x)^2/2, only(x) == 1 ? [bad[]] : -x)
+    for (geometry,cached) in ((unit,false),((x,c) -> (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1)),true))
+        step = riemannian_hmc(broken,geometry; position=[.5],noise=[.1],uniform=0.,step_size=.1,n_steps=1,
+            cached=cached ? broken([.5],()) : nothing)
+        prepared = prepare_julia(step)
+        for value in (NaN,Inf,-Inf), f in ((;kw...)->run!(step;kw...), (;kw...)->transition!(prepared;kw...))
+            bad[] = value
+            given = cached ? (; logdensity=-.5, gradient=[value]) : (;)
+            @test f().forward_converged
+            @test_throws ArgumentError f(;position=[1.],given...)
+            @test_throws "a chain never leaves" f(;position=[1.],given...)
+            @test_throws (cached ? "`gradient` is not finite: its entry 1 is $value" : "the gradient at `position`") f(;
+                position=[1.],given...)
+            @test_throws "the gradient of `cached` is not finite: its entry 1 is $value" riemannian_hmc(broken,geometry;
+                position=[1.],step_size=.1,n_steps=1,cached=broken([1.],()))
+        end
+    end
+    # The reversal check binds a chain whose start has a finite log density, and not one that starts at -Inf. The log
+    # density beyond 0.4 is `edge`. From 0.5 the step leads to -0.23. The solves of the way out take up to 19 passes,
+    # and those of the way back up to 24.
+    edge = Ref(-Inf)
+    curved(x,c) = (reshape([1 + only(x)^2],1,1), reshape([2only(x)],1,1,1))
+    checked = riemannian_hmc((x,c) -> (only(x) > .4 ? edge[] : -only(x)^2/2, -x),curved;
+        position=[.5],noise=[-1.5],uniform=0.,step_size=.5,n_steps=1)
+    for f in ((;kw...)->run!(checked;kw...), (;kw...)->transition!(prepare_julia(checked);kw...))
+        for (start,kw,converged) in ((-.125,(;),true), (-.125,(;max_iterations=21),false),
+                (-.125,(;tolerance=1e-4,reverse_tolerance=eps()/10),true),
+                (-Inf,(;),false), (-Inf,(;max_iterations=21),false))
+            edge[] = start
+            out = f(;kw...)
+            @test out.forward_converged && out.reverse_converged == converged
+            @test out.reversible == (converged && isempty(kw))
+            @test out.accepted == (out.reversible || start == -Inf) && (out.position != [.5]) == out.accepted
+        end
+    end
+
     # A positive eigenvalue smaller than a common diagonal jitter stays
     # visible in a zero-step draw from the specified momentum distribution.
     tiny_metric(x,c) = (diagm([1e-16,1.]), zeros(2,2,2))

@@ -94,20 +94,25 @@ struct ResolvedMethod
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
-# The place among the program's inputs of an entry whose size or type decided a branch.
+# The place among the program's inputs of an entry that a condition of the build names.
 function _entry_index(program::ResolvedMethod, name::Symbol)
     i = findfirst(==(name), program.inputs)
     isnothing(i) && throw(ArgumentError(
-        "a size or the type of $name decided a branch when the method was built, and $name is no input of this program"))
+        "$(_entry_reason(program.graph.conditions, name)), and $name is no input of this program"))
     i
 end
 
 # Compiler-owned Boolean slots never become authored graph quantities or public
-# inputs. Only the resolved storage/emission views include them.
+# inputs. Only the resolved storage/emission views include them. The view keeps
+# the lengths that the method's graph keeps (`_KeptLength`) and not its second
+# producers (`seconds`). An instruction attached to the view is asked what one
+# attached to the method's graph is, with one difference: a `Supply` of a name
+# on the way of a length, which the method's graph takes, is refused over the
+# view. Nothing makes a `MethodSpec` over the view.
 function _resolved_storage_graph(program::ResolvedMethod)
     isempty(program.cache_flags) && return program.graph
     MethodGraph([program.graph.quantities; Quantity.(collect(program.cache_flags))];
-        implicit=program.graph.implicit)
+        implicit=program.graph.implicit, lengths=program.graph.lengths)
 end
 
 # The call an instruction makes. A `ResolvedCompute` calls its quantity's
@@ -291,8 +296,10 @@ of a kernel. In a method:
 
 - Compiled Julia (`prepare_julia`) and the interpreters test the condition and
   skip the statements.
-- Emitted JAX does not test it and runs the statements always. A branch there
-  costs more than these statements, above all with many chains.
+- Emitted JAX does not test it and runs the statements always. Under
+  `jax.vmap` a branch computes both of its sides where every chain has its own
+  condition, so a test would save nothing there. The emitted text is the same
+  for one chain and for many.
 - C, C++ and WebAssembly run the statements always as well.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
   rule the model), or that write what its value depends on, are the
@@ -350,7 +357,9 @@ order. Return the requested values in `program.outputs` order. All recipe
 calls are explicit in the instruction stream. This reference interpreter
 keeps the ordinary kernel and publication semantics of [`run!`](@ref), and
 like it refuses entries for which a branch that the build decided would go
-the other way.
+the other way. Like `run!` it keeps its own copy of each array that a black
+box returns, so a bound function may fill and return the same array at
+every call.
 """
 function run_resolved(program::ResolvedMethod, args...)
     conditions = program.graph.conditions
@@ -385,7 +394,9 @@ end
 
 function _execute_resolved!(values, graph, node::_ResolvedCalling)
     call = _resolved_call(graph, node)
-    result = invoke_kernel(call.kernel, _resolved_values(values, graph, call.inputs)...)
+    args = _resolved_values(values, graph, call.inputs)
+    # The table's own copy of what a black box returns, as a state keeps it (`_kept`, state.jl).
+    result = _kept(call.kernel, invoke_kernel(call.kernel, args...), args)
     _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
 end
 

@@ -9,21 +9,26 @@ module RandomDraws
 
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel, euclidean_phasepoint, leapfrog!
+using ReactiveKernelMethods: _from_usable_point, _proposal_log_acceptance
 using ReactiveKernels: random_fold, random_uniform, random_bool
 
 # ---- Draws in the body ---------------------------------------------------
 #
 # The HMC step with each draw where it is used. A caller repeats a step by
-# passing the same stream; it cannot supply the momentum itself.
+# passing the same stream; it cannot supply the momentum itself. When a proposal
+# is taken, and which start a chain would never leave, the package's samplers say
+# in one place (`src/acceptance.jl`), and this step asks it there.
 
 @kernel hmc_in_body!(z; rng, step_size, n_steps) = begin
     z.momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)
     z0 = copy(z)
+    finite_gradient = all(isfinite.(z0.gradient))
+    energy0 = _from_usable_point(z0.energy, z0.logdensity, finite_gradient)
     for _ in 1:n_steps
         leapfrog!(z; step_size)
     end
-    energy_error = z.energy - z0.energy
-    log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+    energy_error = z.energy - energy0
+    log_acceptance = _proposal_log_acceptance(-energy_error, z.logdensity)
     accepted = log(rand(rng)) < log_acceptance
     accepted || copy!(z, z0)
     return accepted, log_acceptance, energy_error

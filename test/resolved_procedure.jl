@@ -42,6 +42,12 @@ end
 @kernel form_ends(q, stiffness) = begin
     result = (stiffness * q * q / 2, -stiffness * q)
 end
+# Two results, and one that is a tuple of the two.
+@kernel form_low_and_high(x) = begin
+    low = x / 2
+    high = x + low
+    ends = (low, high)
+end
 # A kernel that declares the types of its inputs, with a value `w` of its own.
 @kernel form_moved(x::Vector{Float64}, h::Float64) = begin
     w = x .+ h
@@ -287,11 +293,27 @@ end
     # A public name given for an output is kept.
     named = resolved_procedure(p, proto; output_names=(:carried, :total))
     @test named.procedure.output_names == [:carried, :total]
-    # The names ReactiveKernels gives the kernel and its result stay refused as inputs.
-    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result,),
+    # ReactiveKernels calls the result of the kernel `result`. An input of that name is the port `v_result`, a field
+    # of the result keeps the name, and the procedure has no other name for either.
+    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result, :delta),
         seq(call((:result,), ADD, (:result, :delta))))
-    @test_throws ArgumentError resolved_kernel(reserved, example(result=0.0, delta=0.0))
-    @test by_form(resolved_procedure(reserved, example(result=0.0, delta=0.0)), 1.0, 2.0) == (3.0,)
+    given = example(result=0.0, delta=0.0)
+    @test by_form(resolved_procedure(reserved, given), 1.0, 2.0) == (3.0, 2.0)
+    @test resolved_procedure(reserved, given).names[:result] === :result
+    spec = resolved_kernel(reserved, given)
+    @test Tuple(spec.have_names) == (:v_result, :delta)
+    @test prepare(spec; want=:result)(1.0, 2.0) === (; result=3.0, delta=2.0)
+    @test prepare(resolved_kernel(reserved, given; outputs=(:result,)); want=:result)(1.0, 2.0) === 3.0
+    # An input with that spelling keeps it, and the other is numbered.
+    both = RKM.ResolvedMethod(graph(:result, :v_result, :total), (:result, :v_result), (:total,),
+        seq(call((:total,), ADD, (:result, :v_result))))
+    spec = resolved_kernel(both, example(result=0.0, v_result=0.0))
+    @test Tuple(spec.have_names) == (:v_result_2, :v_result)
+    @test prepare(spec; want=:result)(1.0, 2.0) === 3.0
+    # The name that ReactiveKernels gives the kernel stays refused as an input.
+    named = RKM.ResolvedMethod(graph(:method_kernel, :delta), (:method_kernel, :delta), (:method_kernel,),
+        seq(call((:method_kernel,), ADD, (:method_kernel, :delta))))
+    @test_throws "collides with a generated name" resolved_kernel(named, example(method_kernel=0.0, delta=0.0))
 end
 
 @testset "several results under one name, and one result taken apart" begin
@@ -416,6 +438,28 @@ end
     @test agrees(first_and_last, example(x=0.0), 1.0)
     @test by_cpp(ReactiveKernelMethods.cpp_source(first_and_last, example(x=0.0); name=:many_under_one_name),
         :many_under_one_name, 1.0) == (0, 27.0)
+end
+
+# Up to 0.1.96, by reading, the first four were called malformed, although the interpreter runs them.
+@testset "the checker on a call with another number of results than quantities" begin
+    function found(want, places)
+        program = RKM.ResolvedMethod(graph(:x, :one, :two, :three), (:x,), places,
+            seq(call(places, pure(form_low_and_high, (:x,); want), (:x,))))
+        problems = RKM._program_problems(program)
+        @test problems == RKM._program_problems(program; all_facts=true)
+        Symbol[p.rule for p in problems]
+    end
+    # Several quantities take the parts of one result, and one quantity has several results as a tuple.
+    @test isempty(found(:ends, (:one, :two)))
+    @test isempty(found((:ends,), (:one, :two)))
+    @test isempty(found((:low, :high), (:one,)))
+    @test isempty(found((:low, :high, :ends), (:one,)))
+    @test isempty(found((:low, :high), (:one, :two)))
+    # Two results have no parts for three quantities.
+    @test :malformed in found((:low, :high), (:one, :two, :three))
+    # Results under names are one named tuple: one quantity takes it, and two do not.
+    @test isempty(found((; low=:low, high=:high), (:one,)))
+    @test :malformed in found((; low=:low, high=:high), (:one, :two))
 end
 
 @testset "an update reads more than eight results of a function by position" begin
