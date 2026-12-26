@@ -1606,7 +1606,12 @@ each with what to write. No default of a keyword changes.
   state that another state holds"): there the read named a quantity that did
   not exist ("cannot infer sampler layout for path_right"), and the output
   was unknown. A copy of the whole state after such an update, as in
-  `snap = path`, has the record with the rest. Where the state gave itself
+  `snap = path`, has the record with the rest. By reading its source, 0.1.96
+  left a record that an update makes with `(; ...)` out of every copy between
+  two held states when no `hints` gave its fields, also where both had it. So
+  `copy!(path, saved)` did not take `right` back, and an update of `path` that
+  read it went on with the value to be replaced, without a word. **Make such
+  results again.** Where the state gave itself
   whole to a state that it holds, the holder of `snap.inner` is `snap`, as it
   is in 0.1.96 for a state that has made no such record.
 - A held state carries a named tuple that its updates write. Where
@@ -3178,7 +3183,9 @@ Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
     field out, and `b.pair` kept that value without a word. **Make such results
     again.** Where `b.pair` had no value on one way to the read, it said "source
     b_pair is read before it is assigned". Without `hints` it stopped with
-    "cannot infer sampler layout for b_pair".
+    "cannot infer sampler layout for b_pair". Where a function gives `b` its
+    named tuple, as in `pair = moments_of(x)`, it built the method without
+    `hints` too, and `b.pair` kept its value in the same way.
   - What to change: give both states the named tuple above the first copy, as
     with `seed!(b, x)`, and leave out the `hints` for it. The copy then takes
     the field. With the `hints`, a copy in an arm can still be refused as
@@ -3192,11 +3199,11 @@ Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
   - a try that is taken back, with `saved = a`, `note!(a, x + i)` and
     `copy!(a, saved)` in a loop, and `a.seen` read in the round after it;
   - `copy!(b, a)` and `copy!(c, b)`, and `c.seen` read after them.
-  - By reading its source, 0.1.96 built both, those with a named tuple with
-    `hints` alone. `a.seen` was the value of the last try, and `c.seen` the one
-    from before the copies, without a word. **Make such results again.** Where
-    `a.seen` is read behind the loop alone, it was refused as "read before it is
-    assigned".
+  - By reading its source, 0.1.96 built both. With a named tuple from
+    `(; ...)` it needed `hints` for that. `a.seen` was the value of the last
+    try, and `c.seen` the one from before the copies, without a word. **Make
+    such results again.** Where `a.seen` is read behind the loop alone, it was
+    refused as "read before it is assigned".
   - What to change: give the field a value above the first copy, as with
     `note!(a, x)` above the loop, and with `note!(b, x)`.
 - **Breaking: such a copy is refused where the two named tuples have other

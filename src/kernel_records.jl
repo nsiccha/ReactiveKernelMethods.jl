@@ -2054,10 +2054,10 @@ function _gap_said(w::_GapWalk, at::_Gaps, d::Symbol)
     end
     wholes = map(n -> _whole_of(w.whole, n), (d, at.open[d]))
     to, from = map(n -> _said_name(w.ctx, n), wholes)
-    # A named tuple that the build has as one value is written by its fields where an update makes it, and copied whole. In an
-    # arm or a loop the resolver finds no value for it then.
-    hinted = any(n -> haskey(w.inside, n) && !isnothing(_whole_type(w.ctx, n)), wholes) ? ". Where `hints` say which fields " *
-        "they have, leave these `hints` out: the update that makes the named tuple says it" : ""
+    # A named tuple that the build has as one value is written by its fields where an update makes it with `(; ...)`, and
+    # copied whole. In an arm or a loop the resolver finds no value for it then. One that a function gives needs the `hints`.
+    hinted = any(n -> haskey(w.inside, n) && !isnothing(_whole_type(w.ctx, n)), wholes) ? ". Leave out the `hints` for a " *
+        "named tuple that an update makes with `(; ...)`: the update says which fields it has" : ""
     "a copy leaves out the field $to, which is read or returned after it. A copy takes the fields that have a value " *
         "in both states where it stands in the text, and there $from or $to has none. $(uppercasefirst(from)) can have " *
         "one when the copy runs, as in the next round of a loop, and $to would keep what it was. Give both fields a " *
