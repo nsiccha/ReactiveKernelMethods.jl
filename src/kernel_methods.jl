@@ -1553,6 +1553,8 @@ Base.@nospecializeinfer function _check_changes_nothing(s, @nospecialize(f::_Ker
     _kernel_writes!(others, s, f, args, kws)
     foreign = _foreign(s.source, others.slots, extensions)
     isempty(foreign) && return
+    # What a layer writes and may not write is said in the words of the layer (`_check_layer`), which name it.
+    _kernel_writes!(_AsksLayers(), s, f, args, kws)
     # Where the text itself writes into an argument that holds a named tuple or a stream, that rule's words say it.
     for name in _julia_names(f.written)
         haskey(formals, name) && _check_given_argument(s, f, name, formals[name])
