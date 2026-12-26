@@ -9653,6 +9653,11 @@ end
     triple_by_default!(r; q=r) = begin
         q.factors .= 3 .* q.factors
     end
+    # `q` is `r`, so what is written under `q` is read under `r`.
+    triple_and_read!(r; q=r) = begin
+        q.factors .= 3 .* q.factors
+        out = sum(diag(r.factors))
+    end
     triple_packed!(r) = begin
         triple_in!((; a=r))
     end
@@ -9866,6 +9871,14 @@ end
         out = 100 * sum(diag(F.factors)) + sum(diag(q.factors))
     end
     # Built. One name, also where an argument or its default stands for it, and where the name is a field of an input.
+    by_default_and_read!() = begin
+        triple_and_read!(F)
+        out += 100 * sum(diag(F.factors))
+    end
+    by_default_of_copy!() = begin
+        triple_and_read!(copy(F))
+        out += 100 * sum(diag(F.factors))
+    end
     by_default!() = begin
         triple_by_default!(F)
         out = sum(diag(F.factors))
@@ -17370,7 +17383,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # Were the word `copy` lost on the way to the question, the first five would be refused.
     @testset "a field of a factor with one name is written: $update, with `hints` for $(keys(kw))" for (update, expected) in (
                 (:copied!, 412.0), (:copied_and_read!, 1204.0), (:copied_and_told!, 412.0), (:copied_in_call!, 4.0),
-                (:copied_from_function!, 412.0), (:by_default!, 12.0), (:two_factors!, 1205.0), (:of_input!, 12.0),
+                (:copied_from_function!, 412.0), (:by_default!, 12.0), (:by_default_and_read!, 1212.0),
+                (:by_default_of_copy!, 412.0), (:two_factors!, 1205.0), (:of_input!, 12.0),
                 (:one_field!, 1205.0), (:copied_in_tuple!, 1204.0), (:computed_from!, 8.0 + log(16.0)), (:only_read!, 4.0)),
             kw in ((;), (; F=cholesky(Symmetric(upper))))
         s = names_factor(update; kw...)
@@ -17403,10 +17417,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         @test_throws moved_on(at) writes_field(update; kw...)
     end
-    # Where the update leaves `r` out too, both arguments stand for `F`, and the words name the first one.
+    # `q` is `r` in the first three, so both arguments stand for `F`, and the words name the first one.
     @testset "the default of the argument names another one: $update, with `hints` for $(keys(kw))" for
-            (update, at, argument) in ((:second_named!, "writes_second_name!", "q"),
-                (:second_defaulted!, "writes_second_default!", "r"), (:both_given!, "writes_both_after!", "q"),
+            (update, at, argument) in ((:second_named!, "writes_second_name!", "r"),
+                (:second_defaulted!, "writes_second_default!", "r"), (:both_given!, "writes_both_after!", "r"),
                 (:of_state_renewed!, "renews_field_of_state!", "q")),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         @test_throws moved_on(at, argument) writes_field(update; kw...)

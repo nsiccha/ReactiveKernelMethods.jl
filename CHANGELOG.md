@@ -2940,6 +2940,10 @@ reached it copies `m` again.
     value of the call. So with `q.mu = 5.0` and `out = r.mu` in this update,
     `out` is the `mu` from before the write, and Julia would give 5.0. Read
     the name that is written.
+  - A Cholesky factor is written so too. With `q.factors .= 3 .* q.factors` and
+    `out = sum(diag(r.factors))` in `triple!(r; q=r)`, `out` is the trace of what
+    was written, for `triple!(F)` and for `triple!(copy(F))`. By reading its
+    source, 0.1.96 stopped with "cannot infer sampler layout".
   - With Julia's parser, no kernel of this package outside its tests has such
     a default, and none of BayesianRegressionModels, ReactiveKernelsPPL,
     PreWarmupHMC and WarmupHMC.
