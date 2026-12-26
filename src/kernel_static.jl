@@ -1639,13 +1639,15 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
 end
 # The pass reads the calls of some of Julia's functions itself (`_READ_BY_NAME`), and `names` are those that a text has.
 # `theirs` is what the pass took each for, and `place` has what the block around the text gives it. `bindings` goes first.
-Base.@nospecializeinfer function _kernel_reads_julia(s, @nospecialize(names::Tuple), @nospecialize(theirs::Tuple), place::_TextPlace)
+# `text` names the update or the state for the refusal.
+Base.@nospecializeinfer function _kernel_reads_julia(s, text::String, @nospecialize(names::Tuple), @nospecialize(theirs::Tuple),
+        place::_TextPlace)
     for i in 1:nfields(names)
         name = getfield(names, i)::Symbol
         bound = _kernel_has_binding(s, name)
         given = bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : get(place.held, name, _not_built)
         given === _not_built || given === getfield(theirs, i) || throw(ArgumentError(
-            "a text calls `$name`, and this package reads that call as one of the function that Julia has under the name: when " *
+            "$text calls `$name`, and this package reads that call as one of the function that Julia has under the name: when " *
             "the call runs and what it hands on follow from what that function does. Here " *
             (bound ? "`bindings` gives" : "the block around the text gives") * " the name `$name` another value. Give that " *
             "one another name"))

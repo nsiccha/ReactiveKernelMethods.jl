@@ -124,6 +124,12 @@ const TEXTS = quote
             x = 1.0 * twice
         end
     end
+    @kernel is_an_equation(w, x) = begin
+        middle = mean_of(w)
+        go!() = begin
+            x = 1.0 * middle
+        end
+    end
     # A kernel in the cell of a comprehension.
     @kernel maps(X, x) = begin
         go!() = begin
@@ -192,7 +198,7 @@ const TEXTS = quote
             x = total_with(cumsum(w), poke!())
         end
     end
-    (; calls, reads, reads_in_an_equation, maps, holds_phase, holds_state, gives_function, shapes, orders)
+    (; calls, reads, reads_in_an_equation, is_an_equation, maps, holds_phase, holds_state, gives_function, shapes, orders)
 end
 @eval const of_module = let
     $(TEXTS.args...)
@@ -341,6 +347,7 @@ end
             (:reads, :single!, (; w, x=0.0), 2.0, 20.0),
             (:reads, :in_a_product!, (; w, x=0.0), 4.0, hidden("mean_of")),
             (:reads_in_an_equation, :go!, (; w, x=0.0), 4.0, hidden("mean_of")),
+            (:is_an_equation, :go!, (; w, x=0.0), 2.0, hidden("mean_of")),
             (:maps, :go!, (; X, x=0.0), 5.0, 50.0),
             (:holds_phase, :go!, (; w, x=0.0), 4.0, 40.0),
             (:holds_state, :go!, (; w, x=0.0), 6.0, 24.0),
@@ -364,16 +371,16 @@ end
     before_poke(state, update; more...) = both_values(state, update, (; w=[1.0, 2.0], x=0.0); more...)
     itself(call) = "`$call` is computed before the later step `poke!(...)` of the same statement, which can write into `w`, " *
         "and what `$call` gives can be the value of `w` itself"
-    read_as_julias(f) =
-        "a text calls `$f`, and this package reads that call as one of the function that Julia has under the name"
+    read_as_julias(f, text) =
+        "$text calls `$f`, and this package reads that call as one of the function that Julia has under the name"
     # `there` and `here` are the value, or the words of the refusal.
     @testset "orders $update" for (update, there, here) in (
             (:doubled_before!, 7.0, itself("doubled(w)")),
             (:itself_before!, itself("itself(w)"), 7.0),
             (:made_before!, 7.0, itself("made!(w)")),
             (:through_before!, 7.0, itself("through!(w)")),
-            (:view_before!, 8.0, read_as_julias("vec")),
-            (:copy_before!, 4.0, read_as_julias("copy")),
+            (:view_before!, 8.0, read_as_julias("vec", "`view_before!`")),
+            (:copy_before!, 4.0, read_as_julias("copy", "`copy_before!`")),
             (:sums_before!, 5.0, itself("cumsum(w)")))
         for (states, expected) in ((B.of_module, there), (B.of_block, here), (B.of_block_below, here))
             if expected isa String
@@ -384,10 +391,10 @@ end
         end
     end
     # A function of `bindings` with the name of one of Julia's, in every place where the package reads the call itself.
-    @test_throws read_as_julias("vec") before_poke(B.of_module.orders, :view_before!; bindings=(; vec=B.doubled))
-    @test_throws read_as_julias("copy") before_poke(B.of_module.orders, :copy_before!; bindings=(; copy=B.doubled))
+    @test_throws read_as_julias("vec", "`view_before!`") before_poke(B.of_module.orders, :view_before!; bindings=(; vec=B.doubled))
+    @test_throws read_as_julias("copy", "`copy_before!`") before_poke(B.of_module.orders, :copy_before!; bindings=(; copy=B.doubled))
     @test before_poke(B.row_before, :go!) == (8.0, 8.0)
-    @test_throws read_as_julias("vec") before_poke(B.row_before, :go!; bindings=(; vec=B.doubled))
+    @test_throws read_as_julias("vec", "the state `row_before`") before_poke(B.row_before, :go!; bindings=(; vec=B.doubled))
     inputs() = (; w=[1.0, 2.0], v=[0.0, 0.0], n=2.0, part=nothing, x=0.0)
     given(f, g) = NamedTuple{(f,)}((g,))
     texts = [[(Symbol(place, f), f, value) for (f, (_, value)) in pairs(B.READ_AS_JULIAS)
@@ -396,7 +403,8 @@ end
     @testset "$name with another `$f`" for (name, f, value) in texts
         state = getfield(B, name)
         @test both_values(state, :go!, inputs()) == (value, value)
-        @test_throws read_as_julias(f) both_values(state, :go!, inputs(); bindings=given(f, B.doubled))
+        said = startswith(String(name), "equation_") ? "the state `$name`" : "`go!`"
+        @test_throws read_as_julias(f, said) both_values(state, :go!, inputs(); bindings=given(f, B.doubled))
     end
     @testset "a module's own `copy`, $update" for update in (:by_an_equation!, :by_an_update!, :in_a_field!)
         @test both_values(B.OwnCopy.copies, update, (; w=[1.0, 2.0], x=0.0)) == (6.0, 6.0)

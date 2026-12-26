@@ -379,10 +379,12 @@ this file. An entry that breaks something a dependant relies on says
   the module. Give the one of the block another name.
 - **Breaking: the same for a kernel of the module that a larger expression
   calls**, as in `x = 2 * mean_of(w)`, if the block has another value under its
-  name, also another kernel. ReactiveKernels puts in the equations of the
-  module's kernel there, and did so up to 0.1.96 without a word. Read in the
-  source, and not run. Write `m = mean_of(w)` before the line in an update:
-  such a call runs the kernel of the block.
+  name, also another kernel. Two more calls are refused so: each one in an
+  equation of a state, as `m = mean_of(w)` and `a, b = several(w)`, and in an
+  update one with keywords, as `m = mean_of(; w)`. ReactiveKernels puts in the
+  equations of the module's kernel there, and did so up to 0.1.96 without a
+  word. Read in the source, and not run. Write `m = mean_of(w)` before the line
+  in an update: such a call runs the kernel of the block.
 - **Breaking: a text is refused where the method is built if it calls a
   function of Julia that this package reads itself, and `bindings` or the block
   around the text gives the name another value.** When such a call runs, what

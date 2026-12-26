@@ -2104,15 +2104,16 @@ function _kr_argument(x,env,caller; peek=false)
     _kr_call(:_kernel_argument,env,QuoteNode(x),outer)
 end
 # The question of a text whether each name that is read as one of Julia's functions is that here (`_READ_BY_NAME`), or
-# nothing where the text calls none. `parts` is what the text is made of, and `own` are the names of its arguments and methods.
+# nothing where the text calls none. `text` names it for the refusal, `parts` is what it is made of, and `own` are the names
+# of its arguments and methods.
 # `map(copy, (a, b))` calls `copy` too.
-function _kr_reads_julia(parts, own, env, caller)
+function _kr_reads_julia(text::String, parts, own, env, caller)
     called = Set{Symbol}()
     foreach(x -> (_src_called!(called,x); _src_called!(called,_expand_maps(x))),parts)
     names = sort!(Symbol[f for f in called if f ∉ own && _is_read_by_name(caller,f)])
     isempty(names) && return nothing
     theirs = (isdefined(caller,f) ? GlobalRef(caller,f) : isdefined(Base,f) ? GlobalRef(Base,f) : nothing for f in names)
-    _kr_call(:_kernel_reads_julia,env,QuoteNode(Tuple(names)),Expr(:tuple,theirs...),_src_place_of(names,caller))
+    _kr_call(:_kernel_reads_julia,env,text,QuoteNode(Tuple(names)),Expr(:tuple,theirs...),_src_place_of(names,caller))
 end
 # What an update hands on (`_Gives`), as the update keeps it. The functions that the build looks up for it can be those of
 # the block around the text, and the block can give them their values below the text.
@@ -3059,7 +3060,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
     isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
     isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
-    built = Expr(:block,_kr_reads_julia(Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller),built)
+    built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller),built)
     with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
@@ -3163,7 +3164,7 @@ macro kernel(given)
         "inside an expression; $_ASSIGN_BEFORE, as an equation of its own"))
     env = gensym(:scope)
     setup = Expr(:->,env,Expr(:block,
-        _kr_reads_julia(Any[equations;last.(defaults)],(pos...,keywords...,methods...),env,__module__),
+        _kr_reads_julia("the state `$name`",Any[equations;last.(defaults)],(pos...,keywords...,methods...),env,__module__),
         _kr_block(equations,env,__source__,__module__,true)))
     # The fields that one assignment of one method gives their value.
     counts = _assignments!(Dict{Symbol,Int}(),equations)
