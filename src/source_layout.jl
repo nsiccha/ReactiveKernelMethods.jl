@@ -336,6 +336,9 @@ function _resolve_layouts!(s)
     end
     foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
+    # A name that only stands for another value has no quantity by now (`_merge_copies!`), so no line reads it, and
+    # nothing asked for its shape.
+    filter!(rule -> !(rule.infer isa _BesideLayout) || haskey(layouts.values, only(rule.outputs)), layouts.rules)
     _find_rows!(s)
     isempty(layouts.rows) || _check_rows(s)
     append!(layouts.asked, layouts.rules)
@@ -729,6 +732,13 @@ end
 # The rule from the result of a copy back to what is copied. What is copied is
 # no transposed vector for that.
 _layout_back(args) = _kept_example(only(args))
+
+# The rule from a plain value to the name that takes it beside a named tuple, as `lead` in `lead, r = u, s`
+# (`_kernel_store!`). It answers in the second pass alone, so it gives a shape only to a name that no other line gives
+# one. The first pass would hold the two sides against each other, as `_source_copy` does for a line without a named
+# tuple, and refuse `low, r = n, s` where `low` is a `Float64` and `n` an `Int`, which is built without this rule.
+struct _BesideLayout <: _EquationLayout end
+(::_BesideLayout)(args; again::Bool=false) = again ? only(args) : _unknown_layout
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
