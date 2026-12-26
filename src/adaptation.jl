@@ -249,7 +249,12 @@ end
     ordinary = ifelse.(use_slope, slope_scale, curvature_scale)
     moved = ifelse.(at_rest, max.(old, 1 ./ s2), ordinary)
     estimate = ifelse.(constant, slope_scale, moved)
-    usable = _is_scale.(estimate)
+    # `usable = _is_scale.(estimate)` says the same, and waits for a repair in
+    # ReactiveKernels: at 0.2.371 `jax_source` takes a name that is given a call
+    # with a dot for one that may hold a function, and never ends on `limited`
+    # (snag jax-source-never-a300533b).
+    skipped = .!_is_scale.(estimate)
+    usable = .!skipped
     determined = usable .& (s2 .!= 0) .& (s1 .!= 0)
     (; scale=ifelse.(usable, estimate, old), usable,
        loss=ifelse.(determined, s1 .* s2, convert(T, Inf)),
