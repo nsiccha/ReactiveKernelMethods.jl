@@ -1144,9 +1144,13 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
     isnothing(cause) && return ArgumentError(text)
     flags = cache_mode === :auto ? "" : ", or pass `cache_mode=:auto`, which keeps a flag at run time for whether `$name` is current"
     if isnothing(cause.left)
+        # Two fields have one equation where both have the same `PureKernel`
+        # (`_uncopied_inputs`), and each call of `PureKernel` makes another. The
+        # field that is copied may also have a black box or no kernel at all.
         return ArgumentError(text * ". `$name` takes the value of `$(cause.from)` in a copy of " *
-            "fields, and the two have different equations, so `$name` cannot be computed again on the paths where it is " *
-            "not current. Give the two fields one equation" * flags * ".")
+            "fields, and the two fields do not have the same `PureKernel`, so `$name` cannot be computed again on the " *
+            "paths where it is not current. Two `PureKernel`s made from one specification count as two equations. " *
+            "Give `$name` and `$(cause.from)` the same `PureKernel` if they have one equation" * flags * ".")
     end
     # A shared input: the copy writes it, or writes what it is computed from.
     function shared(a)

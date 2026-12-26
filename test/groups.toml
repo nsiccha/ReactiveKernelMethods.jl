@@ -77,11 +77,18 @@ programs = [
 # runner. nuts_cpp.jl took 283 s on 24 December, 24 s of them for the two
 # variants that are now in nuts_cpp_enzyme.jl. extensions.jl skips its runs of
 # emitted JAX modules without RK_JAX_PYTHON, and nothing with it.
-nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl", "extensions.jl"]
+# nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
+# and none with it. The two sets of nuts_cpp.jl that draw from a stream were
+# added after its seconds were taken.
+nuts = [
+    "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "nuts_cpp.jl", "nuts_advance.jl",
+    "extensions.jl",
+]
 
 # 983 s on 24 December, in a process with other files before it. Of these at
 # most 51 s were the build of the AD target's segments, which needs Enzyme built
-# for clang and is now in nuts_segment_enzyme.jl.
+# for clang and is now in nuts_segment_enzyme.jl. The search from a stream was
+# added after the seconds were taken.
 nuts-segment = ["nuts_segment.jl"]
 
 # 735 s with sampler_forms.jl
@@ -132,6 +139,8 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "dhmc_replay/reference.jl" = "an environment of its own with DynamicHMC (test/dhmc_replay/Project.toml)"
 "dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
+"device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
 "warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"

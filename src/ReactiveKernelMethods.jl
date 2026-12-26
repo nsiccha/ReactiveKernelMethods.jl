@@ -35,6 +35,7 @@ export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemanni
 export random_stream, draws_from
 export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
 export prepare_julia, transition!, julia_expr, bind_julia_oracle, specialize_julia_oracle
+export prepare_device, device_failure
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
@@ -99,6 +100,7 @@ include("resolve_method.jl")
 include("resolved_entry.jl")
 include("resolved_procedure.jl")
 include("resolved_kernel.jl")
+include("prepare_device.jl")
 include("quorum.jl")
 include("jax.jl")
 include("jax_data.jl")

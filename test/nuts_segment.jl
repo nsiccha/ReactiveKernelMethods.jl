@@ -322,6 +322,21 @@ end
     check_compiled_search(source, header, all_cases, expected, broken)
 end
 
+# With a stream the entry takes the chain's key and draws the momentum itself.
+# The step sizes are the first one times a power of 2, so the last bit of a
+# logarithm (`portable_c_host.jl`) moves none of the results.
+@testset "NUTS step-size search from a stream, compiled" begin
+    m = nuts_step_size_search_method(; value_and_gradient=TARGET, randomness=nuts_randomness(:stream))
+    entry = nuts_step_size_search_inputs(m)
+    @test entry == (:chain_key, SEARCH_ENTRY[2:end]...)
+    all_cases = [(; chain_key=Int64(k), a[SEARCH_ENTRY[2:end]]...) for (k, a) in enumerate(search_cases())]
+    expected = map(args -> search_native(m, args), all_cases)
+    broken = [(; args=merge(all_cases[2], change)) for change in
+        ((; position=Float64[]), (; inverse_mass=ones(2)), (; max_iterations=-1), (; log_threshold=0.0))]
+    check_compiled_search(nuts_step_size_search_cpp_source(m; all_cases[1]...),
+        nuts_step_size_search_cpp_header(m; all_cases[1]...), all_cases, expected, broken; entry)
+end
+
 # PreWarmupHMC's first-step heuristic, `rule=:prewarmuphmc`, against
 # `first_step_size` (PreWarmupHMC `src/online/stepsize.jl` at `c43b1af`)
 # written out in Julia for one chain, with RKM's energy arithmetic so that

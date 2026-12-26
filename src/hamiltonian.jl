@@ -19,14 +19,6 @@ end
     energy = dot(momentum, velocity) / 2 - logdensity
 end
 
-# The momentum M^½ ξ of standard normal numbers ξ for a matrix M⁻¹ = L L':
-# L'⁻¹ ξ has the covariance (L L')⁻¹ = M. A diagonal M⁻¹ has `_nuts_diagonal_momentum`.
-# The factor is a 64-bit one, and the momentum has the type of ξ.
-@kernel _dense_momentum(metric, z) = begin
-    lower = ReactiveKernels.rk_cholesky_lower(metric)
-    momentum = oftype.(z, transpose(lower) \ z)
-end
-
 # p ~ N(0, M), n_steps leapfrog steps, and a Metropolis test of the end point.
 # `kinetic_momentum(M⁻¹, ξ)` is M^½ ξ for standard normal numbers ξ. A caller that
 # supplies `momentum` and `uniform` repeats a step and needs neither `rng` nor

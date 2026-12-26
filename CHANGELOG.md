@@ -125,6 +125,13 @@ In NUTS:
   these prototypes too, and by the C++ entries of a segment and of a search. A
   column that is not used is zero, as before.
 
+In the draws of a method:
+
+- **A vector of draws as long as a `Float32` vector that the method computes
+  is `Float32`.** Up to 0.1.96 it had 64-bit numbers, and `Float32` ones only
+  where the vector was an input. `randn(rng, Float64, length(y))` gives the
+  64-bit numbers for every `y`.
+
 In Metropolis, Hamiltonian Monte Carlo, its Riemannian form and the exchange
 between two chains:
 
@@ -137,8 +144,9 @@ between two chains:
 
 In fits from Python:
 
-- **A fit that an earlier version began is not resumed,** as in 0.1.96: three
-  of the files whose digests a fit's restart identity holds change.
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: four
+  of the files whose digests a fit's restart identity holds change, and one is
+  new; for a fit by replica exchange `python/rkm_replica.py` changes too.
 
 In the environment:
 
@@ -560,6 +568,24 @@ What each of the last eleven of the same list meets is counted in its section.
     lowered text now, each with a tuple inside a tuple. It refuses the other
     71 in the same words as before; none of them is in a file that the
     package or an extension loads.
+- **Fixed: a plain name beside a named tuple has the shape of its value.** In
+  `lead, r = u, s`, where `s` is a named tuple and the update assigns `u` in
+  another line, the build stopped with "cannot infer sampler layout for lead",
+  unless another line gave `lead` a shape.
+  - **`y = x[at]` after `at, r = rows, s` reads the entries at `rows`.**
+    Where no line assigns `rows`, 0.1.96 built the line as a read at one
+    index. By reading, compiled Julia and the interpreter then stop with a
+    `MethodError` when the method runs.
+  - **Breaking: a transposed vector that `lead` takes this way counts as
+    one.** With `row = transpose(x)`, `lead, r = row, s` and
+    `lead = zero(M)` above it, for an input `M` of one row, `y = lead * v` is
+    refused as it is after `lead = row` (see "`r * y` is refused"). 0.1.96
+    built it. By reading, the interpreter gives a number there and compiled
+    Julia a vector of one entry. Met: no text of this package, tests
+    included, and none of PreWarmupHMC.
+  - Any other line that was built is built as before. `low, r = n, s` still
+    takes a whole number for a `low` that is a `Float64`, which the line
+    `low = n` by itself refuses.
 - **Each `_` in a tuple inside a tuple has a name of its own,** as in
   `a, _ = f(x)`. In `a, (_, c) = p, (s, q)` the value was kept under the name
   `_`, one for all such lines of an update.
@@ -807,8 +833,9 @@ What each of the last eleven of the same list meets is counted in its section.
   fields, under a condition of the run, the words were about a name `result`
   that the text does not have, and advised a line that assigns it. They show
   the `return`, and say what to write there. So do they where the two differ
-  inside a named tuple, and where one of them gives a value that is `nothing`
-  when the method is built, by itself or in a field.
+  inside a named tuple, and where one of them gives a value that is fixed when
+  the method is built, by itself or in a field, such as a name that an
+  equation of the state gives `nothing`.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.
@@ -3088,6 +3115,51 @@ text had two results, by whether `hints` named the caller's quantity.
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
+### What an extension writes is asked again once the build knows the fields, and a stream of its own is its own
+
+With `lane = lane_at(n)` in a method, `lane_at(n) = (; key=n + 4, counter=n)`
+and the point `after_lane!(; lane)`, the build does not know at the point that
+`lane` is a stream, unless `hints` names it.
+
+- **Breaking: an extension that draws from a stream of the method's is refused
+  there too,** in the words that it has with `hints`. With
+  `seen = randn(lane)` in `after_lane!(; lane)` they are "at the point
+  `after_lane!` the observer `draws_from_lent` writes `lane_counter`, which is
+  not its own".
+  - The same for a layer in place of a routine that draws nothing, and for an
+    update of a state that the extension holds, told `lane` or a stream that
+    another state of the same extension keeps. Those words name the state that
+    keeps it, as `keeper.inside.counter`.
+  - What an extension writes is asked before its text is built, and once more
+    after it where a line of the text can find the fields.
+  - By reading its source, 0.1.96 refused such a draw with other words, "this
+    step was given none", as long as no line before it had found the fields.
+    After such a line the draw moved the method's stream without a word.
+  - What to change: give the extension a stream of its own, as in
+    `mine = lane_at(lane.counter)`, and draw from `mine` in an update that is
+    told it. Where `hints` names `mine` the text of the extension can draw from
+    it itself.
+  - No text has the form. Julia's parser finds 2 texts outside the tests that
+    listen at a point or replace a routine. Neither draws, and neither holds a
+    state that does. The same holds for those of the tests, besides the ones
+    written for this.
+- **Fixed: an extension writes a field of its own named tuple or stream, also
+  where the build holds that as one value.** With `mine = lane_at(lane.counter)`
+  a draw from `mine` and `mine.counter += 1` are built. By reading its source,
+  0.1.96 refused the line, and with `hints` the draw: "writes `mine_counter`,
+  which is not its own". The same for a stream that a state of the extension
+  keeps, and for one that the extension gives to one such state.
+  - Two states that are both given `mine`, and an update of each draws from it
+    or writes the same field, are refused as they are for any other value: "gives
+    `mine` to two states that it holds, `one` and `two`".
+  - Such a write under `only_saves_work` is refused as every assignment to a
+    field of an extension is there.
+- **Fixed: an update of a held state that gives a field of the state a named
+  tuple can be called twice in an extension.** With
+  `pair = (; low=v, high=2 * v)` in `note!(v)`, by reading its source, 0.1.96
+  refused the second call: "writes `noting_pair_high` in its update `note!`,
+  which is not its own".
+
 ### An argument that a layer's routine adds, assigns and does not read is refused
 
 A layer puts a routine of its own in place of one that the method leaves
@@ -3839,6 +3911,10 @@ or a draw.
   `total_with(before, move!())`. No text of the package has the form. In an
   expression, as `sum(position) + move!()`, the quantity is read before the
   step.
+  - It is refused too where the build finds only in the step that the value is
+    a named tuple or a stream which the step writes, as for a draw from
+    `position` and `position = lane_at(n)`. A number and an array of which the
+    step has a copy are read as they are.
 
 How this is known: the part of 0.1.95 and of 0.1.96 that orders the
 statements was run alone, on these texts. No method of either version was
@@ -3964,8 +4040,10 @@ tests, its examples and its pages had before it.
   in a round was not measured yet.
 - **Breaking: a fit that an earlier version began is not resumed.**
   `python/rkm_bundle.py`, `python/rkm_lanes.py` and `python/rkm_warmuphmc.py`
-  change in this version, the second also by this docstring, and a fit's
-  restart identity holds a digest of each of them (`_environment()` in
+  change in this version, the second also by this docstring.
+  `python/rkm_fits.py` changes by its list of these files, in which
+  `python/rkm_stream.py` is new. A fit's restart identity holds a digest of
+  each of them (`_environment()` in
   `python/rkm_fits.py`): `run_fits(..., resume=True)` on an output that an
   earlier version began is refused with "restart identity mismatch (sources,
   data, starts, settings, environment or batching)", as 0.1.96 refuses an
@@ -4088,6 +4166,201 @@ tests, its examples and its pages had before it.
   download of the site's npm packages failed. "Write the pages to gh-pages":
   the write was refused. A later step: GitHub did not take the site; the
   pages are on `gh-pages`, and a second run puts them online.
+
+### NUTS draws its random numbers from a chain's stream: `nuts_randomness(:stream)`
+
+- `nuts_randomness(:stream)` gives a NUTS method its random draws as kernels
+  of the package, as `warmuphmc_randomness(:stream)` gives them to the
+  warm-ups. The method takes one integer for each chain, `chain_key`, and the
+  number of the transition, and calls no function of the host for its draws.
+  - `reactive_nuts_method` takes `chain_key` and `transition` in place of
+    `key`, and returns `transition` one higher. `transition` is 1 where the
+    caller gives none.
+  - `nuts_segment_method`, `nuts_advance_method`, `nuts_advance_kernel` and
+    `nuts_step_size_search_method` have the new keyword `randomness`. Its
+    default, `nothing`, is the numbers that the caller supplies, as before.
+    With a stream a segment takes `chain_key` and `first_transition` and
+    returns `first_transition` moved on by its `n_transitions`. The one-step
+    entry takes `chain_key` and `transition`. The search takes `chain_key` in
+    place of `normals`.
+  - One integer belongs to one chain. Its transitions count from 1, and its
+    step-size search draws under number 0. A chain is the same transition by
+    transition, in segments and one leapfrog step at a time. A number below 1
+    is refused on every target, by compiled code too.
+  - It takes every metric and every rule that the method takes with supplied
+    numbers, for `Float64` and `Float32`. A `Float32` module for JAX is refused
+    where it is emitted, because no run has shown yet that it draws Julia's
+    numbers.
+- `jax_nuts_source`, `nuts_cpp_source` and `nuts_transition_kernel` take such
+  a method. `rkm_nuts.bind_nuts` then gives
+  `step(chain_key, transition, position, ...)`. The JAX module needs JAX's
+  64-bit mode and refuses to run without it.
+- `stream_key` and `stream_fold` have a Python module of their own,
+  `rkm_stream`. `rkm_warmuphmc` has both names as before. A caller who copies
+  the package's Python files one by one takes `rkm_stream.py` too;
+  `python/rkm_fits.py` lists it.
+- The numbers of `:native`, `:injected` and `:injected_graph` are unchanged,
+  and so are the programs of the methods that read supplied numbers.
+
+### A `Float32` warm-up with a stream runs as a JAX module from the builder's state
+
+- **Repaired: a `Float32` warm-up with a stream as a JAX module, from the
+  state that Python's builder gives.** 0.1.96 lists it under "Broken in this
+  version". `rkm_warmuphmc.warmuphmc_state` gave every key of the state as a
+  64-bit integer, and JAX refused the module: "TypeError: cond branches must
+  have equal output types but they differ". For a `float32` export the
+  builder now gives the keys that a round computes as JAX's typed keys, of
+  the same bits. A `Float32` module computes them in that form. The chain's
+  own key stays the integer, and the chain needs JAX's 64-bit mode as before.
+  - A caller of the builder changes nothing. A state that a caller wrote by
+    hand for such a module needs the same form: the chain's key as the
+    integer, every other key of the stream as a typed JAX key.
+  - `test/warmup_draws.jl` asks that the module agrees with the interpreter
+    from the builder's state, and no longer counts the form as broken. In
+    the hosted run of 0.1.96 the module agreed from a state in which the test
+    had written the typed keys itself.
+  - A `float64` export gets the state it got before.
+
+### A vector of draws as long as a computed `Float32` vector is `Float32`
+
+- **Breaking: a vector of draws as long as a `Float32` vector that the
+  method computes is `Float32`.** 0.1.96 lists the form under "Broken in
+  this version": `rand(rng, length(y))` and `randn(rng, length(y))` gave
+  64-bit numbers where `y` was computed, as in `y = 2f0 .* x`, and `Float32`
+  ones only where `y` was an input of the method. Now the draws have the
+  vector's type in both places: the stream's normal numbers rounded, and its
+  uniform numbers rounded toward zero.
+  - What to change: nothing where the `Float32` numbers are wanted. A method
+    that relied on the 64-bit numbers writes the type,
+    `randn(rng, Float64, length(y))`, which gives them for every `y`.
+  - The build chooses a draw's type where it builds the draw. It has the type
+    of an input by then, and for a computed vector it now asks the lines
+    before the draw. So a draw as long as a computed vector has the float
+    type of that vector: `Float32` for a `Float32` vector, and 64-bit numbers
+    for a `Float64` vector and for a vector of integers.
+  - Where the lines before the draw do not give the type, the draw converts
+    its numbers when the method runs, to the float type of the vector's
+    elements, which is the same rule. No test has a method whose own draw
+    gets there. The test calls the two updates of that draw by name, for a
+    `Float32`, a `Float64` and an `Int` vector.
+  - A draw as long as an input vector, or as long as a `Float64` vector, is
+    built as before, with the same numbers. Every vector of draws in the
+    package's own samplers is as long as `position`, an input of its method.
+  - `test/random_draws.jl` asks for the vector's type without `broken=`, for
+    uniform and normal numbers, from the interpreter and from compiled Julia,
+    and runs the same lines for a `Float64` vector and for a vector of
+    integers. It also asks the build which draw it took for the computed
+    vector, so that a build which did not find the vector's type fails the
+    test. For that it reads how the build names its quantities.
+- **Fixed: a vector of draws as long as a `Float32` matrix is a vector of
+  64-bit numbers,** as it is for a `Float64` matrix, whether the matrix is an
+  input of the method or computed in it. The `Float32` numbers are for a draw
+  as long as a `Float32` vector, as `docs/src/draws.md` says throughout:
+  only a vector can stand where the vector of draws stands.
+  - What 0.1.96 gave for an input matrix, by reading; no run: a draw that
+    gives no vector. For a matrix of several rows and several columns it
+    stops, in the build or in the run. For a matrix of one row it gives a
+    square matrix of numbers, and for a matrix of several rows and one
+    column a matrix of one column.
+  - One place differs. Where the build has no type for the matrix as it
+    builds the draw, the draw converts when the method runs, and a `Float32`
+    matrix gets `Float32` numbers. No test has a method whose own draw gets
+    there.
+  - `test/random_draws.jl` draws as long as a `Float32` matrix of one row and
+    of several rows, given and computed, from the interpreter and from
+    compiled Julia.
+
+### A 32-bit JAX module takes the stream of a transition, its key as a typed JAX key
+
+- **Repaired: the key of `random_stream(seed, t, 0)` in a 32-bit JAX module,
+  as one of JAX's typed keys.** 0.1.96 lists the form under "Broken in this
+  version": the `hmc` module of a `Float32` position, run without JAX's
+  64-bit mode, refused such a key with "ValueError: Cannot
+  convert_element_type from key<fry> to int32". The repair is in
+  ReactiveKernels 0.2.345, and this version's floor for ReactiveKernels is at
+  or above it. No code of this package changes.
+  - What was wrong: a `Float32` module converted every 64-bit integer that a
+    step returns to JAX's 32-bit integer, unless the step itself draws. The
+    step that reads the key out of the stream draws nothing, and so does the
+    one that joins the stream of its key and its counter. From 0.2.345 such
+    a step hands a typed key on.
+  - A caller changes nothing. The typed key is made as `docs/src/draws.md`
+    shows: of the key's two 32-bit words, the high word first.
+  - `test/random_draws.jl` gives the `hmc` module two such streams and asks,
+    without `broken=`, that each step agrees with compiled Julia: the
+    decision exactly, the position and the logarithm of the acceptance
+    probability to `Float32` rounding. The stream that the step returns has
+    to be the one it was given, its key as a typed key of the same two
+    words, moved on to compiled Julia's counter.
+  - By ReactiveKernels' account of 0.2.345, not run here: a `Float32` module
+    no longer refuses a typed key where it enters as an argument that a
+    kernel declares `Int64`. A key given by mistake in the place of a count
+    is then refused by JAX, at the first arithmetic on it.
+- **`rkm_stream.stream_key` gives another reason where JAX's 64-bit mode is
+  off.** It said that a chain's key is a 64-bit integer "and a 32-bit module
+  holds a typed JAX key instead". No test runs a chain with a stream without
+  that mode, and no builder makes its state. It now says that JAX has no
+  64-bit integer without that mode. The docstring says the same.
+
+### A resolved method for many chains at once on a device
+
+- **New: `prepare_device(program, prototypes; chains, ...)`** compiles a method
+  from `resolve_method` into one kernel of ReactiveKernels' device form
+  (`ReactiveKernels.ProceduresDevice`) and sets aside the storage of every
+  chain. `transition!(device, results, inputs)` runs it once for all chains, on
+  a graphics card or on the CPU, with named tuples under the method's own names
+  and the chains on the last axis of every array. It is a method of
+  ReactiveKernels' function of that name, which this package exports.
+  - `shared` names the inputs that all chains read from one value. `keep` names
+    values that stay on the device between calls: this package adds methods to
+    `ReactiveKernels.ProceduresDevice.keep!` and `kept`, which set and read
+    them, and exports neither. A kept input that the program does not return is
+    refused, because every call would start from the same value.
+  - A chain draws from its own stream inside the kernel. One stream for all
+    chains is refused, in `shared`, inside a shared record and in `keep!`,
+    because they would draw the same numbers.
+  - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
+    inside the kernel, by a `PureKernel` that is inlined or by a function. A
+    black box without an answer is refused where the method is prepared.
+  - `backend`, `to` and `storage` choose where the kernel runs and how much
+    storage a chain gets. The package depends on no back end: load
+    KernelAbstractions for one.
+- **New: `device_failure(device, number)`** says what the number means that
+  `transition!` returns for a chain that failed. Look at the numbers after every
+  call.
+  - An error that a target throws ends its chain alone on a back end. The chain
+    has the number -9, which can also stand for storage that ran out before the
+    error, and the other chains have their results.
+  - With ordinary arrays and no back end the error has no number and ends the
+    call for all chains. Return `NaN` or `-Inf` where a target has no value:
+    that is a result wherever the chain runs.
+  - With ordinary arrays and no back end, a function in `bindings` that is only
+    for a `Vector` gets copies, which every call allocates. A method that
+    updates in place, slice by slice, an array that the chains keep ends its
+    first such call with ReactiveKernels' `KeptChanged`: set what they keep
+    again with `keep!`.
+
+### Two refusals advise what their reader can do
+
+- **Fixed: the refusal of a copy between two fields that do not have the same
+  `PureKernel`.** `resolve_method` takes two fields for one equation only where
+  both have the same `PureKernel`, and each call of `PureKernel` makes another,
+  also from one specification. The refusal said "the two have different
+  equations" and advised "Give the two fields one equation". An author who
+  then wrote the one specification for each field met the same refusal.
+  - It now says that the two fields do not have the same `PureKernel` and that
+    two made from one specification count as two equations. It advises to give
+    both fields the same `PureKernel` if they have one equation.
+  - What is refused is as before, and so is the other advice,
+    `cache_mode=:auto`.
+- **Fixed: the refusal of a fit with `device=:gpu` whose Python cannot import
+  `treebars`** no longer advises to add Treebars.jl to the Julia environment.
+  Treebars is a dependency of this package, so the environment has it.
+  - Where Julia found Treebars.jl's `python` directory and put it on Python's
+    path, the refusal names the directory and gives no advice: the import
+    failed for another reason, which Python's words say.
+  - Where Julia found no such directory, the refusal says so and advises to
+    put it on PYTHONPATH.
 
 ### The scale of an HSGP cell is BayesianRegressionModels' function
 

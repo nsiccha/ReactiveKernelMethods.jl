@@ -8,6 +8,14 @@ import numbers
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+
+# A chain's key where its method draws from a stream. Callers find `stream_fold` and `stream_key` here too.
+from rkm_stream import _typed_key, stream_fold, stream_key
+
+# The keys of a stream that a caller gives for a chain. Every other key of a
+# stream in a chain's state is one that a round computes.
+_CHAIN_KEYS = ("chain_key", "sampling_key")
 
 # Domain separator of the halo's uniforms from the NUTS streams of a transition key.
 _HALO_STREAM = 1000003
@@ -140,46 +148,6 @@ def _float(value):
     return {"nan": float("nan"), "inf": float("inf"), "-inf": float("-inf")}.get(value, value)
 
 
-def stream_key(seed):
-    """A chain's stream key as an emitted module reads it: the 64-bit integer.
-
-    ``warmuphmc_randomness(:stream)`` draws from an integer key with
-    ReactiveKernels' counter-based draws. An integer is taken by its low 64
-    bits, as Julia takes it (``key % Int64``): ``2**64 - 1`` is the key -1. A
-    module without JAX's 64-bit mode holds an integer in 32 bits, so a key
-    beyond them cannot enter it, and in this version it refuses one of JAX's
-    typed keys in its place (``test/random_draws.jl``).
-    """
-    if not jax.config.jax_enable_x64:
-        raise ValueError("a chain that draws from a stream needs JAX's 64-bit mode: "
-                         "its key is a 64-bit integer, and a 32-bit module holds a typed JAX key instead")
-    if isinstance(seed, numbers.Integral):
-        seed = (int(seed) + 2**63) % 2**64 - 2**63
-    return jnp.asarray(seed, dtype=jnp.int64)
-
-
-def stream_fold(key, data):
-    """The key that a stream's key gives for the integer ``data``.
-
-    This is ``ReactiveKernels.random_fold(key, data)``, the number an emitted
-    module computes for it: one Threefry2x32 block (20 rounds) of the 64-bit
-    key at the 64-bit counter ``data``, each split into its high and its low
-    32-bit word, and the block's two words, high word first, read as a 64-bit
-    integer. A dense chain's second key is ``stream_fold(key, 0)``
-    (``warmuphmc_state``). Needs JAX's 64-bit mode.
-    """
-    # A second text of ReactiveKernels' definition, which has no function for
-    # Python: an emitted module holds it under a private name. The test
-    # `test/warmup_draws.jl` holds this one to Julia's numbers.
-    from jax.extend.random import threefry_2x32
-    k = jax.lax.bitcast_convert_type(stream_key(key), jnp.uint64)
-    c = jax.lax.bitcast_convert_type(stream_key(data), jnp.uint64)
-    words = threefry_2x32(((k >> 32).astype(jnp.uint32), (k & 0xFFFFFFFF).astype(jnp.uint32)),
-                          jnp.stack([(c >> 32).astype(jnp.uint32), (c & 0xFFFFFFFF).astype(jnp.uint32)]))
-    bits = (words[0].astype(jnp.uint64) << 32) | words[1].astype(jnp.uint64)
-    return jax.lax.bitcast_convert_type(bits, jnp.int64)
-
-
 def _key_kind(value):
     """What a given key is: an ``integer``, a ``JAX key`` or something else, named by its type."""
     if isinstance(value, numbers.Integral):
@@ -222,6 +190,12 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     integer width; floats take the export's ``dtype``. ``key`` is a JAX PRNG
     key, or an integer for a spec whose keys are ``stream_key``. A key of the
     other kind is refused.
+
+    A chain that draws from a stream needs JAX's 64-bit mode. For a
+    ``float32`` export its state has the chain's own key as the integer and
+    the keys that a round computes as JAX's typed keys, of the same bits: a
+    ``float32`` module computes them in that form, and both branches of a
+    round have to give the same type.
 
     A dense chain (``fixed_dense_method``) has two keys, ``key`` for its
     warm-up and ``sampling_key`` for its draws, as Julia's
@@ -271,6 +245,7 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
                          "dense chain (`fixed_dense_method`), and this method's chain evaluates the target at "
                          "its start: leave `logdensity` and `gradient` out")
     values = {}
+    single = np.dtype(dtype) == np.dtype("float32")
     for entry in spec:
         name, kind = entry["name"], entry["kind"]
         root = sampling_key if name == "sampling_key" else key
@@ -278,7 +253,7 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
             values[name] = root
             continue
         if kind == "stream_key":
-            values[name] = stream_key(root)
+            values[name] = stream_key(root) if name in _CHAIN_KEYS or not single else _typed_key(root)
             continue
         dt = {"bool": bool, "int": int, "float": dtype}[kind]
         if "shape" not in entry:

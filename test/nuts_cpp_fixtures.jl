@@ -82,19 +82,19 @@ end
 # One C11 program: every parity case, then every failure. A failure prints its
 # status and whether the call left the output record and every buffer exactly
 # as they were.
-function host_source(name, cases, expected; failures=())
+function host_source(name, cases, expected; failures=(), entry=ENTRY)
     decl, body = String[], IOBuffer()
     for (k, (args, out)) in enumerate(zip(cases, expected))
         println(body, "static void case_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
         println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
-        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), ENTRY)
+        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
         foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
         println(body, "  int status = $name(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
         foreach(n -> emit_print(body, "$k $n", "out.rk_result.rk_$n", out[n]), keys(out))
         println(body, "}")
     end
     for (k, f) in enumerate(failures)
-        refusal!(body, decl, name, "failure", k, NamedTuple{ENTRY}(f.args), f.outputs; f.spare)
+        refusal!(body, decl, name, "failure", k, NamedTuple{entry}(f.args), f.outputs; f.spare)
     end
     calls = vcat(["case_$k" for k in eachindex(cases)], ["failure_$k" for k in eachindex(failures)])
     host_program(decl, String(take!(body)), calls)

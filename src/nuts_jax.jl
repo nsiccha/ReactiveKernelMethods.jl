@@ -45,6 +45,38 @@ function _jax_start(x::_Zeros, added)
     "jnp.zeros((" * join(map(n -> _jax_axis(n, added), x.dims), ", ") * ",), dtype=" * dtype * ")"
 end
 
+# The lines of `pack_inputs` that take what names the draws: the transition's
+# key, or with a stream the chain's key and the number of the transition.
+const _JAX_NUTS_KEY = """
+    if isinstance(key, tuple):
+        momentum, directions, leaf_draws, doubling_draws = key
+        if (momentum.shape != (d,) or directions.ndim != 1 or leaf_draws.ndim != 1
+                or doubling_draws.ndim != 1 or directions.size < max_depth
+                or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
+            raise ValueError("injected momentum or draw tape has the wrong shape")
+        leaf_key = (key[2], jnp.ones_like(counter))
+        doubling_key = zero
+    else:
+        leaf_key = doubling_key = key
+"""
+const _JAX_NUTS_CHAIN = """
+    # The draws come from a stream. The method makes the key of the transition
+    # from the chain's key and the transition's number, before it reads it.
+    from jax.core import Tracer
+    if counter.dtype != jnp.int64:
+        raise ValueError("a method that draws from a stream needs JAX's 64-bit mode: its key is a 64-bit integer")
+    for name, value in (("chain_key", chain_key), ("transition", transition)):
+        value = jnp.asarray(value)
+        if value.ndim != 0 or not jnp.issubdtype(value.dtype, jnp.integer):
+            raise ValueError("%s must be one integer" % name)
+    # JAX does not know the number while it traces. The program then checks it when it runs.
+    if not isinstance(transition, Tracer) and transition < 1:
+        raise ValueError("transition counts a chain's transitions from 1")
+    chain_key = jnp.asarray(chain_key, dtype=jnp.int64)
+    transition = jnp.asarray(transition, dtype=jnp.int64)
+    key = leaf_key = doubling_key = chain_key
+"""
+
 """
     jax_nuts_source(method; runtime_checks = :raise, outputs = nuts_outputs(method))
 
@@ -52,6 +84,10 @@ Emit a cached NUTS transition and a Python `pack_inputs` function for it.
 Call `rkm_nuts.bind_nuts(module, value_and_gradient=..., max_depth=...)`
 to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
+A method with a stream (`nuts_randomness(:stream)`) gives a step that takes
+the chain's key and the number of the transition in place of a key. Its module
+draws the random numbers itself and needs JAX's 64-bit mode. A `Float32` module
+of such a method is refused so far.
 `runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 
 `outputs` names what the step returns: the method's own outputs, or those and
@@ -75,6 +111,10 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
     println(out, "METRIC_NDIM = ", metric_type <: AbstractVector ? 1 : 2)
+    stream = _nuts_from_stream(graph)
+    # `rkm_nuts.bind_nuts` reads what its step takes. Another method's module has no such name.
+    stream && println(out, "DRAWS_FROM_STREAM = True")
+    named, taking = stream ? ("chain_key, transition", _JAX_NUTS_CHAIN) : ("key", _JAX_NUTS_KEY)
     # An input that an extension added (kernel_extensions.jl) is a further
     # argument, behind the entry's own. `pack_inputs` takes them all into one
     # tuple before it assigns a variable of its own, so that an input may have
@@ -98,7 +138,7 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
         "\n        raise ValueError(" * repr(_held_said(graph, h)) * ")" for (h, allowed) in _entry_held(graph, valid, added))
     println(out, """
 
-def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
+def pack_inputs($named, position, logdensity, gradient, step_size, inverse_mass, control,
                 max_depth, divergence_threshold$more):$taken
     # The integer itself: a comparison of a `jnp` array is traced in a function that JAX traces, though its value is known.
     max_depth = _rk_index(max_depth)
@@ -119,17 +159,7 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
     divergence_threshold = jnp.asarray(divergence_threshold, dtype=position.dtype)
-    if isinstance(key, tuple):
-        momentum, directions, leaf_draws, doubling_draws = key
-        if (momentum.shape != (d,) or directions.ndim != 1 or leaf_draws.ndim != 1
-                or doubling_draws.ndim != 1 or directions.size < max_depth
-                or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
-            raise ValueError("injected momentum or draw tape has the wrong shape")
-        leaf_key = (key[2], jnp.ones_like(counter))
-        doubling_key = zero
-    else:
-        leaf_key = doubling_key = key
-    return (""")
+$taking    return (""")
     for (name, start) in _nuts_starts(graph, valid)
         at = findfirst(==(name), added)
         println(out, "        ", isnothing(at) ? _jax_start(start, added) : "rk_added[$(at - 1)]", ",  # ", name)

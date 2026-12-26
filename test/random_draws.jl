@@ -1107,36 +1107,122 @@ end
     end
 end
 
-# As long as a vector that the update computes. The build chooses a draw's
-# type where it builds the draw, and by reading it knows no type for a
-# computed vector there, so that the draws would be 64-bit numbers. Nothing
-# has run this form. The test holds the numbers in whichever type they come,
-# and counts the form as broken where they are not `Float32`.
+# As long as a vector that the update computes. The draws have that vector's
+# type, as they have for an input. The build chooses a draw's type where it
+# builds the draw. It has recorded the type of an input by then, and for a
+# computed vector it asks the lines before the draw. 0.1.96 did not ask, and
+# drew 64-bit numbers as long as a computed `Float32` vector.
 @kernel computed32!(s; rng) = begin
     doubled = 2f0 .* s.x
+    uniforms = rand(rng, length(doubled))
     normals = randn(rng, length(doubled))
-    return normals
+    return uniforms, normals
 end
-function computed_draws(key)
-    step = compile_state_transition(like32, computed32!, (; x=ones(Float32, D), rng=random_stream(0));
-        outputs=(:normals, :rng))
-    out = run!(step; rng=random_stream(key))
-    T = eltype(out.normals)
-    (; T, same=out.normals == T.(random_normals(key, 0, D)) && out.rng == random_stream(key, D))
+# The same lines for a `Float64` vector, whose draws are the 64-bit numbers as before.
+@kernel computed64!(s; rng) = begin
+    doubled = 2 .* s.x
+    uniforms = rand(rng, length(doubled))
+    normals = randn(rng, length(doubled))
+    return uniforms, normals
+end
+# The updates that the build wrote into `step` for its draws, by name. A local
+# of an update is a quantity of the method under the update's name and a
+# number, as in `#counter_uniforms32!_12_exact`, and each update of uniform
+# numbers that converts has locals. This reads how the build names its
+# quantities, which no page states.
+draw_updates(step) = sort!(unique!([String(m[1]) for name in keys(step.method.graph.index)
+    for m in (match(r"^#(counter_\w+!)_\d+_", String(name)),) if !isnothing(m)]))
+# What the step draws, interpreted and compiled: the type the numbers come
+# in, whether they are the stream's numbers in that type for every key, and
+# the updates that the build took.
+function computed_draws(update, x)
+    n = length(x)
+    step = compile_state_transition(like32, update, (; x, rng=random_stream(0)); outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    T = eltype(run!(step; rng=random_stream(first(VECTOR_KEYS))).normals)
+    same = all(VECTOR_KEYS) do key
+        exact = random_uniforms(key, 0, n)
+        expected = (; uniforms=T === Float32 ? Float32.(exact, RoundToZero) : exact,
+            normals=T.(random_normals(key, n, n)), rng=random_stream(key, 2n))
+        all((run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))) do out
+            out.uniforms isa Vector{T} && out.normals isa Vector{T} && out == expected
+        end
+    end
+    (; T, same, updates=draw_updates(step))
 end
 
-@testset "a vector of draws as long as a Float32 vector that the update computes" begin
+# The vectors that the update computes, each with its update. The draws are
+# `Float32` for a `Float32` vector and 64-bit numbers for every other. With an
+# `Int` vector for `x`, `2 .* s.x` is a vector of integers.
+const COMPUTED = (("Float32 vector", computed32!, ones(Float32, D)), ("Float64 vector", computed64!, ones(D)),
+    ("Int vector", computed64!, ones(Int, D)))
+@testset "a vector of draws as long as a $label that the update computes" for (label, update, x) in COMPUTED
+    T = x isa Vector{Float32} ? Float32 : Float64
+    # The answer is printed whatever it is, so that a build that fails is read in the log with its words.
     answer = try
-        computed_draws(first(KEYS))
+        computed_draws(update, x)
     catch error
         sprint(showerror, error)
     end
-    println("A vector of draws as long as a computed Float32 vector: ", answer)
+    println("A vector of draws as long as a computed $label: ", answer)
     built = answer isa NamedTuple
-    # The numbers are the stream's, in the type they come in.
-    @test !built || answer.same
-    float32 = built && answer.T === Float32
-    @test float32 broken=!float32
+    @test built
+    # The numbers are the stream's, in the type they come in, and that type is the vector's float type.
+    @test built && answer.same
+    @test built && answer.T === T
+    # The build found the vector's type in the lines before the draw. Where it finds none it takes the update
+    # that converts when the method runs, which gives these vectors the same numbers.
+    @test built && ("counter_uniforms32!" in answer.updates) == (T === Float32)
+    @test built && "counter_uniforms_like!" ∉ answer.updates
+end
+
+# As long as a `Float32` matrix, given to the method or computed in it: a
+# vector of 64-bit numbers, as for a `Float64` matrix. The `Float32` numbers
+# are for a draw as long as a `Float32` vector, which alone can stand where
+# the vector of draws stands. With a matrix for `x`, `2f0 .* s.x` is a matrix.
+const MATRICES = (("one row", ones(Float32, 1, D)), ("several rows", ones(Float32, 2, D)))
+@testset "a vector of draws as long as a Float32 matrix of $rows, $place" for (rows, x) in MATRICES,
+        (place, update) in (("given", vectors32!), ("computed", computed32!))
+    answer = try
+        computed_draws(update, x)
+    catch error
+        sprint(showerror, error)
+    end
+    println("A vector of draws as long as a Float32 matrix of $rows, $place: ", answer)
+    built = answer isa NamedTuple
+    @test built
+    # As many 64-bit numbers as the matrix has entries, in a vector.
+    @test built && answer.same
+    @test built && answer.T === Float64
+    # The build took the update of the 64-bit numbers, and no update that converts.
+    @test built && "counter_uniforms32!" ∉ answer.updates && "counter_uniforms_like!" ∉ answer.updates
+end
+
+# The draw of the place where the build has no type for the vector as it
+# builds the draw. No method of the tests reaches that place, so its two
+# updates are called by name. They convert when the method runs, to the float
+# type of the vector's elements: `Float32` stays, and integers give 64-bit
+# numbers.
+using ReactiveKernelMethods: counter_uniforms_like!, counter_normals_like!
+@kernel named_draws!(s; rng) = begin
+    uniforms = counter_uniforms_like!(rng, s.x)
+    normals = counter_normals_like!(rng, s.x)
+    return uniforms, normals
+end
+@testset "the draw that converts when the method runs, as long as a $T vector" for T in (Float32, Float64, Int)
+    answer = try
+        computed_draws(named_draws!, ones(T, D))
+    catch error
+        sprint(showerror, error)
+    end
+    println("The draw that converts when the method runs, as long as a $T vector: ", answer)
+    built = answer isa NamedTuple
+    @test built
+    @test built && answer.same
+    @test built && answer.T === float(T)
+    # The update is among the names of the step's quantities. So where the test above does not find it, the build
+    # took another.
+    @test built && "counter_uniforms_like!" in answer.updates
 end
 
 @testset "a refused draw lists the calls that the page on draws lists" begin
@@ -1721,12 +1807,16 @@ end
                     push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
                 end
                 # The stream of a transition, which the page advises for a
-                # chain. Its key is a fold and so beyond 32 bits.
+                # chain. Its key is a fold and so beyond 32 bits. A row has
+                # the counter of the stream that the step returns, too: the
+                # module has to return the key it was given and that counter.
                 name === :hmc || continue
                 for (seed, transition) in TRANSITION_STREAMS
                     stream = random_stream(seed, transition, 0)
                     out = transition!(prepared; rng=stream)
-                    push!(typed, join((name, stream.key, out.accepted, out.log_acceptance, out.position...), ' '))
+                    @test out.rng == random_stream(stream.key, D + 1)
+                    push!(typed, join((name, stream.key, out.rng.counter, out.accepted, out.log_acceptance,
+                        out.position...), ' '))
                 end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
@@ -1737,15 +1827,19 @@ end
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
             # A key beyond 32 bits enters a 32-bit module as a typed JAX key,
-            # by the page. No test passed one before, so the form is not among
-            # the checks that must hold: it counts as broken where the module
-            # does not take the key or gives other numbers than compiled Julia.
+            # by the page. The script writes in words what the `hmc` module
+            # gave for such streams against compiled Julia, and where JAX
+            # refused the key, JAX's words with the statements of the module.
+            # The answer is printed whatever it is, and the module has to
+            # agree for every stream, in what the step computes and in the
+            # stream that it returns. The step that reads the key out of the
+            # stream draws nothing, and neither does the one that joins the
+            # stream again. ReactiveKernels hands a typed key on in such a
+            # step from 0.2.345.
             file = joinpath(dir, "typed_keys_answer.txt")
             answer = isfile(file) ? read(file, String) : "no answer"
             println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)
-            agrees = startswith(answer, "agrees")
-            @test agrees || startswith(answer, "differs") || startswith(answer, "refused")
-            @test agrees broken=!agrees
+            @test startswith(answer, "agrees with compiled Julia for $(length(TRANSITION_STREAMS)) keys")
         end
     end
 end

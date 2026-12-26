@@ -12,8 +12,9 @@ const RKM = ReactiveKernelMethods
 const _FIT_ID = "brm-fixed-hyper"
 
 # RKM's Python driver imports `treebars`, which ships in Treebars.jl's `python`
-# directory. When Treebars is installed in Julia's environment stack, that
-# directory joins `sys.path`; otherwise the Python must already import it.
+# directory. Treebars is a dependency of this package, so Julia's environment
+# has it, and that directory joins `sys.path` where the installed Treebars has
+# one; otherwise the Python must already import it.
 const _TREEBARS = Base.PkgId(Base.UUID("e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"), "Treebars")
 function _treebars_python()
     path = Base.locate_package(_TREEBARS)
@@ -41,14 +42,20 @@ end
 
 function _python()
     base = _jax_runtime()
-    _python_path(_treebars_python())
+    treebars = _treebars_python()
+    _python_path(treebars)
     try
         pyimport("treebars")
     catch err
         err isa PyException || rethrow()
-        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. Add " *
-            "Treebars.jl to the Julia environment (its `python` directory is then found), or put " *
-            "Treebars.jl's `python` directory on PYTHONPATH. Python said: " * sprint(showerror, err)))
+        # With the directory on the path the import failed for another reason,
+        # which Python's words carry. PYTHONPATH helps only where Julia found
+        # no directory.
+        tried = isnothing(treebars) ?
+            "Julia found no `python` directory of Treebars.jl to put on Python's path. Put that directory on PYTHONPATH" :
+            "Python could not import it, though Treebars.jl's `python` directory, $treebars, is on Python's path"
+        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. " * tried *
+            ". Python said: " * sprint(showerror, err)))
     end
     (; base..., json=pyimport("json"), bundle=pyimport("rkm_bundle"),
        fits=pyimport("rkm_fits"))

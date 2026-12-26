@@ -742,18 +742,12 @@ _whmc_replay_key(tapes, t) = (tapes[1][t + 1, :], tapes[2][t + 1, :], tapes[3][t
 _whmc_replay_uniform(key, leaf) = key[5][leaf + 1]
 _whmc_replay_momentum(key, position, inverse_mass) = (key[1] ./ sqrt.(inverse_mass), key)
 
-# The same two as kernels of a stream, beside NUTS's four (nuts_random.jl): the
-# key of transition t is the chain's key with t folded in, and the halo's
-# uniform of a state is purpose 4 under the transition's key, at the state's
-# counter.
-@kernel _stream_transition_key(chain_key, transition) = begin
-    key = random_fold(chain_key, transition)
-end
+# With a stream the transition's key is NUTS's (nuts_random.jl), and the halo's
+# uniform of a state is purpose 4 under that key, at the state's counter.
 @kernel _stream_halo_uniform(key, leaf) = begin
     uniform = random_uniform(random_fold(key, 4), leaf)
 end
 const _WHMC_STREAM_DRAWS = (; _NUTS_STREAM_DRAWS...,
-    transition_key=_StreamDraw(_stream_transition_key, :key, T -> (; chain_key=Int64, transition=Int)),
     halo_uniform=_StreamDraw(_stream_halo_uniform, :uniform, T -> (; key=Int64, leaf=Int)))
 
 """

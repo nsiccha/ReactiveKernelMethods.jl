@@ -724,8 +724,8 @@ From 0.1.37 (with ReactiveKernels 0.1.533 or later), the same transition is
 emitted as one portable C++17 function through ReactiveKernels' record ABI.
 The target must be a `PureKernel` (or a black box closed with
 `bindings=(; name=PureKernel(...))`) and the randomness
-`nuts_randomness(:injected_graph)`, so emission evaluates no target and draws
-nothing:
+`nuts_randomness(:injected_graph)` or `nuts_randomness(:stream)`, so emission
+evaluates no target and draws nothing:
 
 ```julia
 target = PureKernel(my_target; have=(:position, :control), want=(:logdensity, :gradient))
@@ -736,10 +736,13 @@ header = nuts_cpp_header(m; exemplar...)   # C declarations for the entry
 ```
 
 The entry is `int nuts_transition(const nuts_transition_inputs*,
-nuts_transition_outputs*)`. The caller supplies every variate in the key
-record and owns every output buffer. The call checks shapes first: status 1
-is a shape error and status 6 a short output buffer, and a failed call writes
-no output. `resolved_kernel(program, prototypes)` re-expresses any
+nuts_transition_outputs*)`. The caller supplies every variate in the key record
+and owns every output buffer. With `nuts_randomness(:stream)` the entry draws
+its random numbers itself, and the caller supplies two integers, the chain's
+key and the number of the transition. The call checks shapes first: status 1 is
+a shape error and status 6 a short output buffer, and a failed call writes no
+output.
+`resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
 emit it the same way. `resolved_procedure(program, prototypes)` gives the same
 method as ReactiveKernels' structured method form, with every unbound black
@@ -751,6 +754,64 @@ grows with the tree depth and not with the number of visited leaves. By a probe
 with ReactiveKernels 0.1.536 it grew by 12 (DynamicHMC) or 8 (BlackJAX)
 position-length vectors per doubling, and each leaf made 34 to 40 short-lived
 allocations ([its numbers](benchmark/c_emission/README.md)).
+
+## Many chains on a device
+
+`prepare_device` compiles a resolved method into one kernel of ReactiveKernels'
+device form and runs it for many chains at once, on a graphics card or on the
+CPU. It is used as `prepare_julia` is for one chain, with every value under the
+method's own name:
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using ReactiveKernels.ProceduresDevice: keep!, kept
+using KernelAbstractions: CPU
+
+@kernel pulled(x, centre, rate) = begin
+    moved = x .+ rate .* (centre .- x)
+end
+pull = PureKernel(pulled; have=(:x, :centre, :rate), want=:moved)
+graph = MethodGraph([Quantity(:x), Quantity(:centre), Quantity(:rate), Quantity(:steps)])
+method = MethodSpec(graph, Repeat(:steps, Transition(:x, pull, (:x, :centre, :rate))))
+program = resolve_method(method; valid=(:x, :centre, :rate, :steps), outputs=(:x,))
+
+device = prepare_device(program, (; x=zeros(2), centre=ones(2), rate=0.1, steps=5);
+    chains=4, shared=:centre, keep=:x, backend=CPU())
+keep!(device, :x, [0.0 1.0 2.0 3.0; 3.0 2.0 1.0 0.0])
+failures = transition!(device, (;), (; centre=ones(2), rate=[0.1, 0.2, 0.3, 0.4], steps=[5, 3, 1, 0]))
+all(iszero, failures) || error(device_failure(device, first(filter(!iszero, failures))))
+kept(device, :x)
+```
+
+An array has the chains on its last axis. `shared` names the inputs that are the
+same for all chains, such as a model's data, and `keep` the values that stay on
+the device from one call to the next. A kept input has to be an output of the
+program too, so that a call starts where the last one ended. Every chain takes
+its own number of passes and its own branches.
+
+`transition!` returns a number for each chain, 0 where it succeeded. Look at it
+after every call: use no result of a chain that failed, and the others are not
+touched by it. `device_failure` says what a number means. An error that a target
+throws ends its chain alone on a back end, with the number -9. With ordinary
+arrays and no back end it ends the call for all chains instead, as `log(-1.0)`
+does, and no number says which chain it was; what the chains keep then has to
+be set again. Return `NaN` or `-Inf` where a target has no value: that is a
+result wherever the chain runs.
+
+A method draws random numbers inside the kernel where it takes a stream
+(`random_stream`), or a warm-up is built with `warmuphmc_randomness(:stream)`.
+Give every chain a stream or a key of its own, never one in `shared`.
+
+A target or another black box has to be answered inside the kernel:
+`gradient = :eval => kernel` inlines a `PureKernel`, and
+`bindings = (; eval = f)` calls a function that returns the value and the
+gradient. `prepare_device` refuses a method with a black box that nothing
+answers. One call is one launch, and the host waits for it, so resolve the
+method to a whole transition, a segment or a round and not to one leapfrog step.
+
+For a graphics card, load its package, pass `to = CuArray` or its like, and give
+arrays of that device. This package depends on no back end.
 
 ## Convergence diagnostics and PSIS
 

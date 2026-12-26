@@ -72,6 +72,14 @@ const PYTHON_NUMERICS = Dict(
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
             "jax.value_and_grad", "jnp.all", "jnp.arange", "jnp.inf", "jnp.isfinite", "jnp.minimum", "jnp.tile",
             "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
+    "rkm_stream.py" => (computes="a stream's key as a 64-bit integer, the key that ReactiveKernels' " *
+            "`random_fold` gives for it, for a dense chain's second key, and the key's two words as a typed JAX " *
+            "key, for the keys that a round of a `Float32` module computes",
+        # ReactiveKernels gives Python no function for the fold. `test/warmup_draws.jl` holds the two together.
+        names=["jax.extend.random.threefry_2x32", # the block that the fold is, JAX's own
+            "jax.lax.bitcast_convert_type",    # a signed key as unsigned bits, and the block's bits as a key
+            "jnp.uint64",                      # those bits, which are shifted into words without a sign
+            "jnp.uint32"]),                    # the two words of a key and of a counter, as the block takes them
     "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
@@ -93,17 +101,11 @@ const PYTHON_NUMERICS = Dict(
             "jnp.concatenate", "jnp.empty", "jnp.eye", "jnp.isfinite", "jnp.sum", "jnp.where", "jnp.zeros",
             "jnp.zeros_like"]),
     "rkm_warmuphmc.py" => (computes="the warm-up's keys, halo uniforms and start: per-transition key folds, " *
-            "a stream's second key, the kind of a given key, " *
+            "the kind of a given key, " *
             "the Pathfinder start with its redraw loop and covariance diagonal, and the momentum of a replayed tape",
         names=["jax.lax.cond", "jax.lax.while_loop", "jax.random.fold_in", "jax.random.normal",
             "jax.random.split", "jax.random.uniform", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.full",
             "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros",
-            # `stream_fold` is ReactiveKernels' `random_fold` in Python, for a chain's second key.
-            # ReactiveKernels gives Python no function for it. `test/warmup_draws.jl` holds the two together.
-            "jax.extend.random.threefry_2x32", # the block that the fold is, JAX's own
-            "jax.lax.bitcast_convert_type",    # a signed key as unsigned bits, and the block's bits as a key
-            "jnp.uint64",                      # those bits, which are shifted into words without a sign
-            "jnp.uint32",                      # the two words of a key and of a counter, as the block takes them
             # `_key_kind` and `_check_key` refuse a key of the other kind by name. They read types, not numbers.
             "jnp.issubdtype",                  # whether a key's type is JAX's key type or an integer type
             "jnp.integer",                     # the integer types it is compared with
@@ -151,6 +153,9 @@ const RK_PRIVATE = Dict(
     :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_kernel_straight_child => 1, :_native_mul => 1,
     :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
     :_stable_generated_name => 1, :kernel_sourceop_form => 4,
+    # src/nuts_random.jl: the rule by which JAX gets no `Float32` module of a NUTS method with a stream.
+    # The first three are the form in which ReactiveKernels documents such a rule. All four go with the refusal.
+    :_jax_function_call => 1, :_JaxContext => 1, :_PyVal => 1, :_jax_float_type => 1,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has
