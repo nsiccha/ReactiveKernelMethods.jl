@@ -227,6 +227,16 @@ end
     @test_throws "needs a stream" importance_resampling_method(; log_ratios=zeros(3), rng=nothing)
 end
 
+@testset "a call runs the smoothing once: one statement gives the weights and their Pareto shape" begin
+    # Compiled Julia and JAX trace the smoothing into steps, so no call of it is left to count when a method runs.
+    # What a method runs are the statements of its kernel, and these are counted.
+    for kernel in (ReactiveKernelMethods._importance_weights, ReactiveKernelMethods._pathfinder_weights)
+        results = [[value.name for value in entry.recipe.outputs] for entry in ReactiveKernels.recipe_inventory(kernel)]
+        @test filter(names -> :log_weights in names || :pareto_shape in names, results) ==
+            [[:log_weights, :pareto_shape]]
+    end
+end
+
 # A density that is finite at the one point `control` and -∞ at every other, with the gradient of a standard normal
 # density everywhere: a path from that point finds no step, and no draw of its Gaussian has a density.
 point_mass(x, control) = (x == control ? -dot(x, x) / 2 : -Inf), -x

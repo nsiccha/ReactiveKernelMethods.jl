@@ -450,19 +450,14 @@ end
     end
 end
 
-# The two results of `psis_log_weights`, each as a function of one result. A kernel that Julia compiles takes one
-# result from each call: ReactiveKernels 0.2.267 prepares no call that a kernel takes apart
-# (`prepare_nonallocating requires single-output recipes`), and prepares a function that takes one apart inside
-# itself. So the smoothing runs once for each of the two; one call with both results serves again when
-# ReactiveKernels prepares it.
+# The Pareto-smoothed log weights of log ratios and their Pareto shape, from one run of the smoothing.
 #
 # No weight is made of ratios that are no ratios. A NaN or +Inf is none, and of ratios that are all -Inf every
 # weight would be 0 / 0; a -Inf among finite ratios is a weight of zero. The largest ratio says which it is: `max`
 # gives NaN where one ratio is NaN, +Inf where one is +Inf, and -Inf where all are. The refusal is an
 # `ArgumentError` on the interpreter and in compiled Julia; the JAX module raises it as its runtime checks do, and
-# the C++ function returns the status 1, as for any argument it refuses. It stands in the function of the weights,
-# which every form computes.
-@traceable function _smoothed_log_weights(log_ratios, n)
+# the C++ function returns the status 1, as for any argument it refuses.
+@traceable function _smoothed_weights(log_ratios, n)
     top = -Inf
     for i in 1:n
         top = max(top, log_ratios[i])
@@ -470,17 +465,12 @@ end
     top < Inf || throw(ArgumentError("log_ratios holds a NaN or +Inf; a log ratio is a number below +Inf"))
     top != -Inf || throw(ArgumentError("log_ratios are all -Inf, so no draw has a weight; one must be finite"))
     log_weights, pareto_shape = psis_log_weights(log_ratios, n)
-    log_weights
-end
-@traceable function _smoothed_pareto_shape(log_ratios, n)
-    log_weights, pareto_shape = psis_log_weights(log_ratios, n)
-    pareto_shape
+    (log_weights, pareto_shape)
 end
 
 # Pareto-smoothed log weights of log ratios, their Pareto shape and the Kish effective size of the weights.
 @kernel _importance_weights(log_ratios) = begin
-    log_weights = _smoothed_log_weights(log_ratios, length(log_ratios))
-    pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
+    log_weights, pareto_shape = _smoothed_weights(log_ratios, length(log_ratios))
     effective_size = kish_effective_size(log_weights, length(log_ratios))
     return log_weights, pareto_shape, effective_size
 end
@@ -488,7 +478,7 @@ end
 # The same for Pathfinder, whose caller gave no `log_ratios`: the refusals say what Pathfinder found. Its ratios are
 # finite or -Inf where the kept Gaussian has a finite log density at every draw (`keep!`), so they are all -Inf
 # where no draw has a finite log density of the target.
-@traceable function _pathfinder_log_weights(log_ratios, n)
+@traceable function _smoothed_pathfinder_weights(log_ratios, n)
     top = -Inf
     for i in 1:n
         top = max(top, log_ratios[i])
@@ -496,11 +486,10 @@ end
     top < Inf || throw(ArgumentError("the kept Gaussian has no finite log density at one of its draws"))
     top != -Inf || throw(ArgumentError("no draw of the kept Gaussian has a finite log density"))
     log_weights, pareto_shape = psis_log_weights(log_ratios, n)
-    log_weights
+    (log_weights, pareto_shape)
 end
 @kernel _pathfinder_weights(log_ratios) = begin
-    log_weights = _pathfinder_log_weights(log_ratios, length(log_ratios))
-    pareto_shape = _smoothed_pareto_shape(log_ratios, length(log_ratios))
+    log_weights, pareto_shape = _smoothed_pathfinder_weights(log_ratios, length(log_ratios))
     effective_size = kish_effective_size(log_weights, length(log_ratios))
     return log_weights, pareto_shape, effective_size
 end
