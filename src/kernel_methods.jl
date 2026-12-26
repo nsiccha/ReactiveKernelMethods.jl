@@ -3986,7 +3986,9 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         # The index is written in each round: no name that the build knows (`_kernel_unfixed`).
         named = i isa Symbol ? _kr_call(:_kernel_unfixed,env,QuoteNode(i),_kr_member(i,env)) : _kr_member(i,env)
         index = i === :_ ? nothing : _kr_call(:_source_index,ctx,named,count)
-        return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
+        loop = _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
+        # Before the body is built, so that no line of it is read by the example of an input.
+        return i === :_ ? loop : Expr(:block,_kr_call(:_drop_spare!,ctx,_kr_member(i,env)),loop)
     elseif x.head === :call
         derived && _kr_no_step("`$x` stands by itself", "call")
         return _kr_invoke(x,env,caller; line)
@@ -4026,7 +4028,8 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :(=) || x.head === :(.=) || haskey(_kr_updates,x.head)
         fields = first(x.args)
         names = Meta.isexpr(fields,:tuple) ? fields.args : (fields,)
-        calls = map(names) do field
+        # `_` is no name: `for _ in 1:n` counts its rounds in it, and that writes nothing.
+        calls = map(filter(name -> name !== :_,names)) do field
             field = _kr_bank(field)
             root = Meta.isexpr(field,:ref) ? first(field.args) : field
             _kr_call(:_kernel_write!,writes,_kr_member(root,env))

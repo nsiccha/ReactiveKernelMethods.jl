@@ -3296,6 +3296,17 @@ end
         y += 1
         y > 1 && dotted(v)
     end
+    # The rounds have no name, and `_` is none that the method writes.
+    in_rounds(x) = begin
+        for _ in 1:2
+            x += 1
+        end
+        return x
+    end
+    in_rounds!() = begin
+        in_rounds(y)
+        y += 1
+    end
     through() = begin
         clear()
         kept = y
@@ -3550,6 +3561,13 @@ end
         flags .|= v .> 0
     end
 end
+# An update outside the state, whose author calls the number of the round `index`.
+@kernel sums_entries!(s, v) = begin
+    for index in eachindex(v)
+        entry = v[index]
+        s.a += entry
+    end
+end
 # The lowering names a loop's number of rounds `count`, and `index` its counter where the author has no name for the
 # number of the round. The state's inputs of these names are arrays, and no loop mentions them.
 @kernel round_names(count, index, x, X, a) = begin
@@ -3568,6 +3586,12 @@ end
             a += i * v
         end
     end
+    # The round reads its entry by a number that has no name in the text.
+    plain!() = begin
+        for v in x
+            a += v
+        end
+    end
     # A part of a round that nothing reads.
     parts!() = begin
         for (_, v) in enumerate(x)
@@ -3575,6 +3599,19 @@ end
         end
         for (i, _) in enumerate(x)
             a += i
+        end
+    end
+    handed!() = begin
+        sums_entries!(__self__, x)
+    end
+    # A condition on the size of what the round reads.
+    asked!() = begin
+        for c in eachcol(X)
+            if length(c) > 2
+                a += c[3]
+            else
+                a += c[1]
+            end
         end
     end
     # The author's name may be assigned in a round, and the next round has its own number.
@@ -10442,7 +10479,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "nest_inside_a_loop" => (owned(S.nests, :inside_a_loop!, nested, (:a,)), (6.0,), 0),
         # Loops of a state with inputs named `count` and `index`.
         ("round_$name" => (owned(S.round_names, Symbol(name, :!), rounds, (:a,)), (expected,), 0) for (name, expected) in
-            (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("parts", 12.0), ("reassigned", 12.0), ("left", 3.0)))...,
+            (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("plain", 6.0), ("parts", 12.0),
+                ("handed", 6.0), ("asked", 3.0), ("reassigned", 12.0), ("left", 3.0)))...,
         # `&=` on a field and on an entry, `.&=` and `.|=` on a whole array.
         "narrowed_field" => (owned(S.nests, :narrowed_field!, nested, (:a,)), (0.0,), 0),
         "narrowed_entries" => (owned(S.narrowed, :entries!, flagged, (:flags,)), ([true, false, false],), 0),
@@ -12822,6 +12860,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             startswith(name, "own_names_") || startswith(name, "own_draws_") || continue
         @test check_program(s) === s
     end
+    # A condition on the size of what a round reads is the run's to decide, so the method takes a matrix of another size.
+    @test values(run!(first(Dict(cases)["round_asked"]); X=[1.0 2.0 3.0; 3.0 4.0 5.0; 5.0 6.0 7.0])) == (18.0,)
     # A round counts with the author's name where that is the number of the round, and nothing copies it.
     @testset "round_$update counts with `$name`" for (update, name) in (("entries", "k"), ("columns", "j"), ("numbered", "i"))
         s = first(Dict(cases)["round_$update"])
@@ -13626,10 +13666,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             sprint(showerror, err)
         end
         # An operator with a dot, a name of the state's, the method of a held state, a function of the module, the short
-        # form of an `if`, and a method that calls such a one. Then a call that changes nothing under a test: one that the
-        # build does not know, where it reads both arms, and one that it knows and takes.
+        # form of an `if`, rounds without a name, and a method that calls such a one. Then a call that changes nothing under
+        # a test: one that the build does not know, where it reads both arms, and one that it knows and takes.
         @testset "$update" for (update, method) in (:dotted! => :dotted, :clear! => :clear, :reset! => :reset, :plain! => :plain,
-                :short! => :dotted, :nested! => :clear, :above! => :above, :plain_if! => :plain_if)
+                :short! => :dotted, :in_rounds! => :in_rounds, :nested! => :clear, :above! => :above, :plain_if! => :plain_if)
             text = said(update)
             @test occursin(Regex("`$method\\(\\.\\.\\.\\)` stands alone as a statement \\(at [^)]*update_syntax\\.jl:[0-9]+\\) and " *
                 "changes nothing: a method without `!` owns every name"), text)
@@ -13841,8 +13881,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "give the value of the update another name" fixes(:state_nothing!)
         @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
             "give the value of the run another name" fixes(:fixed_field!)
-        @test_throws "`frame` is read in the assignment that gives it its first value of the run; until then it is `nothing`, " *
-            "which is no value of the run" fixes(:own_first_value!)
+        @test_throws "The argument `frame` of `own_first!` is read in the assignment that gives it its first value of the run; " *
+            "until then it is `nothing`, which is no value of the run" fixes(:own_first_value!)
         @test_throws "`.shift` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" fixes(
             :field_of_local_nothing!)
         @test_throws "`.count` is read of 3, a value fixed when the method is built, which has no fields" fixes(:field_of_fixed!)
@@ -15609,12 +15649,15 @@ end
         end))
         @test state.fields == ()
     end
-    # Wherever it stands, it gives the code that it gives with the `;`.
-    code(line) = replace(string(Base.remove_linenums!(macroexpand(UpdateSyntax, :(@kernel named_elsewhere(y, r) = begin
+    # Wherever it stands, it gives the code that it gives with the `;`. The code also quotes the author's text for the words
+    # of a refusal, as it was written, and that is left out here.
+    unquoted(x) = x isa String || x isa QuoteNode && x.value isa Expr ? "" :
+        x isa Expr ? Expr(x.head, map(unquoted, x.args)...) : x
+    code(line) = replace(string(unquoted(Base.remove_linenums!(macroexpand(UpdateSyntax, :(@kernel named_elsewhere(y, r) = begin
         go!() = begin
             $line
         end
-    end); recursive=false))), r"#\d+" => "")
+    end); recursive=false)))), r"#\d+" => "")
     @testset "$place" for (place, line) in (
             "a keyword's value" => parts -> :(y = shifted(y; scale=sum($parts))),
             "a condition" => parts -> :(sum($parts) > y && (y = 1.0)),

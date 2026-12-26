@@ -211,6 +211,11 @@ function _same_type!(s, to::Symbol, from::Symbol)
     end
     nothing
 end
+# The number of a round, `x`, takes no example of an input that shares its name. `for v in y` counts in `index`, a name
+# that the lowering gives, and an input `index` says nothing of it. Until the body is built, nothing else says what the
+# number is either (`_source_index`). If something did, the build would decide a condition on the size of what the round
+# reads, and the method would take no other size.
+_drop_spare!(s, @nospecialize(x)) = (x isa Symbol && !isnothing(s.layouts) && delete!(s.layouts.spares, x); nothing)
 # The next of the names `among` that takes its spare example, where no rule can go on. It has no layout in `found`, and
 # none of the `waiting` rules can still say what its value is (`_can_still_come`). Both the build, which decides by such
 # an example while the bodies are built (`_layout_found`), and the end (`_resolve_layouts!`) choose here.
