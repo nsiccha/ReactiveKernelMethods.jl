@@ -74,9 +74,9 @@ In the text of a kernel or of a state:
   of the module returned, or a number.
 - **A value whose fields no line says is not read whole after a write of one
   of them, nor spread,** where only an input that shares its name has fields.
-- **A call whose function is computed in the call, and which reads a quantity
-  there, stops the build where a step follows it,** as in
-  `(y -> y * n)(2.0) + tick!()`.
+- **A call whose function is read out of a value of the method is refused,**
+  as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
+  a quantity `n`.
 - **A quantity of another state that the module of the text also defines is
   refused where the build would read it after a step that changes it.**
 - **A call that a kernel cannot take is refused where the text is defined,**
@@ -3872,14 +3872,24 @@ or a draw.
 - **The sum of a function over a range has a shape,** as the sum of a
   generator over it had. So have `prod`, `maximum` and `minimum`, over
   `a:b`, `eachindex(x)` and `axes(X, d)`. `map` over a range has none.
-- **Breaking: a call whose function is computed in the call, and which reads
-  a quantity there, stops the build where a step follows it,** as in
-  `(y -> y * n)(2.0) + tick!()` or `steps[n](2.0) + tick!()`. The build knows
-  no shape for such a call, and names it. No text of the package has the
-  form. What to change: write the function's text in its place, as
-  `x = 2.0 * n + tick!()`, or call a function of the module that takes `n` as
-  an argument, as `x = scaled_by(2.0, n) + tick!()` with
-  `scaled_by(y, n) = y * n`.
+- **Breaking: a call whose function is read out of a value of the method is
+  refused where the method is built,** as in `y = model.scale(x)` for an input
+  `model`, `y = steps[n](x)` and `y = (u -> u * n)(x)` for a quantity `n`,
+  alone or inside a larger right side. The value can also be an argument or a
+  name of the update, or come from `bindings` or `constants`.
+  - **What 0.1.96 did,** by its source and not by a run: it left the function
+    of a call as it is written, and so read `model` and `n` from the module.
+    Where the module has a value under that name, `y = 2 .* model.scale(x)`
+    and `y = (u -> u * n)(x)` used it without a word, in the place of the
+    method's own. Elsewhere the call stopped with an `UndefVarError`.
+    `y = model.scale(x)` alone stopped in both cases, for a function.
+  - **What to change:** give the function itself, as in
+    `bindings=(; scale=...)`, and call `scale(x)`. For a function that is
+    computed in the call, write its text in its place, as `x = 2.0 * n`, or
+    call a function of the module that takes `n` as an argument, as
+    `x = scaled_by(2.0, n)` with `scaled_by(y, n) = y * n`.
+  - No text of the package has the form. A function that a value of the
+    module holds is called as before.
 - **Breaking: a quantity of another state that the module of the text also
   defines is refused where the build would read it after a step that changes
   it.** It is so where a method is built from several states, and a text

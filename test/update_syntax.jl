@@ -2039,7 +2039,7 @@ end
     (x, position, count)
 end
 const NAMED_FACTOR = 3.0
-# The head of the call reads `n`, so its value is wanted before the step, and the build has no shape for it.
+# The head of the call reads `n`, a value of the method, and the build computes no function from a value.
 @kernel computed_head(n, x) = begin
     move!() = begin
         n += 1
@@ -2048,6 +2048,57 @@ const NAMED_FACTOR = 3.0
     go!() = begin
         x = (y -> y * n)(2.0) + move!()
     end
+end
+# Calls whose function is no plain name. The module has a value under each name that such a function is read from, and so
+# has the state, or the update.
+module CallHeads
+using ReactiveKernelMethods: @kernel
+const shelf = (; scale=(v; by=2) -> by .* v)
+const given, later = shelf, shelf
+const scales = (v -> v, v -> 2 .* v)
+const rates = scales
+const k = 1
+@kernel heads(shelf, rates, k, x) = begin
+    by_field!() = begin
+        x = shelf.scale(x)
+    end
+    in_a_sum!() = begin
+        x = x .+ 2 .* shelf.scale(x)
+    end
+    by_keyword!() = begin
+        x = shelf.scale(x; by=1)
+    end
+    by_entries!() = begin
+        x = shelf.scale.(x)
+    end
+    in_an_arm!() = begin
+        x = sum(x) > 0 ? shelf.scale(x) : x
+    end
+    in_a_test!() = begin
+        if sum(shelf.scale(x)) > 0
+            x = 2 .* x
+        end
+    end
+    scaled_by!(given) = begin
+        x = given.scale(x)
+    end
+    of_an_argument!() = begin
+        scaled_by!(shelf)
+    end
+    of_a_later_name!() = begin
+        x = later.scale(x)
+        later = 2 .* x
+    end
+    by_index!() = begin
+        x = scales[k](x)
+    end
+    of_a_list!() = begin
+        x = rates[1](x)
+    end
+    computed!() = begin
+        x = (y -> k .* y)(x)
+    end
+end
 end
 # An equation gives the name here.
 @kernel equation_named_as_function(position, x) = begin
@@ -11881,7 +11932,23 @@ const REFUSED_ARGUMENT_TEXTS = (;
         @test isapprox_values(values(run!(built)), (7.0, [2.0, 3.0]))
         @test isapprox_values(values(transition!(prepare_julia(built))), (7.0, [2.0, 3.0]))
     end
-    @test_throws "the build knows no shape for the result of `(" owned(S.computed_head, :go!, (; n=3.0, x=0.0), (:x,))
+    @test_throws r"^ArgumentError: the function that `.*` calls is computed from `n`, a value of the method here\. " owned(
+        S.computed_head, :go!, (; n=3.0, x=0.0), (:x,))
+    # Each of these names is one of the module too, and the call would take the module's without a word.
+    @testset "`$update` calls no function out of a value of the method" for (update, said) in (
+            :by_field! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :in_a_sum! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :by_keyword! => "`shelf.scale(x; by = 1)` calls a function that `shelf` holds",
+            :by_entries! => "`shelf.scale.(x)` calls a function that `shelf` holds",
+            :in_an_arm! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :in_a_test! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :of_an_argument! => "`given.scale(x)` calls a function that `given` holds",
+            :of_a_later_name! => "`later.scale(x)` calls a function that `later` holds",
+            :by_index! => "` calls is computed from `k`, a value of the method here",
+            :of_a_list! => "` calls is computed from `rates`, a value of the method here",
+            :computed! => "` calls is computed from `k`, a value of the method here")
+        @test_throws said owned(S.CallHeads.heads, update, (; shelf=(; scale=3.0), rates=[1.0, 2.0], k=2, x=[1.0, 2.0]), (:x,))
+    end
     @testset "what the syntax pass takes for a quantity before a later step" begin
         lowered(statements...; fields=()) = filter(a -> a isa Expr, Base.remove_linenums!(first(ReactiveKernelMethods._lower_method(
             UpdateSyntax, :text!, [:z], Expr(:block, statements...); methods=Set((:step!,)), fields))).args)

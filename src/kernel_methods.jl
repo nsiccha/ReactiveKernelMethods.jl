@@ -3217,9 +3217,77 @@ function _kr_whole_targets!(targets, lhs)
     targets
 end
 
+# The calls in `x` whose function is no plain name, as `a.f(y)`, `fs[1](y)` and `(u -> u * n)(y)`: the names that the head
+# reads, what the author wrote for each of them, and the call as its author wrote it. An equation keeps a head as it is
+# written (`_src_operands`), so such a name is the module's there. `own` are the names of the functions and generators
+# around the call.
+function _kr_heads!(found, x, said, own=())
+    x isa Expr && x.head ∉ (:quote,:inert,:$,:macrocall) || return found
+    if x.head === :->
+        return _kr_heads!(found,last(x.args),said,(own...,_kr_own_names(first(x.args))...))
+    elseif x.head === :generator
+        _walk_generator((part,bound) -> (_kr_heads!(found,part,said,(own...,bound...)); part),x)
+        return found
+    end
+    if (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) isa Expr
+        names = _kr_head_names!(Symbol[],first(x.args),own)
+        isempty(names) ||
+            push!(found,(Tuple(names),Tuple(Any[_one_line(_said_written(n,said)) for n in names]),_said_written(x,said)))
+    end
+    foreach(a -> _kr_heads!(found,a,said,own),x.args)
+    found
+end
+# The names that the head `x` of a call reads as values. The name of a function that it calls is none.
+function _kr_head_names!(names, x, own)
+    if x isa Symbol
+        x in own || x in _KERNEL_CONSTANTS || x in names || push!(names,x)
+    elseif x isa Expr && x.head ∉ (:quote,:inert,:$,:macrocall)
+        if x.head === :->
+            _kr_head_names!(names,last(x.args),(own...,_kr_own_names(first(x.args))...))
+        elseif x.head === :generator
+            _walk_generator((part,bound) -> (_kr_head_names!(names,part,(own...,bound...)); part),x)
+        else
+            called = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+            parts = x.head === :kw || called && first(x.args) isa Symbol ? x.args[2:end] : x.args
+            foreach(a -> _kr_head_names!(names,a,own),parts)
+        end
+    end
+    names
+end
+# Refuses such a call where one of these names is a name of the method: the equation would take what the module has under
+# that name, and pass over the value that the text means.
+Base.@nospecializeinfer function _kernel_heads(s, @nospecialize(heads::Tuple))
+    for i in 1:nfields(heads)
+        names, wrote, call = getfield(heads,i)
+        for (name,shown) in zip(_julia_names(names),wrote)
+            _is_named_here(s,name) || continue
+            f, said = first(call.args), _statement_said(call)
+            throw(ArgumentError(_is_dotted_name(f) ?
+                "`$said` calls a function that `$shown` holds, and `$shown` is a value of the method here. The build calls " *
+                "no function out of a value. Give the function itself, as in `bindings=(; $(last(f.args).value)=...)`, and " *
+                "call it by that name, or call a function of the module" :
+                "the function that `$said` calls is computed from `$shown`, a value of the method here. The build computes " *
+                "no function from a value. Write the function's text in the place of the call, or call a function of the " *
+                "module that takes `$shown` as an argument"))
+        end
+    end
+end
+# Whether `name` stands for something of the method in the text that is being built: an argument or a name of the update,
+# a record or a state, a value of the state (`_state_has`), or what `bindings` or `constants` give. It is asked for a name
+# that can be the module's, so the reader of an extension's text, which `_kernel_ref` tells of each name, is not told of
+# this one.
+_is_named_here(s, name::Symbol) = haskey(s.arguments,name) || _own_name(s,name) || haskey(s.records,name) ||
+    haskey(s.members,name) || isdefined(s.groups,name) || isdefined(s.bindings,name) || isdefined(s.constants,name) ||
+    _state_has(s,name)
+
 # `said` is the author's statement that `lhs = rhs` is a part of, for the words of a refusal. `joint` is that of
 # `_kr_assign`.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs); joint::Int=0)
+    code = _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint)
+    heads = _kr_heads!(Any[],rhs,said)
+    isempty(heads) ? code : Expr(:block,_kr_call(:_kernel_heads,env,QuoteNode(Tuple(heads))),code)
+end
+function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     if derived && _is_record(rhs)
         # A condition has a name of the build's making, which is none of the text (`_kr_test`).
         lhs isa Symbol && startswith(String(lhs),'#') && throw(ArgumentError(
