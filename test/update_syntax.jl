@@ -2638,6 +2638,13 @@ end
         inner = t.inner
         out = inner.both.inner.high
     end
+    # The two values beside the state are the quantity that its name reads.
+    beside_a_state!() = begin
+        t = (; part=inner, was=low, now=low)
+        t.now = 5.0
+        t.part.low = 7.0
+        out = t.was + 10 * t.now + 100 * t.part.ends.low
+    end
     # This is refused, as it is of the state itself.
     name_in_a_tuple!() = begin
         t = (; inner)
@@ -22524,7 +22531,7 @@ end
     @testset "a name for reading inside another one: $update" for (update, expected) in (
             (:outer_field!, (1.0, 3.0, 15.0)), (:inner_field!, (1.0, 3.0, 51.0)), (:entry_field!, (1.0, 3.0, 15.0)),
             (:of_a_copy!, (1.0, 3.0, 15.0)), (:copied_state!, (1.0, 3.0, 55.0)), (:in_a_tuple!, (1.0, 3.0, 15.0)),
-            (:back_from_a_tuple!, (1.0, 5.0, 5.0)))
+            (:back_from_a_tuple!, (1.0, 5.0, 5.0)), (:beside_a_state!, (1.0, 3.0, 751.0)))
         s = by_both(update)
         @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
     end

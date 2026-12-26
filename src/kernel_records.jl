@@ -225,7 +225,8 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     # `unset` are the fields without a quantity of which nothing is known: no text has given them a value so far.
     # In the copy of a state (`state`), a name for reading (`_kernel_names!`) is one too: it names the quantities of the
     # copy, so the two cannot differ, and the copy can be taken back. A copy of such a name alone is of values.
-    placed, unset, read = Set{Symbol}(), Dict{Symbol,Symbol}(), _read_in_copy(ctx, record)
+    placed, unset = Set{Symbol}(), Dict{Symbol,Symbol}()
+    read = values ? Set{Symbol}() : _read_in_copy(ctx, record)
     function place(x, path, state=false)
         if x isa Symbol
             state && haskey(copies, x) && x in read && return copies[x]
