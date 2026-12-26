@@ -15274,10 +15274,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     lends(kernel; more...) = compile_state_transition(getfield(S, kernel), :go!,
         (; w=old, v=[3.0, 4.0], m=fields, r=(; n=1.0, k=2.0), part=nothing, x=0.0, order=[2, 1]); outputs=(:x,), more...)
     lent_julia(name) = getfield(S, Symbol(:julia_lent_, name))(copy(old), [3.0, 4.0], new_fields(), S.BesideNumbers(1.0, 2.0), nothing, 0.0, [2, 1])
-    can_be_without_copy(call, name, step) = "`$call` is computed before the later step `$step(...)` of the same statement, " *
+    can_be_it(call, name, step) = "`$call` is computed before the later step `$step(...)` of the same statement, " *
         "which can write into `$name`, and what `$call` gives can be the value of `$name` itself, where Julia's call sees the " *
         "write; write the step in a statement before this one"
-    can_be(call, name, step) = can_be_without_copy(call, name, step) * ", or `copy($call)` for the value from before the step"
+    can_be(call, name, step) = can_be_it(call, name, step) * ", or `copy($call)` for the value from before the step"
+    can_be_without_copy(call, name, step) = can_be_it(call, name, step) * ", and the call then reads what the step wrote"
     message(kernel; more...) = try lends(kernel; more...); "a method was built" catch err; err isa ArgumentError ? err.msg : rethrow() end
     @testset "lent_$name" for (name, (_, x)) in pairs(S.LENT_BUILT)
         @test lent_julia(name) == x
@@ -15298,9 +15299,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 ((; total=3.0), [(; total=1.0)]))
             @test said(x, value) == "can be it, or copy it"
         end
-        # The state itself can hold any value, and of an unknown shape nothing is said.
+        # The state itself can hold any value. A result without a shape cannot be copied, and the words advise no copy.
         @test said((; total=3.0)) == "can be it, or copy it"
-        @test said((; total=3.0), ReactiveKernelMethods._unknown_layout) == said(ReactiveKernelMethods._unknown_layout, of) == "can be it"
+        @test said((; total=3.0), ReactiveKernelMethods._unknown_layout) == said(ReactiveKernelMethods._unknown_layout, of) ==
+            "can be it, and the call then reads what the step wrote"
     end
     @testset "lent_without_shape_$name" for (name, (_, call, held, step)) in pairs(S.LENT_WITHOUT_SHAPE)
         @test message(Symbol(:lent_without_shape_, name)) == can_be_without_copy(call, held, step)

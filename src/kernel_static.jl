@@ -1778,11 +1778,14 @@ struct _BesideRule <: Function
     words::String
     or_copied::String      # what else can be written where the build knows a shape for the result of a call
 end
+# The build copies no result without a shape. The way out that is left gives a function that makes a new value of what it reads
+# another argument than the line did, so the words say it.
+const _READS_THE_STEP = ", and the call then reads what the step wrote"
 function (r::_BesideRule)(examples)
     any(_only_numbers, examples) && return ()
     known = all(_layout_known, examples)
     known && length(examples) == 2 && _is_apart(examples...) && return ()
-    throw(ArgumentError(known ? r.words * r.or_copied : r.words))
+    throw(ArgumentError(r.words * (known || isempty(r.or_copied) ? r.or_copied : _READS_THE_STEP)))
 end
 # Whether the result `x` of a call shares nothing with `of`, which the call was given or can read: it holds no array, and by
 # its type it is not `of` and neither of the two is a part of the other.

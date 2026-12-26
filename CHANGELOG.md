@@ -5602,10 +5602,10 @@ tests, its examples and its pages had before it.
     that was built before. The build knows no shape for its result, so 0.1.96
     stopped at `x = total(twice_as_much(w), poke!())` for that. Read in its
     source, and not run. The refusal says now to write the step on the line
-    before, and `x = total(twice_as_much(w), c)` is built, since the result
-    needs no name there. `twice_as_much` reads the array after the step then.
-    For the value of before the step write `2 .* w` in place of the call, or
-    make the function a kernel or a method of the state.
+    before, and that the call then reads what the step wrote:
+    `x = total(twice_as_much(w), c)` is built, since the result needs no name
+    there. For the value of before the step write `2 .* w` in place of the
+    call, or make the function a kernel or a method of the state.
   - **With a function of `bindings` and a hint for it, a text is refused that
     was built before.** `hints=(; mine=zeros(2))` gives the build the shape of
     what `mine` returns, so 0.1.96 built `x = total(mine(w), poke!())` with
