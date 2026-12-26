@@ -48,23 +48,35 @@ end
         @test read!(warm, :gradient) == -read!(warm, :position)
         @test read!(warm, :logdensity) == first(_nuts_gaussian(read!(warm, :position), ()))
         @test q == zeros(T, 2) && p == T[1, 0.5]
-        # A zero-trip transition keeps the supplied cache, even if it differs
-        # from an oracle recomputation. Reset the previously populated tape.
-        assign!(warm, :max_depth, 0)
+        # A depth limit out of range is refused before the first step, and the state keeps its values.
+        last_position = read!(warm, :position)
+        for limit in (0, -1, 63)
+            assign!(warm, :max_depth, limit)
+            calls[] = 0
+            @test_throws ArgumentError run!(warm, m)
+            @test_throws "max_depth must be in 1:62" run!(warm, m)
+            @test calls[] == 0 && read!(warm, :position) == last_position
+        end
+        # A transition keeps the supplied cache, even if it differs from an
+        # oracle recomputation. Reset the previously populated tape.
+        assign!(warm, :max_depth, 1)
         assign!(warm, (:position, :logdensity, :gradient), (q, T(7), T[4, 3]))
-        calls[] = 0
-        run!(warm, m)
-        @test calls[] == read!(warm, :depth) == read!(warm, :n_states) == 0
-        @test read!(warm, :logdensity) == 7
-        @test read!(warm, :leaf_weights) == T[1, 0, 0, 0, 0, 0, 0, 0]
-        @test sum(weights) ≈ one(T)  # a retained tape from the preceding transition
         # The target's joint result has not been computed for the assigned point.
         @test !Base.isvalid(warm, only(dependencies(m.graph, :logdensity)))
-        @test isnan(read!(warm, :acceptance_rate))
-        assign!(warm, :control, ())
+        calls[] = 0
         run!(warm, m)
-        @test calls[] == 1
-        @test read!(warm, :logdensity) == first(_nuts_gaussian(q, ()))
+        @test calls[] == read!(warm, :n_states) == 1
+        # The start has the log density 7 that it was given, so the one step loses about 7.
+        @test read!(warm, :energy_errors)[2] < -6
+        @test all(iszero, read!(warm, :leaf_weights)[3:end])
+        @test sum(weights) ≈ one(T)  # a retained tape from the preceding transition
+        # A new control drops the cache: the start is evaluated again.
+        assign!(warm, (:position, :logdensity, :gradient), (q, T(7), T[4, 3]))
+        assign!(warm, :control, ())
+        calls[] = 0
+        run!(warm, m)
+        @test calls[] == 2
+        @test abs(read!(warm, :energy_errors)[2]) < 1
     end
 
     for rule in (:blackjax, :dynamichmc)

@@ -1,7 +1,7 @@
 module ResolverTests
 
 using Test, Random, ReactiveKernelMethods
-using ReactiveKernels: @kernel
+using ReactiveKernels: @kernel, prepare
 const R = ReactiveKernelMethods
 
 binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f), jax=JAXBinding("fixture", String(name)))
@@ -1309,6 +1309,40 @@ end
     # Listed in `locals` it resolves as it did, and the run refuses it.
     listed = resolve_method(writes_first; valid=(:x,), outputs=(:out,), locals=(:scratch,))
     @test_throws "scratch is no input of this program" run_resolved(listed, [1, 2])
+end
+
+@testset "a number out of the range that its method has is refused at entry" begin
+    twice = PureKernel(double_value; have=(:x,), want=:result)
+    range = R._EntryRange(R._EntryPath(:n, (), ()), 1:3)
+    ranged = MethodGraph([Quantity(:n), Quantity(:x)]; conditions=R._EntryCondition[range])
+    method = MethodSpec(ranged, Repeat(:n, Transition(:x, twice, (:x,))))
+    program = resolve_method(method; valid=(:n, :x), outputs=(:x,))
+    @test occursin("\n  holds at entry: n in 1:3\n", program_text(program))
+    prepared = prepare_julia(program, (; n=2, x=1.0))
+    kernel = prepare(resolved_kernel(program, (; n=2, x=1.0)); want=:result)
+    function on_a_state(n, x)
+        state = MethodState(ranged; n, x)
+        run!(state, method)
+        (read!(state, :x),)
+    end
+    ways = (on_a_state, (n, x) -> run_resolved(program, n, x),
+        (n, x) -> transition!(prepared, (nothing,), nothing; inputs=(n, x)), (n, x) -> kernel(n, x))
+    for run in ways
+        @test only(run(1, 1.5)) == 3.0 && only(run(3, 1.5)) == 12.0
+        for n in (0, 4, -1)
+            @test_throws ArgumentError run(n, 1.5)
+            @test_throws "n must be in 1:3" run(n, 1.5)
+        end
+    end
+    # A value that is no integer is out of the range too.
+    @test_throws "n must be in 1:3" run_resolved(program, 2.0, 1.5)
+    # The method reads `x` alone here, and the program still takes `n`, to ask it.
+    reads_x = MethodSpec(ranged, Transition(:x, twice, (:x,)))
+    @test_throws "missing source quantity n: the method asks at entry whether n is in its range" resolve_method(reads_x;
+        valid=(:x,), outputs=(:x,))
+    asked = resolve_method(reads_x; valid=(:n, :x), outputs=(:x,))
+    @test run_resolved(asked, 3, 1.5) == (3.0,)
+    @test_throws "n must be in 1:3" run_resolved(asked, 4, 1.5)
 end
 
 @testset "a copy of fields asks for a field without an equation" begin

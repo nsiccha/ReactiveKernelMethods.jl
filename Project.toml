@@ -13,6 +13,7 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
@@ -21,12 +22,15 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "3c80b3acfb091d9d39b3c48f96da074035c55c72"}
+# ReactiveKernels' C++ back end, a package of the same repository since its
+# 0.2.346. It is pinned at the commit of ReactiveKernels.
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "3c80b3acfb091d9d39b3c48f96da074035c55c72", subdir = "packages/ReactiveKernelsCpp"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
 SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "dogfood"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687ea8c7634c3d89431e7c5b2aba017191"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "1c5de062c7fbbe54ac507232f84341b674a79bc9"}
 
 [compat]
 BayesianRegressionModels = "0.3.151"
@@ -54,10 +58,15 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.267"
+ReactiveKernels = "0.2.349"
+# 0.1.2 is the first that holds the C++ back end, which ReactiveKernels 0.2.346
+# moved out of itself.
+ReactiveKernelsCpp = "0.1.2"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
-# 0.1.410), and `coordinate_names` is exported.
-ReactiveKernelsPPL = "0.2"
+# 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
+# loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a
+# package of its own (ReactiveKernels' changelog, 0.2.346).
+ReactiveKernelsPPL = "0.2.150"
 # 0.5.27 holds two repairs that the Julia driver needs. Before its pull
 # request 157, bodies that differ only in leaves which print alike had one id
 # and ran one body. Before 158, a local named `id`, `argnames` or `cache_tag`

@@ -5,6 +5,7 @@ module TestStatesTogether
 # value in closed form and runs on the interpreter and as compiled Julia.
 using Test, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
 
 # A running mean, written once.
 @kernel tally(amount, seen) = begin
@@ -49,6 +50,59 @@ end
         for i in 1:n
             entry = kept[n + 1 - i]
             weighed += entry / i
+        end
+    end
+end
+# `position`, `count` and `rows` are quantities of the first state, and each has the name of something that the module of
+# the second has: `position` and `count` are functions of Base, and `rows` is a number here. The second state's texts
+# read them and do not say that they are quantities.
+const rows = 100.0
+@traceable total_with(v, c) = sum(v) + c
+@kernel moved(position, count, rows) = begin
+    move!() = begin
+        position = position .+ 1
+        rows += 1
+        return 1.0
+    end
+    move_by!(r) = begin
+        r.a = 2 * r.a
+        position = position .+ r.a
+        return 1.0
+    end
+    tick!() = begin
+        count += 1
+        return 1.0
+    end
+end
+@kernel totalled(x) = begin
+    by_name!() = begin
+        x = total_with(position, move!())
+    end
+    other_step!() = begin
+        x = total_with(position, tick!())
+    end
+    in_expression!() = begin
+        x = sum(position) + move!()
+    end
+    by_function!() = begin
+        x = sum(y -> y * rows, 1:3) + move!()
+    end
+    named_before!() = begin
+        before = position
+        x = total_with(before, move!())
+    end
+    in_head!() = begin
+        x = (y -> y * rows)(2.0) + move!()
+    end
+    # The step hands on a named tuple that it has just made, and the update writes a field of it.
+    by_made!() = begin
+        x = total_with(position, move_by!((; a=1.0)))
+    end
+    in_arm!() = begin
+        if whole
+            x = total_with(position, move!())
+        else
+            x = 7.0
         end
     end
 end
@@ -349,6 +403,29 @@ end
     alone = compile_state_transition(tally, :add!, inputs; outputs=(:mean, :seen))
     as_tuple = compile_state_transition((tally,), :add!, inputs; outputs=(:mean, :seen))
     @test both(alone) == both(as_tuple) == ((4.0, 2), (4.0, 2))
+end
+
+@testset "another state's quantity with a function's name, before a step" begin
+    inputs = (; position=[1.0, 2.0], count=1.0, rows=2.0, x=0.0)
+    built(update; more...) = compile_state_transition((moved, totalled), update, inputs; outputs=(:x, :position), more...)
+    # Julia reads each before the step: 3 + 1, where the step leaves `position` alone, in an expression, and by a name of
+    # its own, and 2 (1 + 2 + 3) + 1 in a function.
+    for (update, expected) in (:other_step! => (4.0, [1.0, 2.0]), :in_expression! => (4.0, [2.0, 3.0]),
+            :by_function! => (13.0, [2.0, 3.0]), :named_before! => (4.0, [2.0, 3.0]))
+        for result in both(built(update))
+            @test result == expected
+        end
+    end
+    # Read after the step, each of the first two would be 6 for 4. The head of a call would read the module's `rows`.
+    for (update, name, instead) in ((:by_name!, "position", "`before = position`"), (:by_made!, "position", "`before = position`"),
+            (:in_head!, "rows", "takes `rows` as an argument"))
+        text = something(refused(() -> built(update)), "")
+        @test occursin("`$name` is read before a later step of the same statement", text)
+        @test occursin(instead, text)
+    end
+    # The arm that is not built asks nothing.
+    @test both(built(:in_arm!; constants=(; whole=false))) == ((7.0, [1.0, 2.0]), (7.0, [1.0, 2.0]))
+    @test_throws "`position` is read before a later step" built(:in_arm!; constants=(; whole=true))
 end
 
 @testset "what a tuple of states refuses" begin

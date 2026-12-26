@@ -49,27 +49,48 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes one warm call allocates today, by case. Measured on Julia 1.10.12 with
-# ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
-# nothing in all eight cases and has no entry, and neither has a Metropolis or
-# HMC step whose draws are given. A step with fresh draws makes the arrays it
-# draws. The rounds that adapt the centring allocate for every evaluation, in
-# the leaf score and in the cells' own maps. A leaf score prepared alone makes
-# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
-# window's number is the sum over its rounds. A window
-# with a fixed centring allocates nothing and has no entry. No round of that
-# window holds a draw. The rounds that do are a case of their own, "rounds with
-# draws", whose number is the sum over those rounds alone. With a fixed
-# centring it is 592 bytes a round, all of them made in the kernel of the
-# chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
-# objects, all made by the six `permutedims` of a held vector in that text (a
-# header and its shape for five of them, a bit matrix for the one of a
-# `BitVector`). ReactiveKernels is asked to keep them from one call to the
-# next, as it keeps a header for `reshape` and `vec`, so these bytes are not to
-# be removed by writing the kernel another way. The round of a restart counts
-# too. With adaptive centring the leaf score adds its bytes, and the rounds
+# Bytes one warm call allocates, by case. The numbers are those of Julia
+# 1.10.12 with ReactiveKernels 0.2.267 (23 December 2026). No case was
+# measured with a later ReactiveKernels; the run that moves the floor measures
+# them again. What that measurement found: the NUTS segment allocated nothing
+# in any of its cases and has no entry, and neither has a Metropolis or HMC
+# step whose draws are given. A step with fresh draws makes the arrays it
+# draws. The rounds that adapt the centring allocated for every evaluation, in
+# the leaf score and in the cells' own maps. A leaf score prepared alone made
+# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. The
+# case "warmuphmc leaf score alone" prepares it so and holds that number. A
+# window's number is the sum over its rounds. A window with a fixed centring
+# allocated nothing and has no entry. No round of that window holds a draw.
+# The rounds that do are a case of their own, "rounds with draws", whose
+# number is the sum over those rounds alone. The round of a restart counts
+# too. With adaptive centring the leaf score added its bytes, and the rounds
 # are those of the chain's first epoch alone: the measurement ends where a
 # restart selects another control.
+#
+# The rounds with draws and a fixed centring have no entry. That is written
+# for ReactiveKernels 0.2.328 or later, and it rests on no measurement of this
+# package. With 0.2.267 such a round made 592 bytes, whatever it held (1184
+# for 2 rounds at d=2, 2368 for 4 rounds at d=5), all of them in the kernel of
+# the chain's blocks (`_stream_block_update`): 12 small objects, made by the
+# six `permutedims` of a held vector in that text. That kernel, prepared alone
+# with ReactiveKernels 0.2.328 on Julia 1.10, was measured at 0 bytes a call.
+# So was the kernel of the candidates' frames (`_candidate_frames`), whose one
+# `permutedims` made 96 bytes a call before. Neither measurement ran a round
+# of this package. So the two cases are expected at zero and not known to be
+# there: a case that still allocates fails its zero assertion, which prints
+# the bytes, and gets its entry back with that number.
+#
+# The four entries with adaptive centring and the one of the leaf score alone
+# are still the numbers of 0.2.267 and are expected to shrink. The leaf score
+# alone is expected to lose the 96 bytes of its `permutedims` and to keep the
+# vector of unit weights. The two of a window are expected not to reach zero:
+# a window made 43872 and 50848 bytes in 56 evaluations at most, 783 and 908
+# an evaluation or more, and a leaf score made at most 336 of them. For the
+# two of rounds with draws no such count holds: with the 592 bytes a round
+# taken off, 288 and 244 bytes an evaluation or more are left, and one leaf
+# score made more than that. An entry whose case reaches zero fails the file
+# as an unexpected pass and leaves the table. The second assertion holds for
+# any number that is not above the entry.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -85,10 +106,9 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, step with fresh draws" => 17824,
     "warmuphmc window, adaptive centring, d=2, 7 rounds" => 43872,
     "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
-    "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
-    "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
     "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
     "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
+    "warmuphmc leaf score alone, 2 cells, 11 candidates" => 336,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -138,18 +158,22 @@ const KNOWN_UNPREPARED = Set{String}()
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
-        jax = [Symbol("#metropolis!_7_accepted")]),
+        jax = [Symbol("#metropolis!_7_accepted"), Symbol("#metropolis!_7_log_acceptance"),
+            Symbol("#metropolis!_7_start")]),
     "hmc, diagonal metric" => (;
-        julia = Symbol[],
-        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+        julia = [Symbol("#hmc!_13_finite_gradient")],
+        jax = [Symbol("#hmc!_13_accepted"), Symbol("#hmc!_13_energy0"), Symbol("#hmc!_13_log_acceptance"),
+            :gradient, :logdensity]),
     "hmc, dense metric" => (;
-        julia = Symbol[],
-        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+        julia = [Symbol("#hmc!_13_finite_gradient")],
+        jax = [Symbol("#hmc!_13_accepted"), Symbol("#hmc!_13_energy0"), Symbol("#hmc!_13_log_acceptance"),
+            :gradient, :logdensity]),
     "riemannian hmc" => (;
-        julia = [Symbol("#generalized_leapfrog!_50_residual"), Symbol("#generalized_leapfrog!_50_result"),
-            Symbol("#generalized_leapfrog!_92_residual"), Symbol("#generalized_leapfrog!_92_result"), Symbol("#joint16"),
-            Symbol("#riemannian_hmc!_24_reverse_error"), :dH_dq],
-        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), :dH_dq, :factor, :gradient, :log_volume,
+        julia = [Symbol("#generalized_leapfrog!_51_residual"), Symbol("#generalized_leapfrog!_51_result"),
+            Symbol("#generalized_leapfrog!_93_residual"), Symbol("#generalized_leapfrog!_93_result"), Symbol("#joint16"),
+            Symbol("#riemannian_hmc!_24_finite_gradient"), Symbol("#riemannian_hmc!_24_reverse_error"), :dH_dq],
+        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), Symbol("#riemannian_hmc!_24_holds"),
+            Symbol("#riemannian_hmc!_24_log_acceptance"), :dH_dq, :factor, :gradient, :log_volume,
             :logdensity, :metric, :metric_jacobian, :precision]),
     "nuts segment of 4, dynamichmc, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
@@ -173,18 +197,18 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [Symbol("#fit!_330_record"), Symbol("#restart!_136_record"), Symbol("#restart!_350_record"),
+        julia = [Symbol("#fit!_331_record"), Symbol("#restart!_136_record"), Symbol("#restart!_351_record"),
             :block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition7"), Symbol("#fit!_330_record"), Symbol("#restart!_136_record"),
-            Symbol("#restart!_350_record"), :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
+        jax = [Symbol("#condition8"), Symbol("#fit!_331_record"), Symbol("#restart!_136_record"),
+            Symbol("#restart!_351_record"), :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
             :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths, :stopped, :summary, :thin,
             :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [Symbol("#fit!_352_record"), Symbol("#restart!_147_record"), Symbol("#restart!_373_record"),
+        julia = [Symbol("#fit!_353_record"), Symbol("#restart!_147_record"), Symbol("#restart!_374_record"),
             :block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
             :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition8"), Symbol("#fit!_352_record"), Symbol("#restart!_147_record"),
-            Symbol("#restart!_373_record"), :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
+        jax = [Symbol("#condition9"), Symbol("#fit!_353_record"), Symbol("#restart!_147_record"),
+            Symbol("#restart!_374_record"), :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
             :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :log_density_rise,
             :logdensity, :mass, :moved_position, :pending_control, :row_model, :row_returns, :sampling_depths,
             :stopped, :summary, :thin, :variance_cond]),
@@ -448,8 +472,9 @@ end
 # placeholders. `search_stepsize!` begins with `point.position =
 # point.position`, which marks them stale, so the round evaluates the model
 # at the start before the search reads them. That is the chain's first
-# evaluation of the model, and it happens once: the search runs only while
-# `phase == 2`, which is the phase of a new chain's state alone. The
+# evaluation of the model. The search runs only while `phase == 2`: in a
+# new chain's first round, and with a `stepsize_adaptation_limit` of 0 or 1
+# in the round after each restart too, where it evaluates its point. The
 # scheduled program has no instruction for that write and takes the round's
 # inputs for current, so the check sees a current value computed again. The
 # model is called once there, and the two instructions take its two results.
@@ -587,6 +612,34 @@ function warmup_claims(name, case, d)
     claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
+# --- The leaf score alone ---------------------------------------------------------------
+
+# The leaf score of a warm-up that adapts its centring (`_score_leaf`), with
+# the ports the warm-up binds it by, prepared alone as the driver prepares a
+# kernel that it calls (`_julia_call!` in src/julia.jl): two cells and
+# WarmupHMC's 11 candidates. The bytes are those of the third call.
+function alone_bytes(prepared::K, arguments::Vararg{Any,N}) where {K,N}
+    prepared(arguments...)
+    prepared(arguments...)
+    @allocated prepared(arguments...)
+end
+function leaf_score_bytes()
+    kernel = RKM._leaf_score_kernel(Float64, RKM._score_leaf)
+    candidates = collect(0.0:0.1:1.0)
+    # acc, position, gradient, control, location, log_scale, indices, candidates, new_group
+    arguments = (zeros(2 * length(candidates), 8), [0.3, -0.2], [0.1, 0.4], [0.3, 0.8], [0.0, 0.1], [0.2, -0.3],
+        [1, 2], candidates, 1.0)
+    prepared = RKM.ReactiveKernels.prepare_nonallocating(
+        RKM._julia_source_plan(getfield(kernel, :prepared)), arguments...)
+    # In the newest world: the preparation may have defined the code that it returns.
+    Base.invokelatest(alone_bytes, prepared, arguments...)
+end
+function leaf_score_claims()
+    label = "warmuphmc leaf score alone, 2 cells, 11 candidates"
+    bytes = attempt(leaf_score_bytes)
+    bytes isa Exception ? unprepared(label, bytes) : claim(label, bytes)
+end
+
 # --- Every shipped native sampler -------------------------------------------------------
 
 function shipped()
@@ -629,6 +682,10 @@ end
     @testset "fixed dense chain" begin
         seconds = @elapsed round_claims("fixed dense chain", dense_round(first(DIMENSIONS)))
         println("claims_samplers: fixed dense chain, the round through the checker, ", round(seconds; digits=1), " s")
+    end
+    @testset "leaf score alone" begin
+        seconds = @elapsed leaf_score_claims()
+        println("claims_samplers: leaf score alone, ", round(seconds; digits=1), " s")
     end
     # Printed also when a case above failed.
     report()

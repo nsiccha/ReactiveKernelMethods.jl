@@ -4,7 +4,7 @@ module ClaimsGuards
 # exceptions recorded on the day they were written and fail when that list
 # grows. An entry that no longer applies is printed, not failed, so a branch
 # that removes exceptions passes; delete the entry when you see the line. The
-# third has no exceptions. A further guard, on what the emitters pass on
+# third has one exception and wants exactly it. A further guard, on what the emitters pass on
 # whole, is in `claims_samplers.jl`, which prepares the samplers anyway.
 #
 # 1. `python/` holds host code. A module there that computes with JAX is
@@ -14,7 +14,8 @@ module ClaimsGuards
 #    that only a later ReactiveKernels has is recorded as well, and is taken
 #    under a static test of that name.
 # 3. The package does not depend on a back-end package of ReactiveKernels, and
-#    only an extension that loads with such a package names it.
+#    only an extension that loads with such a package names it. The C++ back
+#    end is the one exception, recorded where the guard stands.
 using Test, TOML
 import ReactiveKernels
 import ReactiveKernelMethods as RKM
@@ -66,10 +67,11 @@ const PYTHON_NUMERICS = Dict(
             "jax.scipy.linalg.cholesky", "jax.scipy.linalg.solve_triangular", "jnp.any", "jnp.broadcast_to",
             "jnp.dot", "jnp.eye", "jnp.sqrt", "jnp.where"]),
     "rkm_replica.py" => (computes="runs replica exchange: one HMC step per temperature on a fresh target " *
-            "evaluation, and even-odd pair swaps with label and visit bookkeeping",
+            "evaluation, which a chain at a point that HMC cannot start from sits out, the log likelihood that an " *
+            "exchange reads, with NaN and Inf as -Inf, and even-odd pair swaps with label and visit bookkeeping",
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
-            "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
-            "jnp.zeros", "jnp.zeros_like"]),
+            "jax.value_and_grad", "jnp.all", "jnp.arange", "jnp.inf", "jnp.isfinite", "jnp.minimum", "jnp.tile",
+            "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
@@ -364,10 +366,25 @@ end
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
 #
+# The C++ back end is the one exception, since 0.1.97. ReactiveKernels 0.2.346
+# moved it into ReactiveKernelsCpp, and `cpp_source`, `cpp_header`, `cpp_entry`
+# and `cpp_wasm_bindings` of a kernel stop with an error until that package is
+# loaded. The code of this package that writes C++ is in its module, so the
+# module loads the back end, and a change to the C++ printer builds this
+# package again. The exception ends when the module no longer loads the back
+# end and a caller writes `using ReactiveKernelsCpp` (todo 050cv5x); the two
+# entries below go then. The guard wants exactly them: a second back end in
+# `[deps]`, or a second place in `src` that names one, fails. For the three
+# other back ends the rule holds as it stands.
+#
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
 # together or held in a string (`Symbol("...")`, `Base.require` with a name).
 const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
+# The exception: the back ends in `[deps]`, and for a file of `src` the names
+# it spells, one for each place.
+const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp]
+const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => [:ReactiveKernelsCpp])
 
 @testset "only an extension that loads with a back end of ReactiveKernels names it" begin
     # The scan sees a name in code, quoted or not, and ignores strings and comments.
@@ -396,9 +413,13 @@ const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJ
     end
 
     project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
-    @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == Symbol[]
-    for file in julia_sources(ROOT, ("src",))
-        @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) == (file, Symbol[])
+    @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == RK_BACKENDS_IN_DEPS
+    sources = julia_sources(ROOT, ("src",))
+    # An entry for a file that is gone would hold nothing.
+    @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]
+    for file in sources
+        @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) ==
+            (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
     end
     # In `ext/` a file may name the back ends that every extension it is loaded
     # with has among its triggers. A file no extension reaches may name none.

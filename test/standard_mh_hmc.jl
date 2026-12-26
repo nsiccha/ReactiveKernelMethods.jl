@@ -91,7 +91,7 @@ end
         # `energy` current, so the program computes these three pure fields
         # again after the loop, and its notes say so.
         scheduled = getfield(m, :program)
-        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 25 : 21)
+        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 27 : 23)
         @test length(resolved_kernel_sites(scheduled)) == 2
         @test [(note.rule, note.quantity) for note in program_notes(m)] ==
             (cached ? [] : [(:computed_again, :velocity), (:computed_again, :logdensity), (:computed_again, :energy)])
@@ -193,6 +193,120 @@ end
     end
 end
 
+# A one-dimensional target that says by its position what the log density is there: NaN at 1, Inf at 2, -Inf at 3
+# and -q^2 / 2 elsewhere. The gradient that goes with it is zero, so one step of size 1 with the momentum `b - a`
+# leads from `a` to `b`, in whole numbers and halves without rounding.
+told(x, c) = (q = first(x); T = typeof(q); q == 1 ? T(NaN) : q == 2 ? T(Inf) : q == 3 ? T(-Inf) : -q^2 / 2)
+flat(x, c) = (told(x, c), zero(x))
+# What a chain does from one position to another: the log acceptance probability. `nothing` where the start is refused.
+const ENDS = ((0, 1, -Inf), (0, 2, -Inf), (0, 3, -Inf), (0, 0.5, -0.125), (0.5, 0, 0),
+    (3, 0.5, 0), (3, 1, -Inf), (3, 2, -Inf), (3, 3, -Inf),
+    (1, 0.5, nothing), (2, 0.5, nothing), (1, 1, nothing), (2, 2, nothing))
+const NEVER_LEFT = "a chain never leaves"
+
+@testset "one rule for the acceptance of a proposal" begin
+    rule = ReactiveKernelMethods._proposal_log_acceptance
+    for T in (Float32, Float64)
+        # Finite log densities have the log acceptance probability that each sampler gave before the rule was one, to
+        # the bit. The energy error of Hamiltonian Monte Carlo is the log ratio with the other sign.
+        numbers = T[-700, -3.5, -1e-9, -0.0, 0.0, 1e-9, 2.25, 700]
+        for ratio in numbers, logdensity in T[-1e30, -1, 0, 1, 1e30]
+            @test rule(ratio, logdensity) === ifelse(isnan(ratio), oftype(ratio, -Inf), min(zero(ratio), ratio))
+            error = -ratio
+            @test rule(-error, logdensity) ===
+                ifelse(isfinite(error), min(zero(error), -error), oftype(error, -Inf))
+        end
+        @test rule(T(NaN), T(NaN)) === rule(T(Inf), T(Inf)) === rule(T(-Inf), T(-Inf)) === T(-Inf)
+        @test rule(T(Inf), T(-1)) === zero(T)       # from -Inf to a finite log density
+        @test rule(T(NaN), T(-Inf)) === T(-Inf)     # from -Inf to -Inf
+        @inferred rule(T(1), T(1))
+    end
+end
+
+@testset "a proposal at NaN or Inf is refused, and a start at -Inf is left" begin
+    for T in (Float32, Float64), cached in (false, true)
+        value(q) = cached ? (; cached_logdensity=told(T[q], ())) : (;)
+        pair(q) = cached ? (; cached=flat(T[q], ())) : (;)
+        entry(q) = cached ? (; logdensity=told(T[q], ())) : (;)
+        walk = metropolis_hastings(told; position=T[0], noise=T[0], uniform=T(0.5),
+            proposal=(old, z, scale, c) -> (copy(z), zero(scale)), value(0)...)
+        # The Riemannian step has a test of its own in standard_rmhmc.jl.
+        flight = hamiltonian_monte_carlo(flat; position=T[0], momentum=T[0], uniform=T(0.5), step_size=1, n_steps=1,
+            pair(0)...)
+        gradient = cached ? (; gradient=T[0]) : (;)
+        for (sampler, inputs) in ((walk, (a, b) -> (; position=T[a], noise=T[b], entry(a)...)),
+                (flight, (a, b) -> (; position=T[a], momentum=T[b - a], entry(a)..., gradient...)))
+            prepared = prepare_julia(sampler)
+            for run in ((; kw...) -> run!(sampler; kw...), (; kw...) -> transition!(prepared; kw...)),
+                (a, b, expected) in ENDS
+
+                if isnothing(expected)
+                    @test_throws ArgumentError run(; inputs(a, b)...)
+                    @test_throws NEVER_LEFT run(; inputs(a, b)...)
+                    @test_throws (cached ? "`logdensity` is $(told(T[a], ()))" : "the log density at `position`") run(;
+                        inputs(a, b)...)
+                    continue
+                end
+                # A uniform of 0 takes every proposal that is not refused, and 0.95 those with a probability above it.
+                for uniform in T[0, 0.95]
+                    out = run(; inputs(a, b)..., uniform)
+                    @test out.log_acceptance === T(expected)
+                    @test out.accepted == (expected > log(uniform))
+                    @test out.position == (out.accepted ? T[b] : T[a])
+                    @test out.logdensity === told(out.position, ())
+                end
+            end
+        end
+    end
+    # A step of Hamiltonian Monte Carlo that does not move, from a start at -Inf, has nowhere better to go.
+    still = hamiltonian_monte_carlo(flat; position=[3.0], momentum=[1.0], uniform=0.0, step_size=1, n_steps=0)
+    @test !run!(still).accepted
+    # A given value is asked where the sampler is built too, under the name of the argument.
+    for bad in (NaN, Inf)
+        @test_throws "`cached_logdensity` is $bad" metropolis_hastings(told; position=[0.0], cached_logdensity=bad)
+        @test_throws "the log density of `cached` is $bad" hamiltonian_monte_carlo(flat; position=[0.0], step_size=1,
+            n_steps=1, cached=(bad, [0.0]))
+    end
+    # A value too large for the sampler's precision is Inf there.
+    @test_throws "`cached_logdensity` is Inf" metropolis_hastings(told; position=[0f0], cached_logdensity=1e39)
+    @test !isnothing(metropolis_hastings(told; position=[0.0], cached_logdensity=-Inf))
+    # A proposal out of the support is refused without a look at its log density, and the start is asked all the same.
+    guarded = metropolis_hastings(told; position=[0.0], noise=[0.0], uniform=0.5, in_support=(q, c) -> false)
+    @test !run!(guarded).accepted
+    @test_throws NEVER_LEFT run!(guarded; position=[1.0])
+end
+
+@testset "a start with a gradient that is not finite is refused" begin
+    for (T, mass, cached) in ((Float32, Float32[1, 1], true), (Float32, Float32[1 0.1; 0.1 0.8], false),
+            (Float64, [1.0, 1.0], false), (Float64, [1.0 0.1; 0.1 0.8], true))
+        # The gradient has `bad[]` as its second entry where the first coordinate is 1, and is right elsewhere.
+        bad = Ref(T(NaN))
+        target(x, c) = (-dot(x, x) / 2, x[1] ≈ 1 ? T[-x[1], bad[]] : -x)
+        good, start = T[0, 0.5], T[1, 0.5]
+        step = hamiltonian_monte_carlo(target; position=good, momentum=T[0.5, 0], uniform=T(0), step_size=1, n_steps=1,
+            inverse_mass=mass, cached=cached ? target(good, ()) : nothing)
+        prepared = prepare_julia(step)
+        for value in T[NaN, Inf, -Inf]
+            bad[] = value
+            given = cached ? (; logdensity=target(start, ())[1], gradient=target(start, ())[2]) : (;)
+            words = cached ? "`gradient` is not finite: its entry 2 is $value" : "the gradient at `position`"
+            for run in ((; kw...) -> run!(step; kw...), (; kw...) -> transition!(prepared; kw...))
+                @test_throws ArgumentError run(; position=start, given...)
+                @test_throws NEVER_LEFT run(; position=start, given...)
+                @test_throws words run(; position=start, given...)
+                @test_throws words run(; position=start, given..., n_steps=0)
+                @test isfinite(run().log_acceptance)
+                # No chain gets to such a start by itself: a trajectory that ends there is refused.
+                origin = cached ? (; logdensity=T(0), gradient=T[0, 0]) : (;)
+                there = run(; position=T[0, 0], momentum=mass isa Vector ? T[1, 0] : mass \ T[1, 0], origin...)
+                @test !there.accepted && there.position == T[0, 0] && there.log_acceptance === T(-Inf)
+            end
+            @test_throws "the gradient of `cached` is not finite: its entry 2 is $value" hamiltonian_monte_carlo(target;
+                position=start, step_size=1, n_steps=1, cached=target(start, ()))
+        end
+    end
+end
+
 @testset "emitted MH and HMC programs" begin
     mktempdir() do dir
         for T in (Float32,Float64)
@@ -208,6 +322,13 @@ end
                 write(joinpath(dir, "$(name)_$(T).py"), jax_source(sampler))
             end
         end
+        # The table of `ENDS` on JAX, without a cached log density: the module finds the start's own.
+        walk = metropolis_hastings(told; position=[0.0], proposal=(old, z, scale, c) -> (copy(z), zero(scale)))
+        flight = hamiltonian_monte_carlo(flat; position=[0.0], step_size=1, n_steps=1)
+        write(joinpath(dir, "ends_mh.py"), jax_source(walk; runtime_checks=:checkify))
+        write(joinpath(dir, "ends_hmc.py"), jax_source(flight; runtime_checks=:checkify))
+        rows = [join((a, b, something(expected, "refused")), ' ') for (a, b, expected) in ENDS]
+        write(joinpath(dir, "ends.txt"), join(rows, '\n'))
         pure = hamiltonian_monte_carlo(gaussian_target; position=[.2],momentum=[.4],
             step_size=.2,n_steps=2,uniform=.5)
         @test run!(pure) == transition!(prepare_julia(pure))

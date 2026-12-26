@@ -488,9 +488,14 @@ Base.@nospecializeinfer function _kernel_decide(s, @nospecialize(flag), derived,
     end
     cond = test()
     facts.depth += 1
-    choice = inverted ? Choose(cond, no(), yes()) : Choose(cond, yes(), no())
+    one = inverted ? no() : yes()
+    given = _own_left!(s)
+    other = inverted ? yes() : no()
+    intersect!(given, _own_left!(s))
     facts.depth -= 1
-    choice
+    # A name that both arms give a value of the method's own has one after them.
+    foreach(slot -> _own_given!(s, slot), given)
+    Choose(cond, one, other)
 end
 
 # `x = c ? a : b`: with a `c` that the build knows, `x = a` or `x = b`; with
@@ -510,7 +515,7 @@ end
 
 # The body of a loop of the run.
 _kernel_enter(s) = (s.source.build.depth += 1; nothing)
-Base.@nospecializeinfer _kernel_looped(s, ::Nothing, @nospecialize(body)) = (s.source.build.depth -= 1; body)
+Base.@nospecializeinfer _kernel_looped(s, ::Nothing, @nospecialize(body)) = (_own_left!(s); s.source.build.depth -= 1; body)
 
 # ---- Names that hold a value of the build ------------------------------------
 
@@ -568,6 +573,31 @@ Base.@nospecializeinfer function _kernel_early!(s, @nospecialize(names::Tuple))
     union!(s.source.build.frame.early, _julia_names(names))
     nothing
 end
+# Julia reads `names` and `heads` before a later step of the same statement, and the module of the text defines each of
+# them. The text does not say that one is a quantity, so the syntax pass left it where it stands (`_hold!`). There the
+# equation reads one of `names` after the step, and one of `heads`, the names in the head of a call, from the module.
+# `writes` are the quantities that the step can write. A name that is a quantity here, as one of another state of the
+# build is, and that changes with them is refused.
+Base.@nospecializeinfer function _kernel_unheld(s, writes::Set{Symbol}, @nospecialize(names::Tuple), @nospecialize(heads::Tuple))
+    whole = _wholes(s.source)
+    function changes(name)
+        slots = Set{Symbol}()
+        _kernel_write!(slots, _kernel_ref(s, name))
+        any(slot -> _kernel_affected(s.source, slot, writes, whole), slots)
+    end
+    said(name) = "`$name` is read before a later step of the same statement, and that step can change it. `$name` is a " *
+        "quantity of this method, and the module of the text defines the name too. The text does not say which of the two it "
+    for name in _julia_names(names)
+        changes(name) && throw(ArgumentError(said(name) * "reads, so the build would compute with the value after the step. " *
+            "Give the value a name in a statement before it, as in `before = $name`"))
+    end
+    for name in _julia_names(heads)
+        changes(name) && throw(ArgumentError(said(name) * "reads in the head of a call, and the build would take the module's. " *
+            "Call a function of the module that takes `$name` as an argument, in a statement before it"))
+    end
+    nothing
+end
+
 # The build is told the names in which the syntax pass holds what an argument of a call made itself, as the result of
 # `g(x)` in `f!(g(x))`, the literal in `f!((; a=1.0))` and the copy in `f!(copy(x))`. Nobody else holds such a value, so
 # an update that is told it loses nothing of a caller's where it gives the name of its argument another value
@@ -660,6 +690,7 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         return base
     end
     base isa Symbol || return base
+    _check_owned_write(s.source, base)
     if base === :self
         _kernel_unfixed(s, field, _kernel_own(s, field))
     else
@@ -804,6 +835,7 @@ function _kernel_target(s, name::Symbol)
     facts = s.source.build
     frame = facts.frame
     push!(frame.set, name)
+    held isa Symbol && _own_assigned!(s, name, held)
     held isa _Built || return _kernel_slots(_kernel_unfixed(s, name, held))
     isnothing(held.value) || throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *

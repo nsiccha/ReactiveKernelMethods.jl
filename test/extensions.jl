@@ -73,7 +73,8 @@ end
 # and what an observer's arrays hold. `inputs` are the inputs that an extension
 # added: `pack_inputs` takes them behind its own arguments, and so does the
 # step of the package's helper `rkm_nuts.bind_nuts`, which is run beside it.
-function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.position)
+# With `held` it is run with a depth limit that a traced function holds too.
+function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.position, held=false)
     more = join(", $name=$value" for (name, value) in pairs(inputs))
     mktempdir() do directory
         write(joinpath(directory, "extended.py"), source)
@@ -130,6 +131,30 @@ function emitted_jax(python, source, names; inputs=(;), position=EXT_ARGS.positi
                     except ValueError as error:
                         refused += "max_depth must be in 1:62" in str(error)
                 print("depth_refused", refused)
+                if $(held ? "True" : "False"):
+                    # The limit as an array that a traced function holds: its value is known, and a comparison of it is
+                    # traced. `pack_inputs` and the transition take it so, and refuse 0. The numbers are arguments, as in
+                    # the call above: held, JAX would compute with constants, and a last digit could differ.
+                    at = compiled.INPUTS.index("max_depth")
+
+                    def holding(workspace, limit):
+                        def run(key, q, logdensity, gradient, step_size, inverse_mass):
+                            given = extended.pack_inputs(key, q, logdensity, gradient, step_size, inverse_mass, (),
+                                workspace, 1000.0$more)
+                            return compiled.transition(*given[:at], limit, *given[at + 1:])
+                        return dict(zip(compiled.OUTPUTS, jax.jit(run)(jax.random.key(731), q, joint(q, ())[0], -q,
+                            $(EXT_ARGS.step_size), jnp.ones_like(q))))
+
+                    deep, none = jnp.asarray($(EXT_ARGS.max_depth)), jnp.asarray(0)
+                    same = holding(deep, deep)
+                    print("held_same", int(all(bool(jnp.array_equal(same[k], out[k], equal_nan=True)) for k in out)))
+                    refused = 0
+                    for limits in ((none, deep), (deep, none)):
+                        try:
+                            holding(*limits)
+                        except ValueError as error:
+                            refused += "max_depth must be in 1:62" in str(error)
+                    print("held_refused", refused)
             """)
         printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
         Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
@@ -869,14 +894,15 @@ end
     @test occursin("        rk_added[1],  # counter\n", jax)
     # The module takes them through one function, which a module without such an input does not have.
     @test occursin("\ndef _rk_added(name, value, kind, ndim, position):\n", jax)
-    @test occursin("max_depth, divergence_threshold):\n    if position.ndim", jax_nuts_source(seen; outputs))
+    # Nothing of an added input stands before the first check of a module without one.
+    @test occursin("max_depth, divergence_threshold):\n    # The integer itself:", jax_nuts_source(seen; outputs))
     @test !occursin("_rk_added", jax_nuts_source(seen; outputs))
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
     else
         values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total, :kept, :shares);
-            inputs=(; limit=1e-3, counter=7, result=3, value=[1.5, 0.25]))
+            inputs=(; limit=1e-3, counter=7, result=3, value=[1.5, 0.25]), held=true)
         @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
         @test 4 <= values["depth"] < EXT_ARGS.max_depth
         @test values["visited"] == values["n_states"]
@@ -885,6 +911,7 @@ end
         @test 0 < values["exceeded"] == values["tape_exceeded"]
         @test values["bound_same"] == 1
         @test values["depth_refused"] == 2
+        @test values["held_same"] == 1 && values["held_refused"] == 2
     end
 end
 
@@ -4941,6 +4968,27 @@ end
         margin = abs(energy_error) .- edges
     end
 end
+# The values of an input in order, from a helper with two `return`s. The build knows no shape for what `sort` returns
+# and calls the helper's value `result`, so it takes the example of the input that has this name.
+@kernel sort_by!(numbers, by) = begin
+    by > 0 && return sort(numbers)
+    return sort(2 .* numbers)
+end
+@kernel sorts_values(result) = begin
+    observe_leaf!(; energy_error) = begin
+        ordered = sort_by!(result, energy_error)
+    end
+end
+# No field has the size of `edges`: `gap` is a name that the helper has to itself.
+@kernel sum_gaps!(cuts, by) = begin
+    gap = by .- cuts
+    return sum(gap)
+end
+@kernel sums_gaps(edges) = begin
+    observe_leaf!(; energy_error) = begin
+        gaps = sum_gaps!(edges, energy_error)
+    end
+end
 # A field that has the size of two arrays, and a number of two arrays that need not agree.
 @kernel weighs_edges(edges, weights) = begin
     observe_leaf!(; energy_error) = begin
@@ -6151,6 +6199,22 @@ end
         "`axes=(; edges=(:own,))`, or with an example that has more entries there", said)
     wide = built(over_edges, (; edges=zeros(1)); axes=(; edges=(:own,)))
     @test size(read!(first(ran(wide, (; edges=[0.1, 0.2, 0.3]))), :over)) == (3,)
+    # So has a field from a value for which the build knows no shape, where that value takes the example of an input.
+    sorted = built(sorts_values, (; result=zeros(1)))
+    @test size(read!(first(ran(sorted, (; result=[0.1]))), :ordered)) == (1,)
+    @test occursin("the field `ordered` " * kept * "1 of the input `result` had 1 entry. The value given here has 3 there.",
+        message(() -> ran(sorted, (; result=[0.3, 0.1, 0.2]))))
+    sorted = built(sorts_values, (; result=zeros(1)); axes=(; result=(:own,)))
+    state, _, off = ran(sorted, (; result=[0.3, 0.1, 0.2]))
+    @test read!(state, :ordered) ≈ (off > 0 ? 1 : 2) .* [0.1, 0.2, 0.3]
+    # A value that a helper has to itself is told by its name there and the helper's, and by no name of the build.
+    said = message(() -> ran(built(sums_gaps, (; edges=zeros(1))), (; edges=[0.1, 0.2, 0.3])))
+    @test occursin("`gap` of `sum_gaps!` in" * chopprefix(kept, "of") * "1 of the input `edges` had 1 entry. The value given " *
+        "here has 3 there. Build the method with `axes=(; edges=(:own,))`, or with an example that has more entries there, " *
+        "and the value has the size of the array that a state is given", said)
+    @test !occursin('#', said)
+    state, _, off = ran(built(sums_gaps, (; edges=zeros(2))), (; edges=[0.1, 0.2, 0.3]))
+    @test read!(state, :gaps) ≈ 3 * off - 0.6
     # Beside a text that ties `:own` axes the build goes by the numbers of the examples, and `:own` for `edges` would
     # be one entry again. The refusal names the example alone, and that way out works.
     beside(edges) = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
@@ -6257,6 +6321,10 @@ end
     source, other = resolved(zeros(2)), given(zeros(3))
     @test size(source.layouts.values[value]) == (2,)
     @test isequal(R._layouts_at(source, other)[value], R._compact_exemplar(zeros(3), Base.IdSet{Any}()))
+    # The build knows from which input the value has its size, and that it has it from no other one.
+    sized_by(name) = first(R._moved_layouts(source, Dict{Symbol,Any}(name => zeros(3))))
+    @test sized_by(:result)[value] == Set((:result,))
+    @test !haskey(sized_by(:x), value)
     # Where the input is a transposed vector the value is one too, at both examples. A line that reads it as such a
     # vector, as `r * y` does, is refused by that (`_check_rows`).
     @test isempty(source.layouts.rows)

@@ -60,8 +60,11 @@ def shared_leaves(trees):
     to their compiled operations once, without a row for each fit
     (`stack_prepared`, `lane_inputs`). Under the lanes' map an index array
     that has a row for each fit makes every gather and scatter by it a batched
-    one; one that every lane shares indexes as in a single fit. What that
-    saves in a round of this runner is not measured yet.
+    one; one that every lane shares indexes as in a single fit. In the one
+    timing so far that gained nothing in a round's seconds: 8 fits of a
+    four-term panel on 4 lanes of a card, with one shared array of 8,640
+    bytes (benchmark/shared_inputs/receipts). A model whose shared arrays
+    are large is not measured.
     """
     structure = jax.tree.structure(trees[0])
     if any(jax.tree.structure(tree) != structure for tree in trees[1:]):
