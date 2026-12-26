@@ -3926,11 +3926,14 @@ tests, its examples and its pages had before it.
   lives in the same repository. This package depends on it and loads it, so
   the C++ of a method needs nothing new in your text. Whoever names the
   sources of the unregistered dependencies by hand, as the recipe in the
-  README does, adds it: the repository of ReactiveKernels at the pinned
-  commit, with `subdir = "packages/ReactiveKernelsCpp"`. The same holds
-  for the environment of a package that depends on this one. The
-  dependency is a stopgap: a later version will load the C++ of a method
-  only together with ReactiveKernelsCpp, so that a caller writes
+  README does, and resolves with the Pkg of Julia 1.12 or older, adds
+  it: the repository of ReactiveKernels at the pinned commit, with
+  `subdir = "packages/ReactiveKernelsCpp"`. The same holds for the
+  environment of a package that depends on this one. A tool that reads
+  this package's own `[sources]` finds it there, as the Pkg of Julia
+  1.13 and later does for a package added by its URL. The dependency is
+  a stopgap: a later version will load the C++ of a method only together
+  with ReactiveKernelsCpp, so that a caller writes
   `using ReactiveKernelsCpp`, and that change will stand under
   **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier

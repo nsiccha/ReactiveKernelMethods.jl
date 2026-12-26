@@ -29,7 +29,8 @@ using ReactiveKernelMethods
 ```
 
 This lists the unregistered transitive dependency OutputSignatures explicitly;
-`Pkg.instantiate()` alone does not discover its source from ReactiveKernels.
+with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
+discover its source from ReactiveKernels.
 ReactiveKernelsCpp is ReactiveKernels' C++ back end, a package in the same
 repository; it is named at the commit of ReactiveKernels.
 The resulting Manifest records the resolved versions.
@@ -308,7 +309,7 @@ end
 | :-- | :-- |
 | Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
 | Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
-| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and it has no such mark yet. |
+| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and this package does not hand the mark on to it yet. |
 
 Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
 rule the model), or that write what its value depends on, are the exception:
