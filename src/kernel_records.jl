@@ -2433,8 +2433,15 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
         unknown = isnothing(T) && _parts_by_spare(ctx, n)
         isnothing(T) && !unknown && continue
         others[n] = unknown ? _spare_parts_said(ctx, n) : _no_parts_said(ctx, n, T)
+        # Which fields it has is asked of that example then, which the build takes for the value.
+        unknown && (T = typeof(something(_layout_found(ctx, n; again=true))))
         for ((x, field), slot) in ctx.projections
-            x === n && (unknown || hasfield(T, field)) && push!(fields, slot)
+            x === n || continue
+            if T <: NamedTuple || hasfield(T, field)
+                push!(fields, slot)
+            elseif slot in written
+                throw(ArgumentError(_no_field_said(ctx, n, T, field)))
+            end
         end
     end
     setdiff!(partly, keys(others))
@@ -2490,6 +2497,17 @@ Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
     "the method writes a field of $(_said_name(ctx, x)), and $(_said_name(ctx, x)) is read whole after that or returned, " *
         "or a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. " *
         "Give the new value a name of its own"
+# The refusal of a write to a property that is no field, as `F.U .= v` for a Cholesky factor. Julia writes the matrix that
+# `F.U` is a view of. The build has a quantity of its own for `F.U`, and no field of `F` would have what was written. The
+# words give no path to `F`: in a named tuple `pack` it is `pack_F` here and `pack.F` in the text.
+Base.@nospecializeinfer function _no_field_said(ctx, x::Symbol, @nospecialize(T), property::Symbol)
+    array = findfirst(P -> P <: AbstractArray, collect(Any, fieldtypes(T)))
+    advised = isnothing(array) ? "Write a field in place of it" :
+        "Write the field `$(fieldname(T, array))` in place of it, as `.$(fieldname(T, array)) .= value`"
+    "the method writes `.$property` of $(_said_name(ctx, x)), which is no field. $(_said_name(ctx, x)) is a $T, which " *
+        "computes `$property` from its fields $(fieldnames(T)), and what is written would not reach them. $advised, and " *
+        "read that field after it"
+end
 # In the place of an output that a method cannot give (`_output_slot`).
 struct _NoOutput
     words::String

@@ -3364,6 +3364,23 @@ caller's factor holds.
   - An update that writes no field of `r` can do all of this, as before. No text
     has the form. Julia's parser finds no line outside the tests that writes a
     field of a factor.
+- **Breaking: a write to `F.U`, `F.L` or `F.UL` of a factor is refused.** They
+  are no fields: a factor computes them from `factors`. In Julia
+  `F.U .= 2 .* F.U` writes the matrix of `F = cholesky(Symmetric(A))`, since
+  `F.U` is a view of it. The build has a value of its own for `F.U`, so the
+  matrix stayed as it was, and a later read of `F.factors` had the old one
+  without a word. The words are "the method writes `.U` of `F`, which is no
+  field".
+  - 0.1.96 built the text where `hints` gave `F_factors`, and `F_U` for a line
+    that reads it, and it lost the write. Without them it stopped with "cannot
+    infer sampler layout". **Make results of such an update again.**
+  - What to change: write the field, as in `F.factors .= 2 .* F.factors`, and
+    read the field after it, as in `UpperTriangular(F.factors)`. A read of `F.U`
+    after a write to a field is refused as before.
+  - Refused as well: an update that writes `F.U` and reads nothing but `F.U`
+    after it.
+  - No text has the form. Julia's parser finds no line outside the tests that
+    writes `.U`, `.L` or `.UL`.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.

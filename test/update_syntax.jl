@@ -6220,6 +6220,133 @@ end
         out += sum(diag(F.factors))
     end
 end
+# `U`, `L` and `UL` are no fields of a factor. Julia computes them from `factors`, and `F.U` is a view of that matrix here.
+@kernel writes_view_free!(s; r=s.F) = begin
+    r.U .= 2 .* r.U
+end
+# An input has the name of the value, and only its example says what the function of `bindings` gives.
+@kernel writes_opaque_view!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.U .= UpperTriangular(s.A)
+    s.out = sum(diag(lent.factors))
+end
+@kernel writes_opaque_factor!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.factors .= 2 .* s.A
+    s.out = sum(diag(lent.factors))
+end
+@kernel holds_a_factor(A) = begin
+    F = cholesky(Symmetric(A))
+    grow!() = begin
+        A = 2 * A
+    end
+end
+@kernel writes_view(A, out, lent) = begin
+    F = cholesky(Symmetric(A))
+    kept = holds_a_factor(A)
+    view_told!(r) = begin
+        r.U .= 2 .* r.U
+    end
+    view_left_out!(; r=F) = begin
+        r.U .= 2 .* r.U
+    end
+    scaled!() = begin
+        F.U .= 2 .* F.U
+        out = sum(diag(F.factors))
+    end
+    given!() = begin
+        F.U .= UpperTriangular(A)
+        out = sum(diag(F.factors))
+    end
+    row!() = begin
+        F.U[1, :] .= A[1, :]
+        out = sum(diag(F.factors))
+    end
+    told!() = begin
+        view_told!(F)
+        out = sum(diag(F.factors))
+    end
+    left_out!() = begin
+        view_left_out!()
+        out = sum(diag(F.factors))
+    end
+    free!() = begin
+        writes_view_free!(__self__)
+        out = sum(diag(F.factors))
+    end
+    in_arm!() = begin
+        if out > 0
+            F.U .= 2 .* F.U
+        end
+        out = sum(diag(F.factors))
+    end
+    after_field!() = begin
+        F.factors .= 2 .* A
+        F.U .= UpperTriangular(A)
+        out = sum(diag(F.factors))
+    end
+    # Nothing reads the matrix after the write.
+    read_alone!() = begin
+        F.U .= 2 .* F.U
+        out = sum(diag(F.U))
+    end
+    unread!() = begin
+        F.U .= 2 .* F.U
+        out = 1.0
+    end
+    # In Julia `F.L` is a copy of what `factors` has here, and this writes the copy.
+    lower!() = begin
+        F.L .= 2 .* F.L
+        out = sum(diag(F.factors))
+    end
+    either!() = begin
+        F.UL .= 2 .* F.UL
+        out = sum(diag(F.factors))
+    end
+    own!() = begin
+        mine = cholesky(Symmetric(A))
+        mine.U .= 2 .* mine.U
+        out = sum(diag(mine.factors))
+    end
+    held!() = begin
+        kept.F.U .= UpperTriangular(A)
+        out = sum(diag(kept.F.factors))
+    end
+    packed!() = begin
+        pack = (; F=cholesky(Symmetric(A)), n=1.0)
+        pack.F.U .= UpperTriangular(A)
+        out = sum(diag(pack.F.factors))
+    end
+    opaque!() = begin
+        writes_opaque_view!(__self__)
+    end
+    # Built: what the refusals of the updates above say to write.
+    by_field!() = begin
+        F.factors .= 2 .* F.factors
+        out = sum(diag(F.factors))
+    end
+    by_field_upper!() = begin
+        F.factors .= 2 .* F.factors
+        out = sum(diag(UpperTriangular(F.factors)))
+    end
+    own_by_field!() = begin
+        mine = cholesky(Symmetric(A))
+        mine.factors .= 2 .* mine.factors
+        out = sum(diag(mine.factors))
+    end
+    held_by_field!() = begin
+        kept.F.factors .= 2 .* A
+        out = sum(diag(kept.F.factors))
+    end
+    packed_by_field!() = begin
+        pack = (; F=cholesky(Symmetric(A)), n=1.0)
+        pack.F.factors .= 2 .* A
+        out = sum(diag(pack.F.factors))
+    end
+    opaque_by_field!() = begin
+        writes_opaque_factor!(__self__)
+    end
+end
 # The factor is an input, and so are a complex number and a range.
 @kernel takes_factor(F, z, r, out) = begin
     rescale_told!(a) = begin
@@ -12186,6 +12313,33 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s = writes_made(:apart_renewed!; known_factor...)
         @test only(values(run!(s))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
         @test only(values(transition!(prepare_julia(s)))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
+    end
+    # The build has a value of its own for `F.U`, so `F.factors` would be the matrix from before the write, without a word.
+    # Julia has 7.32 for `out` of `scaled!`, twice the value from before.
+    writes_view(update; kw...) = compile_state_transition(S.writes_view, update,
+        (; A=spd, out=0.0, lent=cholesky(Symmetric(spd))); outputs=(:out,),
+        bindings=(; opaque_factor=A -> cholesky(Symmetric(A))), kw...)
+    no_field(property, name) = "the method writes `.$property` of `$name`, which is no field. `$name` is a " *
+        "$(typeof(cholesky(Symmetric(spd)))), which computes `$property` from its fields (:factors, :uplo, :info), and what " *
+        "is written would not reach them. Write the field `factors` in place of it, as `.factors .= value`, and read that " *
+        "field after it"
+    @testset "a property of a factor that is no field is not written: $update, with `hints` for $(keys(kw))" for
+            update in (:scaled!, :given!, :row!, :told!, :left_out!, :free!, :in_arm!, :after_field!, :read_alone!, :unread!),
+            kw in ((;), (; F_U=UpperTriangular(zeros(2, 2))), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws no_field(:U, :F) writes_view(update; hints=kw)
+    end
+    @testset "a property of a factor that is no field is not written: $update" for (update, property, name) in (
+            (:lower!, :L, :F), (:either!, :UL, :F), (:own!, :U, :mine), (:held!, :U, :kept_F), (:packed!, :U, :pack_F),
+            (:opaque!, :U, :lent))
+        @test_throws no_field(property, name) writes_view(update)
+    end
+    @testset "the field of a factor is written in place of the property: $update" for (update, expected) in (
+            (:by_field!, 2 * once), (:by_field_upper!, 2 * once), (:own_by_field!, 2 * once),
+            (:held_by_field!, 2 * sum(diag(spd))), (:packed_by_field!, 2 * sum(diag(spd))),
+            (:opaque_by_field!, 2 * sum(diag(spd))))
+        s = writes_view(update)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
     end
     # An input that is a factor is read and written by its fields, and is not given back after that. A number and a range
     # have no field that a text writes, as in Julia.
