@@ -5561,9 +5561,10 @@ tests, its examples and its pages had before it.
     | The call | Built | Refused |
     | :-- | :-- | :-- |
     | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p`, itself or by another one that it calls | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
-    | a function that the line itself writes out or names | none before such a step: the build knows no shape for the call | every one that reads a quantity, as `(i -> r)(1)` and `(i -> 2 .* w)(1)`. Write the function's text in its place, or call a function of the module |
+    | a function that the line itself names | none before such a step: the build knows no shape for the call | every one that reads a quantity, as `pick` in `let pick(i) = w; pick(1) end`. Write the function's text in its place, or call a function of the module |
+    | a function that the line writes out where it calls it, as `(i -> r)(1)` | none that reads a quantity, before a step or not: the build computes no function from a value | every one that reads a quantity. The ways out are the same |
     | a kernel, of the module or of `bindings` | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
-    | any other function of Julia or of `bindings` | the build knows the result as a number, as several in a tuple, or as several in a named tuple whose fields are not those of the quantity or of a part of it | everything else |
+    | any other function of Julia or of `bindings` | the build knows the result as a number or as several in a tuple. It is given an array, and the build knows the result as several numbers in a named tuple | everything else |
 
     Of the functions of Base and LinearAlgebra, those that make a new value
     are known by name, as `sum`, `copy`, `exp`, `sort` and the operators.
@@ -5576,18 +5577,35 @@ tests, its examples and its pages had before it.
     quantity `r = (; n=1.0)`, the smallest text is
     `x = count_with(moved(r), nudge!(r))`. The build has no text of the
     function, and with `keep(p) = p` in its place Julia's call sees the
-    write. Write the step on the line before, `c = nudge!(r)` and then
-    `x = count_with(moved(r), c)`: that has Julia's value for both functions.
-    Or write `copy(moved(r))` for the value of before the step. The pass of
-    0.1.96 was run alone: it makes `value = moved(r)` a statement in front of
-    the step. That the text was built there with this value was read, and no
-    method was built.
+    write. Which way out has the value of the line as Julia runs it follows
+    from the function. For `moved`, whose result is a new value, write
+    `copy(moved(r))`, or give the result a name on the line before. For
+    `keep`, write the step on the line before, `c = nudge!(r)` and then
+    `x = count_with(keep(r), c)`. In front of `moved(r)` that step changes
+    what `moved` reads. The pass of 0.1.96 was run alone: it makes
+    `value = moved(r)` a statement in front of the step. That the text was
+    built there with this value was read, and no method was built.
+  - **So is one that is given a record and returns other fields.** With
+    `summed_up(p) = (; total=p.n + p.k)` and `r = (; n=1.0, k=2.0)`, the text
+    is `x = count_all(summed_up(r), nudge!(r))`. Its result can never be `r`,
+    but the build does not see that where it is given a record. 0.1.96 built
+    the text and computed `summed_up(r)` in front of the step, which gives
+    Julia's value, 4.0. Read in its source, and not run. Two texts have that
+    value here: `s = summed_up(r)` on the line before and then
+    `x = count_all(s, nudge!(r))`, or
+    `x = count_all(copy(summed_up(r)), nudge!(r))`. With the step on the line
+    before, `summed_up` reads the new `n`, and `x` is 5.0. No text of this
+    package outside its tests has the form, and none of PreWarmupHMC,
+    WarmupHMC, BayesianRegressionModels or ReactiveKernelsPPL, by Julia's
+    parser.
   - With a function of the module that is given an array nothing is refused
     that was built before. The build knows no shape for its result, so 0.1.96
     stopped at `x = total(twice_as_much(w), poke!())` for that. Read in its
     source, and not run. The refusal says now to write the step on the line
     before, and `x = total(twice_as_much(w), c)` is built, since the result
-    needs no name there.
+    needs no name there. `twice_as_much` reads the array after the step then.
+    For the value of before the step write `2 .* w` in place of the call, or
+    make the function a kernel or a method of the state.
   - **With a function of `bindings` and a hint for it, a text is refused that
     was built before.** `hints=(; mine=zeros(2))` gives the build the shape of
     what `mine` returns, so 0.1.96 built `x = total(mine(w), poke!())` with
