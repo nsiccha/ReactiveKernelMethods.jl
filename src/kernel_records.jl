@@ -2346,13 +2346,14 @@ end
 _parts_by_spare(ctx, x::Symbol) = isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) && !isnothing(_layout_found(ctx, x; again=true))
 # The refusals of a read of each.
 function _spare_parts_said(ctx, x::Symbol)
-    name, other = _said_name(ctx, x), first(ctx.layouts.told[x])
-    # A name of the state can have an example too, from a hint for the function that gives it (`_spare_hinted`).
-    whose = other in ctx.entries ? "the input `$other`" : "`$other` of the state"
+    name, whose = _said_name(ctx, x), _lender_said(ctx, first(ctx.layouts.told[x]))
     "the method writes a field of $name, and $name is read whole after that or returned. The build does not know which " *
         "fields $name has: no line of the text says them, and the example of $whose is that of another value " *
         "with the same name. $(_name_or_hint_said(x))"
 end
+# Whose example a value was given for its name alone (`told`). A name of the state can have one too, from a hint for the
+# function that gives it (`_spare_hinted`).
+_lender_said(ctx, other::Symbol) = other in ctx.entries ? "the input `$other`" : "`$other` of the state"
 Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
     "the method writes a field of $(_said_name(ctx, x)), and $(_said_name(ctx, x)) is read whole after that or returned, " *
         "or a property that is no field of it is read. It is a $T, and only a named tuple is made of its fields again. " *

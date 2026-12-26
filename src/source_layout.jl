@@ -281,9 +281,9 @@ end
 function _check_told(s, name::Symbol, @nospecialize(value))
     haskey(s.layouts.told, name) || return
     input, example = s.layouts.told[name]
-    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of the input `$input`, " *
-        "`$(summary(example))`, since a value that it reads has that name and no layout of its own there, and another line " *
-        "says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
+    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of " *
+        "$(_lender_said(s, input)), `$(summary(example))`, since a value that it reads has that name and no layout of its own " *
+        "there, and another line says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
 end
 
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))

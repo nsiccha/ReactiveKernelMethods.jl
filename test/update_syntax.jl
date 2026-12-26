@@ -6540,6 +6540,67 @@ end
         out = stats.mu
     end
 end
+# Every field of an entry comes from the place that the index has before the line, also where the line changes the index:
+# an equation computes it from a field that the entry gives, by itself or from the whole named tuple. `node.mu = 1.0` lets
+# the state hold `node` as a record, so that the entry goes there field by field.
+@traceable place_in(node) = node.next + 1
+@kernel walks_by_place(node, out) = begin
+    place = node.next + 1
+    before = node.next
+    whole = place_in(node)
+    by_place!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        node.mu = 1.0
+        node = rows[place]
+        out = node.mu
+    end
+    by_sum!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        node = rows[before + 1]
+        out = node.mu
+    end
+    by_whole!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        node = rows[whole]
+        out = node.mu
+    end
+    by_rounds!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        for _ in 1:3
+            node = rows[place]
+            out = 10 * out + node.mu
+        end
+    end
+end
+# The index is a field of the name itself.
+@kernel walks_by_field(next, mu, out) = begin
+    node = (; next, mu)
+    by_field!() = begin
+        part = (; next=2, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=1, mu=7.0)
+        rows[2] = part
+        node = rows[next]
+        out = node.mu
+    end
+end
 # The default names a part of a value of which the build knows no fields: a named tuple in the result of a kernel, whose
 # text the build asks at the end alone.
 @kernel nested_of(x) = begin
@@ -7042,6 +7103,138 @@ end
     end
     spreads_named!() = begin
         spread_result!(__self__, x)
+    end
+end
+# A condition that the build decides asks what a value is. `opened` returns its value as `result`, which is the name of an
+# input too, and `decide_own!` has a value of its own under that name.
+@kernel decide_own!(t, v) = begin
+    result = opaque(v)
+    if isnothing(result.extra)
+        t.out = -1.0
+    else
+        t.out = result.extra
+    end
+end
+@kernel decides_by_name(result, x, out) = begin
+    summed(u) = begin
+        return spread_of(u)
+    end
+    opened(u) = begin
+        return opaque(u)
+    end
+    of_field!() = begin
+        made = opened(x)
+        if isnothing(made.extra)
+            out = -1.0
+        else
+            out = made.extra
+        end
+    end
+    of_choice!() = begin
+        made = opened(x)
+        out = isnothing(made.extra) ? -1.0 : made.extra
+    end
+    of_size!() = begin
+        made = opened(x)
+        if size(made.extra, 1) > 1
+            out = sum(made.extra)
+        else
+            out = -1.0
+        end
+    end
+    of_whole_size!() = begin
+        made = opened(x)
+        if size(made, 1) > 1
+            out = sum(made)
+        else
+            out = -1.0
+        end
+    end
+    of_whole!() = begin
+        made = opened(x)
+        if isnothing(made)
+            out = -1.0
+        else
+            out = 2 * made
+        end
+    end
+    of_type!() = begin
+        made = opened(x)
+        if made isa AbstractArray
+            out = sum(made)
+        else
+            out = -1.0
+        end
+    end
+    ask!(r) = begin
+        if isnothing(r.extra)
+            out = -1.0
+        else
+            out = r.extra
+        end
+    end
+    of_told!() = begin
+        made = opened(x)
+        ask!(made)
+    end
+    of_switched_off!() = begin
+        made = opened(x)
+        if fast && isnothing(made.extra)
+            out = -1.0
+        else
+            out = made.mu
+        end
+    end
+    # The run decides the first part, and `fast` or `slow` the second.
+    of_decided_part!() = begin
+        made = opened(x)
+        if x > 0.0 && (slow || isnothing(made.extra))
+            out = made.mu
+        else
+            out = -1.0
+        end
+    end
+    of_asked_part!() = begin
+        made = opened(x)
+        if x > 0.0 && (fast || isnothing(made.extra))
+            out = made.mu
+        else
+            out = -1.0
+        end
+    end
+    of_answered!() = begin
+        made = summed(x)
+        if isnothing(made.var)
+            out = -1.0
+        else
+            out = made.var
+        end
+    end
+    of_number!() = begin
+        made = opened(x)
+        if made.mu > 1.0
+            out = made.mu
+        else
+            out = -1.0
+        end
+    end
+    of_own!() = begin
+        decide_own!(__self__, x)
+    end
+end
+# `result` is a name that the state assigns, and an example of it is one of the value that `opened` returns too. The last
+# line of `go!` says what that value is.
+@kernel decides_by_hint(x, grid, out) = begin
+    opened(u) = begin
+        return opaque(u)
+    end
+    go!() = begin
+        made = opened(x)
+        out = made isa AbstractArray ? 1.0 : 0.0
+        grid = made
+    end
+    own!() = begin
+        result = 2 * x
     end
 end
 @kernel hands_on_stats(stats, x, out) = begin
@@ -10442,6 +10635,63 @@ end))
     @test_throws "`result` is not a named tuple whose fields are known here. Give the value a name that no input has, as in " *
         "`drawn = f(x)`, also where a method returns it, and give its example by that name, `hints=(; drawn=...)`" shared(
             :spreads_named!; bindings)
+    # A condition that the build decides is not decided by that example either. By reading its source, 0.1.96 takes the arm
+    # that is right for the input: `out` was -1.0 in the first of these. With `hints` it is the value's own 5.0.
+    decided(update, result; x=3.0, kw...) = compile_state_transition(S.decides_by_name, update, (; result, x, out=0.0);
+        outputs=(:out,), kw...)
+    has_extra, no_extra = (; opaque=u -> (; mu=2 * u, extra=5.0)), (; mu=1.0, extra=nothing)
+    fields_of_made = "Say which fields `made` has with `hints`, as in `hints=(; made=(; field=0.0))`"
+    @testset "a condition is not decided by the example of an input `result`: $update" for
+            (update, result, x, opaque, made, expected, asked, advice) in (
+            (:of_field!, no_extra, 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            (:of_choice!, no_extra, 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            (:of_told!, no_extra, 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            # The input has no field `extra` at all.
+            (:of_field!, (; mu=1.0), 3.0, has_extra.opaque, (; mu=0.0, extra=0.0), 5.0,
+                "whether `made.extra` is `nothing`", fields_of_made),
+            (:of_size!, (; mu=1.0, extra=[1.0]), [1.0, 2.0, 3.0], u -> (; mu=1.0, extra=2 .* u), (; mu=0.0, extra=zeros(3)),
+                12.0, "for a size of `made.extra`", fields_of_made),
+            (:of_whole_size!, [1.0], [1.0, 2.0, 3.0], u -> 2 .* u, zeros(3), 12.0, "for a size of `made`",
+                "Give an example of `made` with `hints`, as in `hints=(; made=zeros(3))`"),
+            (:of_whole!, nothing, 3.0, u -> 2 * u, 0.0, 12.0, "whether `made` is `nothing`",
+                "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"),
+            (:of_type!, 2.0, 3.0, u -> [u, 2 * u], zeros(2), 9.0, "whether `made` is of the type `AbstractArray`",
+                "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"))
+        @test_throws "A condition asks $asked, and the build decides that. It does not know what `made` is: no line of the " *
+            "text says it, and the example of the input `result` is that of another value with the same name. " *
+            "$advice" decided(update, result; x, bindings=(; opaque))
+        s = decided(update, result; x, bindings=(; opaque), hints=(; made))
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    @test_throws "A condition asks whether `result.extra` is `nothing`, and the build decides that. It does not know what " *
+        "`result` is: no line of the text says it, and the example of the input `result` is that of another value with the " *
+        "same name. Give the value a name that no input has" decided(:of_own!, no_extra; bindings=has_extra)
+    # Beside a part that the run decides, too.
+    @test_throws "A condition asks whether `made.extra` is `nothing`, and the build decides that" decided(:of_asked_part!,
+        no_extra; bindings=has_extra, constants=(; fast=false, slow=true))
+    # The example of `hints` answers, and the end of the build holds it against what the last line says.
+    hinted(hints) = compile_state_transition(S.decides_by_hint, :go!, (; x=3.0, grid=[1.0, 1.0], out=0.0); outputs=(:out,),
+        bindings=(; opaque=u -> [u, u]), hints)
+    @test_throws "a line of the text was read by the example of `result` of the state, `Float64`, since a value that it " *
+        "reads has that name and no layout of its own there, and another line says that the value is `2-element " *
+        "Vector{Float64}`" hinted((; result=0.0))
+    s = hinted((; result=0.0, made=zeros(2)))
+    @test values(run!(s)) == (1.0,)
+    @test values(transition!(prepare_julia(s))) == (1.0,)
+    # Built as before: a condition that the build decides by another part of it, also as one part of a condition of the
+    # run; one for which an equation says what the value is; and one that the run decides. In all but the third the value
+    # has the fields of the input.
+    @testset "a condition that does not ask it is built: $update" for (update, result, expected) in (
+            (:of_switched_off!, (; mu=1.0, extra=1.0), 6.0), (:of_decided_part!, (; mu=1.0, extra=1.0), 6.0),
+            (:of_answered!, (; mu=1.0, n=1.0, var=nothing), 9.0), (:of_number!, (; mu=1.0, extra=1.0), 6.0))
+        s = decided(update, result; bindings=has_extra, constants=(; fast=false, slow=true))
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
     # A draw asks whether its argument is a stream, and does not give it the fields of the input. By reading its source,
     # 0.1.96 did, and `depth` was gone from `rng` after the draw.
     forking(update; kw...) = compile_state_transition(S.forks_a_stream, update,
@@ -10788,6 +11038,26 @@ end))
         @test values(run!(s)) == (0.5, (; mu=0.5, n=3.0))
         @test values(transition!(prepare_julia(s))) == (0.5, (; mu=0.5, n=3.0))
         @test_throws "cannot assign a record to the input stats here" entry_in_input(:fewer!)
+    end
+    # By reading its source, 0.1.96 read the index again for each field: the first call of `by_place!` gave 5.0 for `out`.
+    @testset "every field of an entry comes from one place" begin
+        rows = [(; next=1, mu=5.0), (; next=0, mu=7.0)]
+        walk(node, out) = (node = rows[node.next+1]; (node, node.mu))
+        walked = two_plain_calls(walk, (; next=1, mu=0.0), 0.0)
+        @test walked == (((; next=0, mu=7.0), 7.0), ((; next=1, mu=5.0), 5.0))
+        function rounds(node, out)
+            for _ in 1:3
+                node = rows[node.next+1]
+                out = 10 * out + node.mu
+            end
+            node, out
+        end
+        @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk), (:by_rounds!, rounds))
+            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
+                two_plain_calls(go, (; next=1, mu=0.0), 0.0)
+        end
+        @test two_calls(S.walks_by_field, :by_field!, (; next=2, mu=0.0, out=0.0), (:next, :mu, :out)) ==
+            ((1, 7.0, 7.0), (2, 5.0, 5.0))
     end
     # A name that holds a named tuple takes no one value: with one field, that field would take the value whole, and with
     # more the run would stop in words that name no line of the text.

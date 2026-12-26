@@ -502,11 +502,12 @@ end
 # `target = name[level]`, or `name[level + 1]` with `origin = 0`. The entry is read where the name keeps it: into the record
 # that the name stands for, where that has these fields, and into a new one, where the line gives the name its first value.
 # Any other name takes the entry as it takes any other named tuple (`_kernel_store!`), from a record of its own: a name that
-# holds one value, or a named tuple with other fields, and one whose value somebody else holds or reads.
+# holds one value, or a named tuple with other fields, and one whose value somebody else holds or reads. So does one from
+# whose fields the index is computed: the entry is read by a step for each field, and each reads the index.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
     bank = _kernel_bank_of(s, name)
     dest = _kernel_ref(s, target)
-    if _holds_record(bank.like) && !_entry_fits(bank.slots, dest)
+    if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         if !_first_value(s, target, dest)
             entry = _clone_record!(s, _said_anew!(s, _anew_name(s, target), target), bank.like)
@@ -527,6 +528,9 @@ Base.@nospecializeinfer function _first_value(s, target::Symbol, @nospecialize(d
     frame = s.source.build.frame
     !(target in frame.told || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
 end
+# Whether a line that writes the fields of the record `dest` changes the value of `level`, the index in that line.
+Base.@nospecializeinfer _moves_index(ctx, @nospecialize(dest), level::Symbol) =
+    _kernel_affected(ctx, level, Set{Symbol}(_record_slots(dest)), _wholes(ctx))
 # The steps that read the entry into `dest`, for the line that gives it to `target`.
 Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symbol, bank::_KernelBank, @nospecialize(dest),
         level::Symbol, origin::Int)

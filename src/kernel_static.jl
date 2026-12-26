@@ -41,19 +41,39 @@ _built_text(@nospecialize(x)) = x isa _Built ? "$(repr(x.value)), fixed when the
 # ---- What a name stands for --------------------------------------------------
 
 # The example of a value of the run that has no quantity of its own: the field
-# `fields` of the named tuple in the quantity `root`.
+# `fields` of the named tuple in the quantity `root`. Where `lent` names an
+# input, only the example of that input would answer, and the input has nothing
+# but the name in common with the value. That says nothing of what the value is,
+# so no condition is decided by it (`_LentTest`).
 struct _Example
     value::Any
     root::Symbol
     fields::Tuple{Vararg{Symbol}}
+    lent::Union{Nothing,Symbol}
 end
 
 # The example of the quantity `x`, as far as the equations written so far give it.
 function _known_example(s, x::Symbol)
     ctx = s.source
     isnothing(ctx.layouts) && return _not_built
+    told, before = ctx.layouts.told, haskey(ctx.layouts.told, x)
     found = _layout_found(ctx, x)
-    isnothing(found) ? _not_built : _Example(something(found), x, ())
+    isnothing(found) && return _not_built
+    haskey(told, x) || return _Example(something(found), x, (), nothing)
+    # An answer that rests on the example of an input is kept in `told`. Nothing is decided by it, so it is taken out. The
+    # equations and `hints` are asked alone after that, and an answer that rests on a hint is kept there as well.
+    lender = first(told[x])
+    before || delete!(told, x)
+    own = _layout_found(ctx, x; again=true, spare=false)
+    isnothing(own) || return _Example(something(own), x, (), nothing)
+    # A field that a line has read is a quantity. It is said as the text has it.
+    root, fields = x, ()
+    while true
+        k = findfirst(==(root), ctx.projections)
+        isnothing(k) && break
+        root, fields = first(k), (last(k), fields...)
+    end
+    _Example(something(found), root, fields, lender)
 end
 
 # What `x.field` stands for. This declares nothing: a condition that the build
@@ -71,9 +91,10 @@ Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field:
         isnothing(slot) || return slot
         x = _known_example(s, x)
     end
-    x isa _Example && x.value isa NamedTuple && isdefined(x.value, field) &&
-        return _Example(getfield(x.value, field), x.root, (x.fields..., field))
-    _not_built
+    x isa _Example || return _not_built
+    isnothing(x.lent) || return _Example(nothing, x.root, (x.fields..., field), x.lent)
+    x.value isa NamedTuple && isdefined(x.value, field) || return _not_built
+    _Example(getfield(x.value, field), x.root, (x.fields..., field), nothing)
 end
 
 # What `constants` gives by name. A table of it is a record (`_bind_tables!`).
@@ -119,15 +140,18 @@ Base.@nospecializeinfer function _kernel_static(s, @nospecialize(x))
 end
 
 _static_begin(s) = (empty!(s.source.build.reading); nothing)
-_static_not(@nospecialize(a)) = a isa Bool ? !a : _not_built
+# A part of a condition that asks what the build does not know, and that the run cannot decide either (`_LentTest`),
+# stands for the condition unless another part decides that.
+_static_not(@nospecialize(a)) = a isa Bool ? !a : a isa _LentTest ? a : _not_built
 function _static_and(@nospecialize(a), @nospecialize(b))
     (a === false || b === false) && return false
-    a === true && b === true ? true : _not_built
+    a === true && b === true ? true : _static_asks(a, b)
 end
 function _static_or(@nospecialize(a), @nospecialize(b))
     (a === true || b === true) && return true
-    a === false && b === false ? false : _not_built
+    a === false && b === false ? false : _static_asks(a, b)
 end
+_static_asks(@nospecialize(a), @nospecialize(b)) = a isa _LentTest ? a : b isa _LentTest ? b : _not_built
 
 # `x isa type` as it was at the example when the build asked, for the value
 # `fields` of the quantity `root`; `isnothing(x)` is `x isa Nothing`. Like a
@@ -139,7 +163,16 @@ struct _TypeTest
     type::Type
     holds::Bool
 end
+# What a condition asks of a value for which only the example of an input that shares its name would answer (`_Example`).
+# The question stands in the place of its answer, and is refused where it comes to decide the condition (`_check_lent`).
+struct _LentTest
+    value::_Example
+    before::String               # the question, up to the value
+    after::String                # and after it
+    like::String                 # an example of a value of the kind that is asked for, for the words
+end
 Base.@nospecializeinfer function _example_isa(s, x::_Example, @nospecialize(T))
+    isnothing(x.lent) || return _LentTest(x, "whether ", T === Nothing ? " is `nothing`" : " is of the type `$T`", "0.0")
     holds = x.value isa T
     push!(s.source.build.reading, _TypeTest(x.root, x.fields, T, holds))
     holds
@@ -196,12 +229,15 @@ _size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
 
 Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
     x isa Symbol && (x = _known_example(s, x))
+    x isa _Example && !isnothing(x.lent) &&
+        return _LentTest(x, "for a size of ", "", axis > 1 ? "zeros($(join(2:axis+1, ", ")))" : "zeros(3)")
     x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
     _BuiltSize(axis == 0 ? length(x.value) : size(x.value, axis), x.root, x.fields, axis)
 end
 
 Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
-    (a === _not_built || b === _not_built) && return _not_built
+    (a === _not_built || b === _not_built) && return _not_built       # beside a value of the run, the run compares
+    (a isa _LentTest || b isa _LentTest) && return _static_asks(a, b)
     if a isa _BuiltSize || b isa _BuiltSize
         sized(x) = x isa _BuiltSize || (x isa Integer && !(x isa Bool))
         sized(a) && sized(b) || return _not_built
@@ -225,6 +261,22 @@ function _keep_sizes!(facts::_BuildFacts)
     end
     empty!(facts.reading)
     nothing
+end
+# The build does not decide the condition `flag`, and would with the example of an input that shares the name of a value
+# in it. The run cannot decide it: the end of the build gives the value the layout of that example, so a part of it that
+# the example has as `nothing` would be none in the program either.
+Base.@nospecializeinfer function _check_lent(s, @nospecialize(flag))
+    flag isa _LentTest || return
+    ctx, x, path = s.source, flag.value.root, join(flag.value.fields, ".")
+    plain = !(get(ctx.build.said, x, nothing) isa String)
+    name = _said_name(ctx, x)
+    asked = isempty(path) ? name : plain ? "`$(_text_name(ctx, x)).$path`" : "`$path` of $name"
+    advice = isempty(path) && Base.isidentifier(x) ?
+        "Give an example of `$x` with `hints`, as in `hints=(; $x=$(flag.like))`" : _name_or_hint_said(x)
+    whose = _lender_said(ctx, flag.value.lent::Symbol)
+    throw(ArgumentError("A condition asks $(flag.before)$asked$(flag.after), and the build decides that. It does not know " *
+        "what $name is: no line of the text says it, and the example of $whose is that of another value with the same " *
+        "name. $advice"))
 end
 
 # ---- What holds at entry -------------------------------------------------------
@@ -476,6 +528,7 @@ Base.@nospecializeinfer function _kernel_decide(s, @nospecialize(flag), derived,
         _keep_sizes!(facts)
         return flag ? yes() : no()
     end
+    _check_lent(s, flag)
     flag === _not_built || throw(ArgumentError("a kernel branch constant must be a Bool"))
     derived && throw(ArgumentError("a conditional group of equations requires a Boolean construction constant"))
     open = isnothing(leaves) ? Int[] : Int[i for i in 1:nfields(leaves) if getfield(leaves, i)[1] === _not_built]
@@ -507,6 +560,7 @@ Base.@nospecializeinfer function _kernel_choice(s, @nospecialize(flag), @nospeci
         _keep_sizes!(facts)
         return flag ? yes() : no()
     end
+    _check_lent(s, flag)
     empty!(facts.reading)
     flag === _not_built || throw(ArgumentError(
         "the condition of `c ? a : b` is $(repr(flag)), fixed when the method is built, and is no `Bool`"))

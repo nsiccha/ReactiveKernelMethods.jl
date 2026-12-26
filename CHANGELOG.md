@@ -2593,6 +2593,14 @@ value stood for the entry alone from the line on.
 - **Fixed: in a loop the name takes the entry of each round.** With
   `out += r.mu` and then `r = rows[i]` in `for i in 1:n`, every round read
   the value of before the loop, without a word.
+- **Fixed: every field of an entry comes from one place, also where the line
+  changes the index.** With the equation `place = node.next + 1` and
+  `node = (; next=1, mu=0.0)`, the line `node = rows[place]` means the second
+  entry. By reading its source, 0.1.96 read the index again for each field: the
+  first field that it wrote was `next`, and `mu` came from the entry that
+  `place` meant after that, without a word. The entry is read whole now before
+  the name takes it. The same where the index is a field of the name itself, as
+  in `node = rows[next]` with the equation `node = (; next, mu)`.
 - **An input of the state takes an entry with its fields,** as in
   `stats = rows[1]`. It was refused where the build holds the input as one
   value ("cannot assign an entry of rows to the input stats").
@@ -3407,14 +3415,46 @@ the write, and `var` is gone without a word. The same for a spread, as in
     build cannot ask the equation of `made` for its fields.
   - What to change: give `hints` for the value. Where the value has the name
     of the input itself, give it a name that no input has first.
+- **Breaking: no condition is decided by the example of such an input.**
+  `isnothing(x)`, `x isa T` and a comparison of `size(x, i)` or `length(x)`
+  are asked when the method is built, of a name and of a field, and the other
+  arm is left out. With an input `result = (; mu=1.0, extra=nothing)`, a
+  function `opaque` of `bindings` that returns `(; mu=u, extra=5.0)`, and a
+  method `opened` that returns what `opaque` gives:
+
+  ```julia
+  made = opened(x)
+  if isnothing(made.extra)
+      out = -1.0
+  else
+      out = made.extra
+  end
+  ```
+
+  By reading its source, 0.1.96 gives -1.0 without a word, where the text means
+  5.0. Now the condition is refused when the method is built: "A condition asks
+  whether `made.extra` is `nothing`, and the build decides that. It does not
+  know what `made` is: no line of the text says it, and the example of the
+  input `result` is that of another value with the same name. Say which fields
+  `made` has with `hints`, as in `hints=(; made=(; field=0.0))`".
+  - **A text that is right is refused with it:** where the value is of the kind
+    that the input's example is, 0.1.96 takes the right arm. The build cannot
+    know that.
+  - What to change: give `hints` for the value, as the words say. Where the
+    value has the name of the input itself, give it a name that no input has
+    first.
+  - Built as before: a condition, or a part of one, that is decided without
+    the question, as `fast && isnothing(made.extra)` with `fast=false` in
+    `constants`; one for which an equation says what the value is; and one that
+    compares values of the run, as `made.mu > 1.0`.
+  - No text has the form. Outside the tests Julia's parser finds twelve
+    conditions that ask this of a name which the text itself assigns, two of
+    them in the archived NUTS text. By reading, no such name is that of an
+    input of a state that runs the text. One more compares such a size with a
+    count that the run changes, so the run decides it.
 - What stays as it was: a read of single fields after the write, as
   `made.mu + made.n`, and the example of an input for a number or an array that
   no equation gives a shape.
-- **One place still takes the example of such an input for the value,** where no
-  line of the text and no hint says its fields: a condition that the build
-  decides. `if isnothing(made.extra)` is decided by the `extra` of the input.
-  By reading its source, 0.1.96 does the same. What to change: give `hints` for
-  the value, under a name that no input has.
 - No text has the form. Julia's parser finds two states outside the tests with
   an input of a name that the build gives too, `count` of `shifted_sums` and
   `index` of `stan_windows`, and both are numbers. No free update outside the
