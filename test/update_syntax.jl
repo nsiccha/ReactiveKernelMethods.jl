@@ -5117,6 +5117,73 @@ end
         out = b.seen
     end
 end
+# The value goes through a third state, whose `seen` no line reads. Both copies leave the field out.
+@kernel passes_noted(sum_a, sum_b, sum_c, x, n, out) = begin
+    a = noted(sum_a)
+    b = noted(sum_b)
+    c = noted(sum_c)
+    # A try that is taken back. Julia gives `x + 1`: from the second round on, `a` is as it was.
+    taken_back!() = begin
+        for i in 1:n
+            saved = a
+            note!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.seen
+    end
+    through_b!() = begin
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.seen
+    end
+    # Built. Both have a value above the first copy, as the refusal advises.
+    taken_back_first!() = begin
+        note!(a, x)
+        for i in 1:n
+            saved = a
+            note!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.seen
+    end
+    through_b_first!() = begin
+        note!(b, x)
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.seen
+    end
+    # Built. `c` has another value before the field is read, or the field is not read.
+    through_b_again!() = begin
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        note!(c, 5 * x)
+        out = c.seen
+    end
+    through_b_unread!() = begin
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.total
+    end
+    # Built. Nothing has given `a.seen` a value.
+    through_b_unnoted!() = begin
+        note!(c, x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.seen
+    end
+end
 # The same with a field that is a named tuple, `pair`: until `seed!` has run it is a name without a value.
 @kernel seeds(total) = begin
     seed!(x) = begin
@@ -5204,6 +5271,96 @@ end
         out = b.pair.high
     end
 end
+# Through a third state, as in `passes_noted`.
+@kernel passes_seeds(sum_a, sum_b, sum_c, x, n, out) = begin
+    a = seeds(sum_a)
+    b = seeds(sum_b)
+    c = seeds(sum_c)
+    pair_taken_back!() = begin
+        for i in 1:n
+            saved = a
+            seed!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.pair.high
+    end
+    pair_through_b!() = begin
+        seed!(c, x)
+        seed!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.pair.high
+    end
+    # Built, as the refusal advises.
+    pair_taken_back_first!() = begin
+        seed!(a, x)
+        for i in 1:n
+            saved = a
+            seed!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.pair.high
+    end
+    pair_through_b_first!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        seed!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.pair.high
+    end
+    # The named tuple is read whole. Refused: `low` is as it was, and no line names it.
+    one_field_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        b.pair.high = 7.0
+        out = low_and_high(b.pair)
+    end
+    # Built. Each field has a value again.
+    both_fields_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        b.pair.high = 7.0
+        b.pair.low = 1.0
+        out = low_and_high(b.pair)
+    end
+    pair_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        seed!(b, 10 * x)
+        out = low_and_high(b.pair)
+    end
+end
+@traceable low_and_high(p) = p.low + p.high
+# A named tuple with another one inside, read whole after an update has made it again.
+@kernel nests_pair(total) = begin
+    nest!(x) = begin
+        total += x
+        pair = (; low=x, inner=(; high=3 * x))
+    end
+end
+@kernel holds_nested_pairs(sum_a, sum_b, x, out) = begin
+    a = nests_pair(sum_a)
+    b = nests_pair(sum_b)
+    nested_again!() = begin
+        nest!(a, x)
+        copy!(b, a)
+        nest!(b, 10 * x)
+        out = low_and_inner(b.pair)
+    end
+    # Refused: `low` is as it was.
+    nested_in_part!() = begin
+        nest!(a, x)
+        copy!(b, a)
+        b.pair.inner.high = 7.0
+        out = low_and_inner(b.pair)
+    end
+end
+@traceable low_and_inner(p) = p.low + p.inner.high
 # The same one state further in.
 @kernel holds_inner_seeds(total) = begin
     inner = seeds(total)
@@ -10824,6 +10981,49 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test only(run!(step, given...)) == expected
         @test only(run!(prepare_julia(step), given...)) == expected
     end
+    # The value goes on through a third state, or back from it. No line reads the field there, so it has no quantity, and
+    # the next copy leaves it out as well. By reading its source, 0.1.96 built each of the texts that are refused here, those
+    # with a named tuple with `hints` alone, and `out` was an older value without a word.
+    of_one_value = (:taken_back!, :through_b!, :taken_back_first!, :through_b_first!, :through_b_again!, :through_b_unread!,
+        :through_b_unnoted!)
+    passed(update; hints=(;)) = compile_state_transition(update in of_one_value ? S.passes_noted : S.passes_seeds, update,
+        (; sum_a=0.0, sum_b=0.0, sum_c=0.0, x=2.0, n=3, out=0.0); outputs=(:out,), hints)
+    seen_hints = (; a_seen=0.0, b_seen=0.0, c_seen=0.0)
+    three_hints = (; pair_hints..., c_pair=(; low=0.0, high=0.0))
+    @testset "a field left out twice is not read: $update, $(keys(hints))" for (update, field, hints) in (
+            (:taken_back!, "a_seen", (;)), (:taken_back!, "a_seen", seen_hints),
+            (:through_b!, "c_seen", (;)), (:through_b!, "c_seen", seen_hints),
+            (:pair_taken_back!, "a_pair", (;)), (:pair_taken_back!, "a_pair", three_hints),
+            (:pair_through_b!, "c_pair", (;)), (:pair_through_b!, "c_pair", three_hints),
+            (:one_field_again!, "b_pair", three_hints))
+        @test_throws "a copy leaves out the field `$field`, which is read or returned after it" passed(update; hints)
+    end
+    # The words name the state that the last copy reads.
+    @test_throws "there `saved_seen` or `a_seen` has none" passed(:taken_back!)
+    @test_throws "there `b_seen` or `c_seen` has none" passed(:through_b!)
+    @testset "a field left out twice and not read as it was: $update, $(keys(hints))" for (update, expected, hints) in (
+            (:taken_back_first!, 3.0, (;)), (:taken_back_first!, 3.0, seen_hints),
+            (:through_b_first!, 20.0, (;)), (:through_b_first!, 20.0, seen_hints),
+            (:through_b_again!, 10.0, (;)), (:through_b_again!, 10.0, seen_hints),
+            (:through_b_unread!, 20.0, (;)), (:through_b_unnoted!, 2.0, (;)),
+            (:pair_taken_back_first!, 6.0, (;)), (:pair_taken_back_first!, 6.0, three_hints),
+            (:pair_through_b_first!, 40.0, (;)), (:pair_through_b_first!, 40.0, three_hints),
+            (:both_fields_again!, 8.0, three_hints), (:pair_again!, 60.0, (;)), (:pair_again!, 60.0, three_hints))
+        given = Any[0.0, 0.0, 0.0, 2.0, 3, 0.0]
+        step = passed(update; hints)
+        @test only(run!(step, given...)) == expected
+        @test only(run!(prepare_julia(step), given...)) == expected
+    end
+    nested(update; hints=(;)) = compile_state_transition(S.holds_nested_pairs, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, out=0.0); outputs=(:out,), hints)
+    nested_hints = (; a_pair=(; low=0.0, inner=(; high=0.0)), b_pair=(; low=0.0, inner=(; high=0.0)))
+    @testset "a named tuple inside the one that a copy leaves out: $(keys(hints))" for hints in ((;), nested_hints)
+        step = nested(:nested_again!; hints)
+        @test only(run!(step, 0.0, 0.0, 2.0, 0.0)) == 80.0
+        @test only(run!(prepare_julia(step), 0.0, 0.0, 2.0, 0.0)) == 80.0
+    end
+    @test_throws "a copy leaves out the field `b_pair`, which is read or returned after it" nested(:nested_in_part!;
+        hints=nested_hints)
     # The state that has the named tuple stands inside another held state. By reading its source, 0.1.96 built these texts
     # only with `hints` for `a_inner_pair` and `b_inner_pair`.
     seeded_deep(update; hints=(;)) = compile_state_transition(S.holds_seeds_deep, update,
