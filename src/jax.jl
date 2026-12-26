@@ -63,6 +63,9 @@ function _state_body!(e, out, indent, x::Transition)
     multiple = length(x.outputs)>1
     result = multiple ? "computed_outputs" : e.fields[only(x.outputs)]
     println(out,indent,"$result = _kernel_$name($args)")
+    # RK returns a named tuple as a dictionary, in the order of its fields.
+    multiple && x.kernel isa PureKernel && _procedure_results(x.kernel) == 1 &&
+        println(out,indent,"$result = tuple($result.values()) if isinstance($result, dict) else $result")
     for (i,n) in enumerate(x.outputs)
         _state_write(e,out,indent,n,multiple ? "$result[$(i-1)]" : result)
     end

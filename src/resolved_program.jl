@@ -447,7 +447,7 @@ function _execute_resolved!(values, graph, node::_ResolvedCalling)
     args = _resolved_values(values, graph, call.inputs)
     # The table's own copy of what a black box returns, as a state keeps it (`_kept`, state.jl).
     result = _kept(call.kernel, invoke_kernel(call.kernel, args...), args)
-    _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
+    _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : _results_by_place(call.kernel, result))
 end
 
 function _execute_resolved!(values, graph, node::ResolvedPublish)

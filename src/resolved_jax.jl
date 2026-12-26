@@ -924,7 +924,15 @@ function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
     else
         _jax_inline_call(e, out, indent, env, f.inline, args)
     end
-    length(x.outputs)==1 || (rhs="_outputs($rhs, $(length(x.outputs)))")
+    if length(x.outputs) > 1
+        # One result that the names take by its places. RK returns a named tuple as a dictionary, in the order of its fields.
+        if x.kernel isa PureKernel && _procedure_results(x.kernel) == 1
+            whole = _jax_label!(e, "result")
+            println(out, indent, whole, " = ", rhs)
+            rhs = "tuple($whole.values()) if isinstance($whole, dict) else $whole"
+        end
+        rhs = "_outputs($rhs, $(length(x.outputs)))"
+    end
     _jax_assign!(e, out, indent, env, x.outputs, rhs)
     if !isnothing(f.inline) && length(x.outputs) == 1 && startswith(f.inline.returned,"jnp.asarray(")
         result = env.values[only(x.outputs)]
