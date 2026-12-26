@@ -264,12 +264,12 @@ end
 function _jax_callee!(e, k::PureKernel, outputs, data=())
     if !isempty(data)
         _emitter_fallback!(:jax_inline, isempty(outputs) ? :effect : first(outputs))
-        source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
+        source = _method_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
         return _jax_helper!(e, outputs; prepare=true) do io, id
             _emit_pure_jax_source(io, source, id; prepare=true)
         end
     end
-    source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks)
+    source = _method_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks)
     recipe = _jax_inline(source)
     if !isnothing(recipe)
         e.enable_x64 |= occursin("jax.config.update(\"jax_enable_x64\", True)", source.text)

@@ -1159,6 +1159,33 @@ end
         s = twice(x)
         x = x .+ s.doubled
     end
+    rounds!(; n) = begin
+        for i in 1:n
+            s = twice(x)
+            if i > 1
+                x = x .+ s.doubled
+            end
+        end
+    end
+end
+# The same methods with a function that gives its result without a name.
+@kernel one_plain_result(x) = begin
+    r_doubled = twice(x)
+    held!() = begin
+        x = x .+ r_doubled
+    end
+    taken!() = begin
+        s_doubled = twice(x)
+        x = x .+ s_doubled
+    end
+    rounds!(; n) = begin
+        for i in 1:n
+            s_doubled = twice(x)
+            if i > 1
+                x = x .+ s_doubled
+            end
+        end
+    end
 end
 # Two results that an equation takes by their place.
 @kernel results_by_place(x, rate, y) = begin
@@ -16071,12 +16098,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # Each of these is built by itself, so that one which is refused costs its own test and not the list. They stand in
     # the list for the tests below, that under JAX too.
     twofold = PureKernel(S.twofold; have=(:x,), want=(; doubled=:value))
-    one_result(update) = compile_state_transition(S.one_named_result, update, (; x=[1.0, 10.0]);
-        bindings=(; twice=twofold), outputs=(:x,))
+    one_result(update; state=S.one_named_result, x=[1.0, 10.0], twice=twofold) = compile_state_transition(
+        state, update, update === :rounds! ? (; x, n=2) : (; x); bindings=(; twice), outputs=(:x,))
     own_array(update; state=S.own_arrays, outputs=(:out,)) = owned(state, update, (; x=2.0, out=0.0), outputs)
     @testset "$name builds" for (name, build, expected) in (
             ("one_result_in_equation", () -> one_result(:held!), ([3.0, 30.0],)),
             ("one_result_in_update", () -> one_result(:taken!), ([3.0, 30.0],)),
+            # The first round changes nothing, and the second adds twice the value.
+            ("one_result_in_rounds", () -> one_result(:rounds!), ([3.0, 30.0],)),
             ("results_in_equation_by_place", () -> traced(:read!; state=S.results_by_place), (4 * exp(0.75),)),
             # Without an entry value for such an array the method is refused: "is read before it is assigned". 0.1.96
             # refused the update outside the state so.
@@ -16090,6 +16119,15 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             ("own_array_of_a_transition", () -> own_array(:first_kept; outputs=(:low,)), (6.0,)))
         push!(cases, name => (build(), expected, 0))
         @test first(last(cases)) == name
+    end
+    # JAX is handed the one result of a function as it is, as the other targets are. So its module is the same whether
+    # the result has a name, stands in a tuple of one, or has neither.
+    @testset "one_result_jax_$(chop(string(update)))_$(ndims(x))" for update in (:held!, :taken!, :rounds!),
+            x in ([1.0, 10.0], 1.5)
+        unnamed_module(want) = jax_source(one_result(update; state=S.one_plain_result, x,
+            twice=PureKernel(S.twofold; have=(:x,), want)))
+        @test jax_source(one_result(update; x)) == unnamed_module(:value)
+        @test unnamed_module((:value,)) == unnamed_module(:value)
     end
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases

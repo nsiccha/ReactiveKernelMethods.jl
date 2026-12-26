@@ -37,6 +37,11 @@ end
     @test occursin("pick = rkm_checks.collected(_kernel_1)", jax_kernels(kernels; runtime_checks=:checkify))
     @test occursin("double = rkm_checks.collected(_kernel_2)", jax_kernels(kernels; runtime_checks=:checkify))
     @test_throws ArgumentError jax_kernels(kernels; runtime_checks=:nan)
+    # A caller in Python takes the results as `want` has them: a tuple of one for one name in a tuple, which a method
+    # takes as the result itself.
+    alone(want) = jax_kernels((; double=PureKernel(checked_double; have=(:s,), want, types=(s=Float64,))))
+    @test occursin(r"def kernel\(.*\) -> tuple:"m, alone((:y,)))
+    @test !occursin(r"def kernel\(.*\) -> tuple:"m, alone(:y))
 
     # A mapped kernel's map functionalizes the slices' checks inside the map.
     slices = MappedKernel(pick; mapped=(true, true))
