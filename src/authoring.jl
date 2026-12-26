@@ -149,14 +149,23 @@ end
 
 # The layouts of an equation's values. Its fields have the same types for every
 # equation, where a closure would carry the types of its ports and expressions.
+# `later` are the functions that it calls and that the module of the text did
+# not have when the text was read (`_kr_unbound!`).
 struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
+    later::Vector{Any}
 end
-function (m::_MathLayout)(args; again::Bool=false)
+_MathLayout(ports, expressions, author) = _MathLayout(ports, expressions, author, Any[])
+function _math_values(m::_MathLayout, args, again::Bool)
     env = _kernel_arguments(m.ports,args)
     again && (env[_SECOND_PASS] = true)
+    isempty(m.later) || (env[_CALLED_LATER] = m.later)
+    env
+end
+function (m::_MathLayout)(args; again::Bool=false)
+    env = _math_values(m,args,again)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
@@ -177,11 +186,22 @@ end
 _with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
     x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
+# The layouts of the results of a kernel's call, one for each name that takes one. The call alone gives them under the
+# names of the results (`_kernel_example`).
+struct _ResultsLayout <: _EquationLayout
+    call::_MathLayout
+end
+function (r::_ResultsLayout)(args; again::Bool=false)
+    results = r.call(args; again)
+    results isa NamedTuple ? Tuple(results) : results
+end
+_equation_text(r::_ResultsLayout, inputs, outputs) = _equation_text(r.call, inputs, outputs)
+
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
-        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author, @nospecialize(later::Tuple=()))
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author),
+        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author,Any[later...]),
             s,_source_names(s,dest),names)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
@@ -319,7 +339,27 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
+        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line),
+        _src_later(rhs,caller)...)
+end
+# The functions that `rhs` calls and that `caller` does not have now, as the last argument of the two functions that
+# write an equation. No argument where there is none.
+function _src_later(rhs, caller::Module)
+    later = _kr_unbound!(Any[],rhs,caller)
+    isempty(later) ? () : (QuoteNode(Tuple(later)),)
+end
+
+# The call `rhs` of a kernel that gives `count` results, as one equation with a name for each. The arguments of
+# `_kernel_results_call` from it: the equation, its ports, the quantities that they stand for, the names of the results,
+# and the call with the ports in it.
+function _src_results(rhs, count::Int, line, caller)
+    names, ports, used = Any[], Symbol[], Set{Symbol}()
+    _src_globals!(used,rhs)
+    call = _src_operands(rhs,names,ports,used,caller)
+    results = Symbol[_src_port!(used,nothing,Symbol(:result_,i),"updated_") for i in 1:count]
+    equation = Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
+        Expr(:(=),Expr(:call,gensym(:equation),ports...),Expr(:block,line,Expr(:(=),Expr(:tuple,results...),call))))
+    equation, QuoteNode(Tuple(ports)), Expr(:tuple,names...), QuoteNode(Tuple(results)), QuoteNode(call)
 end
 
 # An index selecting a whole row/column has a storage lowering on both

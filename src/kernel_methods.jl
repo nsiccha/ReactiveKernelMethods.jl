@@ -2116,6 +2116,7 @@ function _kr_expr(x, env, caller, own=(); target=false)
     operand(a) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
         _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own)
     x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
+    x.head === :... && return Expr(:...,operand(only(x.args)))
     if x.head === :->
         header, body = x.args
         return Expr(:->,header,_kr_expr(body,env,caller,(own...,_kr_own_names(header)...)))
@@ -2367,6 +2368,26 @@ Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(de
         line)
 end
 
+# `r = pair(x; s=2.0)` in an update, for a kernel `pair` of the module with the results `fields`, where the call has a
+# keyword or a splat, or leaves out an argument. ReactiveKernels has bound the call in `kernel`, an equation of its own
+# whose `ports` stand for the quantities `names`. The results go where those of a call by position go
+# (`_kernel_bound_record`), in the order in which `pair` names them.
+Base.@nospecializeinfer function _kernel_results_call(s, @nospecialize(dest), @nospecialize(target), f::Symbol,
+        @nospecialize(fields::Tuple), @nospecialize(kernel), @nospecialize(ports::Tuple), @nospecialize(names::Tuple),
+        @nospecialize(results::Tuple), call::Expr, author::Module, @nospecialize(later::Tuple=()))
+    ctx, fields = s.source, _julia_names(fields)
+    slots = _kernel_result_slots(s,s,dest,target,f,fields)
+    foreach(n -> _source_slot(ctx,n),slots)
+    outputs = Tuple(slots)
+    _hint_results!(ctx,f,f,slots,fields)
+    if !isnothing(ctx.layouts)
+        named = target isa _Name ? _NamedResults(_called_here(s,target.name),fields,f,false) : nothing
+        shapes = _ResultsLayout(_MathLayout(_julia_names(ports),Any[call],author,Any[later...]))
+        _layout_rule!(_CallLayout(f,shapes,named),ctx,outputs,names)
+    end
+    _source_recipe(ctx,false,outputs,_pure_kernel(kernel,ports,results,nothing),names)
+end
+
 # The call of the bound `kernel` that `name` stands for, whose hint is that of `actual`. `line` is the author's line for
 # one target of an update (`_check_one_value`), which takes the results of a function that names them and no one value.
 Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospecialize(dest), name, actual::Symbol,
@@ -2528,8 +2549,9 @@ Base.@nospecializeinfer function _kernel_check_calls(s,@nospecialize(names::Tupl
             "write the bound call to $name as a direct field equation or inside an if statement"))
     end
 end
-_kernel_no_keywords(name) = throw(ArgumentError(
-    "$name is a function given in `bindings`, which takes its arguments by position; write them without keywords"))
+_kernel_no_keywords(name, splat::Bool=false) = throw(ArgumentError(
+    "$name is a function given in `bindings`, which takes its arguments by position; $(_by_place(splat))"))
+_by_place(splat::Bool) = splat ? "write each of them out, without `...`" : "write them without keywords"
 
 function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said)
     scope = gensym(:operands)
@@ -2539,7 +2561,7 @@ function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said
         QuoteNode(Tuple(first.(eqs))),QuoteNode(Tuple(callees)))
 end
 
-# `said` is the statement as a refusal says it (`_kernel_undefined`, `_kr_refuse_unplaced`).
+# `said` is the statement as a refusal says it (`_kernel_undefined`, `_kr_ask_kernels`).
 function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs))
     ctx = _kr_scope_field(env,:source)
     # `a, = f(x)` as an equation, and `(b,)` as a part of its left side. In an update the lowering has asked
@@ -2566,6 +2588,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
             end
         end
     end
+    _kr_ask_kernels(rhs,said,caller)
     fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said)
     eqs,callees = Pair{Symbol,Any}[],Symbol[]
     result = _kr_lift_calls!(eqs,callees,rhs;top=true)
@@ -2639,7 +2662,9 @@ end
 # in `bindings`, or one of the plain names `given` among its arguments hands it
 # a function of `bindings` (`_kernel_is_function`), or `f` is a kernel of the
 # module with several results. A kernel of the module with one result and no
-# function among its arguments stays the equation it was.
+# function among its arguments stays the equation it was. Asked is a call that
+# gives every argument by position: ReactiveKernels binds any other call of a
+# kernel, and its results are those of an equation (`_kr_results_call`).
 Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbol, @nospecialize(given::Tuple))
     (_kernel_has_binding(s,f) || _kernel_given_function(s,given)) && return true
     spec = _kernel_of_module(s,caller,f)
@@ -2653,8 +2678,8 @@ Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbo
     _kernel_defined(s,caller,names,flags,said,line)
     false
 end
-_kernel_passed_keywords(f) = throw(ArgumentError(
-    "$f is given a function of `bindings`, and such a call takes its arguments by position; write them without keywords"))
+_kernel_passed_keywords(f, splat::Bool=false) = throw(ArgumentError(
+    "$f is given a function of `bindings`, and such a call takes its arguments by position; $(_by_place(splat))"))
 
 # `dest = f(args...)` in an update, for an `f` of `_kernel_calls_named`. `home`
 # is the scope of the statement and `s` the scope its arguments were computed in. `line` is that of
@@ -2676,6 +2701,10 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
         results = Tuple(getfield(spec,:want_names))
         want = something(want,length(results) == 1 ? only(results) : NamedTuple{results}(results))
         any(passed) && return _kernel_passed_call(s,home,dest,target,f,spec,have,want,operands,line)
+        # ReactiveKernels has bound the call of a kernel that the module had when the text was read (`_kr_results_call`).
+        given isa PureKernel || length(args) >= length(have) || !all(a -> a isa Symbol,operands) || throw(ArgumentError(
+            "$f takes the arguments $(Tuple(have)); the call gives $(length(args)). An argument with a default can be left " *
+            "out where `$f` is defined above the text that calls it"))
         return _kernel_bound_kernel(s,home,false,dest,f,actual,PureKernel(spec; have=Tuple(have),want),args,target,line)
     end
     # Any other function of `bindings` arrives as it was given.
@@ -3030,213 +3059,61 @@ function _letters_apart(a::String, b::String)
     last(row)
 end
 
-# ---- A keyword or a splat among the arguments of a kernel's call ------------
+# ---- A call of a kernel ------------------------------------------------------
 #
-# A kernel takes its arguments by position. ReactiveKernels gives each argument of a kernel's call a recipe of its own
-# unless one of them is a keyword or a splat. Such a call it refuses where the text is defined, in words about ports
-# that name neither the argument nor what to write. So the call is refused here first, in the words below.
-#
-# Only a call that ReactiveKernels refuses is refused here. The right side is walked as ReactiveKernels walks a recipe
-# (`_kernel_constructed_endpoint` there): a call is refused where ReactiveKernels takes it out as a recipe of its own,
-# and one in an arm that may not run, in a loop or in a function of the text is left as it was. ReactiveKernels says
-# which places those are (`_kernel_straight_child`), so the two walks cannot come apart.
-#
-# The right side is that of an assignment as it is built, which is not always the statement as it is written. Where
-# the build may know the condition of `c ? a : b` (the conditions that `_kr_static` has code for: a name, `isnothing`,
-# `isa`, a size, a comparison of such, `&&` or `||` with one of them), each arm is built as an assignment of its own
-# when the text is read. A call that is such an arm, or that ReactiveKernels takes out of it, is refused there,
-# whichever arm the method takes. With a computed condition, as `sum(x) > 0`, the statement is built whole and a call
-# in its arms is left, and so is one on the right of `&&` and `||`. A choice, `&&` or `||` that holds a step of an
-# update is the exception: the syntax pass writes it out as an `if` of statements (`_lift!`), and each is asked.
-#
-# The words name the author's statement and the arm, whichever pass took the choice apart (`_kr_said`).
+# ReactiveKernels takes a call of a kernel as Julia takes one of a function: by position, with the kernel's own keywords,
+# with an argument left out that has a default, and with a splat. It binds the arguments where the text is read, and it
+# refuses there a call that the kernel cannot take, in words that name the argument and say what to write.
 
 # The kernel that the callee `f` names where the text is read: `f` in the module, or `M.f` for a module `M` of it.
 function _kr_kernel_called(f, caller::Module)
     within, name = caller, f
-    if Meta.isexpr(f,:.,2) && first(f.args) isa Symbol && f.args[2] isa QuoteNode
+    if Meta.isexpr(f,:.,2) && f.args[2] isa QuoteNode
         within, name = _kr_module(first(f.args),caller), f.args[2].value
     end
     within isa Module && name isa Symbol && isdefined(within,name) || return nothing
     spec = getglobal(within,name)
     spec isa ReactiveKernels.KernelSpec ? spec : nothing
 end
-# An argument that ReactiveKernels gives no recipe: a keyword, the keywords behind a `;`, a splat.
-_kr_unplaced(a) = Meta.isexpr(a,(:parameters,:kw,:...))
-# The first call of a kernel in `x` that has such an argument, with the kernel: `(call, kernel)`, or `nothing`.
-function _kr_unplaced_call(x, caller::Module)
-    x isa Expr || return nothing
-    # ReactiveKernels walks into no quoted code, a macro's call is no call of the text until it is expanded, and
-    # `$name` is a quantity by its name. The statements of a block run in order, so no call is taken out of one.
-    x.head in (:quote,:inert,:macrocall,:$,:block) && return nothing
-    if x.head === :call && !isempty(x.args)
-        spec = _kr_kernel_called(first(x.args),caller)
-        !isnothing(spec) && any(_kr_unplaced,x.args[2:end]) && return (x,spec)
+# Whether an argument of a call is no single value by position: a keyword, the keywords behind a `;`, a splat.
+_kr_spread(a) = Meta.isexpr(a,(:parameters,:kw,:...))
+# That refusal, for the calls in `x`, a part of the statement `said`. The equation that the build hands over has names of
+# the build's making in the place of a step, of a call that it takes out and of a field `a.b`. So ReactiveKernels is asked
+# first for each call as its author wrote it. A call in front of a `do` has an argument that is not among those in its
+# parentheses, and is refused where the equation is read.
+function _kr_ask_kernels(x, said, caller::Module, own=())
+    x isa Expr && x.head ∉ (:quote,:inert,:$,:macrocall) || return
+    ask(parts, own) = foreach(a -> _kr_ask_kernels(a,said,caller,own),parts)
+    if x.head === :->
+        return ask(x.args[2:end],(own...,_kr_own_names(first(x.args))...))
+    elseif x.head === :generator
+        _walk_generator((part,bound) -> (ask((part,),(own...,bound...)); part),x)
+        return
+    elseif x.head === :do
+        return ask(Any[first(x.args).args[2:end]...,last(x.args)],own)
     end
-    for i in eachindex(x.args)
-        ReactiveKernels._kernel_straight_child(x,i) || continue
-        found = _kr_unplaced_call(x.args[i],caller)
-        isnothing(found) || return found
+    f = x.head === :call ? first(x.args) : nothing
+    kernel = _kr_root(f) in own ? nothing : _kr_kernel_called(f,caller)
+    if !isnothing(kernel)
+        written = _said_written(x,said)
+        ReactiveKernels._kernel_bind_call(written,kernel,written,false)
     end
-    nothing
+    ask(x.args,own)
 end
 
-# An argument as the author wrote it. `string` has no form for a keyword that stands alone, nor for those behind a `;`.
-_kr_argument_said(a) = Meta.isexpr(a,:parameters) ? string("; ",join(Any[_kr_argument_said(b) for b in a.args],", ")) :
-    Meta.isexpr(a,:kw,2) ? string(_statement_said(first(a.args))," = ",_statement_said(last(a.args))) : _statement_said(a)
-# The same call with every argument by position, where the text says which value each input of the kernel takes: the
-# values in their order, the entries of a splatted tuple among them, and the value of each keyword in the place of the
-# input that it names. `nothing` where the text does not say it.
-function _kr_placed_call(call::Expr, inputs::Vector{Symbol})
-    values, keywords = Any[], Pair{Symbol,Any}[]
-    keyword!(b) = Meta.isexpr(b,:kw,2) && first(b.args) isa Symbol ? (push!(keywords,first(b.args) => last(b.args)); true) :
-        b isa Symbol ? (push!(keywords,b => b); true) : false
-    for a in call.args[2:end]
-        if Meta.isexpr(a,:parameters)
-            all(keyword!,a.args) || return nothing
-        elseif Meta.isexpr(a,:kw)
-            keyword!(a) || return nothing
-        elseif Meta.isexpr(a,:...)
-            entries = only(a.args)
-            Meta.isexpr(entries,:tuple) && !any(e -> Meta.isexpr(e,(:parameters,:kw,:(=),:...)),entries.args) || return nothing
-            append!(values,entries.args)
-        else
-            push!(values,a)
-        end
-    end
-    length(values) + length(keywords) == length(inputs) || return nothing
-    placed = Any[values...]
-    for input in inputs[length(values)+1:end]
-        at = findfirst(k -> first(k) === input,keywords)
-        isnothing(at) && return nothing
-        push!(placed,last(keywords[at]))
-    end
-    Expr(:call,first(call.args),placed...)
-end
-# `call` by position with every call of a kernel that the refusal reaches inside it by position too, so that the call
-# which the words give holds none that is refused in its turn. `nothing` where the text does not say which value an
-# input takes, in `call` or in such a call inside it, where the words give no order for the kernel of one of them, or
-# where a call with a keyword or a splat is left in a place that the refusal does not reach.
-function _kr_placed_whole(call::Expr, inputs::Vector{Symbol}, caller::Module)
-    placed = _kr_placed_call(call,inputs)
-    while !isnothing(placed)
-        found = _kr_unplaced_call(placed,caller)
-        # One in an arm is refused too where the build may know the arm's condition, and stops the run where it may not.
-        isnothing(found) && return _kr_unplaced_anywhere(placed,caller) ? nothing : placed
-        inside, kernel = found
-        within, _, ordered = _kr_kernel_arguments(kernel)
-        better = ordered ? _kr_placed_call(inside,within) : nothing
-        placed = isnothing(better) ? nothing : _replace_node(placed,inside,better)
-    end
-    nothing
-end
-# Whether `x` holds a call of a kernel with such an argument in any place, also one that the refusal does not reach.
-function _kr_unplaced_anywhere(x, caller::Module)
-    x isa Expr || return false
-    x.head in (:quote,:inert,:macrocall,:$) && return false
-    x.head === :call && !isempty(x.args) && any(_kr_unplaced,x.args[2:end]) &&
-        !isnothing(_kr_kernel_called(first(x.args),caller)) && return true
-    any(a -> _kr_unplaced_anywhere(a,caller),x.args)
-end
-# What the words say of a kernel: its inputs, the keywords of its own definition, and whether the words give the order
-# of a call by position, which they do where every input is an argument by position of the definition.
-#
-# ReactiveKernels keeps the inputs in `have_names`, the arguments of the definition and then the input lines of its
-# body, and a call by position gives them in that order (`_kernel_add!` there). It keeps the names of the definition's
-# arguments in the type of `call_signature`, and takes no call of a kernel with a keyword of its own where it puts the
-# kernel's equations in the place of the call (`_kernel_check_nested_call`). The kernel's type goes into no signature,
-# and `getfield` reads it: the rule at the head of bindings.jl.
-function _kr_kernel_arguments(@nospecialize(spec))
-    inputs, own = Symbol[], Symbol[]
-    for name in getfield(spec,:have_names)
-        push!(inputs,name::Symbol)
-    end
-    signature = typeof(getfield(spec,:call_signature))
-    signature <: ReactiveKernels._KernelCallSignature || return inputs, own, false
-    by_position, keywords = signature.parameters[1], signature.parameters[2]
-    for name in keywords::Tuple
-        push!(own,name::Symbol)
-    end
-    inputs, own, isempty(own) && collect(Any,by_position::Tuple) == inputs
-end
-# The names of the keywords among the arguments of `call`, as written.
-function _kr_keywords_named(call::Expr)
-    names = Any[]
-    for a in call.args[2:end]
-        behind = Meta.isexpr(a,:parameters)
-        # Behind a `;` a name alone is a keyword of that name.
-        for b in (behind ? (a::Expr).args : Any[a])
-            Meta.isexpr(b,:kw,2) ? push!(names,first((b::Expr).args)) : behind && b isa Symbol && push!(names,b)
-        end
-    end
-    names
-end
-# The refusal. Its first line has the statement, the kernel, the argument and its kind, and nothing that moves with
-# the file. The last line says what to write, with the call written so where the text says which value each input
-# takes. Where no call is known to build it says what the argument or the kernel is, and advises nothing: a keyword
-# that names no input, a kernel with a keyword of its own.
-@noinline function _kr_refuse_unplaced(call::Expr, @nospecialize(spec), @nospecialize(said), line, caller::Module)
-    inputs, own, ordered = _kr_kernel_arguments(spec)
-    throw(ArgumentError(_kr_unplaced_said(call,inputs,own,ordered,said,line,caller)))
-end
-function _kr_unplaced_said(call::Expr, inputs::Vector{Symbol}, own::Vector{Symbol}, ordered::Bool, @nospecialize(said),
-        line, caller::Module)
-    f = _statement_said(first(call.args))
-    arguments = call.args[2:end]
-    # The first of them in the order of the text: the keywords behind a `;` stand last there.
-    at = findfirst(a -> Meta.isexpr(a,(:kw,:...)),arguments)
-    argument = arguments[something(at,findfirst(a -> Meta.isexpr(a,:parameters),arguments))]
-    behind = Meta.isexpr(argument,:parameters)
-    # Behind a `;` the first entry says which kind it is.
-    entry = !behind ? argument : isempty(argument.args) ? nothing : first(argument.args)
-    splat = Meta.isexpr(entry,:...)
-    # A keyword before a `;` is said with every other keyword of the call: those beside it, and those behind the `;`.
-    beside = String[]
-    if !behind && !splat
-        for a in arguments
-            Meta.isexpr(a,:kw,2) && push!(beside,_kr_argument_said(a)::String)
-        end
-    end
-    after = behind ? nothing : findfirst(a -> Meta.isexpr(a,:parameters) && !isempty((a::Expr).args),arguments)
-    written = isempty(beside) ? _kr_argument_said(argument) :
-        string(join(beside,", "),isnothing(after) ? "" : _kr_argument_said(arguments[after]))
-    several = behind ? length(argument.args) > 1 :
-        length(beside) + (isnothing(after) ? 0 : length((arguments[after]::Expr).args)) > 1
-    kind = isnothing(entry) ? "a `;` and no keyword behind it" :
-        splat ? string(behind ? "the splatted keywords" : "the splat"," `$written`") :
-        string(several ? "the keywords" : "the keyword"," `$written`")
-    named(names) = join(("`$n`" for n in names),", "," and ")
-    # The inputs, in the order of a call by position where the words give it.
-    takes = isempty(inputs) ? "`$f` takes no argument." :
-        ordered ? string("`$f` takes ",length(inputs) == 1 ? "one argument, " : "its arguments in the order ",named(inputs),".") :
-        string("`$f` has the input",length(inputs) == 1 ? " " : "s ",named(inputs),", and its definition does not have just ",
-            length(inputs) == 1 ? "this as its argument" : "these as its arguments",", so no order of a call is given here.")
-    # What to write where the text does not say which value each input takes.
-    each(write) = isempty(inputs) ? "`$f` takes no argument: write `$f()`." : string(write," ",takes)
-    placed = ordered ? _kr_placed_whole(call,inputs,caller) : nothing
-    as_in = isnothing(placed) ? "" : ", as in `$(_statement_said(placed))`"
-    keywords = _kr_keywords_named(call)
-    stranger = findfirst(n -> n isa Symbol && n ∉ inputs,keywords)
-    if !isempty(own)
-        advice = string("`$f` is defined with the keyword",length(own) == 1 ? " " : "s ",named(own)," of its own, and ",
-            "ReactiveKernels takes a call of such a kernel in this place neither with a keyword nor by position.")
-    elseif !isnothing(stranger)
-        name = keywords[stranger]
-        advice = name in (:have,:want) ? string("`$name` names no input of `$f`. Outside a text, `have` and `want` ask ",
-            "ReactiveKernels for a kernel that takes other inputs or gives other results than `$f`; a text calls a ",
-            "kernel with the inputs and the result of its definition.") : string("`$f` has no input `$name`. ",takes)
-    elseif isnothing(entry)
-        advice = isnothing(placed) ? each("Write the call without the `;`.") : "Write the call without the `;`$as_in."
-    elseif splat && behind
-        advice = each("Write each value by position.")
-    elseif splat
-        advice = isnothing(placed) ? each("Write each argument out.") : "Write the entries of the tuple out$as_in."
-    else
-        advice = isnothing(placed) ? each("Write each value by position.") :
-            string("Write ",several ? "the values" : "the value"," by position$as_in.")
-    end
-    string(uppercasefirst(_said_where(said))," calls the kernel `$f` with $kind, and a kernel ",
-        "takes its arguments by position",line isa LineNumberNode ? _place_said(line) : "","\n",advice)
+# The code of `r = pair(x; s=2.0)` in an update, for a kernel `pair` of the module with several results
+# (`_kernel_results_call`). Nothing for another right side, and none for a call that gives every input its value by
+# position, which the build makes itself (`_kernel_named_call`).
+function _kr_results_call(lhs, rhs, env, line, caller)
+    f = first(rhs.args)
+    kernel = _kr_kernel_called(f,caller)
+    isnothing(kernel) && return nothing
+    fields, args = Tuple(getfield(kernel,:want_names)), rhs.args[2:end]
+    length(fields) > 1 && (any(_kr_spread,args) || length(args) != length(getfield(kernel,:have_names))) || return nothing
+    dest = _src_name(_kr_expr(lhs,env,caller; target=true))
+    target = lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,env) : nothing
+    _kr_call(:_kernel_results_call,env,dest,target,QuoteNode(f),QuoteNode(fields),
+        _src_results(_kr_expr(rhs,env,caller),length(fields),line,caller)...,caller,_src_later(rhs,caller)...)
 end
 
 # What `_check_one_value` asks of a line of an update, as code: the targets that can hold a named tuple, and the line in
@@ -3275,8 +3152,6 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
             "`$(first(_said_built(said).args))`. Give it a name of its own, or write the named tuple where it is used, as in " *
             "`f((; a, b))`"))
     end
-    unplaced = _kr_unplaced_call(rhs,caller)
-    isnothing(unplaced) || _kr_refuse_unplaced(_said_written(first(unplaced),said),last(unplaced),said,line,caller)
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -3297,16 +3172,27 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         f,args... = rhs.args
         bound_here = _kr_call(:_kernel_has_binding,env,QuoteNode(f))
         given = QuoteNode(Tuple(filter(a -> a isa Symbol,args)))
-        if any(a -> Meta.isexpr(a,(:parameters,:kw)),args)
+        several = derived ? nothing : _kr_results_call(lhs,rhs,env,line,caller)
+        if !isnothing(several)
+            # Several names on the left take the results by their place, one each.
+            Meta.isexpr(lhs,:tuple) && (several = checked(several))
+            several = _kr_when_defined(several,asked,env,caller)
+        end
+        if any(_kr_spread,args)
+            isnothing(several) || (fallback = several)
+            splat = any(a -> Meta.isexpr(a,:...) || Meta.isexpr(a,:parameters) && any(b -> Meta.isexpr(b,:...),a.args),args)
             derived || (fallback = :($(_kr_call(:_kernel_given_function,env,given)) ?
-                $(_kr_call(:_kernel_passed_keywords,QuoteNode(f))) : $fallback))
-            return :($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f))) : $fallback)
+                $(_kr_call(:_kernel_passed_keywords,QuoteNode(f),splat)) : $fallback))
+            return :($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f),splat)) : $fallback)
         end
         # An equation calls a function of `bindings`. An update also calls a
         # kernel of the module that is given one, or that has several results,
         # and that lookup asks for the names too.
-        named_here = derived ? bound_here : _kr_call(:_kernel_calls_named,env,caller,QuoteNode(f),given,asked...)
-        derived || (fallback = equation)
+        # A call that leaves out an argument of a kernel with several results is `several`.
+        named_here = derived ? bound_here :
+            isnothing(several) ? _kr_call(:_kernel_calls_named,env,caller,QuoteNode(f),given,asked...) :
+            :($bound_here || $(_kr_call(:_kernel_given_function,env,given)))
+        derived || (fallback = something(several,equation))
         scope = gensym(:callargs)
         temps = Symbol[]
         prelude = Any[]
