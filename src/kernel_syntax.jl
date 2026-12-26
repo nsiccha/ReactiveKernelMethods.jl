@@ -411,8 +411,8 @@ end
 # The list was held against the functions that Base, LinearAlgebra, Random and Statistics of Julia 1.10.12 export, but for
 # those of files, tasks and printing: each was called with arrays in 38 forms, and asked whether the result is an
 # argument, or changes one when it is written into. Left out are the views that ReactiveKernels follows itself
-# (`_VIEWS`); the functions whose value is that of a function they are given, as `reduce` and `argmax(f, (x, w))`;
-# `partialsort([x, w], 1)`; and calls that do nothing, as `repeat(x)`.
+# (`_VIEWS`); those that hand on an entry of a tuple or of an array of arrays, or the value of a function that they are
+# given, which the build answers by the types (`_can_hold_entries`); and calls that do nothing, as `repeat(x)`.
 #
 # The refusal goes by the call, not by the types: `float(x)` of whole numbers and `permutedims(A)` of a matrix are arrays
 # of their own in Julia, and are refused with the others.

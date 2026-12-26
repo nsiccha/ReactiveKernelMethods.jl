@@ -126,6 +126,12 @@ this file. An entry that breaks something a dependant relies on says
     `y = sort!(mine(copy(x)))`.
   - A line that writes into the call itself is asked the same, as
     `y = begin mine(x)[1] = 0.0; sum(x) end`.
+  - A function of Julia's own is asked the same where it can hand on an entry
+    of a tuple, of a named tuple or of an array of arrays, or the value of a
+    function that it calls: `y = sort!(sum((x,)))`,
+    `y = sort!(collect((x, w))[1])`, `y = sort!(map(v -> v, (x, w))[1])`. By
+    its source, 0.1.96 builds the lines and hands them to the run. The sum of
+    two arrays is new, and `sort!(sum((x, w)))` is built.
   - A condition says that the value is new only where the build decides it:
     that of a statement, and that of `c ? a : b`. An `if` without `else`, `&&`
     and `||` inside a right side are decided by the run, and so is a condition

@@ -400,6 +400,31 @@ end
     by_a_count!() = begin
         y = sort!(picked(x, length(x)))
     end
+    # Julia's own functions hand on an entry of a tuple too.
+    by_a_sum!() = begin
+        y = sort!(sum((x,)))
+    end
+    by_a_list!() = begin
+        y = sort!(collect((x, y))[1])
+    end
+    by_reverse!() = begin
+        y = sort!(reverse((x, y))[1])
+    end
+    by_a_map!() = begin
+        y = sort!(map(v -> v, (x, y))[1])
+    end
+    by_a_dot!() = begin
+        y = sort!(lent.((x, y))[1])
+    end
+    by_reduce!() = begin
+        y = sort!(reduce((a, b) -> b, (x, y)))
+    end
+    by_fill!() = begin
+        y = sort!(fill(x, 2)[1])
+    end
+    by_fields!() = begin
+        y = sort!(collect(values)[1])
+    end
     # The build decides this one, and the method takes no `x` with four entries.
     for_four!() = begin
         y = length(x) == 4 && t > 0 ? sort!(lent(x)) : 2 .* x
@@ -407,6 +432,10 @@ end
     # Both entries are new.
     new_ones!() = begin
         t = sum(v -> maximum(sort!(lent(v))), (2 .* x, 3 .* x))
+    end
+    # A sum of two arrays is new, and so is what this function returns for each.
+    new_entries!() = begin
+        t = sum(sort!(sum((x, 2 .* x)))) + sort!(map(v -> 2 .* v, (x, x))[1])[1]
     end
 end
 # `parts[place.at]` is a field of `parts` where the build knows the name `place.at`, one entry where it is a whole number,
@@ -1841,6 +1870,10 @@ end
     # The refusal shows a draw as the text writes it.
     raises_by_a_draw!() = begin
         raise!(ifelse(rand(rng) > 0.5, p, q), 2.0)
+    end
+    # Each entry of the new tuple is `p` or `q`.
+    raises_one_of_two!() = begin
+        raise!(reverse((p, q))[1], 2.0)
     end
     # What `lent` returns can be `p`, by its type.
     raises_what_is_lent!() = begin
@@ -5641,6 +5674,8 @@ end
         "it is to write, as `$meant`; or give the value a name first, as in `r = $part`, and call `$update` with `r`; or, " *
         "if `$update` alone needs the new value, give that a name of its own there."
     @test_throws unnamed("raises_what_is_lent!", "raise!", "lent(p)", "p") build(:raises_what_is_lent!)
+    @test_throws "`raises_one_of_two!` calls `raise!` with `$(shown("reverse((p, q))[1]"))`, and `raise!` writes what it is " *
+        "told there. The value of" build(:raises_one_of_two!)
     h = (; mean=[1.0, 2.0], count=2)
     given(name) = compile_state_transition(UpdateSyntax.told_a_value, name, (; h=deepcopy(h), x=1.5); outputs=(:h, :x),
         bindings=(; same=v -> v, scaled=v -> (; mean=5 .* v.mean, v.count), made=x -> (; mean=[x, x], count=2),
@@ -5856,7 +5891,11 @@ end
             (:by_size!, "lent(length(v) == 3 ? 2 .* v : v)", "`x` or `y`", "one of them itself"),
             (:by_kernel!, "doubled_if_three(x)", "`x`", "`x` itself"), (:by_entry!, "lent(x)", "`x`", "`x` itself"),
             (:in_an_if!, "lent(x)", "`x`", "`x` itself"), (:behind_an_and!, "lent(x)", "`x`", "`x` itself"),
-            (:by_its_count!, "counted(x)", "`x`", "`x` itself"), (:by_a_count!, "picked(x, length(x))", "`x`", "`x` itself"))
+            (:by_its_count!, "counted(x)", "`x`", "`x` itself"), (:by_a_count!, "picked(x, length(x))", "`x`", "`x` itself"),
+            (:by_a_sum!, "sum((x,))", "`x`", "`x` itself"), (:by_fill!, "fill(x, 2)[1]", "`x`", "`x` itself"),
+            ((n, p, "`x` or `y`", "one of them itself") for (n, p) in ((:by_a_list!, "collect((x, y))[1]"),
+                (:by_reverse!, "reverse((x, y))[1]"), (:by_a_map!, "map(v -> v, (x, y))[1]"),
+                (:by_a_dot!, "lent.((x, y))[1]"), (:by_reduce!, "reduce((a, b) -> b, (x, y))")))...)
         state, update, inputs = handed(name)
         said = try
             compile_state_transition(state, update, inputs; outputs=(:y, :t), bindings=(; doubled_if_three), fixed...)
@@ -5867,10 +5906,15 @@ end
         @test startswith(said, "`$name` writes into $place in `")
         @test occursin("where `$(ReactiveKernelMethods._statement_said(Meta.parse(part)))` can be $is", said)
     end
-    @test_throws "`by_name!` writes into `values" compile_state_transition(handed(:by_name!)...; outputs=(:y,), fixed...)
+    @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
+        @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
+    end
     s = compile_state_transition(handed(:new_ones!)...; outputs=(:t, :x), fixed...)
     @test isapprox_values(values(run!(s)), (15.0, x))
     @test isapprox_values(values(transition!(prepare_julia(s))), (15.0, x))
+    s = compile_state_transition(handed(:new_entries!)...; outputs=(:t, :x), fixed...)
+    @test isapprox_values(values(run!(s)), (3 * sum(x) + 2 * minimum(x), x))
+    @test isapprox_values(values(transition!(prepare_julia(s))), (3 * sum(x) + 2 * minimum(x), x))
     s = compile_state_transition(handed(:for_four!)...; outputs=(:y, :x), fixed...)
     @test isapprox_values(values(run!(s)), (2 .* x, x))
     @test isapprox_values(values(transition!(prepare_julia(s))), (2 .* x, x))
