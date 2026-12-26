@@ -4357,10 +4357,10 @@ tests, its examples and its pages had before it.
   anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
   too.
 
-### ReactiveKernels 0.2.370
+### ReactiveKernels 0.2.371
 
 - **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
-  0.2.267. The pin is 0.2.370, commit `fc55b2eb`, and the recipe in the README
+  0.2.267. The pin is 0.2.371, commit `d6fdf3ca`, and the recipe in the README
   names it. A package that depends on this one and has a `[compat]` bound of
   its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
   of your own meets what ReactiveKernels changed between the two; its
@@ -4411,7 +4411,7 @@ tests, its examples and its pages had before it.
   **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
   version does not load beside ReactiveKernels 0.2.346 or later, by
-  ReactiveKernels' changelog. The tests run with 0.2.153.
+  ReactiveKernels' changelog. The tests run with 0.2.157.
 - **ReactiveKernels warns about a name that nothing defines** (0.2.348).
   Where the code of a kernel uses a name that its module does not define,
   such as a misspelled function, `prepare` prints a warning once in a
@@ -4420,12 +4420,12 @@ tests, its examples and its pages had before it.
 - **A value can change in its last digits, and a wrong value can become a
   right one.** ReactiveKernels' repairs of wrong results stand under
   **Fixed** in its changelog. Emit a JAX module again that an earlier version
-  wrote: 0.2.350, 0.2.351, 0.2.357, 0.2.359, 0.2.364, 0.2.368 and 0.2.370 each
-  repair a value that such a module gave wrong without a message. A sum can
-  be added in another order, so it can end in other last digits: in a C++
-  text since ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix
-  products), and in compiled Julia since 0.2.343 (neighbouring elementwise
-  steps and the sums over them run as one loop).
+  wrote: from 0.2.281 to 0.2.370 ReactiveKernels repaired many values that
+  such a module gave wrong without a message. A sum can be added in another
+  order, so it can end in other last digits: in a C++ text since
+  ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix products),
+  and in compiled Julia since 0.2.343 (neighbouring elementwise steps and the
+  sums over them run as one loop).
 - A call of a Julia function with a keyword before the `;` and one after it,
   as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
   with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that
@@ -4441,16 +4441,18 @@ tests, its examples and its pages had before it.
   head.** It pinned `ec7c2c24` (0.1.13). Its `apply!!` with `copy` fills the
   cache for a matrix too, where it made a new array. The lowest version stays
   0.1.10.
-- **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
+- **The package pins Treebars at `896d8144` (0.1.21), its published head.**
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
-- The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
-  ReactiveKernelsPPL 0.2.153 (`d5119c56`). The tests' environment names four
+- The tests run against BayesianRegressionModels 0.3.170 (`c4604f60`) and
+  ReactiveKernelsPPL 0.2.157 (`a2d15034`). The tests' environment names four
   more packages at their published heads, where the hosted tests ran with older
   commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
   (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
   ReparametrizableDistributions 0.4.0 (`6653e7b2`).
+  Distributions, Pathfinder and SpecialFunctions are at the commits that
+  BayesianRegressionModels 0.3.170 or WarmupHMC 0.3.63 name.
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
@@ -4907,7 +4909,7 @@ tests, its examples and its pages had before it.
   0.3.166 or later.** Versions 0.3.151 to 0.3.165 are no longer accepted:
   0.3.166 is the first with `adaptive_centering_scale_table` and
   `adaptive_centering_log_scale`. The test and held-out panel projects name a
-  commit of 0.3.167.
+  commit of 0.3.170.
 - **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
   BayesianRegressionModels loaded.** Up to 0.1.96 rows written by hand built a
   frame with the package alone. Without BayesianRegressionModels the call now

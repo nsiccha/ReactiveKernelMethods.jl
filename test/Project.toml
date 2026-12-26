@@ -64,7 +64,7 @@ PowerScaling = "0.1.4"
 # WarmupHMC's bounded-memory initialization is not in the registered release.
 [sources.Pathfinder]
 url = "https://github.com/nsiccha/Pathfinder.jl"
-rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
+rev = "4168a50a0a6ae5cb8ecd450e5255b22dcbf296b0"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
@@ -89,11 +89,11 @@ rev = "e6105c2f6238776e6e78883deea2820479eb267b"
 # Keep published numerical repairs explicit in this consumer environment.
 [sources.Distributions]
 url = "https://github.com/nsiccha/Distributions.jl.git"
-rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
+rev = "7beed552589bfb593038b1055827724695c3b492"
 
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
-rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
+rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"
 
 [sources.StatsFuns]
 url = "https://github.com/nsiccha/StatsFuns.jl.git"
@@ -101,19 +101,19 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba"
+rev = "d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "c18289e7352475eb877670210778c3c287114beb"
+rev = "c4604f602b7a4b71eb6a24c76794b981d3862ab3"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "d5119c56e68c7af0aab5f7dce84ef509b8950dc6"
+rev = "a2d150340c865c98bf93b9015ab52bb4d8ad5bc0"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba"
+rev = "d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 # The four packages below are at their published heads. Without a pin here, the
@@ -139,7 +139,7 @@ rev = "6653e7b2e816f1665c591b12df270dabfa294c79"
 # tests with the commit that a user installs.
 [sources.Treebars]
 url = "https://github.com/nsiccha/Treebars.jl.git"
-rev = "1c5de062c7fbbe54ac507232f84341b674a79bc9"
+rev = "896d8144deb6fa19bb86515d4937eee11d04ca8f"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
