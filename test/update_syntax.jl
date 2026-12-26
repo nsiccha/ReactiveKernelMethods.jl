@@ -11821,6 +11821,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "`kept = ...` in `clear!` gives a named tuple with the fields (:mu, :n) to `kept`, which holds no named " *
             "tuple. Another method of this build gives or reads `kept` as one value, so `kept` cannot come to stand for one. " *
             "Give the named tuple a name of its own" keeps((:number!, :clear!))
+        # A name that has a named tuple from its first line on takes no result of a function. In the other order it is built.
+        @test_throws "`kept = moments_of(x)` in `first!` gives one value to `kept`, which holds a named tuple with the " *
+            "fields (:mu, :n)" keeps((:clear!, :first!, :see!))
         # The build cannot ask a function of `bindings`. With the `hints` that the words ask for the methods are built above.
         @test_throws "Say which fields `kept` has with `hints`, as in `hints=(; kept=(; field=0.0))`" keeps((:drawn!, :clear!);
             of_opaque_kept.bindings)
