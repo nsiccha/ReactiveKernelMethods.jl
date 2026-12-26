@@ -6300,11 +6300,13 @@ end
     a = two_means_of(x)
     b = sum(a.mu)
     longer!() = begin
-        a = (; mu=thrice_of(x), n=a.n)
+        long = thrice_of(x)
+        a = (; mu=long, n=a.n)
         out = b
     end
     longer_own!() = begin
-        made = (; mu=thrice_of(x), n=a.n)
+        long = thrice_of(x)
+        made = (; mu=long, n=a.n)
         out = sum(made.mu) + b
     end
 end
@@ -11091,6 +11093,13 @@ end))
     following(update; state=S.follows_made, outputs=(:out,), kw...) = compile_state_transition(state, update,
         state === S.follows_made ? (; x=1.0, n=2, out=0.0) : (; x=1.0, out=0.0); outputs, kw...)
     known_pair = (; hints=(; a=(; mu=0.0, n=0.0)))
+    # The build knows no shape for one number that a function makes of a named tuple, as `b = mean_of(a)`, nor for an array
+    # or a named tuple inside another one that a function returns. `hints` give an example of each.
+    known_mean = (; hints=(; b=0.0))
+    known_both = (; hints=(; known_pair.hints..., known_mean.hints...))
+    known_nest = (; hints=(; nest=(; part=(; mu=0.0, n=0.0), n=0.0)))
+    known_nest_and_mean = (; hints=(; known_nest.hints..., c=0.0))
+    known_lengths = (; hints=(; a=(; mu=zeros(2), n=0.0), long=zeros(3)))
     @testset "a name that an equation makes takes a named tuple: $update" for (update, expected) in (
             (:written!, 0.0), (:named!, 0.0), (:of_field!, 0.0), (:called!, 0.0), (:given_before!, 0.0), (:in_loop!, 2.0),
             (:read_before!, 2.0), (:itself!, 1.0), (:given_after!, 5.0), (:by_field!, 0.0), (:own_name!, 2.0),
@@ -11098,27 +11107,29 @@ end))
             (:moves!, 4.0), (:moves_by_field!, 4.0), (:moves_equation!, 4.0), (:moves_loop!, 3.0),
             (:moved_and_written!, 5.0), (:moved_and_given!, 3.0), (:given_between!, 1.0), (:given_first!, 2.0),
             (:swapped!, 21.0), (:under_if!, 0.0), (:not_under_if!, 2.0), (:by_entry!, 0.0), (:fewer_own!, 2.0),
-            (:number_own!, 4.5)), kw in ((;), known_pair)
+            (:number_own!, 4.5)), kw in (known_mean, known_both)
         s = following(update; kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    @testset "two such names, and a named tuple inside another: $update" for (state, update, expected) in (
-            (S.follows_twice, :by_field!, 0.0), (S.follows_twice, :chain!, 0.0), (S.follows_twice, :chain_turned!, 1.0),
-            (S.follows_twice, :chain_and_field!, 10.0), (S.follows_nest, :deep!, 1.0), (S.follows_nest, :deep_moved!, 221.0),
-            (S.follows_nest, :literal!, 0.0), (S.follows_two_means, :longer_own!, 6.0), (S.follows_mean_alone, :integer!, 0.0))
-        s = following(update; state)
+    @testset "two such names, and a named tuple inside another: $update" for (state, update, expected, kw) in (
+            (S.follows_twice, :by_field!, 0.0, (;)), (S.follows_twice, :chain!, 0.0, (;)),
+            (S.follows_twice, :chain_turned!, 1.0, (;)), (S.follows_twice, :chain_and_field!, 10.0, (;)),
+            (S.follows_nest, :deep!, 1.0, known_nest), (S.follows_nest, :deep_moved!, 221.0, known_nest_and_mean),
+            (S.follows_nest, :literal!, 0.0, known_nest), (S.follows_two_means, :longer_own!, 6.0, known_lengths),
+            (S.follows_mean_alone, :integer!, 0.0, (;)))
+        s = following(update; state, kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # The caller gets both, the name and what an equation makes of it.
-    @testset "the caller asks for `a` and `b`" for kw in ((;), known_pair)
+    @testset "the caller asks for `a` and `b`" for kw in (known_mean, known_both)
         s = following(:clear_a!; outputs=(:a, :b), kw...)
         @test values(run!(s)) == ((; mu=0.0, n=1.0), 0.0)
         @test values(transition!(prepare_julia(s))) == ((; mu=0.0, n=1.0), 0.0)
     end
     # What another method of the build reads, and the same method in its next call.
-    @testset "several methods of one build share the value" for kw in ((;), known_pair)
+    @testset "several methods of one build share the value" for kw in (known_mean, known_both)
         built = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2, out=0.0), kw...),
             S.follows_made, (:clear_a!, :see_b!, :see_and_clear!))
         # `out` after these methods have run, one after the other, on one state.
@@ -11155,21 +11166,22 @@ end))
             "equation of the state makes or reads `a`, or a state that it holds reads it, so `a` takes values of the run " *
             "alone. Give the new value a name of its own" remade_alone(:blank_fixed!; kw...)
     end
-    @test_throws part("nest", "fewer!", "(:mu,)", stays; place="nest.part") following(:fewer!; state=S.follows_nest)
+    @test_throws part("nest", "fewer!", "(:mu,)", stays; place="nest.part") following(:fewer!; state=S.follows_nest,
+        known_nest...)
     @testset "a name that an equation gives a number takes no named tuple: $name" for (update, name) in
             ((:number!, "tripled"), (:function_number!, "b"))
         @test_throws "`$name = ...` in `$update` gives a named tuple with the fields (:mu,) to `$name`, which holds no named " *
             "tuple. An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot " *
-            "come to stand for one. Give the named tuple a name of its own" following(update)
+            "come to stand for one. Give the named tuple a name of its own" following(update; known_mean...)
     end
     # The same inside the named tuple: the words name the field.
     decided = "Which of the two it holds is decided when the method is built. Give the new named tuple a name of its own"
     @test_throws "`nest = ...` in `number_inside!` gives one value to `nest.part`, which holds a named tuple with the " *
-        "fields (:mu, :n). $decided" following(:number_inside!; state=S.follows_nest)
+        "fields (:mu, :n). $decided" following(:number_inside!; state=S.follows_nest, known_nest...)
     @test_throws "`a = ...` in `named_inside!` gives a named tuple with the fields (:lo,) to `a.mu`, which holds one " *
         "value. $decided" following(:named_inside!; state=S.follows_mean_alone)
-    drawn_inside(update; kw...) = following(update; state=S.follows_opaque_part, bindings=(; opaque=u -> (; mu=3 * u, n=u)),
-        kw...)
+    drawn_inside(update; hints=(;)) = following(update; state=S.follows_opaque_part,
+        bindings=(; opaque=u -> (; mu=3 * u, n=u)), hints=(; known_nest.hints..., hints...))
     unknown_inside(update) = "`nest = ...` in `$update` gives one value to `nest.part`, which holds a named tuple with the " *
         "fields (:mu, :n). The build does not know the fields of that value, so it cannot write them there. "
     @test_throws unknown_inside("inside!") * "Give the value a name that no input has, as in `drawn = f(x)`, also where a " *
@@ -11183,7 +11195,7 @@ end))
     end
     # An array of another length is Julia's value at `run!`. Compiled Julia has an array of the length of before for it.
     @testset "a field takes an array of another length" begin
-        s = following(:longer!; state=S.follows_two_means)
+        s = following(:longer!; state=S.follows_two_means, known_lengths...)
         @test values(run!(s)) == (3.0,)
         @test_throws DimensionMismatch transition!(prepare_julia(s))
     end
