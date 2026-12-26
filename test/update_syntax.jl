@@ -2690,6 +2690,55 @@ end
         out = holder.low + 10 * holder.part.low
     end
 end
+# A name for reading in the holder says nothing of such a state. One in the state itself (`named`) would have two quantities
+# to choose from in a copy.
+@kernel reads_doubled(low, high, out) = begin
+    ends = (; low, high)
+    given = takes_two(low, low)
+    named = names_both(low, low)
+    copied!() = begin
+        saved = copy(given)
+        saved.low = 5.0
+        out = saved.low + 10 * saved.high
+    end
+    in_a_tuple!() = begin
+        t = (; part=given)
+        t.part.low = 5.0
+        out = t.part.low + 10 * t.part.high
+    end
+    in_an_entry!() = begin
+        rows = Vector{typeof(given)}(undef, 2)
+        rows[1] = given
+        rows[1].low = 5.0
+        saved = rows[1]
+        out = saved.low + 10 * saved.high
+    end
+    given_back!() = begin
+        rows = Vector{typeof(given)}(undef, 2)
+        rows[1] = given
+        low = 9.0
+        given = rows[1]
+        out = given.low + 10 * given.high
+    end
+    by_values!() = begin
+        mine = (; low=named.low, high=named.high)
+        mine.high = 5.0
+        out = mine.low + 10 * mine.high
+    end
+    named_copied!() = begin
+        saved = copy(named)
+        out = saved.high
+    end
+    named_in_a_tuple!() = begin
+        t = (; part=named)
+        out = t.part.high
+    end
+    named_in_an_entry!() = begin
+        rows = Vector{typeof(named)}(undef, 2)
+        rows[1] = named
+        out = rows[1].high
+    end
+end
 # An equation can name every field of an input, in its order. The input takes other values all the same.
 @kernel sees_each_field(r, seen) = begin
     view = (; low=r.low, high=r.high)
@@ -22489,6 +22538,21 @@ end
             (:holder_back!, ((; low=1.0, high=3.0), 1.0, 11.0)))
         s = kept_doubled(update)
         @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    # Its holder has a name for reading that quantity (`reads_doubled`): a copy has a value for each field, as without the
+    # name. `(; low, high, out)`:
+    beside_a_name(update) = compile_state_transition(UpdateSyntax.reads_doubled, update, (; low=1.0, high=3.0, out=0.0);
+        outputs=(:low, :high, :out))
+    @testset "one quantity in two fields, beside a name for reading: $update" for (update, expected) in (
+            (:copied!, (1.0, 3.0, 15.0)), (:in_a_tuple!, (1.0, 3.0, 15.0)), (:in_an_entry!, (1.0, 3.0, 15.0)),
+            (:given_back!, (1.0, 3.0, 11.0)), (:by_values!, (1.0, 3.0, 51.0)))
+        s = beside_a_name(update)
+        @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    for update in (:named_copied!, :named_in_a_tuple!, :named_in_an_entry!)
+        @test_throws "a copy of this state would have a value each for `low` and `high`, which were given one quantity, and " *
+            "an equation of the state makes a name for reading it. Give each of them a quantity of its own where the state " *
+            "is set up, or copy the values that you need, as in `mine = (; low=state.low, high=state.high)`" beside_a_name(update)
     end
     # The name is told from an input whose fields it has: `r` is written, and the name is not. `(; r, out)`:
     of_input(update) = compile_state_transition(UpdateSyntax.names_each_field, update,

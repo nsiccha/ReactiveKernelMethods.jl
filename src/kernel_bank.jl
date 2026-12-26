@@ -440,11 +440,11 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         isnothing(known) || (ctx.build.kept[slot] = known)
         slot
     end
-    # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading: that name
-    # names the entry's own quantities, as in a copy of the state (`_clone_record!`).
-    arrays = Dict{Symbol,Symbol}()
+    # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading in it: that
+    # name names the entry's own quantities, as in a copy of the state (`_clone_record!`).
+    arrays, read = Dict{Symbol,Symbol}(), _read_in_copy(ctx, like)
     function slots(@nospecialize(x), path::Symbol, state::Bool=false)
-        x isa Symbol && return state && _is_read(ctx, x) ? get!(() -> declare(x, path), arrays, x) : declare(x, path)
+        x isa Symbol && return state && x in read ? get!(() -> declare(x, path), arrays, x) : declare(x, path)
         # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
         x isa _Built && return x
         for i in 1:nfields(x)
@@ -543,11 +543,11 @@ Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symb
         level::Symbol, origin::Int)
     ctx = s.source
     # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
-    asked, given = length(ctx.build.returned), Dict{Symbol,Symbol}()
+    asked, given, read = length(ctx.build.returned), Dict{Symbol,Symbol}(), _read_inside(ctx, dest)
     _kernel_copy_asked(s, dest, bank.slots)
     steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
-        _first_pair!(ctx, given, to, from, true) || return nothing
+        _first_pair!(ctx, given, to, from, to ∉ read) || return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
             "cannot assign an entry of $name to $target: its field $(_said_bare(ctx, to)) is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))

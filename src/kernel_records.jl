@@ -225,10 +225,10 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     # `unset` are the fields without a quantity of which nothing is known: no text has given them a value so far.
     # In the copy of a state (`state`), a name for reading (`_kernel_names!`) is one too: it names the quantities of the
     # copy, so the two cannot differ, and the copy can be taken back. A copy of such a name alone is of values.
-    placed, unset = Set{Symbol}(), Dict{Symbol,Symbol}()
+    placed, unset, read = Set{Symbol}(), Dict{Symbol,Symbol}(), _read_in_copy(ctx, record)
     function place(x, path, state=false)
         if x isa Symbol
-            state && haskey(copies, x) && _is_read(ctx, x) && return copies[x]
+            state && haskey(copies, x) && x in read && return copies[x]
             known = _known_origin(ctx, x)
             to = if haskey(copies, x) && x ∉ placed
                 push!(placed, x)
@@ -329,11 +329,10 @@ end
 
 # Whether `d` takes `n` for the first time in one copy, whose pairs `given` has. Two fields of a record can name one
 # quantity, and then the copy gives it one value. An array has an entry for each of two inputs that were given one
-# quantity, and for each input of a held state that is one of its holder: there the later value stands (`entry`), but
-# for a quantity that has a name for reading, whose entries are one.
-function _first_pair!(ctx, given::Dict{Symbol,Symbol}, d::Symbol, n::Symbol, entry::Bool=false)
+# quantity, and for each input of a held state that is one of its holder: there the later value stands (`later`).
+function _first_pair!(ctx, given::Dict{Symbol,Symbol}, d::Symbol, n::Symbol, later::Bool=false)
     again = haskey(given, d)
-    get!(given, d, n) === n || entry && !_is_read(ctx, d) && return true
+    get!(given, d, n) === n || later && return true
     given[d] === n || throw(ArgumentError("a record copy writes $(_said_bare(ctx, d)) twice: the record that " *
         "takes the copy has it under two names, and the other one has a value for each. Assign the fields that are " *
         "meant one by one"))
@@ -1863,8 +1862,27 @@ Base.@nospecializeinfer function _only_read(ctx, @nospecialize(x))
     end
     nothing
 end
-# Whether one of these names is for reading the quantity `n`.
-_is_read(ctx, n::Symbol) = any(noted -> n in _record_slots(noted[2]), ctx.build.only_read)
+# The quantities that such names inside the record `x` name. One that stands elsewhere in the method says nothing of `x`.
+Base.@nospecializeinfer function _read_inside(ctx, @nospecialize(x), read::Set{Symbol}=Set{Symbol}())
+    x isa Union{Tuple,NamedTuple} || return read
+    isnothing(_only_read(ctx, x)) || return union!(read, _record_slots(x))
+    foreach(i -> _read_inside(ctx, getfield(x, i), read), 1:nfields(x))
+    read
+end
+# The same for a state `x` that is copied, whole or as an entry. Two of its inputs that were given one quantity have a value
+# each in the copy, and nothing says which of the two such a name reads there.
+Base.@nospecializeinfer function _read_in_copy(ctx, @nospecialize(x))
+    read = _read_inside(ctx, x)
+    x isa NamedTuple && _names_inside(ctx, x) || return read
+    for n in read
+        both = Symbol[f for f in fieldnames(typeof(x)) if getfield(x, f) === n]
+        length(both) < 2 || throw(ArgumentError("a copy of this state would have a value each for " *
+            join(("`$f`" for f in both), ", ", " and ") * ", which were given one quantity, and an equation of the state " *
+            "makes a name for reading it. Give each of them a quantity of its own where the state is set up, or copy the " *
+            "values that you need, as in `mine = (; $(join(("$f=state.$f" for f in both), ", ")))`"))
+    end
+    read
+end
 # Whether such a name among the fields of the record `x` names the quantities of a copy of `x` too, as in a state. A copy
 # of a name for reading, or of a named tuple that an update wrote, has a value of its own in every field.
 Base.@nospecializeinfer _names_inside(ctx, @nospecialize(x)) = x ∉ ctx.build.tuples && isnothing(_only_read(ctx, x))
