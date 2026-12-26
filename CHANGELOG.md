@@ -5820,17 +5820,29 @@ tests, its examples and its pages had before it.
 - **The target of a copy is no such name:** in `copy!(w, step!())` Julia
   writes into the array that `w` holds before the step. The same for
   `copyto!`, `copy!!`, and a field such as `copy!(m.w, step!())`.
-  - Where the step leaves `w` alone or writes into its array, `w` has the
-    copied values after the line, as in 0.1.96. What the second argument
-    reads of `w` is from before the copy, as in
+  - Where the step leaves `w` alone, or writes into its array under this
+    name, `w` has the copied values after the line, as in 0.1.96. What the
+    second argument reads of `w` is from before the copy, as in
     `copy!(w, w .+ randn(rng, length(w)))`.
   - **Breaking: where the step gives `w` another value,** as `w = 0 .* w`
     does, that value stays, and the copy goes into the old array. 0.1.96
-    copied into the new one. Read in its source, and not run.
-  - **Breaking: where only some paths of the step do so,** the text is
-    refused where it is defined. Give the step's result a name in a
-    statement before the copy, which then writes into what `w` holds after
-    the step.
+    copied into the new one: its syntax pass and its interpreter were run
+    alone, in plain Julia.
+  - **Breaking: where only some paths of the step do so,** or where it also
+    writes into the old array, the text is refused where it is defined.
+  - **Breaking: where the step can write the array under another name,** the
+    text is refused where the method is built, also where 0.1.96 gave
+    Julia's value. So it is for `onto!(p) = copy!(p.w, poke!())`, called
+    with `m`, where `poke!` writes into `m.w`, and for
+    `copy!(inner.w, poke!(inner))`, where `poke!` is an update of the held
+    state `inner` that writes its `w`. The build does not tell a write into
+    an array from a new array there.
+  - **Breaking: so is a copy onto a whole named tuple that the step gives
+    another value,** as `m = (; n=0.0)` does.
+  - The way out of each refusal: give the step's result a name in a
+    statement before the copy, as in `made = poke!()` and then
+    `copy!(p.w, made)`. The copy writes into what the name holds after the
+    step.
   - **Tested,** and not run yet: each of these against plain Julia, also in a
     loop, in a branch, through the argument of an update, with a draw as the
     step, and beside an update of a held state.

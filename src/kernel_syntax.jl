@@ -2384,6 +2384,9 @@ end
 # What the refusal of the name `a` before a later step advises, here and where a method is built (`_kernel_beside`).
 _say_which(a) = "say which of the two the call takes: give the value a name in a statement before the call, as in " *
     "`before = $a`, or write the step in a statement before the call"
+# The same for the target `a` of a copy. A name for its value holds a copy of an array, and that one would take the write.
+_say_copy_after(a) = "give the step's result a name in a statement before the copy, which then writes into what `$a` " *
+    "holds after the step"
 # What the pass makes of the name `a`, which Julia reads before the arguments `later` of `x`:
 #   :itself   they write into its value and do not assign it anew: no hold
 #   :before   every path through them assigns it anew, and none writes into the old value: the value from before
@@ -2394,7 +2397,7 @@ _say_which(a) = "say which of the two the call takes: give the value a name in a
 # is only assigned anew: `what` is then the same as `plain`, and the name goes to the build, which knows which it is.
 # `asks` says that the build is asked in any case: a step cannot be read for the name, or does something to another
 # name, which can stand for the same value.
-function _beside(s, a, later, x)
+function _beside(s, a, later, x, instead::String=_say_which(a))
     r, others = _own_reading(s), Vector{Symbol}[]
     name = first(_outer_parts(s, a, r))
     function read(record)
@@ -2407,7 +2410,7 @@ function _beside(s, a, later, x)
     end
     (plain, asks_plain), (what, asks) = read(false), read(true)
     if plain === :both
-        _refuse("`$a` before a later step of `$(_text_said(x))` that writes into it and also assigns it anew", _say_which(a))
+        _refuse("`$a` before a later step of `$(_text_said(x))` that writes into it and also assigns it anew", instead)
     end
     given = what === :both
     (; what=given ? plain : what, plain, given, asks=asks_plain | asks | !isempty(others))
@@ -2441,13 +2444,14 @@ end
 # through the steps gives the name another value, the copy goes into the old one, which no name has any longer, and so it
 # goes into a held one here. Where only some paths do, no one statement is right.
 function _copied_onto!(s, out, a, later, x)
-    found = _beside(s, a, later, x)
+    instead = _say_copy_after(a)
+    found = _beside(s, a, later, x, instead)
     found.plain === :maybe && _refuse("`$a` before a later step of `$(_text_said(x))` that gives it another value on some " *
-        "of its paths", "give the step's result a name in a statement before the copy, which then writes into what `$a` " *
-        "holds after the step")
-    held = found.plain === :before ? _hold!(s, out, a, later) : a
-    # What an equation computes from the step's writes is overwritten here: `:name`, and not `:no`.
-    _note_beside!(s, a, found, held === a ? :name : :copy, found.given)
+        "of its paths", instead)
+    anew = found.plain === :before
+    held = anew ? _hold!(s, out, a, later) : a
+    # A held copy is right for a number and for an array alone, and the build is asked which the name is.
+    _note_beside!(s, a, found, anew ? :onto_copy : :onto, anew)
     held
 end
 # A name that this pass added holds a value of its own, which no step reaches. Julia hands on `w` itself where the name

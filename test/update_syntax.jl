@@ -4488,13 +4488,46 @@ const COPIED_ONTO_FIELD = quote
     told_a_step!() = begin
         onto_it!(m, next!())
     end
+    # The step can write the target under a second name, `p.w` for `m.w`. The first of each two is refused, and the
+    # second is the way out that the refusal names.
+    poke_of!(q) = begin
+        q.w[1] = 50.0
+        return 2 .* q.v
+    end
+    onto_poked!(p) = begin
+        copy!(p.w, poke!())
+    end
+    onto_poked_after!(p) = begin
+        made = poke!()
+        copy!(p.w, made)
+    end
+    onto_two!(p, q) = begin
+        copy!(p.w, poke_of!(q))
+    end
+    onto_two_after!(p, q) = begin
+        made = poke_of!(q)
+        copy!(p.w, made)
+    end
+    told_poked!() = begin
+        onto_poked!(m)
+    end
+    told_poked_after!() = begin
+        onto_poked_after!(m)
+    end
+    told_twice!() = begin
+        onto_two!(m, m)
+    end
+    told_twice_after!() = begin
+        onto_two_after!(m, m)
+    end
 end
 @eval @kernel copied_onto_field(m) = begin
     $(COPIED_ONTO_FIELD.args...)
 end
 @eval function julia_copied_onto_field(update, m)
     $(COPIED_ONTO_FIELD.args...)
-    (; plain!, reads_it!, poked!, renewed!, told!, told_a_step!)[update]()
+    (; plain!, reads_it!, poked!, renewed!, told!, told_a_step!, told_poked!, told_poked_after!, told_twice!,
+        told_twice_after!)[update]()
     (m.n, m.w)
 end
 # The same with a draw as the step.
@@ -4539,6 +4572,10 @@ end
         n = n + 1
         return n .* v
     end
+    poke!(v) = begin
+        w[1] = 50.0
+        return 2 .* v
+    end
 end
 @kernel copied_onto_holder(w, v) = begin
     inner = copied_from_held()
@@ -4547,6 +4584,27 @@ end
     end
     held!() = begin
         copy!(inner.w, next!(inner, v))
+    end
+    held_poked!() = begin
+        copy!(inner.w, poke!(inner, v))
+    end
+    held_poked_after!() = begin
+        made = poke!(inner, v)
+        copy!(inner.w, made)
+    end
+end
+# A step that gives the whole named tuple another value. Julia copies into the old one, which no name has any longer.
+@kernel copied_onto_whole(m, k) = begin
+    renew!() = begin
+        m = (; n=0.0)
+        return k
+    end
+    go!() = begin
+        copy!(m, renew!())
+    end
+    after!() = begin
+        made = renew!()
+        copy!(m, made)
     end
 end
 # An array before a later step, handed to an update that writes into it. An array is handed to an update in a copy, so
@@ -16900,6 +16958,21 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             @test (out.m.n, out.m.w) == (n, w)
         end
     end
+    after_the_step(name) = "give the step's result a name in a statement before the copy, which then writes into what " *
+        "`$name` holds after the step"
+    @testset "a copy whose step can write its target under a second name is refused: $update" for (update, after, target, step) in (
+            (:told_poked!, :told_poked_after!, "p.w", "poke!"), (:told_twice!, :told_twice_after!, "p.w", "poke_of!"))
+        # Julia's value of the refused text is that of the way out. By its source 0.1.96 has it too.
+        @test S.julia_copied_onto_field(update, S.BesideFields(1.0, copy(old), copied.v)) == (1.0, [20.0, 40.0])
+        @test S.julia_copied_onto_field(after, S.BesideFields(1.0, copy(old), copied.v)) == (1.0, [20.0, 40.0])
+        fields_of(update) = owned(S.copied_onto_field, update, (; m=(; n=1.0, w=old, v=copied.v)), (:m,))
+        @test_throws "`$target` is read before the later step `$step(...)` of the same statement, which can write into it or " *
+            "give the name another value; " * after_the_step(target) fields_of(update)
+        s = fields_of(after)
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.m.n, out.m.w) == (1.0, [20.0, 40.0])
+        end
+    end
     @testset "copied_draws_$(chop(string(update)))" for (update, count) in ((:plain!, 2), (:reads_it!, 2), (:in_loop!, 6))
         rng = random_stream(3, 2)
         w, at = S.julia_copied_draws(update, rng, copy(old))
@@ -16912,13 +16985,25 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
     @testset "a copy onto an array counts for an equation, and for a held state" begin
         both_give((60.0, [20.0, 40.0]), owned(S.copied_onto_read, :go!, copied, (:x, :w)))
-        for (update, w, inner_w) in ((:own!, [20.0, 40.0], [7.0, 7.0]), (:held!, old, [20.0, 40.0]))
-            s = owned(S.copied_onto_holder, update, (; w=old, v=copied.v, inner_n=1.0, inner_w=[7.0, 7.0]), (:w, :inner_w, :inner_n))
-            both_give((w, inner_w, 2.0), s)
+        held_by(update) = owned(S.copied_onto_holder, update, (; w=old, v=copied.v, inner_n=1.0, inner_w=[7.0, 7.0]),
+            (:w, :inner_w, :inner_n))
+        for (update, w, inner_w, n) in ((:own!, [20.0, 40.0], [7.0, 7.0], 2.0), (:held!, old, [20.0, 40.0], 2.0),
+                (:held_poked_after!, old, [20.0, 40.0], 1.0))
+            both_give((w, inner_w, n), held_by(update))
+        end
+        # What the held state's method does to `inner.w`, the text of this state does not say.
+        @test_throws "`inner.w` is read before the later step `poke!(...)` of the same statement, which can write into it or " *
+            "give the name another value; " * after_the_step("inner.w") held_by(:held_poked!)
+        whole(update) = owned(S.copied_onto_whole, update, (; m=(; n=1.0), k=(; n=9.0)), (:m,))
+        @test_throws "`m` is read before the later step `renew!(...)` of the same statement, which gives the name another " *
+            "value, and `m` holds a named tuple, a stream or a state here; " * after_the_step("m") whole(:go!)
+        s = whole(:after!)
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test out.m.n == 9.0
         end
     end
-    @testset "a copy beside a step that gives its target another value on some paths is refused" begin
-        # Julia writes the array of before, which `w` has where `flag` is false and has no longer where it is true.
+    @testset "a copy is refused beside a step that gives its target another value on some paths, or writes into it first" begin
+        # Julia writes the array of before. Where `flag` is false, `w` has that one after `renew_if!()`, and otherwise not.
         text(line) = :(@kernel copied_onto_some(w, v, flag) = begin
             renew_if!() = begin
                 if flag
@@ -16926,18 +17011,25 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 end
                 return 2 .* v
             end
+            poke_then_renew!() = begin
+                w[1] = 5.0
+                w = 0 .* w
+                return 2 .* v
+            end
             go!() = begin
                 $line
             end
         end)
-        @test_throws "a kernel update cannot use `w` before a later step of `copy!(w, renew_if!())` that gives it another value " *
-            "on some of its paths; give the step's result a name in a statement before the copy, which then writes into what " *
-            "`w` holds after the step" macroexpand(S, text(:(copy!(w, renew_if!()))))
-        # The way out that the message names.
-        @test macroexpand(S, text(:(begin
-            made = renew_if!()
-            copy!(w, made)
-        end))) isa Expr
+        for (step, what) in ((:renew_if!, "gives it another value on some of its paths"),
+                (:poke_then_renew!, "writes into it and also assigns it anew"))
+            @test_throws "a kernel update cannot use `w` before a later step of `copy!(w, $step())` that $what; " *
+                after_the_step("w") macroexpand(S, text(:(copy!(w, $step()))))
+            # The way out that the message names.
+            @test macroexpand(S, text(:(begin
+                made = $step()
+                copy!(w, made)
+            end))) isa Expr
+        end
     end
     @testset "the names whose value an expression can be itself" begin
         scope = ReactiveKernelMethods._SyntaxScope(S, Symbol[])

@@ -1618,12 +1618,17 @@ With `held === :result` the call does not get the name's value but `result`, whi
 named tuple that by its fields can be neither the value nor a part of it. Anything else is refused.
 
 With `held === :late` or `:moved` the pass took the step for a call that changes nothing (`_late_beside`).
+
+With `held === :onto` the name is the target of a copy (`_copied_onto!`) and stands as itself, as with `:name`, and with
+`:onto_copy` it is held as with `:copy`. The refusal then names another way out.
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
         @nospecialize(result=nothing), call::String="")
     value = getfield(values, 1)
     held in (:late, :moved) && return _late_beside(s, writes, name, value, held, step)
+    instead = held in (:onto, :onto_copy) ? _say_copy_after(name) : _say_which(name)
+    held = held === :onto ? :name : held === :onto_copy ? :copy : held
     # An update or a function that is handed on is no quantity, and no step changes what the build fixed. One that
     # assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
     value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
@@ -1633,7 +1638,7 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     is_of_run() = value isa Symbol && !_kernel_keeps(s, value)
     words = "`$name` is read before the later step `$step` of the same statement, which "
     assigned && (held === :no || !is_of_run()) && throw(ArgumentError(words * "gives the name another value, and `$name` " *
-        "holds a named tuple, a stream or a state here; " * _say_which(name)))
+        "holds a named tuple, a stream or a state here; " * instead))
     # A state, this one or one that it holds, is given no other value: what a step writes, the call sees through it.
     held in (:no, :name) && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
     # What the build fixed is no value of the name.
@@ -1667,7 +1672,7 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
             "statement before this one"
         asked, or_copied = (result, value), ", or `copy($call)` for the value from before the step"
     else
-        words *= "can write into it or give the name another value; " * _say_which(name)
+        words *= "can write into it or give the name another value; " * instead
         asked, or_copied = copied && of_run ? (value,) : (), ""
     end
     asked = filter(x -> x isa Symbol && x !== :self, asked)
