@@ -4345,10 +4345,10 @@ tests, its examples and its pages had before it.
   anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
   too.
 
-### ReactiveKernels 0.2.370
+### ReactiveKernels 0.2.371
 
 - **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
-  0.2.267. The pin is 0.2.370, commit `fc55b2eb`, and the recipe in the README
+  0.2.267. The pin is 0.2.371, commit `d6fdf3ca`, and the recipe in the README
   names it. A package that depends on this one and has a `[compat]` bound of
   its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
   of your own meets what ReactiveKernels changed between the two; its
