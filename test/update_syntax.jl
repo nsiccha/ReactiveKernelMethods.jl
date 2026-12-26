@@ -5126,6 +5126,26 @@ end
         a.factors = 2 * a.factors
     end
 end
+# A free update has the name of an argument that it assigns to itself. It writes a field and then gives the name another
+# factor.
+@kernel rescales_free!(t, r) = begin
+    r.factors = 2 * r.factors
+    low = sum(diag(r.factors))
+    r = cholesky(Symmetric(2 * t.A))
+    t.out = low + logdet(r)
+end
+@kernel rescales_free_left_out!(t; r=t.F) = begin
+    r.factors = 2 * r.factors
+    low = sum(diag(r.factors))
+    r = cholesky(Symmetric(2 * t.A))
+    t.out = low + logdet(r)
+end
+# Built: the new factor has a name of its own.
+@kernel rescales_free_advised!(t, r) = begin
+    r.factors = 2 * r.factors
+    mine = cholesky(Symmetric(2 * t.A))
+    t.out = logdet(mine)
+end
 @kernel holds_factor(A, out) = begin
     F = cholesky(Symmetric(A))
     m = rescales(F)
@@ -5201,6 +5221,18 @@ end
     end
     own_advised!() = begin
         rescale_and_read!(F)
+        out += sum(diag(F.factors))
+    end
+    free_told!() = begin
+        rescales_free!(__self__, F)
+        out += sum(diag(F.factors))
+    end
+    free_left_out!() = begin
+        rescales_free_left_out!(__self__)
+        out += sum(diag(F.factors))
+    end
+    free_advised!() = begin
+        rescales_free_advised!(__self__, F)
         out += sum(diag(F.factors))
     end
     # `L` is no field. It is computed from `factors`.
@@ -6925,6 +6957,35 @@ end
     a = 2 * a
     t.out = a
 end
+# A free update writes a field of its argument and gives the name another value after that. The write would be one to its
+# copy: with `hints` for the value the line that gives the name another value is refused.
+@kernel writes_and_moves_free!(t, a) = begin
+    a.mu = 0.0
+    low = a.mu
+    a = moments_of(5.0)
+    t.out = low + a.mu
+end
+@kernel writes_and_moves_left_out!(t; a=t.made) = begin
+    a.mu = 0.0
+    low = a.mu
+    a = moments_of(5.0)
+    t.out = low + a.mu
+end
+@kernel writes_and_takes_free!(t, a) = begin
+    a.mu = 0.0
+    low = a.mu
+    a = t.stats
+    t.out = low + a.mu
+end
+@kernel zeroes_told_free!(r) = begin
+    r.mu = 0.0
+end
+@kernel writes_by_call_free!(t, a) = begin
+    zeroes_told_free!(a)
+    low = a.mu
+    a = moments_of(5.0)
+    t.out = low + a.mu
+end
 @kernel learns_free(stats, x, out) = begin
     told!() = begin
         made = moments_of(x)
@@ -6953,6 +7014,26 @@ end
     moved_left_out!() = begin
         made = moments_of(x)
         moves_free_left_out!(__self__)
+        out += made.mu
+    end
+    written!() = begin
+        made = moments_of(x)
+        writes_and_moves_free!(__self__, made)
+        out += made.mu
+    end
+    written_left_out!() = begin
+        made = moments_of(x)
+        writes_and_moves_left_out!(__self__)
+        out += made.mu
+    end
+    written_and_taken!() = begin
+        made = moments_of(x)
+        writes_and_takes_free!(__self__, made)
+        out += made.mu
+    end
+    written_by_call!() = begin
+        made = moments_of(x)
+        writes_by_call_free!(__self__, made)
         out += made.mu
     end
     refilled!() = begin
@@ -9897,6 +9978,8 @@ end))
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
             ("factor_own_advised", () -> factor(:own_advised!),
                 (logdet(Symmetric(2 * spd)) + 2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("factor_free_advised", () -> factor(:free_advised!),
+                (logdet(Symmetric(2 * spd)) + 2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("told_same_fields", () -> clears(:same!), (0.0, (; mu=1.0, n=3))),
             # The caller's named tuple takes the whole value: `stats` comes back with the new `mu`.
             ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
@@ -10324,6 +10407,14 @@ end))
                 F=cholesky(Symmetric(spd)))
         @test_throws "`r = ...` in `$name` gives another value to the name of an argument" own_factor(update)
     end
+    @testset "a free update writes a field of a factor whose name it assigns: $update" for (update, name, stays) in (
+            (:free_told!, "rescales_free!", "the caller's value"),
+            (:free_left_out!, "rescales_free_left_out!", "the value that the default names"))
+        @test_throws "`r = ...` in `$name` gives another value to `r`, an argument of which the update writes a field. A " *
+            "free update has every name that it assigns to itself, so $stays would stay as it is. Give the new value a name " *
+            "of its own" own_factor(update; F=cholesky(Symmetric(spd)))
+        @test_throws "`r = ...` in `$name` gives another value to `r`, an argument " own_factor(update)
+    end
     # Built: the write comes after the name has a value of the method's own, or the method gives its value another name, or
     # what the call gives is an array. `out` is what the method returns and 2.0, which `made.mu` and `list[1]` still are.
     @testset "a method without `!` writes what is its own: $update" for (update, kw, expected) in (
@@ -10568,6 +10659,18 @@ end))
         @test_throws "`$line` gives another value to its argument `a`$not_known. $advised" freed(update)
         @test_throws "`a = ...` in `$line` gives another value to `a`, an argument $whose a named tuple or a stream. A " *
             "free update has every name that it assigns to itself" freed(update; known...)
+    end
+    # The write comes first. By reading its source, 0.1.96 leaves `made.mu` at 2.0 there, without a word.
+    @testset "a free update that writes a field of its argument and then gives the name another value: $line" for
+            (update, line, whose, stays) in (
+                (:written!, "writes_and_moves_free!", "that was told", "the caller's value"),
+                (:written_left_out!, "writes_and_moves_left_out!", "whose default names", "the value that the default names"),
+                (:written_and_taken!, "writes_and_takes_free!", "that was told", "the caller's value"),
+                (:written_by_call!, "writes_by_call_free!", "that was told", "the caller's value")), kw in ((;), known)
+        @test_throws "`a = ...` in `$line` gives another value to `a`, an argument $whose a named tuple or a stream. A " *
+            "free update has every name that it assigns to itself, so $stays would stay as it is. Write `copy!(a, ...)` to " *
+            "give it the fields of another value, assign the fields that change, as in `a.field = value`, or give the new " *
+            "value a name of its own" freed(update; kw...)
     end
     # 0.0 + 0.0, and 2 * 3 + 3.
     @testset "built in a free update: $update" for (update, expected, hints) in ((:refilled!, 0.0, known.hints),

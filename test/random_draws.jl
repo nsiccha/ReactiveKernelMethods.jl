@@ -740,6 +740,30 @@ end
     end
 end
 
+# A free update has the name of an argument that it assigns to itself, and starts it with a copy. With `hints` for the
+# stream it is refused where it is called, so the words for a draw from the copy do not advise `hints`.
+@kernel noise_free!(t, r) = begin
+    mine = t.noted
+    mine = r
+    t.x += randn(r)
+    r = mine
+    t.drawn = r.counter
+end
+@kernel noise_free_left_out!(t; r=t.made) = begin
+    mine = t.noted
+    mine = r
+    t.x += randn(r)
+    r = mine
+    t.drawn = r.counter
+end
+# The draw comes after the line that gives the name another value.
+@kernel noise_free_after!(t, r) = begin
+    mine = t.noted
+    mine = r
+    r = mine
+    t.x += randn(r)
+    t.drawn = r.counter
+end
 # The same for a field of a named tuple that a default names. The build holds `pair` field by field and knows nothing of
 # `pair.rng`, and `p` has a copy of each field. `noted = made` says at the end what `made` holds, so nothing else stops the
 # build: by reading its source, 0.1.96 draws from the copy, and `drawn` is 1. `kick_again!` draws from the argument `q` and
@@ -889,6 +913,21 @@ end
         x += noise_by_update(made)
         drawn = made.counter
     end
+    free!() = begin
+        made = opaque_stream(n)
+        noise_free!(__self__, made)
+        drawn += made.counter
+    end
+    free_left_out!() = begin
+        made = opaque_stream(n)
+        noise_free_left_out!(__self__)
+        drawn += made.counter
+    end
+    free_after!() = begin
+        made = opaque_stream(n)
+        noise_free_after!(__self__, made)
+        drawn += made.counter
+    end
     # An update that is handed the name gives the method's copy another stream.
     restream!(a) = begin
         a = noted
@@ -949,6 +988,12 @@ end
         ((;), (; hints=(; made=random_stream(0))))
     @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a stream. " *
         "Give the new value a name of its own" part_alike(update; kw...)
+end
+@testset "a free update draws from the name of an argument that it assigns: $update" for (update, name, whose) in
+        ((:free!, "noise_free!", "that was told"), (:free_left_out!, "noise_free_left_out!", "whose default names"),
+        (:free_after!, "noise_free_after!", "that was told")), kw in ((;), (; hints=(; made=random_stream(0))))
+    @test_throws "`r = ...` in `$name` gives another value to `r`, an argument $whose a named tuple or a stream. A free " *
+        "update has every name that it assigns to itself" part_alike(update; kw...)
 end
 @testset "a method without `!` draws from the name of an argument after it gave the name another stream" begin
     step = part_alike(:own_anew!)
