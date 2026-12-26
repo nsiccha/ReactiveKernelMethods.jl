@@ -639,26 +639,28 @@ end
 # Julia reads `names` and `heads` before a later step of the same statement, and the module of the text defines each of
 # them. The text does not say that one is a quantity, so the syntax pass left it where it stands (`_hold!`). There the
 # equation reads one of `names` after the step, and one of `heads`, the names in the head of a call, from the module.
-# `writes` are the quantities that the step can write. A name that is a quantity here, as one of another state of the
-# build is, and that changes with them is refused.
-Base.@nospecializeinfer function _kernel_unheld(s, writes::Set{Symbol}, @nospecialize(names::Tuple), @nospecialize(heads::Tuple))
-    whole = _wholes(s.source)
-    function changes(name)
-        slots = Set{Symbol}()
-        _kernel_write!(slots, _kernel_ref(s, name))
-        any(slot -> _kernel_affected(s.source, slot, writes, whole), slots)
-    end
+# `build` builds the step, and `collect!` puts the quantities that it can write into a set. A name that is a quantity here, as
+# one of another state of the build is, and that changes with them is refused (`_asked_twice`).
+Base.@nospecializeinfer function _kernel_unheld(@nospecialize(build), @nospecialize(collect!), s, @nospecialize(names::Tuple),
+        @nospecialize(heads::Tuple))
+    # What each name stands for before the step, which can give it another value.
+    before(name) = (slots = Set{Symbol}(); _kernel_write!(slots, _kernel_ref(s, name)); name => slots)
+    read = Pair{Symbol,Set{Symbol}}[before(name) for name in _julia_names(names)]
+    called = Pair{Symbol,Set{Symbol}}[before(name) for name in _julia_names(heads)]
     said(name) = "`$name` is read before a later step of the same statement, and that step can change it. `$name` is a " *
         "quantity of this method, and the module of the text defines the name too. The text does not say which of the two it "
-    for name in _julia_names(names)
-        changes(name) && throw(ArgumentError(said(name) * "reads, so the build would compute with the value after the step. " *
-            "Give the value a name in a statement before it, as in `before = $name`"))
+    _asked_twice(build, collect!) do writes
+        whole = _wholes(s.source)
+        changes(slots) = any(slot -> _kernel_affected(s.source, slot, writes, whole), slots)
+        for (name, slots) in read
+            changes(slots) && throw(ArgumentError(said(name) * "reads, so the build would compute with the value after the " *
+                "step. Give the value a name in a statement before it, as in `before = $name`"))
+        end
+        for (name, slots) in called
+            changes(slots) && throw(ArgumentError(said(name) * "reads in the head of a call, and the build would take the " *
+                "module's. Call a function of the module that takes `$name` as an argument, in a statement before it"))
+        end
     end
-    for name in _julia_names(heads)
-        changes(name) && throw(ArgumentError(said(name) * "reads in the head of a call, and the build would take the module's. " *
-            "Call a function of the module that takes `$name` as an argument, in a statement before it"))
-    end
-    nothing
 end
 
 # The build is told the names in which the syntax pass holds what an argument of a call made itself, as the result of

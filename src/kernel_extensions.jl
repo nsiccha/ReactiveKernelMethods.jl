@@ -643,7 +643,7 @@ function _note_keeps!(reader::_KernelReader, s, record::NamedTuple, actual::Abst
     holder = s.reader
     # The state is not among the holder's yet (`_kernel_instance!`), so every state that is, is another one.
     lent = _extends(holder) ? _extension_lends(s, holder.owner, nothing) : _is_held(holder) ? holder.keeps : return
-    union!(reader.keeps, intersect(given, lent))
+    union!(reader.keeps, Iterators.filter(slot -> !isnothing(_part_in(s.source, slot, lent)), given))
     nothing
 end
 
@@ -657,7 +657,7 @@ end
 function _extension_lends(s, state::_KernelState, mine)
     lent = _extension_own(s, state)
     for name in _julia_names(state.fields)
-        name === mine || !haskey(s.members, name) || setdiff!(lent, s.members[name].own)
+        name === mine || !haskey(s.members, name) || setdiff!(lent, _member_own(s.members[name]))
     end
     lent
 end
@@ -718,16 +718,17 @@ end
 # assignment to the acceptance rate that a rule is told
 # (`rule_that_overwrites`): the text says that it writes a value which is not
 # the state's. Through a state that is handed whole the write arrives.
-Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
-    reader = f.scope.reader::_KernelReader
-    writes, own = Set{Symbol}(), Set{Symbol}()
-    _kernel_writes!(writes, f.scope, f.routine, args, kws)
+#
+# `writes` are the quantities that this call of the update writes (`_asked_twice`). The build can hold a named tuple or a
+# stream as one value, and then a field of it that the update writes is the state's where the value is (`_foreign`).
+Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod), writes::Set{Symbol})
+    reader, own = f.scope.reader::_KernelReader, Set{Symbol}()
     # The name under which the calling text holds the state.
     mine = nothing
     for (held, member) in s.members
         member.scope === f.scope || continue
         mine = held
-        union!(own, member.own)
+        union!(own, _member_own(member))
     end
     # A member that was handed on is not among the caller's: then it is what its record holds, and what its
     # update writes of its holder's is noted where it is held, as for a call by its name there (`_check_handed`).
@@ -746,9 +747,12 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # A state cannot be bound past the builders from outside: `bindings` takes no state (`_sampler_binding`).
     if isnothing(mine)
         _kernel_write!(own, f.scope.groups)
+        for (_, member) in s.source.build.held_states
+            member.scope === f.scope && union!(own, _member_own(member))
+        end
         _check_handed(s, reader, f.scope, writes)
     else
-        _check_shared(Any[s.groups], reader, mine, writes, own)
+        _check_shared(s.source, Any[s.groups], reader, mine, writes, own)
     end
     # The text that calls the update is an extension's own: what that extension lends is the state's to
     # write, which is the extension's own less what another state that it holds keeps as its own.
@@ -760,7 +764,7 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # state's to write, wherever the text calls its update.
     inner = _is_held(holder)
     inner && union!(own, holder.keeps)
-    foreign = sort!(collect(setdiff(writes, own)))
+    foreign = _foreign(s.source, writes, own)
     isempty(foreign) && return
     name = first(foreign)
     # For the words alone: whose the value is, where another state of the same holder keeps it as its own.
@@ -806,7 +810,10 @@ end
 # writes it are not met: an input that both read, as `eye` or `target`, and a
 # value that one keeps and the other reads. `own` are the slots that the state
 # holds under a name of its own, which no two states share
-# (`_kernel_instance!`).
+# (`_kernel_instance!`). A state can be given a named tuple or a stream that the
+# build holds as one value, and write a field of it: that is the slot that the
+# holder's reader notes, and a state that writes the whole of the value, or the
+# same field, writes what the other does.
 #
 # A value that one state keeps as its own is none of this: no holder lends it
 # to another state (`_note_keeps!`, `_extension_lends`), so it is in the
@@ -824,16 +831,21 @@ end
 # `records` are those of the holder's text, for the words: the record of the
 # text that makes the call where it holds the state, and else what
 # `_check_handed` found.
-function _check_shared(records::Vector{Any}, reader::_KernelReader, mine::Symbol, writes, own)
+function _check_shared(ctx, records::Vector{Any}, reader::_KernelReader, mine::Symbol, writes, own)
     holder = reader.holder
     isnothing(holder) && return
-    for slot in sort!(collect(setdiff(intersect(writes, reader.keeps), own)))
-        other = get!(holder.lent, slot, mine)
-        other === mine && continue
-        # The name that the holder's text has for the slot, where its record gives it one.
-        said = slot
+    for slot in _foreign(ctx, writes, own)
+        given = _part_in(ctx, slot, reader.keeps)
+        isnothing(given) && continue
+        get!(holder.lent, slot, mine)
+        same(n) = _is_part_of(ctx, slot, n) || _is_part_of(ctx, n, slot)
+        shared = sort!(Symbol[n for (n, who) in holder.lent if who !== mine && same(n)])
+        isempty(shared) && continue
+        other = holder.lent[first(shared)]
+        # The name that the holder's text has for what the state was given, where its record gives it one.
+        said = given
         for record in records, n in fieldnames(typeof(record))
-            getfield(record, n) === slot && (said = n)
+            getfield(record, n) === given && (said = n)
         end
         throw(ArgumentError("$(_reader_said(holder)) gives `$said` to two states that it holds, `$other` and `$mine`, " *
             "and an update of each writes it. One state keeps a value: hold one state and call its update twice, or " *
@@ -869,21 +881,24 @@ function _check_handed(s, reader::_KernelReader, scope, writes)
         "note where it is held (`_kernel_instance!`)")
     mine, member = held[at]
     records = Any[other.scope.groups for (_, other) in held if other.scope.reader === holder]
-    _check_shared(records, reader, mine, writes, member.own)
+    _check_shared(s.source, records, reader, mine, writes, _member_own(member))
 end
 
 # The state that the text of `holder` holds besides `mine` and that keeps
-# `slot` as its own, with the value as that text names it (`sums.delta`), for
-# the words of a refusal; `nothing` where no such state keeps it. The scope of
+# `slot` as its own, itself or in a named tuple, with the value as that text
+# names it (`sums.delta`), for the words of a refusal; `nothing` where no such
+# state keeps it. The scope of
 # an extension shares the table of held states with the whole method, so only
 # a state whose reader has the same holder is asked.
 function _kept_by_another(s, holder::_KernelReader, mine, slot::Symbol)
     for other in sort!(collect(keys(s.members)))
         member = s.members[other]
         theirs = member.scope.reader
-        other !== mine && theirs isa _KernelReader && theirs.holder === holder && slot in member.own || continue
+        other !== mine && theirs isa _KernelReader && theirs.holder === holder || continue
+        kept = _part_in(s.source, slot, _member_own(member))
+        isnothing(kept) && continue
         for n in fieldnames(typeof(member.record))
-            getfield(member.record, n) === slot && return (other, "$other.$n")
+            getfield(member.record, n) === kept && return (other, "$other.$n$(_part_path(s.source, slot, kept))")
         end
         # A value of a state inside `other`, which the holder's text has no name for.
         return (other, "$slot")
@@ -1269,7 +1284,8 @@ function _check_guarded(s, pieces::_KernelPieces, bodies)
     isempty(guarded) && return
     for state in pieces.extensions
         own = filter!(name -> first(String(name)) != '#', _extension_own(s, state))
-        written = sort!(collect(intersect(guarded, own)))
+        # A field of the extension's named tuple is written there as the named tuple is.
+        written = sort!(Symbol[n for n in (_part_in(s.source, slot, own) for slot in guarded) if !isnothing(n)])
         isempty(written) && continue
         name = first(written)
         said = "the $(_extension_kind(state)) `$(state.name)` assigns its field `$name` " *
@@ -1424,7 +1440,7 @@ function _extension_own(s, state::_KernelState)
     for name in _julia_names(state.fields)
         push!(own, name)
         if haskey(s.members, name)
-            union!(own, s.members[name].own)
+            union!(own, _member_own(s.members[name]))
         elseif haskey(s.records, name)
             _kernel_write!(own, s.records[name])
         end
@@ -1478,7 +1494,7 @@ end
 # The name in the header of `state` that stands for the value `slot`, or `nothing`.
 function _header_name(s, state::_KernelState, slot::Symbol)
     for name in _julia_names(state.inputs)
-        slot in _header_values(s, name) && return name
+        isnothing(_part_in(s.source, slot, _header_values(s, name))) || return name
     end
     nothing
 end
@@ -1489,8 +1505,11 @@ function _given_to(s, state::_KernelState, name::Symbol)
     for held in _julia_names(state.fields)
         haskey(s.members, held) || continue
         member = s.members[held]
-        name in member.own && continue
-        any(n -> getfield(member.record, n) === name, keys(member.record)) && return held
+        isnothing(_part_in(s.source, name, _member_own(member))) || continue
+        for i in 1:nfields(member.record)
+            given = getfield(member.record, i)
+            given isa Symbol && _is_part_of(s.source, name, given) && return held
+        end
     end
     nothing
 end
@@ -1501,11 +1520,11 @@ end
 # A third case is no reach for the method and gets its own words: a name that
 # the extension gave a state it holds and that its own text never assigns. It
 # is no field of the extension then, and has no start and no shape.
-Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelListener, @nospecialize(args), @nospecialize(kws))
+#
+# `writes` are the quantities that the extension writes at this point (`_asked_twice`).
+function _check_listener(s, p::_KernelPoint, l::_KernelListener, writes::Set{Symbol})
     state = l.reader.owner
-    writes = Set{Symbol}()
-    _kernel_writes!(writes, s, l.routine, args, kws)
-    foreign = sort!(collect(setdiff(writes, _extension_own(s, state))))
+    foreign = _foreign(s.source, writes, _extension_own(s, state))
     isempty(foreign) && return
     name = first(foreign)
     held = _given_to(s, state, name)
@@ -1537,8 +1556,9 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
     for listener in p.listeners
         actuals = _listener_arguments(p, listener, args, kws)
         scope = _kernel_reading(s, listener.reader)
-        isnothing(listener.reader) || _check_listener(scope, p, listener, actuals...)
-        push!(parts, _kernel_invoke(scope, listener.routine, actuals...))
+        build() = _kernel_invoke(scope, listener.routine, actuals...)
+        push!(parts, isnothing(listener.reader) ? build() : _asked_twice(writes -> _check_listener(scope, p, listener, writes),
+            build, writes -> _kernel_writes!(writes, scope, listener.routine, actuals...)))
     end
     length(parts) == 1 ? only(parts) : Sequence(parts...)
 end
@@ -1563,22 +1583,23 @@ Base.@nospecializeinfer function _layer_active(@nospecialize(body), s, layer::_K
         pop!(s.active)
     end
 end
-Base.@nospecializeinfer function _kernel_expand(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
-    _check_layer(s, layer, args, kws)
-    _layer_active(() -> _kernel_expand(_kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
-end
+Base.@nospecializeinfer _kernel_expand(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
+    _asked_twice(writes -> _check_layer(s, layer, writes, args, kws),
+        () -> _layer_active(() -> _kernel_expand(_kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer),
+        writes -> _kernel_writes!(writes, s, layer, args, kws))
 # What a routine writes that replaces another: its own fields, and of the
 # method what the routine it replaces writes when it is called with the same
 # arguments. For a test of a turn that is nothing. Its own fields are refused
 # too where the method calls the routine under `only_saves_work`, which is
-# known when the bodies are built (`_check_guarded`).
-Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
-    reader = layer.reader
-    mine, below = Set{Symbol}(), Set{Symbol}()
-    _kernel_writes!(mine, s, layer, args, kws)
+# known when the bodies are built (`_check_guarded`). `writes` are the
+# quantities that the layer writes (`_asked_twice`). What the routine below may
+# write, though the build does not know it yet, the layer may write too.
+Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, writes::Set{Symbol}, @nospecialize(args),
+        @nospecialize(kws))
+    reader, below = layer.reader, _no_writes()
     _kernel_writes!(below, s, layer.next, args, kws)
     own = reader.owner isa _KernelState ? _extension_own(s, reader.owner) : Set{Symbol}()
-    foreign = sort!(collect(setdiff(mine, below, own)))
+    foreign = _foreign(s.source, writes, union!(own, below.slots, below.open))
     isempty(foreign) || throw(ArgumentError(
         "$(_reader_said(reader)) writes `$(first(foreign))` in `$(layer.routine.name)`, which is not its own and which " *
         "the routine it replaces does not write. A routine that replaces another writes its own fields and, of its " *

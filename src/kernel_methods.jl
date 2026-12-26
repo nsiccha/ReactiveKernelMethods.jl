@@ -384,7 +384,7 @@ end
 # update's own names stand for no quantity there, as where the writes of the whole update are (`_formal_writes!`).
 _kernel_outside(s) = _kernel_subscope(s,
     merge(s.arguments, Dict{Symbol,Any}(n => () for n in _julia_names(_kernel_update(s).locals))), s.handed)
-_no_writes() = Set{Symbol}()
+_no_writes() = _Writes()
 # What a name of the state stands for, past the arguments of the update that is being built: a record of
 # the state, which is also where an equation fixed the name (`_kernel_bind!`), a state that it holds, or
 # the quantity that `groups` gives the name. In a state that another holds, `groups` is that state's
@@ -416,6 +416,23 @@ function _made_record(m::_KernelMember, n::Symbol)
     made = get(m.scope.records, n, nothing)
     made isa _NamedQuantities && (made = made.fields)
     made isa NamedTuple ? made : nothing
+end
+# The quantities that the state has to itself, with those of the named tuples that it has made so far under its own names
+# (`_made_record`): a name that takes one stands for its fields from there on. A name of the state can stand for what the
+# holder gave it, as `mine` of an equation `mine = given` does, and that stays the holder's.
+function _member_own(m::_KernelMember)
+    own, given, theirs = Set{Symbol}(m.own), m.scope.groups, Set{Symbol}()
+    for n in _julia_names(m.state.fields)
+        made = _made_record(m, n)
+        isnothing(made) || _kernel_write!(own, made)
+    end
+    for i in 1:nfields(given)
+        x = getfield(given, i)
+        x isa Union{Symbol,NamedTuple} && isdisjoint(_record_slots(x), m.own) && union!(theirs, _record_slots(x))
+    end
+    filter!(slot -> isnothing(_part_in(m.scope.source, slot, theirs)), own)
+    foreach(inner -> union!(own, _member_own(inner)), values(m.scope.members))
+    own
 end
 # The state inside this one that `actual` was read from.
 Base.@nospecializeinfer function _member_of(s, @nospecialize(actual))
@@ -694,6 +711,22 @@ _may_write!(writes::_Writes, slot::Symbol) = (push!(writes.open, slot); writes)
 # routine draws from it (`_writes_unknown`).
 _may_draw!(writes, slot::Symbol) = slot === _TOLD ? push!(writes, _DRAWN_FROM) : _may_write!(writes, slot)
 const _DRAWN_FROM = Symbol("#drawn")
+# Builds a text by `build()`, and asks `check` about the quantities that the text writes, which `collect!` puts into the set
+# that it is handed. They are asked before the text is built. Whether the text writes one of `open` is known only once it is
+# built: a line of it can have found that the value is a named tuple, and the text writes the value then, as it does with
+# `hints`. So where there is one, what the text writes is collected and asked once more, as for a method without `!`
+# (`_kernel_expand`).
+Base.@nospecializeinfer function _asked_twice(@nospecialize(check), @nospecialize(build), @nospecialize(collect!))
+    writes = _no_writes()
+    collect!(writes)
+    check(writes.slots)
+    isempty(writes.open) && return build()
+    built = build()
+    writes = _no_writes()
+    collect!(writes)
+    check(writes.slots)
+    built
+end
 # What a routine can write besides the streams that it draws from, which `_kernel_writes!` leaves out of it.
 struct _BesideDraws
     slots::Set{Symbol}
@@ -910,10 +943,12 @@ end
 
 # A member's update runs in the member's scope, on the arguments after the member.
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
-    args, kws = _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws)
+    given, named = _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws)
+    build() = _kernel_expand(f.scope, f.routine, given, named)
     # A state whose text is read as an extension's writes its own in an update (kernel_extensions.jl).
-    isnothing(f.scope.reader) || _check_update(s, f, args, kws)
-    _kernel_expand(f.scope, f.routine, args, kws)
+    isnothing(f.scope.reader) ? build() :
+        _asked_twice(writes -> _check_update(s, f, writes), build,
+            writes -> _kernel_writes!(writes, f.scope, f.routine, given, named))
 end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws))
@@ -1261,16 +1296,16 @@ Base.@nospecializeinfer function _check_changes_nothing(s, @nospecialize(f::_Ker
         formals::Dict{Symbol,Any}, @nospecialize(args), @nospecialize(kws))
     isempty(writes) && return
     extensions = _extensions_own(s)
-    issubset(writes, extensions) && return
+    isempty(_foreign(s.source, writes, extensions)) && return
     others = _BesideDraws(Set{Symbol}())
     _kernel_writes!(others, s, f, args, kws)
-    foreign = setdiff(others.slots, extensions)
+    foreign = _foreign(s.source, others.slots, extensions)
     isempty(foreign) && return
     # Where the text itself writes into an argument that holds a named tuple or a stream, that rule's words say it.
     for name in _julia_names(f.written)
         haskey(formals, name) && _check_given_argument(s, f, name, formals[name])
     end
-    written = first(sort!(collect(foreign)))
+    written = first(foreign)
     said = "`$written`"
     change = "Name it `$(f.name)!` if it is to change `$written`, or return the new value and let its caller assign it"
     for name in sort!(collect(keys(formals)))
@@ -1297,6 +1332,24 @@ function _is_part_of(ctx, slot::Symbol, x::Symbol)
     end
     false
 end
+# The one of `among` that the quantity `slot` is or is such a field of, or `nothing`. A text that has a named tuple to
+# itself has its fields too, and the build can hold the named tuple as one value.
+function _part_in(ctx, slot::Symbol, among)
+    slot in among && return slot
+    for (field, name) in ctx.projections
+        name === slot && return _part_in(ctx, first(field), among)
+    end
+    nothing
+end
+# The fields that lead from the named tuple `x` to its part `slot`, as `.rng.counter`, for the words of a refusal.
+function _part_path(ctx, slot::Symbol, x::Symbol)
+    for ((of, field), name) in ctx.projections
+        name === slot && slot !== x && return "$(_part_path(ctx, of, x)).$field"
+    end
+    ""
+end
+# Those of `writes` that are neither in `own` nor a field of one that is.
+_foreign(ctx, writes, own) = sort!(Symbol[slot for slot in writes if isnothing(_part_in(ctx, slot, own))])
 # The refusal of a read of `name`, which the method `method` without `!` owns, on a path that has not assigned it. The
 # scheduler finds the path (`_unassigned_said`, resolve_method.jl): it follows the branches that the build has decided
 # and the Booleans of a loop that is left early, so it takes texts of which the text alone does not say that they are
@@ -3758,13 +3811,13 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         isempty(of_calls) || push!(notes,_kr_call(:_kernel_made!,env,QuoteNode(of_calls)))
         return isempty(notes) ? code : Expr(:block,notes...,code)
     elseif x.head === :kr_unheld
-        # What the steps can write is collected before they are built, as it is for an update.
+        # What the steps can write is collected before they are built, as it is for an update, and by the names that
+        # the text has there.
         steps, names, heads = x.args
         writes, outside = gensym(:writes), gensym(:outside)
-        return :(let $writes = $(_kr_call(:_no_writes)), $outside = $(_kr_call(:_kernel_outside,env))
-            $(_kr_effects(steps,outside,writes,caller))
-            $(_kr_call(:_kernel_unheld,env,writes,QuoteNode(names),QuoteNode(heads)))
-            $(_kr_block(steps,env,line,caller,derived))
+        return :(let $outside = $(_kr_call(:_kernel_outside,env))
+            $(_kr_call(:_kernel_unheld,Expr(:->,Expr(:tuple),_kr_block(steps,env,line,caller,derived)),
+                Expr(:->,writes,_kr_effects(steps,outside,writes,caller)),env,QuoteNode(names),QuoteNode(heads)))
         end)
     elseif x.head === :kr_call
         targets, call = x.args
